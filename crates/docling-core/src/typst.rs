@@ -1156,6 +1156,13 @@ impl MathParser {
                 Some(self.seq(true)?.trim().to_string())
             }
             '}' | '^' | '_' => None,
+            // TeX reads an unbraced argument as one token, so `\frac37` is
+            // `\frac{3}{7}` and `x^23` is `x^{2}3` — never the digit run
+            // `atom` reads in a sequence (#1255).
+            c if c.is_ascii_digit() => {
+                self.pos += 1;
+                Some(c.to_string())
+            }
             _ => Some(self.atom()?.trim().to_string()),
         }
     }
@@ -1284,6 +1291,14 @@ impl MathParser {
             "underline" => format!("underline({})", self.call_argument()?),
             "tilde" | "widetilde" => format!("tilde({})", self.call_argument()?),
             "vec" => format!("arrow({})", self.call_argument()?),
+            // `\boxed{…}` (amsmath) frames its argument; Typst's `box` called
+            // in math keeps the body math, named arguments take `#` values.
+            // Common in worked answers, so unsupported it sent the whole
+            // formula back to raw LaTeX (#1255).
+            "boxed" => format!(
+                "box(stroke: #0.5pt, inset: #3pt, {})",
+                self.call_argument()?
+            ),
             "dot" => format!("dot({})", self.call_argument()?),
             "ddot" => format!("dot.double({})", self.call_argument()?),
             // Sizing hints: the delimiter that follows is kept as a literal.
@@ -1547,6 +1562,35 @@ mod tests {
         assert_eq!(latex_to_typst_math(r"\frac{a,b}{c}"), None);
         assert_eq!(latex_to_typst_math(r"\unknownmacro x"), None);
         assert_eq!(latex_to_typst_math("{a"), None);
+    }
+
+    /// #1255: an unbraced argument is one token, `\boxed` frames.
+    #[test]
+    fn unbraced_arguments_and_boxed() {
+        let t = |s: &str| latex_to_typst_math(s);
+        assert_eq!(t(r"\frac37").as_deref(), Some("frac(3, 7)"));
+        assert_eq!(
+            t(r"\frac37\times\frac54").as_deref(),
+            Some("frac(3, 7) × frac(5, 4)")
+        );
+        assert_eq!(
+            t(r"\frac74-\frac{11}{3}").as_deref(),
+            Some("frac(7, 4) - frac(11, 3)")
+        );
+        assert_eq!(t(r"\frac5{21}").as_deref(), Some("frac(5, 21)"));
+        assert_eq!(t(r"12+\frac37").as_deref(), Some("12 + frac(3, 7)"));
+        assert_eq!(t(r"x^23").as_deref(), Some("x^(2) 3"));
+        assert_eq!(t(r"x_{12}^3.5").as_deref(), Some("x_(12)^(3) . 5"));
+        assert_eq!(
+            t(r"x=\boxed{3}").as_deref(),
+            Some("x = box(stroke: #0.5pt, inset: #3pt, 3)")
+        );
+        assert_eq!(
+            t(r"\boxed{-\frac5{21}}").as_deref(),
+            Some("box(stroke: #0.5pt, inset: #3pt, - frac(5, 21))")
+        );
+        // A top-level `,` would split the call's arguments.
+        assert_eq!(t(r"\boxed{a,b}"), None);
         let out = typ(vec![
             para("$$E = mc^2$$"),
             para(r"Inline $\alpha$ and $\weird$ and $5 apples."),
