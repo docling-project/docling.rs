@@ -3053,7 +3053,9 @@ async fn hybrid_chunk_route_counts_tokens_with_the_requested_tokenizer() {
     for c in chunks {
         let words = c["text"].as_str().unwrap().split_whitespace().count() as u64;
         let n = c["num_tokens"].as_u64().unwrap_or_else(|| panic!("{c}"));
-        assert!(n > 0 && n <= words, "{n} tokens of {words} words: {c}");
+        // Whitespace pre-tokenization: a word or a punctuation run each.
+        assert!(n >= words, "{n} tokens of {words} words: {c}");
+        assert!(n <= 64, "within the budget: {c}");
     }
 }
 
