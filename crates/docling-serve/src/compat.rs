@@ -14,6 +14,12 @@
 //!   `GET /v1/status/poll/{task_id}` the same shape, and the shared
 //!   `GET /v1/result/{task_id}` the `ConvertDocumentResponse`.
 //!
+//! - `POST /v1/chunk/{hybrid,hierarchical}/{file,source}` (+ `/async`,
+//!   #1259) — upstream's chunk routes: `convert_*` / `chunking_*` form
+//!   fields (or `convert_options` / `chunking_options` objects), answered
+//!   with docling's `ChunkDocumentResponse` (`chunks`, `documents`,
+//!   `processing_time`) over the same chunkers as `/v1/convert?to=chunks`.
+//!
 //! A document that fails to convert is a `200` envelope with `status:
 //! "failure"` and its `errors` — what these clients read — not a 4xx. The
 //! options are upstream's names and value types, mapped onto
@@ -584,6 +590,14 @@ struct SourceRequest {
     file_sources: Vec<LegacyFile>,
     #[serde(default)]
     options: serde_json::Map<String, Value>,
+    /// The chunk routes' (#1259) conversion options — `options` there.
+    #[serde(default)]
+    convert_options: serde_json::Map<String, Value>,
+    /// The chunk routes' chunker options (`max_tokens`, `tokenizer`, …).
+    #[serde(default)]
+    chunking_options: serde_json::Map<String, Value>,
+    #[serde(default)]
+    include_converted_doc: Option<Value>,
     target: Option<Value>,
 }
 
@@ -603,6 +617,7 @@ struct LegacyFile {
 async fn read_source_request(
     state: &Arc<AppState>,
     body: axum::extract::Request,
+    chunk: bool,
 ) -> Result<(Vec<(String, SourceItem)>, Vec<(String, String)>), ApiError> {
     let bytes = axum::body::to_bytes(body.into_body(), state.cfg.max_body_bytes)
         .await
@@ -652,7 +667,28 @@ async fn read_source_request(
             (name, item)
         })
         .collect();
-    let mut fields = json_fields(&req.options);
+    // The chunk routes' body spells the multipart form's `convert_` /
+    // `chunking_` prefixes as two objects; flattened back into the prefixed
+    // fields, one reader ([`split_chunk_fields`]) serves both.
+    let mut fields = if chunk {
+        let mut fields: Vec<(String, String)> = json_fields(&req.convert_options)
+            .into_iter()
+            .map(|(k, v)| (format!("convert_{k}"), v))
+            .collect();
+        fields.extend(
+            json_fields(&req.chunking_options)
+                .into_iter()
+                .map(|(k, v)| (format!("chunking_{k}"), v)),
+        );
+        if let Some(v) = &req.include_converted_doc {
+            let mut m = serde_json::Map::new();
+            m.insert("include_converted_doc".into(), v.clone());
+            fields.extend(json_fields(&m));
+        }
+        fields
+    } else {
+        json_fields(&req.options)
+    };
     match req
         .target
         .as_ref()
@@ -702,9 +738,14 @@ async fn answer(
 
 /// docling's `TaskStatusResponse` for a queued compat task.
 fn task_status(id: &str, status: &str) -> Value {
+    task_status_of(id, "convert", status)
+}
+
+/// [`task_status`] of a `task_type` (`convert`, or `chunk` for #1259's).
+fn task_status_of(id: &str, task_type: &str, status: &str) -> Value {
     json!({
         "task_id": id,
-        "task_type": "convert",
+        "task_type": task_type,
         "task_status": status,
         "task_position": null,
         "task_meta": null,
@@ -743,7 +784,7 @@ pub(crate) async fn convert_source(
     State(state): State<Arc<AppState>>,
     body: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let (items, fields) = read_source_request(&state, body).await?;
+    let (items, fields) = read_source_request(&state, body, false).await?;
     answer(state, items, fields).await
 }
 
@@ -762,8 +803,437 @@ pub(crate) async fn convert_source_async(
     State(state): State<Arc<AppState>>,
     body: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let (items, fields) = read_source_request(&state, body).await?;
+    let (items, fields) = read_source_request(&state, body, false).await?;
     submit(&state, items, fields)
+}
+
+// ---------------------------------------------------------------------------
+// Chunk routes (#1259)
+// ---------------------------------------------------------------------------
+
+/// docling's `HybridChunkerOptions.tokenizer` default — the model whose
+/// `tokenizer.json` `download_dependencies.sh` puts at
+/// `.models/chunk/tokenizer.json`, this server's own default.
+const DEFAULT_TOKENIZER_ID: &str = "sentence-transformers/all-MiniLM-L6-v2";
+
+/// What a chunk request asks for beyond the conversion: upstream's
+/// `HybridChunkerOptions` / `HierarchicalChunkerOptions` (the chunker from
+/// the route) and the export switches.
+#[derive(Clone, Debug)]
+pub(crate) struct ChunkAsk {
+    kind: docling::chunks::ChunkerKind,
+    options: docling::chunks::ChunkOptions,
+    include_raw_text: bool,
+    include_converted_doc: bool,
+    zip: bool,
+}
+
+/// The route's `{chunker}` segment: `hybrid` | `hierarchical`.
+fn chunker_kind(segment: &str) -> Option<docling::chunks::ChunkerKind> {
+    docling::chunks::ChunkerKind::parse(segment).ok()
+}
+
+/// Upstream's `chunking_tokenizer` — a HuggingFace model id this server
+/// cannot download — as a server-local `tokenizer.json`: the default model's
+/// id is the server's default tokenizer (`None`); another id reads
+/// `.models/chunk/<id>/tokenizer.json`; a `….json` value is a path, as the
+/// native route's `chunk_tokenizer` is. Neither may leave the working
+/// directory, and an id with no file is a 400, not a silent swap of the
+/// tokenizer the chunk budgets are counted with.
+fn chunk_tokenizer(value: &str) -> Result<Option<String>, ApiError> {
+    let id = value.trim();
+    if id.is_empty() || id == DEFAULT_TOKENIZER_ID {
+        return Ok(None);
+    }
+    let safe = std::path::Path::new(id).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    });
+    if !safe {
+        return Err(ApiError::Bad(format!(
+            "chunking_tokenizer must be a model id or a relative path without '..' \
+             components, got {id:?}"
+        )));
+    }
+    if id.ends_with(".json") {
+        return Ok(Some(id.to_string()));
+    }
+    let rel = format!(".models/chunk/{id}/tokenizer.json");
+    let resolved = docling_core::assets::resolve(&rel);
+    if std::path::Path::new(&resolved).exists() {
+        return Ok(Some(resolved));
+    }
+    Err(ApiError::Bad(format!(
+        "chunking_tokenizer {id:?}: this server downloads no tokenizers — put the \
+         model's tokenizer.json at {rel}, or pass a server-local tokenizer.json path \
+         ({DEFAULT_TOKENIZER_ID} is the server's default)"
+    )))
+}
+
+/// Split a chunk request's fields — the multipart form's, or the JSON body's
+/// flattened into the same names — into the conversion options (`convert_*`,
+/// read as [`parse_fields`] reads `/v1/convert/file`'s; `to_formats` is not
+/// one) and the chunker's (`chunking_*`, `include_converted_doc`,
+/// `target_type`). The chunker knobs with no equivalent here
+/// (`use_markdown_tables`, `use_markdown_images`, `image_placeholder`) are
+/// accepted and ignored, as the convert routes ignore theirs; `chunker` is
+/// the route's.
+pub(crate) fn split_chunk_fields(
+    kind: docling::chunks::ChunkerKind,
+    fields: &[(String, String)],
+) -> Result<(ConvertOptions, Ask, ChunkAsk), ApiError> {
+    use docling::chunks::ChunkerKind;
+    let mut convert: Vec<(String, String)> = Vec::new();
+    let mut chunk = ChunkAsk {
+        kind,
+        options: docling::chunks::ChunkOptions {
+            chunker: Some(kind),
+            ..Default::default()
+        },
+        include_raw_text: false,
+        include_converted_doc: false,
+        zip: false,
+    };
+    let hybrid = kind == ChunkerKind::Hybrid;
+    for (name, value) in fields {
+        if let Some(rest) = name.strip_prefix("convert_") {
+            if rest != "to_formats" {
+                convert.push((rest.to_string(), value.clone()));
+            }
+            continue;
+        }
+        let flag = || truthy(value).ok_or_else(|| bad_value(name, value));
+        match name.as_str() {
+            "chunking_include_raw_text" => chunk.include_raw_text = flag()?,
+            "include_converted_doc" => chunk.include_converted_doc = flag()?,
+            "target_type" => chunk.zip = value.trim() == "zip",
+            // `HierarchicalChunkerOptions` has no tokenizer fields.
+            "chunking_max_tokens" if hybrid => {
+                let n: usize = value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| bad_value(name, value))?;
+                chunk.options.max_tokens = Some(n);
+            }
+            "chunking_merge_peers" if hybrid => chunk.options.merge_peers = Some(flag()?),
+            "chunking_tokenizer" if hybrid => chunk.options.tokenizer = chunk_tokenizer(value)?,
+            _ => {}
+        }
+    }
+    if hybrid {
+        hybrid_ready(&chunk.options)?;
+    }
+    let (opts, ask) = parse_fields(&convert)?;
+    Ok((opts, ask, chunk))
+}
+
+/// Fail a hybrid request before converting anything when no tokenizer is
+/// there to count with (or the build has no `chunking` feature).
+fn hybrid_ready(options: &docling::chunks::ChunkOptions) -> Result<(), ApiError> {
+    #[cfg(feature = "chunking")]
+    {
+        if options.tokenizer.is_none()
+            && docling_core::env::nonempty("DOCLING_CHUNK_TOKENIZER").is_none()
+        {
+            docling_core::chunker::resolve_tokenizer_path(None).map_err(ApiError::Bad)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "chunking"))]
+    {
+        let _ = options;
+        Err(ApiError::Unsupported(
+            "the hybrid chunker needs the `chunking` build feature (not enabled)".into(),
+        ))
+    }
+}
+
+/// One chunk as docling-serve's `ChunkedDocumentResultItem`: `text` is the
+/// contextualized chunk (`chunker.contextualize`), `raw_text` the bare body
+/// when asked for, `page_numbers` the sorted pages of its items'
+/// provenance, `metadata` the document's `origin` and `has_image`.
+/// `captions` stays `null`, as docling-core's chunkers leave it.
+fn chunk_item(
+    filename: &str,
+    index: usize,
+    record: docling::chunks::ChunkRecord,
+    doc: &Value,
+    include_raw_text: bool,
+) -> Value {
+    let mut pages = std::collections::BTreeSet::new();
+    for item in &record.chunk.doc_items {
+        let provs = item
+            .self_ref
+            .strip_prefix('#')
+            .and_then(|pointer| doc.pointer(pointer))
+            .and_then(|i| i.get("prov"))
+            .and_then(Value::as_array);
+        for p in provs.into_iter().flatten() {
+            if let Some(n) = p.get("page_no").and_then(Value::as_u64) {
+                pages.insert(n);
+            }
+        }
+    }
+    let refs: Vec<&str> = record
+        .chunk
+        .doc_items
+        .iter()
+        .map(|i| i.self_ref.as_str())
+        .collect();
+    let mut metadata = serde_json::Map::new();
+    if let Some(origin) = doc.get("origin").filter(|o| !o.is_null()) {
+        metadata.insert("origin".into(), origin.clone());
+    }
+    metadata.insert(
+        "has_image".into(),
+        json!(refs.iter().any(|r| r.starts_with("#/pictures/"))),
+    );
+    json!({
+        "filename": filename,
+        "chunk_index": index,
+        "text": record.contextualized,
+        "raw_text": if include_raw_text { json!(record.chunk.text) } else { Value::Null },
+        "num_tokens": record.num_tokens,
+        "headings": record.chunk.headings,
+        "captions": null,
+        "doc_items": refs,
+        "page_numbers": pages,
+        "metadata": metadata,
+    })
+}
+
+/// docling-serve's `ExportResult` for a chunked document: its
+/// `ExportDocumentResponse` carries the docling JSON only under
+/// `include_converted_doc`.
+fn export_result(
+    filename: &str,
+    json_content: Option<Value>,
+    status: &str,
+    errors: Value,
+) -> Value {
+    json!({
+        "kind": "ExportResult",
+        "content": {
+            "filename": filename,
+            "md_content": null,
+            "json_content": json_content,
+            "html_content": null,
+            "text_content": null,
+            "doctags_content": null,
+            "doclang_content": null,
+        },
+        "status": status,
+        "errors": errors,
+        "timings": {},
+    })
+}
+
+/// Convert and chunk every item: docling-serve's `ChunkDocumentResponse`
+/// (`chunks`, `documents`, `processing_time`), or under `target_type=zip`
+/// a zip holding it as `chunked_result.json`, as upstream writes it. A
+/// document that fails to convert or chunk is a `failure` entry in
+/// `documents` with no chunks, the others still answer.
+pub(crate) fn run_chunks(
+    state: &AppState,
+    items: Vec<(String, SourceItem)>,
+    opts: &ConvertOptions,
+    chunk: &ChunkAsk,
+) -> StoredResponse {
+    let started = Instant::now();
+    let mut chunks: Vec<Value> = Vec::new();
+    let mut documents: Vec<Value> = Vec::new();
+    let failure = |component: &str, message: String| {
+        json!([{
+            "component_type": component,
+            "module_name": "docling-rs",
+            "error_message": message,
+        }])
+    };
+    for (filename, item) in items {
+        let converted = match item {
+            Ok(source) => convert_document(state, source, opts),
+            Err((_, e)) => Err(e),
+        };
+        let c = match converted {
+            Ok(c) => c,
+            Err(e) => {
+                documents.push(export_result(
+                    &filename,
+                    None,
+                    "failure",
+                    failure("user_input", api_error_message(e)),
+                ));
+                continue;
+            }
+        };
+        match docling::chunks::chunk_list(&c.document, chunk.kind, &chunk.options) {
+            Ok(records) => {
+                // The provenance and origin the items report come from the
+                // document's JSON, which the response may carry as well.
+                let doc = c.document.export_to_json_value();
+                chunks.extend(
+                    records
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| chunk_item(&filename, i, r, &doc, chunk.include_raw_text)),
+                );
+                let json_content = chunk.include_converted_doc.then_some(doc);
+                documents.push(export_result(
+                    &filename,
+                    json_content,
+                    c.status(),
+                    c.errors_json(),
+                ));
+            }
+            Err(e) => documents.push(export_result(
+                &filename,
+                None,
+                "failure",
+                failure("chunking", e),
+            )),
+        }
+    }
+    let mut body = json!({
+        "chunks": chunks,
+        "documents": documents,
+        "processing_time": started.elapsed().as_secs_f64(),
+    });
+    if chunk.zip {
+        body["kind"] = json!("ChunkedDocumentResponse");
+        let bytes = serde_json::to_vec(&body).expect("the chunk result serializes");
+        return StoredResponse {
+            errors: Vec::new(),
+            content_type: "application/zip",
+            disposition: Some("attachment; filename=\"converted_docs.zip\"".into()),
+            confidence: None,
+            redaction: None,
+            pdf_repairs: None,
+            ocr_status: None,
+            body: docling::dclx::zip_bytes([("chunked_result.json", bytes.as_slice())]),
+        };
+    }
+    StoredResponse {
+        errors: Vec::new(),
+        content_type: "application/json",
+        disposition: None,
+        confidence: None,
+        redaction: None,
+        pdf_repairs: None,
+        ocr_status: None,
+        body: serde_json::to_vec(&body).expect("the chunk response serializes"),
+    }
+}
+
+/// An unknown `{chunker}` segment: upstream serves only its two chunkers.
+fn chunk_not_found() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not Found"}))).into_response()
+}
+
+/// The sync chunk half: admission control, then convert and chunk on the
+/// blocking pool under a conversion permit, as [`answer`] does.
+async fn chunk_answer(
+    state: Arc<AppState>,
+    kind: docling::chunks::ChunkerKind,
+    items: Vec<(String, SourceItem)>,
+    fields: Vec<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    if let Some(msg) = state.overloaded() {
+        return Err(ApiError::Overloaded(msg));
+    }
+    let permit = state
+        .permits
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| ApiError::Internal(format!("semaphore: {e}")))?;
+    let st = state.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        let out = run_chunks(&st, items, &opts, &chunk);
+        trim_heap();
+        out
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("chunk task: {e}")))?;
+    drop(permit);
+    Ok(stored.into_response())
+}
+
+/// The async chunk half: queue it, answer a `chunk` task's status.
+fn chunk_submit(
+    state: &Arc<AppState>,
+    kind: docling::chunks::ChunkerKind,
+    items: Vec<(String, SourceItem)>,
+    fields: Vec<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    if let Some(msg) = state.overloaded() {
+        return Err(ApiError::Overloaded(msg));
+    }
+    let id = submit_job(state, items.len(), move |st, _rt| {
+        Ok(run_chunks(st, items, &opts, &chunk))
+    })?;
+    Ok(Json(task_status_of(&id, "chunk", "pending")).into_response())
+}
+
+/// `POST /v1/chunk/{hybrid,hierarchical}/file` — multipart `files` plus
+/// `convert_*` / `chunking_*` fields.
+pub(crate) async fn chunk_file(
+    State(state): State<Arc<AppState>>,
+    Path(chunker): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let Some(kind) = chunker_kind(&chunker) else {
+        return Ok(chunk_not_found());
+    };
+    let (items, fields) = read_upload(body, query).await?;
+    chunk_answer(state, kind, items, fields).await
+}
+
+/// `POST /v1/chunk/{hybrid,hierarchical}/source` — JSON `sources`,
+/// `convert_options`, `chunking_options`, `include_converted_doc`, `target`.
+pub(crate) async fn chunk_source(
+    State(state): State<Arc<AppState>>,
+    Path(chunker): Path<String>,
+    body: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let Some(kind) = chunker_kind(&chunker) else {
+        return Ok(chunk_not_found());
+    };
+    let (items, fields) = read_source_request(&state, body, true).await?;
+    chunk_answer(state, kind, items, fields).await
+}
+
+/// `POST /v1/chunk/{hybrid,hierarchical}/file/async`.
+pub(crate) async fn chunk_file_async(
+    State(state): State<Arc<AppState>>,
+    Path(chunker): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let Some(kind) = chunker_kind(&chunker) else {
+        return Ok(chunk_not_found());
+    };
+    let (items, fields) = read_upload(body, query).await?;
+    chunk_submit(&state, kind, items, fields)
+}
+
+/// `POST /v1/chunk/{hybrid,hierarchical}/source/async`.
+pub(crate) async fn chunk_source_async(
+    State(state): State<Arc<AppState>>,
+    Path(chunker): Path<String>,
+    body: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let Some(kind) = chunker_kind(&chunker) else {
+        return Ok(chunk_not_found());
+    };
+    let (items, fields) = read_source_request(&state, body, true).await?;
+    chunk_submit(&state, kind, items, fields)
 }
 
 /// `GET /v1/status/poll/{task_id}`: docling's `TaskStatusResponse` for any

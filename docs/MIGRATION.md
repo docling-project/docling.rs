@@ -2733,6 +2733,19 @@ These are deliberate or unavoidable divergences, not bugs.
     files. `doctags_content` is `null`, because there is no DocTags writer.
     `timings` is `{}`. A failed document answers a `200` envelope with
     `status: "failure"`, as upstream does for a conversion error.
+    Upstream's chunk routes are served too (#1259): `POST
+    /v1/chunk/{hybrid,hierarchical}/{file,source}` and their `/async`
+    variants, with `convert_*` / `chunking_*` fields (or `convert_options` /
+    `chunking_options`), `include_converted_doc` and upstream's
+    `ChunkDocumentResponse` (`chunks[]` with `text` contextualized,
+    `raw_text`, `num_tokens`, `headings`, `doc_items`, `page_numbers`,
+    `metadata.origin` / `has_image`; `documents[]`; `processing_time`).
+    Differences: `chunking_tokenizer` names a server-local `tokenizer.json`
+    — upstream's default id is the server's default tokenizer, another id
+    reads `.models/chunk/<id>/tokenizer.json`, and an id with no file is a
+    400 rather than a download; `use_markdown_tables`,
+    `use_markdown_images` and `image_placeholder` are accepted and ignored;
+    `captions` is `null`, as docling-core's chunkers leave it.
 
 20. **PDF text-layer typography** (#919, #920, #922, #923). Four fixes to how
     the pure-Rust text layer reads a line: `WinAnsiEncoding` is complete over

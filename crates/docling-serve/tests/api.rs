@@ -144,6 +144,12 @@ async fn serves_its_logo_and_openapi_description() {
         "/v1/convert/file/async",
         "/v1/convert/source/async",
         "/v1/status/poll/{id}",
+        // #1259: upstream's chunk routes.
+        "/v1/chunk/{chunker}/file",
+        "/v1/chunk/{chunker}/source",
+        "/v1/chunk/{chunker}/file/async",
+        "/v1/chunk/{chunker}/source/async",
+        "ChunkDocumentResponse",
         "ConvertDocumentResponse",
         "UpstreamOptions",
     ] {
@@ -2889,4 +2895,242 @@ async fn pdf_report_repairs_reports_a_recovered_stream() {
     );
     let response = app.oneshot(convert_request(&ct, body, "")).await.unwrap();
     assert_eq!(response.headers()["x-docling-pdf-repairs"], "[]");
+}
+
+// ---------------------------------------------------------------------------
+// #1259: upstream docling-serve's chunk routes.
+// ---------------------------------------------------------------------------
+
+const CHUNK_MD: &str = "# Title\n\nFirst paragraph under the title.\n\n## Section\n\nSecond paragraph, in the section.\n";
+
+/// A word-level `tokenizer.json` (every word one `[UNK]` token) at a path
+/// relative to the test's working directory — what `chunking_tokenizer`
+/// takes — removed when dropped.
+struct TestTokenizer(std::path::PathBuf);
+
+impl TestTokenizer {
+    fn new(name: &str) -> Self {
+        let dir = std::path::PathBuf::from(format!("target-test-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tokenizer.json"),
+            r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],
+                "normalizer":null,"pre_tokenizer":{"type":"Whitespace"},
+                "post_processor":null,"decoder":null,
+                "model":{"type":"WordLevel","vocab":{"[UNK]":0},"unk_token":"[UNK]"}}"#,
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> String {
+        format!("{}/tokenizer.json", self.0.display())
+    }
+}
+
+impl Drop for TestTokenizer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn hierarchical_chunk_file_route_answers_upstreams_shape() {
+    let (ct, body) = upload(
+        &[("note.md", CHUNK_MD.as_bytes())],
+        &[
+            ("chunking_include_raw_text", "true"),
+            ("convert_do_ocr", "false"),
+            ("chunking_use_markdown_tables", "true"),
+        ],
+    );
+    let response = app()
+        .oneshot(post("/v1/chunk/hierarchical/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v = json_body(response).await;
+    let chunks = v["chunks"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(chunks.len(), 2, "{v}");
+    for (i, c) in chunks.iter().enumerate() {
+        assert_eq!(c["filename"], "note.md");
+        assert_eq!(c["chunk_index"], i);
+        assert!(c["num_tokens"].is_null(), "no tokenizer: {c}");
+        assert!(c["captions"].is_null());
+        assert_eq!(c["page_numbers"], serde_json::json!([]));
+        assert_eq!(c["metadata"]["has_image"], false);
+        assert!(c["metadata"]["origin"]["filename"].is_string(), "{c}");
+        assert!(c["doc_items"][0].as_str().unwrap().starts_with("#/texts/"));
+    }
+    assert_eq!(
+        chunks[1]["headings"],
+        serde_json::json!(["Title", "Section"])
+    );
+    assert_eq!(chunks[1]["raw_text"], "Second paragraph, in the section.");
+    assert_eq!(
+        chunks[1]["text"],
+        "Title\nSection\nSecond paragraph, in the section."
+    );
+    let docs = v["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0]["kind"], "ExportResult");
+    assert_eq!(docs[0]["status"], "success");
+    assert_eq!(docs[0]["content"]["filename"], "note.md");
+    assert!(
+        docs[0]["content"]["json_content"].is_null(),
+        "not asked for"
+    );
+    assert!(v["processing_time"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn chunk_source_route_reads_convert_and_chunking_options() {
+    let b64 = docling_b64(CHUNK_MD);
+    let body = format!(
+        r#"{{"sources": [{{"kind": "file", "base64_string": "{b64}", "filename": "doc.md"}}],
+            "convert_options": {{"do_ocr": false}},
+            "chunking_options": {{"include_raw_text": false}},
+            "include_converted_doc": true}}"#
+    );
+    let response = app()
+        .oneshot(post(
+            "/v1/chunk/hierarchical/source",
+            "application/json",
+            body.into_bytes(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v = json_body(response).await;
+    assert_eq!(v["chunks"].as_array().unwrap().len(), 2, "{v}");
+    assert!(v["chunks"][0]["raw_text"].is_null());
+    assert_eq!(v["chunks"][0]["filename"], "doc.md");
+    let doc = &v["documents"][0]["content"]["json_content"];
+    assert_eq!(doc["schema_name"], "DoclingDocument", "{v}");
+}
+
+/// Slides are pages: each chunk lists the pages its items sit on.
+#[tokio::test]
+async fn chunk_page_numbers_come_from_the_items_provenance() {
+    let pptx =
+        std::fs::read(repo_root().join("tests/data/pptx/sources/powerpoint_sample.pptx")).unwrap();
+    let (ct, body) = upload(&[("deck.pptx", &pptx)], &[]);
+    let response = app()
+        .oneshot(post("/v1/chunk/hierarchical/file", &ct, body))
+        .await
+        .unwrap();
+    let v = json_body(response).await;
+    let chunks = v["chunks"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert!(!chunks.is_empty());
+    let mut seen = std::collections::BTreeSet::new();
+    for c in chunks {
+        let pages = c["page_numbers"].as_array().unwrap();
+        assert!(!pages.is_empty(), "{c}");
+        seen.extend(pages.iter().map(|p| p.as_u64().unwrap()));
+    }
+    assert!(seen.len() >= 2, "several slides: {seen:?}");
+}
+
+#[tokio::test]
+async fn hybrid_chunk_route_counts_tokens_with_the_requested_tokenizer() {
+    let tok = TestTokenizer::new("1259-hybrid");
+    let (ct, body) = upload(
+        &[("note.md", CHUNK_MD.as_bytes())],
+        &[
+            ("chunking_tokenizer", &tok.path()),
+            ("chunking_max_tokens", "64"),
+            ("chunking_merge_peers", "true"),
+        ],
+    );
+    let response = app()
+        .oneshot(post("/v1/chunk/hybrid/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v = json_body(response).await;
+    let chunks = v["chunks"].as_array().unwrap_or_else(|| panic!("{v}"));
+    assert!(!chunks.is_empty(), "{v}");
+    for c in chunks {
+        let words = c["text"].as_str().unwrap().split_whitespace().count() as u64;
+        let n = c["num_tokens"].as_u64().unwrap_or_else(|| panic!("{c}"));
+        assert!(n > 0 && n <= words, "{n} tokens of {words} words: {c}");
+    }
+}
+
+#[tokio::test]
+async fn chunk_routes_reject_what_they_cannot_serve() {
+    // An unknown chunker is upstream's 404.
+    let (ct, body) = upload(&[("note.md", CHUNK_MD.as_bytes())], &[]);
+    let response = app()
+        .oneshot(post("/v1/chunk/semantic/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // A model id this server has no tokenizer.json for, and a path escape.
+    for tokenizer in ["Qwen/Qwen3-Embedding-0.6B", "../tokenizer.json"] {
+        let (ct, body) = upload(
+            &[("note.md", CHUNK_MD.as_bytes())],
+            &[("chunking_tokenizer", tokenizer)],
+        );
+        let response = app()
+            .oneshot(post("/v1/chunk/hybrid/file", &ct, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{tokenizer}");
+    }
+    // A bad budget.
+    let (ct, body) = upload(
+        &[("note.md", CHUNK_MD.as_bytes())],
+        &[("chunking_max_tokens", "0")],
+    );
+    let response = app()
+        .oneshot(post("/v1/chunk/hybrid/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn async_chunk_route_polls_to_a_chunk_response() {
+    let app = app();
+    let (ct, body) = upload(&[("note.md", CHUNK_MD.as_bytes())], &[]);
+    let response = app
+        .clone()
+        .oneshot(post("/v1/chunk/hierarchical/file/async", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v = json_body(response).await;
+    assert_eq!(v["task_type"], "chunk", "{v}");
+    let id = v["task_id"].as_str().unwrap().to_string();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/v1/status/poll/{id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let v = json_body(response).await;
+        match v["task_status"].as_str().unwrap() {
+            "success" => break,
+            "failure" => panic!("job failed: {v}"),
+            _ if std::time::Instant::now() > deadline => panic!("job never finished"),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let response = app
+        .oneshot(
+            Request::get(format!("/v1/result/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let v = json_body(response).await;
+    assert_eq!(v["chunks"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(v["documents"][0]["status"], "success");
 }

@@ -1734,6 +1734,13 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         self.tokenizer.max_tokens()
     }
 
+    /// The tokenizer the chunks are budgeted with — docling's
+    /// `HybridChunker.tokenizer`, which docling-serve counts each chunk's
+    /// `num_tokens` with (#1259).
+    pub fn tokenizer(&self) -> &T {
+        &self.tokenizer
+    }
+
     /// Chunk the document.
     pub fn chunk(&self, doc: &DoclingDocument) -> Vec<DocChunk> {
         let mut chunks = Vec::new();

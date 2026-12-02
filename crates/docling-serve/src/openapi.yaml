@@ -563,6 +563,136 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /v1/chunk/{chunker}/file:
+    post:
+      summary: Convert and chunk uploads — upstream docling-serve's chunk API (#1259)
+      description: |
+        Python docling-serve's chunk route. Uploads go in repeatable `files`
+        parts; conversion options are `UpstreamOptions` with a `convert_`
+        prefix (`convert_do_ocr`, …; `to_formats` is not one), chunker options
+        `ChunkingOptions` with a `chunking_` prefix, plus
+        `include_converted_doc` (the docling JSON in `documents[].content`)
+        and `target_type` (`inbody` | `zip`, a zip holding
+        `chunked_result.json`). The chunker is the path's: `hybrid` (needs a
+        tokenizer, see `ChunkingOptions`) or `hierarchical`; any other is a
+        404. Same chunkers as `/v1/convert?to=chunks`.
+      operationId: compatChunkFile
+      parameters:
+        - { $ref: "#/components/parameters/chunkerPath" }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                include_converted_doc: { type: boolean, default: false }
+                target_type: { type: string, enum: [inbody, zip] }
+              required: [files]
+      responses:
+        "200":
+          description: The chunks (a failed document is a `failure` entry in `documents`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChunkDocumentResponse" }
+            application/zip:
+              schema: { type: string, format: binary }
+        "400":
+          description: >
+            Malformed request, an unreadable option value, or a hybrid request
+            without a usable tokenizer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Not one of the two chunkers.
+
+  /v1/chunk/{chunker}/source:
+    post:
+      summary: Convert and chunk URL / base64 sources — upstream docling-serve's chunk API (#1259)
+      description: |
+        `sources` as on `/v1/convert/source`; `convert_options` holds
+        `UpstreamOptions`, `chunking_options` the `ChunkingOptions`;
+        `include_converted_doc`; `target` `{"kind": "inbody"}` (default) or
+        `{"kind": "zip"}`.
+      operationId: compatChunkSource
+      parameters:
+        - { $ref: "#/components/parameters/chunkerPath" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sources: { type: array, items: { type: object } }
+                convert_options: { $ref: "#/components/schemas/UpstreamOptions" }
+                chunking_options: { $ref: "#/components/schemas/ChunkingOptions" }
+                include_converted_doc: { type: boolean, default: false }
+                target:
+                  type: object
+                  properties:
+                    kind: { type: string, enum: [inbody, zip] }
+      responses:
+        "200":
+          description: The chunks (a failed document is a `failure` entry in `documents`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChunkDocumentResponse" }
+            application/zip:
+              schema: { type: string, format: binary }
+        "400":
+          description: Malformed body or option value, or no usable tokenizer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Not one of the two chunkers.
+
+  /v1/chunk/{chunker}/file/async:
+    post:
+      summary: Queue an upload chunking — upstream docling-serve's chunk API (#1259)
+      description: |
+        The `/v1/chunk/{chunker}/file` request, answered at once with a
+        `TaskStatusResponse` (`task_type: chunk`); poll
+        `GET /v1/status/poll/{id}`, then fetch the `ChunkDocumentResponse`
+        from `GET /v1/result/{id}`.
+      operationId: compatChunkFileAsync
+      parameters:
+        - { $ref: "#/components/parameters/chunkerPath" }
+      responses:
+        "200":
+          description: The queued task.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskStatusResponse" }
+        "429":
+          description: The job queue is full.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/chunk/{chunker}/source/async:
+    post:
+      summary: Queue a source chunking — upstream docling-serve's chunk API (#1259)
+      operationId: compatChunkSourceAsync
+      parameters:
+        - { $ref: "#/components/parameters/chunkerPath" }
+      responses:
+        "200":
+          description: The queued task.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskStatusResponse" }
+        "429":
+          description: The job queue is full.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /v1/status/poll/{id}:
     get:
       summary: Task status in upstream's shape (#615)
@@ -1646,11 +1776,61 @@ components:
       type: object
       properties:
         task_id: { type: string }
-        task_type: { type: string, enum: [convert] }
+        task_type: { type: string, enum: [convert, chunk] }
         task_status: { type: string, enum: [pending, started, success, failure] }
         task_position: { type: ["null", integer] }
         task_meta: { type: ["null", object] }
         error_message: { type: string }
+    ChunkingOptions:
+      type: object
+      description: |
+        Upstream's `HybridChunkerOptions` / `HierarchicalChunkerOptions`
+        (#1259); on the file route each with a `chunking_` prefix.
+        `use_markdown_tables`, `use_markdown_images` and `image_placeholder`
+        are accepted and ignored, `chunker` is the path's.
+      properties:
+        include_raw_text: { type: boolean, default: false, description: "Also answer each chunk's body without its headings as `raw_text`." }
+        max_tokens: { type: integer, minimum: 1, description: "Hybrid only: the chunk budget (default 256, `DOCLING_CHUNK_MAX_TOKENS`)." }
+        merge_peers: { type: boolean, default: true, description: "Hybrid only: merge undersized same-heading neighbours." }
+        tokenizer:
+          type: string
+          default: sentence-transformers/all-MiniLM-L6-v2
+          description: >
+            Hybrid only. This server downloads no tokenizers: the default id is
+            the server's `.models/chunk/tokenizer.json` (or
+            `DOCLING_CHUNK_TOKENIZER`), another id reads
+            `.models/chunk/<id>/tokenizer.json`, a `….json` value is a
+            server-local relative path; no file is a 400.
+    ChunkDocumentResponse:
+      type: object
+      description: docling-serve's `ChunkDocumentResponse` (#1259).
+      properties:
+        chunks:
+          type: array
+          items:
+            type: object
+            properties:
+              filename: { type: string }
+              chunk_index: { type: integer }
+              text: { type: string, description: "The contextualized chunk: its headings, then its body." }
+              raw_text: { type: ["null", string] }
+              num_tokens: { type: ["null", integer], description: "Hybrid only: tokens of `text`." }
+              headings: { type: ["null", array], items: { type: string } }
+              captions: { type: "null" }
+              doc_items: { type: array, items: { type: string } }
+              page_numbers: { type: array, items: { type: integer } }
+              metadata: { type: object, description: "`origin` (the document's) and `has_image`." }
+        documents:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [ExportResult] }
+              content: { type: object, description: "`ExportDocumentResponse`; `json_content` under `include_converted_doc`." }
+              status: { type: string, enum: [success, partial_success, failure] }
+              errors: { type: array, items: { type: object } }
+              timings: { type: object }
+        processing_time: { type: number }
     UpstreamOptions:
       type: object
       description: |
@@ -1680,6 +1860,11 @@ components:
         target_type: { type: string, enum: [inbody, zip] }
 
   parameters:
+    chunkerPath:
+      name: chunker
+      in: path
+      required: true
+      schema: { type: string, enum: [hybrid, hierarchical] }
     to:
       { name: to, in: query, schema: { $ref: "#/components/schemas/To" } }
     strict:
