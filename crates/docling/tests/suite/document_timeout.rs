@@ -92,3 +92,64 @@ fn declarative_formats_ignore_the_budget() {
     assert_eq!(result.status, ConversionStatus::Success);
     assert!(result.errors.is_empty());
 }
+
+/// #1260: a [`docling::CancelToken`] stops a warm pipeline's conversion at
+/// the next page boundary — checked where the budget is — and the
+/// conversion fails with `PdfError::Cancelled` instead of assembling a
+/// document nobody waits for. Text-layer path: no models.
+mod cancel {
+    use super::pdf_source;
+    use docling::{CancelToken, PageProgress, PdfError, Pipeline};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn pipeline() -> Pipeline {
+        Pipeline::new().expect("pipeline").no_ocr(true)
+    }
+
+    #[test]
+    fn a_cancelled_token_fails_the_conversion() {
+        let bytes = pdf_source().bytes;
+        let mut p = pipeline();
+        let token = CancelToken::new();
+        token.cancel();
+        p.set_cancel(Some(token));
+        assert!(matches!(
+            p.convert_outcome(&bytes, None, "doc"),
+            Err(PdfError::Cancelled)
+        ));
+        let mut emitted = 0;
+        let streamed = p.convert_streaming_outcome(&bytes, None, "doc", |nodes, _| {
+            emitted += nodes.len();
+            Ok(())
+        });
+        assert!(matches!(streamed, Err(PdfError::Cancelled)), "{streamed:?}");
+        assert_eq!(emitted, 0, "no page's nodes are emitted after the cancel");
+        // Cleared, the same warm pipeline converts the whole document.
+        p.set_cancel(None);
+        let whole = p.convert_outcome(&bytes, None, "doc").expect("convert");
+        assert!(!whole.completion.timed_out());
+        assert!(!whole.document.nodes.is_empty());
+    }
+
+    /// Cancelled mid-walk (from the progress hook, after the first page):
+    /// the remaining pages are never processed.
+    #[test]
+    fn a_cancel_mid_conversion_stops_at_the_next_page() {
+        let bytes = pdf_source().bytes;
+        let mut p = pipeline();
+        let token = CancelToken::new();
+        let pages = Arc::new(AtomicUsize::new(0));
+        let (seen, cancel) = (pages.clone(), token.clone());
+        p.set_progress(Some(Arc::new(move |_: PageProgress| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            cancel.cancel();
+        })));
+        p.set_cancel(Some(token));
+        assert!(matches!(
+            p.convert_outcome(&bytes, None, "doc"),
+            Err(PdfError::Cancelled)
+        ));
+        assert_eq!(pages.load(Ordering::Relaxed), 1, "of 9 pages");
+    }
+}

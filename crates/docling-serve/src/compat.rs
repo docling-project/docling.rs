@@ -38,8 +38,8 @@ use serde_json::{json, Value};
 use crate::{
     api_error_message, body_error, convert_document, html_string, markdown_string, multipart_error,
     parse_source_specs, passthrough, require_outbound, sources_from_named_bytes, submit_job,
-    text_string, trim_heap, ApiError, AppState, ConvertOptions, Converted, JobState, SourceItem,
-    StoredResponse,
+    text_string, trim_heap, ApiError, AppState, CancelOnDrop, CancelScope, ConvertOptions,
+    Converted, JobState, SourceItem, StoredResponse,
 };
 
 /// One of upstream's `to_formats` this server fills.
@@ -690,13 +690,18 @@ async fn answer(
         .await
         .map_err(|e| ApiError::Internal(format!("semaphore: {e}")))?;
     let st = state.clone();
+    // A disconnected client stops its conversion (#1260).
+    let cancel = docling::CancelToken::new();
+    let on_disconnect = CancelOnDrop::new(cancel.clone());
     let stored = tokio::task::spawn_blocking(move || {
+        let _cancel = CancelScope::enter(cancel);
         let out = run(&st, items, &opts, &ask);
         trim_heap();
         out
     })
     .await
     .map_err(|e| ApiError::Internal(format!("convert task: {e}")))?;
+    on_disconnect.disarm();
     drop(permit);
     Ok(stored.into_response())
 }
