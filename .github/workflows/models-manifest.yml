@@ -7,7 +7,7 @@
 #   gh workflow run models-manifest.yml                    # tag = models-v1
 #   gh workflow run models-manifest.yml -f tag=models-v2
 
-name: models manifest
+name: "Models: manifest"
 
 on:
   workflow_dispatch:

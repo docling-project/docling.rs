@@ -37,7 +37,7 @@
 # still gate every publish (a failing smoke test fails the run before any
 # push).
 
-name: docker-publish
+name: "Release: Docker"
 
 on:
   workflow_dispatch:

@@ -21,7 +21,7 @@
 # CI on either PR (fmt/clippy, test --locked, msrv) is the merge gate — a
 # dependency that breaks the build or raises the MSRV floor shows up red on
 # the PR instead of as a release-day surprise.
-name: deps
+name: "Maintenance: dependencies"
 
 on:
   schedule:

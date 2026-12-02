@@ -38,7 +38,7 @@
 # postinstall downloads + sha256-verifies them — the same
 # fetch-at-install-time model onnxruntime-node uses for its CUDA binaries.
 
-name: npm publish
+name: "Release: npm"
 
 on:
   workflow_dispatch:

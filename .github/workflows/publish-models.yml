@@ -39,7 +39,7 @@
 #   gh workflow run publish-models.yml                    # tag = models-v1
 #   gh workflow run publish-models.yml -f tag=models-v2    # a future re-export
 
-name: publish models
+name: "Models: publish"
 
 on:
   workflow_dispatch:
