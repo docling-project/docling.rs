@@ -730,7 +730,12 @@ components:
       type: string
       enum: [placeholder, embedded]
       default: placeholder
-      description: Markdown picture handling — `embedded` inlines base64 data URIs.
+      description: >
+        Picture handling — `embedded` inlines base64 data URIs. The default is
+        `placeholder`, except for `to=pandoc` and `to=json`, which embed; with
+        `to=json`, `placeholder` leaves each picture item's `image` out (its
+        `prov`, captions and meta stay), as docling-serve's
+        `image_export_mode=placeholder` does (#1258).
     OcrLang:
       type: string
       default: en

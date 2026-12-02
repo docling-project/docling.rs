@@ -564,13 +564,48 @@ pub fn write_json_with<W: std::io::Write>(
     pretty: bool,
     extras: &[(&str, &Value)],
 ) -> serde_json::Result<()> {
+    write_json_with_pictures(doc, w, pretty, extras, true)
+}
+
+/// [`write_json_with`] that, without `picture_images`, leaves every
+/// picture item's `image` out (#1258) — docling-serve's
+/// `image_export_mode=placeholder`, whose PDF pipeline never crops the
+/// pictures (`generate_picture_images` stays off), so its items keep their
+/// `prov`, captions and meta but carry no `ImageRef`. Page images
+/// (`pages[n].image`) are an explicit opt-in of their own and stay.
+pub(crate) fn write_json_with_pictures<W: std::io::Write>(
+    doc: &DoclingDocument,
+    w: W,
+    pretty: bool,
+    extras: &[(&str, &Value)],
+    picture_images: bool,
+) -> serde_json::Result<()> {
     use serde::Serialize;
-    let parts = build_parts(doc, false);
+    let mut parts = build_parts(doc, false);
+    if !picture_images {
+        omit_picture_images_in(&mut parts.pictures);
+    }
     let parts = PartsWith(&parts, extras);
     if pretty {
         parts.serialize(&mut serde_json::Serializer::pretty(w))
     } else {
         parts.serialize(&mut serde_json::Serializer::new(w))
+    }
+}
+
+/// Drop each picture item's `image` (#1258, see [`write_json_with_pictures`]).
+fn omit_picture_images_in(pictures: &mut [Value]) {
+    for p in pictures {
+        if let Some(obj) = p.as_object_mut() {
+            obj.remove("image");
+        }
+    }
+}
+
+/// [`write_json_with_pictures`]'s rule on an exported document `Value`.
+pub(crate) fn omit_picture_images(doc: &mut Value) {
+    if let Some(pictures) = doc.get_mut("pictures").and_then(Value::as_array_mut) {
+        omit_picture_images_in(pictures);
     }
 }
 
@@ -4038,6 +4073,34 @@ mod tests {
             v["pictures"][0]["image"]["uri"],
             "data:image/png;base64,Zm9vYmFy"
         );
+    }
+
+    /// #1258: the placeholder JSON drops each picture's `image` and nothing
+    /// else, and the streamed writer agrees with the `Value` byte for byte.
+    #[test]
+    fn placeholder_json_omits_picture_images() {
+        let doc = doc_with_image();
+        let full = doc.export_to_json_value();
+        let v = doc.export_to_json_value_with_images(ImageMode::Placeholder);
+        assert!(v["pictures"][0].get("image").is_none(), "{v}");
+        let mut expected = full.clone();
+        expected["pictures"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("image");
+        assert_eq!(v, expected);
+        assert_eq!(
+            doc.export_to_json_value_with_images(ImageMode::Embedded),
+            full
+        );
+        let mut streamed = Vec::new();
+        doc.write_json_pretty_with_images(&mut streamed, &[], ImageMode::Placeholder)
+            .unwrap();
+        assert_eq!(streamed, serde_json::to_vec_pretty(&v).unwrap());
+        let mut kept = Vec::new();
+        doc.write_json_pretty_with_images(&mut kept, &[], ImageMode::Embedded)
+            .unwrap();
+        assert_eq!(kept, serde_json::to_vec_pretty(&full).unwrap());
     }
 
     #[test]

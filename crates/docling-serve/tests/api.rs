@@ -2491,6 +2491,81 @@ async fn open_webui_request_gets_a_convert_document_response() {
     assert!(doc["json_content"].is_null() && doc["text_content"].is_null());
 }
 
+/// #1258: `image_export_mode=placeholder` answers `json_content` with its
+/// pictures but no `image` (upstream never crops them under placeholder);
+/// `embedded`, docling-serve's default, keeps the `data:` URI.
+#[tokio::test]
+async fn placeholder_image_export_leaves_picture_data_out_of_json_content() {
+    let docx = std::fs::read(repo_root().join("tests/data/docx/sources/word_sample.docx")).unwrap();
+    for (mode, embedded) in [
+        (Some("placeholder"), false),
+        (Some("embedded"), true),
+        (None, true),
+    ] {
+        let mut fields = vec![("to_formats", "json")];
+        if let Some(mode) = mode {
+            fields.push(("image_export_mode", mode));
+        }
+        let (ct, body) = upload(&[("word_sample.docx", &docx)], &fields);
+        let response = app()
+            .oneshot(post("/v1/convert/file", &ct, body))
+            .await
+            .unwrap();
+        let v = json_body(response).await;
+        let pictures = v["document"]["json_content"]["pictures"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{mode:?}: no pictures: {v}"));
+        assert!(!pictures.is_empty(), "{mode:?}");
+        for p in pictures {
+            assert!(p["prov"].is_array(), "{mode:?}: the item stays: {p}");
+            assert_eq!(p["image"].is_object(), embedded, "{mode:?}: {p}");
+        }
+    }
+}
+
+/// #1258 on the native route: `to=json` keeps embedding by default, and an
+/// explicit `images=placeholder` leaves the pictures' `image` out — the
+/// buffered body and a batch item alike.
+#[tokio::test]
+async fn native_json_honors_images_placeholder() {
+    let docx = std::fs::read(repo_root().join("tests/data/docx/sources/word_sample.docx")).unwrap();
+    for (query, embedded) in [
+        ("?to=json", true),
+        ("?to=json&images=embedded", true),
+        ("?to=json&images=placeholder", false),
+    ] {
+        let (ct, body) = multipart("word_sample.docx", &docx, &[]);
+        let response = app()
+            .oneshot(convert_request(&ct, body, query))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let v: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+        let pictures = v["pictures"].as_array().expect("pictures");
+        assert!(!pictures.is_empty(), "{query}");
+        for p in pictures {
+            assert_eq!(p["image"].is_object(), embedded, "{query}: {p}");
+        }
+    }
+    for (query, embedded) in [("?to=json", true), ("?to=json&images=placeholder", false)] {
+        let (ct, body) = multipart_files(
+            &[("a.docx", docx.as_slice()), ("b.docx", docx.as_slice())],
+            &[],
+        );
+        let response = app()
+            .oneshot(convert_request(&ct, body, query))
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+        let results = v["results"].as_array().unwrap_or_else(|| panic!("{v}"));
+        for r in results {
+            for p in r["document"]["pictures"].as_array().expect("pictures") {
+                assert_eq!(p["image"].is_object(), embedded, "{query}: {p}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn to_formats_fill_their_content_fields() {
     let (ct, body) = upload(

@@ -2730,7 +2730,8 @@ These are deliberate or unavoidable divergences, not bugs.
     Tesseract run the built-in PP-OCR, and `ocr_lang` keeps the first code
     this build has a recognizer for. `image_export_mode=referenced` is
     answered as placeholders, since a response body has nowhere to put
-    files. `doctags_content` is `null`, because there is no DocTags writer.
+    files; a placeholder `json_content` carries its pictures without
+    `image` (#1258), as upstream's does. `doctags_content` is `null`, because there is no DocTags writer.
     `timings` is `{}`. A failed document answers a `200` envelope with
     `status: "failure"`, as upstream does for a conversion error.
 
