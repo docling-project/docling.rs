@@ -5,10 +5,34 @@
 # no docling install — it diffs against the checked-in reference. Use it to track
 # how many groundtruth PDFs are byte-for-byte exact (see docs/PDF_CONFORMANCE.md).
 #
-# Usage: scripts/conformance/pdf_groundtruth.sh
+# Usage: scripts/conformance/pdf_groundtruth.sh [--check | --write] [BASELINE]
+#
+#   --check  compare every file's diff-line count with BASELINE (default
+#            tests/snapshots/pdf_groundtruth.tsv) and exit 1 when any file
+#            is worse, better, missing or new — a ratchet: a regression fails
+#            the PR, and so does an improvement until the baseline records it,
+#            so the bar never slides back unnoticed (pdf-conformance.yml).
+#   --write  rewrite BASELINE from this run.
+#
+# The baseline is the docling-parse renderer's (the default here, as in CI);
+# a DOCLING_RS_RENDERER=rust run scores differently and is not checked.
 
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../.."
+
+MODE=report
+BASELINE=tests/snapshots/pdf_groundtruth.tsv
+case "${1:-}" in
+  --check) MODE=check ;;
+  --write) MODE=write ;;
+  "") ;;
+  *) echo "usage: $0 [--check | --write] [BASELINE]" >&2; exit 2 ;;
+esac
+[ $# -ge 2 ] && BASELINE="$2"
+if [ "$MODE" = check ] && [ ! -f "$BASELINE" ]; then
+  echo "no baseline at $BASELINE (create it with $0 --write)" >&2
+  exit 2
+fi
 
 # Pin the snapshot-baseline pixel path: the scalar image-crate resize (the
 # committed snapshots were generated with it; the SIMD default differs by
@@ -56,6 +80,8 @@ norm() { sed -E 's/[[:space:]]+/ /g; s/^ +//; s/ +$//'; }
 exact=0
 nmatch=0
 total=0
+results="$(mktemp)"
+trap 'rm -f "$results"' EXIT
 printf "%-34s %14s\n" "PDF" "DIFF-LINES"
 printf "%-34s %14s\n" "---" "----------"
 for gt in tests/data/pdf/groundtruth/*.md; do
@@ -63,6 +89,8 @@ for gt in tests/data/pdf/groundtruth/*.md; do
   src="tests/data/pdf/sources/$stem.pdf"
   [[ -f "$src" ]] || continue
   total=$((total + 1))
+  # A conversion that fails scores as a regression of every line, never
+  # as a pass: its output is the marker alone.
   out="$("$BIN" "${BIN_ARGS[@]}" "$src" 2>/dev/null || echo '<ERROR>')"
   # Strict comparison, trailing-newline-insensitive; one changed line counts as 2.
   d="$(diff <(printf '%s' "$out") <(printf '%s' "$(cat "$gt")") | grep -cE '^[<>]' || true)"
@@ -79,7 +107,36 @@ for gt in tests/data/pdf/groundtruth/*.md; do
     mark="$d"
   fi
   printf "%-34s %14s\n" "$stem" "$mark"
+  printf '%s\t%s\n' "$stem" "$d" >>"$results"
 done
 echo
 echo "Fully conformant (strict):     $exact / $total"
 echo "Whitespace-normalized matches: $nmatch / $total"
+
+baseline_header() {
+  echo "# Per-PDF diff lines against tests/data/pdf/groundtruth (0 = byte-exact),"
+  echo "# docling-parse renderer. The PR gate (pdf-conformance.yml) fails when a"
+  echo "# file moves either way; refresh after an intended change with"
+  echo "#   scripts/conformance/pdf_groundtruth.sh --write"
+}
+
+if [ "$MODE" = write ]; then
+  { baseline_header; sort "$results"; } >"$BASELINE"
+  echo "wrote $BASELINE"
+elif [ "$MODE" = check ]; then
+  echo
+  # Worse, better, new and vanished files are all failures (see the usage).
+  if ! awk -F'\t' '
+      NR == FNR { if ($0 !~ /^#/ && NF == 2) base[$1] = $2; next }
+      { seen[$1] = 1
+        if (!($1 in base)) { printf "NEW       %-28s %s diff lines (not in the baseline)\n", $1, $2; bad = 1; next }
+        if ($2 + 0 > base[$1] + 0) { printf "WORSE     %-28s %s -> %s diff lines\n", $1, base[$1], $2; bad = 1 }
+        else if ($2 + 0 < base[$1] + 0) { printf "BETTER    %-28s %s -> %s diff lines (record it: --write)\n", $1, base[$1], $2; bad = 1 } }
+      END { for (f in base) if (!(f in seen)) { printf "MISSING   %-28s (in the baseline, not scored)\n", f; bad = 1 }
+            exit bad }' "$BASELINE" "$results"; then
+    echo "groundtruth differs from $BASELINE — a regression fails; an intended change"
+    echo "is recorded with: scripts/conformance/pdf_groundtruth.sh --write"
+    exit 1
+  fi
+  echo "groundtruth matches $BASELINE on all $total files"
+fi
