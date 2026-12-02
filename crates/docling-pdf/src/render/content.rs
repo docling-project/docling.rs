@@ -1454,9 +1454,15 @@ impl<'a> Interp<'a> {
             _ => [0, 0, 0],
         };
         // docling-parse decodes a JPEG no larger than the page needs at its
-        // bitmap hint (a scan at a quarter for the 72 dpi hint, then blitted
-        // up onto this canvas): the drawn extent in PDF units against the
-        // declared size picks the reduced inverse DCT.
+        // bitmap hint: the drawn extent in PDF units against the declared
+        // size picks the reduced inverse DCT. Since docling-parse 7.23
+        // (docling-parse#429, `bitmap_instruction::redecoded_for`) a render
+        // finer than the hint decodes the samples again for its own scale
+        // instead of blitting the hint's reduced decode up, so the target is
+        // the larger of the two: the scale-2 page docling's TableFormer and
+        // OCR crops come from carries a 300 dpi scan at half size, not at a
+        // quarter upscaled. A hint of 0 (a bitmap kept for OCR or handed to a
+        // caller) still decodes at full size.
         let reduction = image::declared_size(doc, &stream.dict)
             .map(|(sw, sh)| {
                 let ux = self.base.a.hypot(self.base.b).max(1e-9);
@@ -1466,7 +1472,7 @@ impl<'a> Interp<'a> {
                     (by1 - by0) / uy,
                     sw,
                     sh,
-                    self.bitmap_hint,
+                    image::decode_target_ppu(self.bitmap_hint, ux.max(uy)),
                 )
             })
             .unwrap_or(0);

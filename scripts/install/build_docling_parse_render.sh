@@ -30,7 +30,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-DOCLING_PARSE_TAG="${DOCLING_PARSE_TAG:-v7.22.1}"
+DOCLING_PARSE_TAG="${DOCLING_PARSE_TAG:-v7.28.0}"
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/target/docling-parse-src}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/.docling-parse}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"

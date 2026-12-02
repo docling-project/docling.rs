@@ -30,7 +30,7 @@ on:
       docling_parse_tag:
         description: "docling-parse tag to build (the version the shim is checked against)."
         required: false
-        default: "v7.22.1"
+        default: "v7.28.0"
 
 permissions:
   contents: write # gh release upload

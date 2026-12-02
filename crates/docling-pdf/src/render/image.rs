@@ -122,6 +122,20 @@ pub fn declared_size(doc: &Document, d: &Dictionary) -> Option<(i64, i64)> {
     ))
 }
 
+/// The resolution, in pixels per PDF unit, a reduced decode must keep for a
+/// render at `render_ppu` with the renderer's bitmap hint: the hint, or the
+/// render's own scale when that is finer — docling-parse#429 (7.23,
+/// `bitmap_instruction::redecoded_for`) decodes the samples again for a
+/// re-render finer than the decode, instead of upscaling them. `0` (no hint)
+/// stays `0`: every image at full size.
+pub fn decode_target_ppu(bitmap_hint: f64, render_ppu: f64) -> f64 {
+    if bitmap_hint > 0.0 {
+        bitmap_hint.max(render_ppu)
+    } else {
+        0.0
+    }
+}
+
 /// docling-parse's `codec_reduction_shift`: how many halvings a JPEG may be
 /// decoded at (libjpeg's 1/2, 1/4, 1/8 reduced inverse DCT) and still hold
 /// at least the pixels it is drawn onto at `target_pixels_per_unit` — the
@@ -788,5 +802,24 @@ fn alpha_plane(
             Ok(Some(plane))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// docling-parse#429: a scan decoded down for the 1.0 hint is decoded
+    /// again for the scale-2 re-render, so a 2400-sample-wide page scan drawn
+    /// across 600 pt keeps 1200 samples (one halving), not 600 (two).
+    #[test]
+    fn a_finer_render_decodes_finer() {
+        assert_eq!(decode_target_ppu(1.0, 2.0), 2.0);
+        assert_eq!(decode_target_ppu(1.0, 0.5), 1.0);
+        assert_eq!(decode_target_ppu(0.0, 2.0), 0.0, "no hint: full size");
+        let shift = |ppu| codec_reduction_shift(600.0, 800.0, 2400, 3200, ppu);
+        assert_eq!(shift(decode_target_ppu(1.0, 1.0)), 2);
+        assert_eq!(shift(decode_target_ppu(1.0, 2.0)), 1);
+        assert_eq!(shift(decode_target_ppu(0.0, 2.0)), 0);
     }
 }
