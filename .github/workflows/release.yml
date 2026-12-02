@@ -24,7 +24,7 @@
 # has its binary, #707). A failed channel is
 # repaired from its own run (*Re-run failed jobs*), or by running this again:
 # every channel skips or overwrites what is already published.
-name: release
+name: "Release"
 run-name: release ${{ inputs.tag || '(newest tag)' }}
 
 on:

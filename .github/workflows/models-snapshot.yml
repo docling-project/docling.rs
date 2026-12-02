@@ -8,7 +8,7 @@
 #   gh workflow run models-snapshot.yml                   # tag = models-v1
 #   gh workflow run models-snapshot.yml -f tag=models-v2
 
-name: models snapshot
+name: "Models: snapshot"
 
 on:
   workflow_dispatch:

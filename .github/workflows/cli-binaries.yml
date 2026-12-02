@@ -53,7 +53,7 @@
 # without one, converts every format but the ML stages (PDF
 # layout/tables/OCR, ASR).
 
-name: cli-binaries
+name: "Release: CLI binaries"
 
 on:
   workflow_dispatch:

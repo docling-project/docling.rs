@@ -24,7 +24,7 @@
 # attaches it to the release.
 #
 # Manual fallback and the other catalogs: docs/MCP_REGISTRIES.md.
-name: mcp registry
+name: "Release: MCP registries"
 
 on:
   workflow_call:

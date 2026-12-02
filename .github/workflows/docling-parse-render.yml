@@ -18,7 +18,7 @@
 #   gh workflow run docling-parse-render.yml                       # tag = models-v1
 #   gh workflow run docling-parse-render.yml -f docling_parse_tag=v7.23.0
 
-name: docling-parse renderer plugin
+name: "Models: docling-parse renderer"
 
 on:
   workflow_dispatch:

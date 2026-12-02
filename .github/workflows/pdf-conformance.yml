@@ -1,4 +1,4 @@
-name: PDF conformance
+name: "CI: PDF conformance"
 
 # The PDF baselines — `tests/snapshots/` (every fixture's Markdown through the
 # full ML pipeline) and the docling groundtruth table in

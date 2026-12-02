@@ -39,7 +39,7 @@
 # self-contained for the declarative path and need no extra native setup here —
 # same story as the npm build.
 
-name: pypi publish
+name: "Release: PyPI"
 
 on:
   workflow_dispatch:

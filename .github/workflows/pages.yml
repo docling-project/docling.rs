@@ -13,7 +13,7 @@
 #
 # One-time setup in the repository: Settings → Pages → Build and deployment →
 # Source: "GitHub Actions".
-name: pages
+name: "Pages: browser demo"
 
 on:
   push:

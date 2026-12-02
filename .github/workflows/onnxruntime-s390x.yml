@@ -27,7 +27,7 @@
 #   gh workflow run onnxruntime-s390x.yml                    # tag = models-v1, ORT v1.31.0
 #   gh workflow run onnxruntime-s390x.yml -f ort_tag=v1.29.0
 
-name: ONNX Runtime s390x
+name: "Models: ONNX Runtime s390x"
 
 on:
   workflow_dispatch:
