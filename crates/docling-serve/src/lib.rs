@@ -661,6 +661,17 @@ pub fn router(cfg: ServeConfig) -> Router {
             post(compat::convert_source_async),
         )
         .route("/v1/status/poll/{id}", get(compat::status_poll))
+        // #1259: upstream's chunk routes (`{chunker}` = hybrid | hierarchical).
+        .route("/v1/chunk/{chunker}/file", post(compat::chunk_file))
+        .route("/v1/chunk/{chunker}/source", post(compat::chunk_source))
+        .route(
+            "/v1/chunk/{chunker}/file/async",
+            post(compat::chunk_file_async),
+        )
+        .route(
+            "/v1/chunk/{chunker}/source/async",
+            post(compat::chunk_source_async),
+        )
         .route("/v1alpha/convert/file", post(compat::convert_file))
         .route("/v1alpha/convert/source", post(compat::convert_source))
         .route("/v1alpha/status/poll/{id}", get(compat::status_poll))

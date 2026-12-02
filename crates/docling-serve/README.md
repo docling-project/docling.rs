@@ -146,7 +146,10 @@ unchanged (#615). It serves upstream's routes next to its own `/v1/convert`:
 | `POST /v1/convert/file` | multipart `files` (repeatable) + option fields | docling's `ConvertDocumentResponse` |
 | `POST /v1/convert/source` | JSON `{"sources": [{"kind": "file"\|"http", …}], "options": {…}, "target": {"kind": "inbody"\|"zip"}}` (also 0.x `file_sources` / `http_sources`) | the same |
 | `POST /v1/convert/{file,source}/async` | the same | `TaskStatusResponse` (`task_id`, `task_status`, …) |
-| `GET /v1/status/poll/{task_id}` · `GET /v1/result/{task_id}` | — | the task's status · its `ConvertDocumentResponse` |
+| `POST /v1/chunk/{hybrid,hierarchical}/file` | multipart `files` + `convert_*` / `chunking_*` fields, `include_converted_doc` (#1259) | docling's `ChunkDocumentResponse` (`chunks`, `documents`, `processing_time`) |
+| `POST /v1/chunk/{hybrid,hierarchical}/source` | JSON `{"sources", "convert_options", "chunking_options", "include_converted_doc", "target"}` | the same |
+| `POST /v1/chunk/{hybrid,hierarchical}/{file,source}/async` | the same | `TaskStatusResponse` (`task_type: chunk`) |
+| `GET /v1/status/poll/{task_id}` · `GET /v1/result/{task_id}` | — | the task's status · its `ConvertDocumentResponse` (or `ChunkDocumentResponse`) |
 | `/v1alpha/…` | aliases of the above for docling-serve 0.x clients | |
 
 One document answers `{"document": {"filename", "md_content", "json_content",
@@ -170,6 +173,16 @@ there too. `doctags_content` stays `null`: there is no DocTags writer
 (`doclang_content` carries its successor). `--api-key KEY`, or upstream's
 `DOCLING_SERVE_API_KEY`, requires `X-Api-Key` on every `/v1` route; `/health`,
 `/ready`, `/metrics` and the docs page stay open.
+
+The chunk routes (#1259) run the same chunkers as `/v1/convert?to=chunks`.
+`chunking_tokenizer` names a server-local `tokenizer.json`: upstream's
+default (`sentence-transformers/all-MiniLM-L6-v2`) is the server's default
+tokenizer (`.models/chunk/tokenizer.json` / `DOCLING_CHUNK_TOKENIZER`),
+another model id reads `.models/chunk/<id>/tokenizer.json`, and an id with
+no file there is a 400 — this server downloads nothing. `chunking_max_tokens`,
+`chunking_merge_peers` and `chunking_include_raw_text` apply;
+`use_markdown_tables`, `use_markdown_images` and `image_placeholder` are
+accepted and ignored.
 
 ### Open WebUI
 

@@ -122,18 +122,8 @@ pub fn chunk_records_with(
             },
         };
         if let Some(tok_path) = tok_path {
-            let max_tokens = options
-                .max_tokens
-                .or_else(|| docling_core::env::parse("DOCLING_CHUNK_MAX_TOKENS"))
-                .unwrap_or(256);
-            match docling_core::chunker::HuggingFaceTokenizer::from_file(&tok_path, max_tokens) {
-                Ok(tok) => {
-                    let mut chunker = docling_core::chunker::HybridChunker::new(tok);
-                    if let Some(mp) = options.merge_peers {
-                        chunker = chunker.with_merge_peers(mp);
-                    }
-                    out["hybrid"] = records(&chunker.chunk(document));
-                }
+            match hybrid_chunker(&tok_path, options) {
+                Ok(chunker) => out["hybrid"] = records(&chunker.chunk(document)),
                 Err(e) if explicit => return Err(e),
                 Err(e) => warn(e),
             }
@@ -149,4 +139,96 @@ pub fn chunk_records_with(
         }
     }
     Ok(out)
+}
+
+/// The hybrid chunker over the `tokenizer.json` at `tok_path`, budgeted and
+/// peer-merged as `options` say.
+#[cfg(feature = "chunking")]
+fn hybrid_chunker(
+    tok_path: &str,
+    options: &ChunkOptions,
+) -> Result<docling_core::chunker::HybridChunker<docling_core::chunker::HuggingFaceTokenizer>, String>
+{
+    let max_tokens = options
+        .max_tokens
+        .or_else(|| docling_core::env::parse("DOCLING_CHUNK_MAX_TOKENS"))
+        .unwrap_or(256);
+    let tok = docling_core::chunker::HuggingFaceTokenizer::from_file(tok_path, max_tokens)?;
+    let mut chunker = docling_core::chunker::HybridChunker::new(tok);
+    if let Some(mp) = options.merge_peers {
+        chunker = chunker.with_merge_peers(mp);
+    }
+    Ok(chunker)
+}
+
+/// One chunk of [`chunk_list`]: the chunk, its contextualized text (the
+/// heading path, then the body — what an embedder reads) and, from the
+/// hybrid chunker, that text's token count.
+#[derive(Debug, Clone)]
+pub struct ChunkRecord {
+    pub chunk: DocChunk,
+    pub contextualized: String,
+    /// `None` for the hierarchical chunker, which has no tokenizer —
+    /// docling-serve's `num_tokens` is `null` there too.
+    pub num_tokens: Option<usize>,
+}
+
+/// The chunks of one chunker, in order — docling-serve's chunk routes
+/// (`/v1/chunk/{hybrid,hierarchical}/…`, #1259) as typed records rather
+/// than [`chunk_records_with`]'s JSON. The hybrid chunker resolves its
+/// tokenizer as [`chunk_records_with`] does for an explicit
+/// `chunker: hybrid` (`options.tokenizer`, `DOCLING_CHUNK_TOKENIZER`,
+/// `.models/chunk/tokenizer.json`) and errors when none is usable, or in a
+/// build without the `chunking` feature.
+pub fn chunk_list(
+    document: &DoclingDocument,
+    kind: ChunkerKind,
+    options: &ChunkOptions,
+) -> Result<Vec<ChunkRecord>, String> {
+    let plain = |chunks: Vec<DocChunk>| {
+        chunks
+            .into_iter()
+            .map(|chunk| ChunkRecord {
+                contextualized: contextualize(&chunk),
+                chunk,
+                num_tokens: None,
+            })
+            .collect()
+    };
+    match kind {
+        ChunkerKind::Hierarchical => Ok(plain(HierarchicalChunker.chunk(document))),
+        #[cfg(feature = "chunking")]
+        ChunkerKind::Hybrid => {
+            use docling_core::chunker::ChunkTokenizer;
+            let tok_path = match options
+                .tokenizer
+                .clone()
+                .or_else(|| docling_core::env::nonempty("DOCLING_CHUNK_TOKENIZER"))
+            {
+                Some(p) => p,
+                None => docling_core::chunker::resolve_tokenizer_path(None)?,
+            };
+            let chunker = hybrid_chunker(&tok_path, options)?;
+            Ok(chunker
+                .chunk(document)
+                .into_iter()
+                .map(|chunk| {
+                    let contextualized = contextualize(&chunk);
+                    // docling-serve: `chunker.tokenizer.count_tokens(text)`
+                    // over the contextualized text.
+                    let num_tokens = Some(chunker.tokenizer().count_tokens(&contextualized));
+                    ChunkRecord {
+                        chunk,
+                        contextualized,
+                        num_tokens,
+                    }
+                })
+                .collect())
+        }
+        #[cfg(not(feature = "chunking"))]
+        ChunkerKind::Hybrid => {
+            let _ = options;
+            Err("the hybrid chunker needs the `chunking` build feature (not enabled)".into())
+        }
+    }
 }
