@@ -206,8 +206,13 @@ says `… and the password is wrong`).
   stencil and colour-key masks, `/ImageMask` stencils in the fill colour),
   a JPEG decoded no larger than the page needs — docling-parse's
   `codec_reduction_shift` against its `bitmap_target_pixels_per_unit` (1.0,
-  docling's `render_scale`): a 300 dpi scan is decoded at a quarter through
-  libjpeg's reduced IDCT and blitted *up* onto the scale-2 canvas — then
+  docling's `render_scale`), or the render's own scale when that is finer
+  (`image::decode_target_ppu`: docling-parse#429, 7.23, decodes the samples
+  again for a re-render finer than the decode): a 300 dpi scan is decoded at
+  a quarter for the scale-1 layout image and at half for the scale-2 canvas
+  the TableFormer and OCR crops come from, through libjpeg's reduced IDCT
+  (until 2026-12-02 the scale-2 canvas blitted the quarter *up*, as
+  docling-parse ≤ 7.22 did) — then
   reduced by its integer factor `fx = sw / dst_w` with premultiplied box
   averaging before the bilinear blit; a JPEG 2000 image (`JPXDecode`) is
   decoded by `hayro-jpeg2000` (`render/jpx.rs`, #598 — within ±1 of OpenJPEG
@@ -235,8 +240,12 @@ says `… and the password is wrong`).
 **Measured against the shim** (`render::tests::against_the_docling_parse_shim`,
 run when `.docling-parse/lib` is present — every PDF the snapshot corpus is
 generated from, at scales 1.0 and 2.0; `examples/render_compare.rs` for one
-page with a diff image): **334 renders, mean |Δ| 0.84 / 255 per channel,
-worst 3.30** (`otsl_proof_v3`, a dense LaTeX figure: glyph edges). Before
+page with a diff image): **376 renders, mean |Δ| 0.89 / 255 per channel,
+worst 3.28** (`otsl_proof_v3`, a dense LaTeX figure: glyph edges), against
+the v7.28.0 shim (2026-12-02). The shim's move from v7.22.1 to v7.28.0
+alone took it to 0.98 / 5.94 — the scale-2 renders of image-heavy pages
+(`table_misidentified_as_form`, `elsevier-00`, the scans), docling-parse#429
+above — and the port of that re-decode brought it back. Before
 the reduced JPEG decode the pdf fixtures alone measured 1.05 / 5.89, the
 worst page a scan drawn from its full-size decode. The renderer is *not*
 byte-identical to Blend2D — its analytic rasterizer, FreeType's hinting-free
@@ -245,7 +254,8 @@ Blend2D's bilinear weights are 8-bit — so the shim stays the reference the
 baselines are pinned to and the test gates a regression (worst < 10,
 mean < 2), not identity. What that gap does to the models, scored against
 the docling-parse-rendered baselines with the two conformance scripts
-(2026-11-17):
+(2026-11-17; re-measured 2026-12-02 on the v7.28.0 baselines: the same
+numbers):
 
 | model inputs rendered by | snapshots exact (101) | groundtruth (21 files) |
 |---|---|---|
@@ -286,7 +296,8 @@ breaks it down (`render.content`, `render.glyph_fill`, `render.apply_clip`,
 ### Development oracles
 
 * **The docling-parse shim** (`.docling-parse/lib/libdparse_render.so` +
-  `pdf_resources/`): docling-parse v7.22.1 built with one extra target, a C
+  `pdf_resources/`): docling-parse v7.28.0 (v7.22.1 until 2026-12-02 —
+  docling 2.151.1 installs 7.28.0) built with one extra target, a C
   ABI over `pdf_decoder<DOCUMENT>` + `renderer<BLEND2D>`
   (`crates/docling-pdf/ffi/docling-parse-render/dparse_render.cpp`,
   reproducing `docling_threaded_renderer::worker_loop`). `download_dependencies.sh
@@ -294,7 +305,8 @@ breaks it down (`render.content`, `render.glyph_fill`, `render.apply_clip`,
   (`docling-parse-render.yml` builds it per platform),
   `scripts/install/build_docling_parse_render.sh` builds it locally.
   `scripts/conformance/dparse_render_check.py` compared it with the Python
-  package's `PageParseResult.get_image`: 176/176 corpus renders
+  package's `PageParseResult.get_image`: 220/220 corpus renders (v7.28.0
+  against the 7.28.0 package; 176/176 on v7.22.1)
   byte-identical, so what the conformance scripts score is exactly docling's
   input. The pipeline loads it only under `DOCLING_RS_RENDERER=docling-parse`,
   which `pdf_conformance.sh` and `pdf_groundtruth.sh` set because the

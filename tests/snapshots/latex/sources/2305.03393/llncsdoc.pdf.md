@@ -233,20 +233,10 @@ The DOI will be expanded to the URL https://doi.org/&lt;DOI&gt; in accordance wi
 
 The llncs document class contains several class options that have become obsolete over the years. We only mention them for completeness:
 
-- The llncs document class changes the formatting of vectors coded with orivec \vec to boldface italics. If you absolutely need the original LATEX design for vectors, i.e. an arrow above the related variable, you can restore it with the orivec option.
-
-envcountsame
-
-envcountreset
-
-envcountsect
-
-openbib
-
-oribibl
-
-- All theorem-like environments share one counter, i.e. Theorem 1, Lemma 2, Corollary 3, etc.
-- All theorem-like environments are numbered per section, i.e. the related counters are reset to 1 in every section.
-- All theorem-like environments are numbered per section, and the section number added to the individual counter, i.e. Theorem 1.2, Lemma 2.2, etc.
-- This option produces the "open" bibliography style, in which each block starts on a new line, and succeeding lines in a block are indented by \bibindent.
-- This option restores the original LATEX definitions for the bibliography and the \cite mechanism that some BibTEX applications rely on.
+| - orivec        | The llncs document class changes the formatting of vectors coded with \vec to boldface italics. If you absolutely need the original LATEX design for vectors, i.e. an arrow above the related variable, you can restore it with the orivec option.   |
+|-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| - envcountsame  | All theorem-like environments share one counter, i.e. Theorem 1, Lemma 2, Corollary 3, etc.                                                                                                                                                          |
+| - envcountreset | All theorem-like environments are numbered per section, i.e. the related counters are reset to 1 in every section.                                                                                                                                   |
+| - envcountsect  | All theorem-like environments are numbered per section, and the section number added to the individual counter, i.e. Theorem 1.2, Lemma 2.2, etc.                                                                                                    |
+| - openbib       | This option produces the "open" bibliography style, in which each block starts on a new line, and succeeding lines in a block are indented by \bibindent.                                                                                            |
+| - oribibl       | This option restores the original LATEX definitions for the bibliography and the \cite mechanism that some BibTEX applications rely on.                                                                                                              |

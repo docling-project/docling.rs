@@ -1619,6 +1619,8 @@ exact, 422 diff lines** against the groundtruth, 6 / 18 and 360 against live doc
 **Status:** **pure-Rust text parser** (`textparse.rs`, font-advance glyph boxes) + page render → RT-DETR layout (ONNX) → **TableFormer** table structure (ONNX) → PP-OCRv3 OCR for scanned pages → **docling-parse line sanitizer** (`dp_lines.rs`) + reading-order assembly
 
 - page render: the **pure-Rust renderer** by default — the docling-parse renderer plugin (the canvas docling 2.123+ feeds its models, the renders the baselines are pinned to, #478, `PDF_CONFORMANCE.md`) is a development oracle selected with `DOCLING_RS_RENDERER=docling-parse`
+  - the plugin is docling-parse v7.28.0 since 2026-12-02 (v7.22.1 before; docling 2.151.1 installs 7.28.0), byte-identical to that package's own renders on 220/220 corpus pages; of the 101 snapshots only `llncsdoc.pdf` moved (its option list now a table, as live docling reads it: 60 → 36 diff lines against it), the groundtruth not at all
+  - docling-parse#429 (7.23) ported: a render finer than the bitmap hint decodes an embedded JPEG again for its own scale instead of upscaling the hint's reduced decode, so the scale-2 page the TableFormer and OCR crops come from carries a scan at half size, not at a quarter blown up (`render::image::decode_target_ppu`)
 - `render/`: content streams, clips, transparency as docling-parse flattens it, TrueType/CFF/Type 1/Type 3 glyphs and host fallback faces, shadings, patterns, images, widgets
   - host fallback faces: `.models/fonts`, `DOCLING_RS_FONT_DIRS`, then the host's
   - #633: `DOCLING_RS_SYSTEM_FONTS=0` stops at the first two, so a deployment that ships its fonts renders the same layout input on every host
