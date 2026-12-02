@@ -1856,6 +1856,17 @@ impl DoclingDocument {
         v
     }
 
+    /// [`Self::export_to_json_value`] with the pictures' bitmaps under
+    /// `image_mode` — [`ImageMode::Placeholder`] drops each picture item's
+    /// `image`, as [`Self::write_json_pretty_with_images`] does (#1258).
+    pub fn export_to_json_value_with_images(&self, image_mode: ImageMode) -> serde_json::Value {
+        let mut v = self.export_to_json_value();
+        if image_mode == ImageMode::Placeholder {
+            crate::json::omit_picture_images(&mut v);
+        }
+        v
+    }
+
     /// Write the JSON of [`Self::export_to_json_value`] to `writer`, compact
     /// — byte for byte `serde_json::to_writer(writer, &doc.export_to_json_value())`
     /// — without building the `Value`: the export holds its text items in a
@@ -1888,12 +1899,28 @@ impl DoclingDocument {
         writer: W,
         extras: &[(&str, &serde_json::Value)],
     ) -> std::io::Result<()> {
+        self.write_json_pretty_with_images(writer, extras, ImageMode::Embedded)
+    }
+
+    /// [`Self::write_json_pretty_with`] with the pictures' bitmaps under
+    /// `image_mode` (#1258): [`ImageMode::Placeholder`] leaves each picture
+    /// item's `image` out — its `prov`, captions and meta stay — as
+    /// docling-serve answers `image_export_mode=placeholder`; the other
+    /// modes keep the `data:` URI, as [`Self::write_json_pretty_with`] does.
+    pub fn write_json_pretty_with_images<W: std::io::Write>(
+        &self,
+        writer: W,
+        extras: &[(&str, &serde_json::Value)],
+        image_mode: ImageMode,
+    ) -> std::io::Result<()> {
+        let pictures = image_mode != ImageMode::Placeholder;
         if crate::fallback::any_marks() {
             let w = crate::fallback::MarkFilter::new(writer);
-            return crate::json::write_json_with(self, w, true, extras)
+            return crate::json::write_json_with_pictures(self, w, true, extras, pictures)
                 .map_err(std::io::Error::from);
         }
-        crate::json::write_json_with(self, writer, true, extras).map_err(std::io::Error::from)
+        crate::json::write_json_with_pictures(self, writer, true, extras, pictures)
+            .map_err(std::io::Error::from)
     }
 
     /// Serialize to a complete LaTeX document — the Rust counterpart of

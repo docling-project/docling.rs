@@ -371,7 +371,8 @@ fn export_document(
     for f in &ask.formats {
         out[f.key()] = match f {
             Format::Md => json!(markdown_string(state, doc, ask.image_mode, opts)),
-            Format::Json => doc.export_to_json_value(),
+            // #1258: `placeholder` leaves the pictures' bitmaps out.
+            Format::Json => doc.export_to_json_value_with_images(ask.image_mode),
             Format::Html => json!(html_string(doc, ask.image_mode)),
             // #613: docling-core's `export_to_text`.
             Format::Text => json!(text_string(state, doc, opts)),

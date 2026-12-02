@@ -44,7 +44,8 @@
 //! - `scale` — `to=images` render scale in pixels per PDF point:
 //!   0.1–4.0, default 2.0 (= 144 dpi, the ML pipeline's own render scale)
 //! - `strict` — cleaner Markdown instead of docling-legacy output
-//! - `images` — `placeholder` (default; `embedded` for `to=pandoc`, #537) | `embedded`
+//! - `images` — `placeholder` (default; `embedded` for `to=pandoc`, #537, and
+//!   `to=json`, #1258 — where `placeholder` leaves each picture's `image` out) | `embedded`
 //!   (Markdown, HTML and the Pandoc AST)
 //! - `no_ocr`, `text_layer_only`, `no_table_former`, `force_full_page_ocr`,
 //!   `no_text_panels`, `heading_hierarchy` — PDF/image pipeline switches (`no_ocr`:
@@ -1194,7 +1195,10 @@ fn validate_output(options: &ConvertOptions) -> Result<(String, ImageMode), ApiE
     // #537: `to=pandoc` embeds its pictures unless `images` says otherwise —
     // the AST is fed to `pandoc -t docx`, whose writers drop a target-less
     // picture.
-    let default_images = if to == "pandoc" {
+    // #1258: `to=json` keeps its pictures' bitmaps unless `images` asks for
+    // `placeholder` — the JSON has always embedded them, and an explicit
+    // `placeholder` now leaves them out, as docling-serve does.
+    let default_images = if to == "pandoc" || to == "json" {
         "embedded"
     } else {
         "placeholder"
@@ -2341,7 +2345,7 @@ fn render_stored(
                 report.iter().map(|r| ("confidence", r)).collect();
             let mut body = Vec::new();
             document
-                .write_json_pretty_with(&mut body, &extras)
+                .write_json_pretty_with_images(&mut body, &extras, image_mode)
                 .expect("document JSON serializes");
             StoredResponse {
                 errors: Vec::new(),
@@ -2496,7 +2500,7 @@ fn batch_item(
             item["md"] = json!(markdown_string(state, document, image_mode, options));
         }
         "json" => {
-            let mut value = document.export_to_json_value();
+            let mut value = document.export_to_json_value_with_images(image_mode);
             if let Some(report) = &document.confidence {
                 value["confidence"] = report.to_json();
             }
