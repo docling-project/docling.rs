@@ -401,16 +401,39 @@ if [ "$WITH_DPARSE" = true ]; then
     echo "  (skipping the docling-parse plugin: unsupported arch $(uname -m) — scripts/install/build_docling_parse_render.sh builds it)"
   else
     DPR_ASSET="docling-parse-render-$HOST_OS-$HOST_ARCH.tar.gz"
-    if [ "$FORCE" = false ] && ls .docling-parse/lib/libdparse_render.* >/dev/null 2>&1; then
+    # The plugin is republished under the same asset name when it moves to a
+    # new docling-parse (7.22.1 → 7.28.0), so "already present" is not "up
+    # to date": the checksum of the tarball it was installed from is kept
+    # next to it, and one that no longer matches the release's SHA256SUMS
+    # is fetched again — else a warm cache (pdf-conformance.yml keys it on
+    # this script) or an old checkout keeps rendering the baselines with the
+    # previous plugin. An install without the stamp counts as stale once.
+    DPR_STAMP=.docling-parse/.asset.sha256
+    DPR_WANT=
+    if [ -n "$MANIFEST" ]; then
+      DPR_WANT="$(awk -v n="$DPR_ASSET" '$2 == n { print $1; exit }' "$MANIFEST")"
+    fi
+    DPR_HAVE="$(cat "$DPR_STAMP" 2>/dev/null || true)"
+    DPR_PRESENT=false
+    if ls .docling-parse/lib/libdparse_render.* >/dev/null 2>&1; then DPR_PRESENT=true; fi
+    if [ "$FORCE" = false ] && [ "$DPR_PRESENT" = true ] \
+      && { [ -z "$DPR_WANT" ] || [ "$DPR_WANT" = "$DPR_HAVE" ]; }; then
       echo "  = .docling-parse/lib/libdparse_render (already present)"
     else
       mkdir -p .docling-parse
       # shellcheck disable=SC2086
       if curl -fsSL $CURL_TIMEOUTS -o .docling-parse/plugin.tgz "$BASE_URL/$DPR_ASSET" 2>/dev/null; then
         verify "$BASE_URL/$DPR_ASSET" .docling-parse/plugin.tgz
+        # Replace, not overlay: a resource the new build dropped must go.
+        rm -rf .docling-parse/lib .docling-parse/pdf_resources
         tar xzf .docling-parse/plugin.tgz -C .docling-parse
+        sha256_of .docling-parse/plugin.tgz >"$DPR_STAMP"
         rm -f .docling-parse/plugin.tgz
-        echo "  > .docling-parse/lib + pdf_resources ($DPR_ASSET)"
+        if [ "$DPR_PRESENT" = true ]; then
+          echo "  > .docling-parse/lib + pdf_resources ($DPR_ASSET, replacing the stale install)"
+        else
+          echo "  > .docling-parse/lib + pdf_resources ($DPR_ASSET)"
+        fi
       else
         rm -f .docling-parse/plugin.tgz
         echo "  ($DPR_ASSET not hosted for this tag/platform — scripts/install/build_docling_parse_render.sh builds the plugin locally)"

@@ -118,6 +118,19 @@ jobs:
             echo "::error::.docling-parse/lib/libdparse_render.so is missing after the download (models-v1 asset docling-parse-render-linux-x64.tar.gz)"
             exit 1
           }
+          # The baselines are this plugin's renders: the docling-parse it was
+          # built from must be the one the repository pins (the build
+          # script's default), or every drift below is the plugin's, not the
+          # PR's. A PR moving the pin fails here until the plugin is
+          # republished (`gh workflow run docling-parse-render.yml`).
+          want=$(sed -nE 's/^DOCLING_PARSE_TAG="\$\{DOCLING_PARSE_TAG:-(v[0-9.]+)\}"$/\1/p' scripts/install/build_docling_parse_render.sh)
+          got=$(grep -aoE 'v[0-9]+\.[0-9]+\.[0-9]+' .docling-parse/lib/libdparse_render.so | sort -u | tr '\n' ' ')
+          echo "docling-parse renderer plugin: $got(pinned: $want)"
+          case " $got" in
+            *" $want "*) ;;
+            *) echo "::error::the docling-parse renderer plugin is $got, the repository pins $want — publish it: gh workflow run docling-parse-render.yml -f docling_parse_tag=$want"
+               exit 1 ;;
+          esac
 
       - name: Build
         shell: bash
