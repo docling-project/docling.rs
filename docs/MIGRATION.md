@@ -1634,6 +1634,7 @@ exact, 422 diff lines** against the groundtruth, 6 / 18 and 360 against live doc
   - 2206 82→52, 2305 20→18, normal_4pages 20→16 diff lines vs groundtruth
 - `--pages A-B` (docling's `page_range`, #80) converts a 1-based page window, skipping the rest before rasterization
 - `--document-timeout SECONDS` (docling's `document_timeout`, #497) is the per-document budget checked between pages — once spent the pages done so far are the document and the result is `PARTIAL_SUCCESS` with docling's `ErrorItem`, on every surface
+- #1260: a conversion can also be cancelled — `docling::CancelToken` handed to `Pipeline::set_cancel`, checked at the same page boundaries as the budget; a cancelled conversion fails with `PdfError::Cancelled` rather than returning the pages done. docling-serve cancels a sync request's PDF/image conversion when its client disconnects (Python docling-serve keeps converting), so one abandoned long PDF no longer holds the shared warm pipeline for every request queued behind it
 - `--images referenced` streams each page's image files to the artifacts dir as the page is emitted (memory-bounded, #80)
 - `--ocr-lang en|ch` picks the OCR recognition model (en default — the ch_ conformance model glues Latin words)
 - scanned pages with `/Rotate` are un-rotated to upright before layout/OCR and their geometry mapped back to display coords (all four orientations of `tests/data/scanned/` OCR to the same groundtruth text)

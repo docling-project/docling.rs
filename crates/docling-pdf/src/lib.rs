@@ -194,6 +194,9 @@ pub enum PdfError {
     /// reachable through [`std::error::Error::source`] too. Its text is the
     /// one docling raises.
     Encrypted(EncryptionError),
+    /// The conversion was cancelled through its [`CancelToken`]
+    /// ([`Pipeline::set_cancel`], #1260) before it finished.
+    Cancelled,
 }
 
 impl fmt::Display for PdfError {
@@ -211,6 +214,7 @@ impl fmt::Display for PdfError {
                 f.write_str("pdf: the PDF is encrypted: a password is required")
             }
             PdfError::Encrypted(e) => write!(f, "pdf: the PDF is encrypted: {e}"),
+            PdfError::Cancelled => f.write_str("pdf: the conversion was cancelled"),
         }
     }
 }
@@ -280,9 +284,56 @@ pub struct Converted {
     pub completion: Completion,
 }
 
-/// Has the document budget run out?
-fn expired(deadline: Option<std::time::Instant>) -> bool {
-    deadline.is_some_and(|d| std::time::Instant::now() >= d)
+/// A cooperative cancellation flag for a running conversion (#1260): a
+/// clone handed to [`Pipeline::set_cancel`] and one kept by the caller, who
+/// [`cancel`](Self::cancel)s from any thread. It is checked where the
+/// [`document_timeout`](Pipeline::document_timeout) is — between pages, on
+/// the renderer and every worker — so a page in flight finishes and the walk
+/// stops before the next; the conversion then fails with
+/// [`PdfError::Cancelled`] instead of assembling a document nobody waits
+/// for. docling-serve cancels when the HTTP client goes away, which is what
+/// frees its one shared warm pipeline for the requests queued behind it.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the conversion to stop at its next page boundary. Idempotent.
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// What ends a page walk early: the document budget's deadline (#497) and
+/// the caller's cancellation (#1260), checked together at the same page
+/// boundaries.
+#[derive(Debug, Clone, Default)]
+struct Budget {
+    deadline: Option<std::time::Instant>,
+    cancel: Option<CancelToken>,
+}
+
+impl Budget {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+}
+
+/// Has the document budget run out, or the conversion been cancelled?
+/// Either stops the walk through the same sentinel; the caller tells them
+/// apart afterwards with [`Budget::cancelled`].
+fn expired(budget: &Budget) -> bool {
+    budget.cancelled()
+        || budget
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
 }
 
 /// The sentinel the page walks stop on once the budget is gone.
@@ -1845,7 +1896,7 @@ impl Worker {
         &mut self,
         work_rx: &Mutex<Receiver<(usize, PdfPage)>>,
         layout_batch: usize,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
         mut deliver: impl FnMut(usize, Result<PageOut, PdfError>) -> bool,
     ) {
         use std::sync::mpsc::TryRecvError;
@@ -3012,6 +3063,8 @@ pub struct Pipeline {
     /// Per-document wall-clock budget (docling's `document_timeout`, #497).
     /// See [`Pipeline::document_timeout`].
     document_timeout: Option<std::time::Duration>,
+    /// Cooperative cancellation (#1260). See [`Pipeline::set_cancel`].
+    cancel: Option<CancelToken>,
 }
 
 #[cfg(feature = "ml")]
@@ -3053,6 +3106,7 @@ impl Pipeline {
             heading_hierarchy: HeadingHierarchyOptions::default(),
             progress: None,
             document_timeout: None,
+            cancel: None,
         })
     }
 
@@ -3080,9 +3134,30 @@ impl Pipeline {
         self.document_timeout = timeout;
     }
 
-    /// The deadline of a conversion starting now, from the configured budget.
-    fn deadline(&self) -> Option<std::time::Instant> {
-        self.document_timeout.map(|t| std::time::Instant::now() + t)
+    /// Cooperative cancellation of the next conversions (#1260): once the
+    /// token is cancelled, the running conversion stops at its next page
+    /// boundary and fails with [`PdfError::Cancelled`]. `None` (the
+    /// default) = never cancelled. A warm pipeline sets it before every
+    /// conversion, like the budget, so no request inherits another's token.
+    pub fn set_cancel(&mut self, cancel: Option<CancelToken>) {
+        self.cancel = cancel;
+    }
+
+    /// The budget of a conversion starting now: the configured
+    /// `document_timeout` as a deadline, plus the cancellation token.
+    fn deadline(&self) -> Budget {
+        Budget {
+            deadline: self.document_timeout.map(|t| std::time::Instant::now() + t),
+            cancel: self.cancel.clone(),
+        }
+    }
+
+    /// The error a cancelled conversion fails with, `Ok` when it was not.
+    fn check_cancelled(budget: &Budget) -> Result<(), PdfError> {
+        if budget.cancelled() {
+            return Err(PdfError::Cancelled);
+        }
+        Ok(())
     }
 
     /// The [`Completion`] of a walk that processed `done` of `selected` pages.
@@ -3846,13 +3921,16 @@ impl Pipeline {
         // 3-page window over a 500-page PDF should not pay the pool load.
         let selected = range.map_or(pages, |(a, b)| b - a + 1);
         let (document, done, timed_out) = if self.text_only_for(bytes, password)? {
-            self.convert_text_only(bytes, password, name, range, selected, deadline)?
+            self.convert_text_only(bytes, password, name, range, selected, &deadline)?
         } else if self.target_workers >= 2 && selected >= self.parallel_min {
-            self.convert_parallel(bytes, password, name, range, selected, deadline)?
+            self.convert_parallel(bytes, password, name, range, selected, &deadline)?
         } else {
-            self.convert_serial(bytes, password, name, range, selected, deadline)?
+            self.convert_serial(bytes, password, name, range, selected, &deadline)?
         };
         timing::report();
+        // A cancelled walk stopped like a timed-out one; nobody waits for
+        // its pages, so it fails instead of reporting a partial document.
+        Self::check_cancelled(&deadline)?;
         Ok(Converted {
             document,
             completion: self.completion(timed_out, done, selected),
@@ -3895,7 +3973,7 @@ impl Pipeline {
         name: &str,
         range: Option<(usize, usize)>,
         selected: usize,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
     ) -> Result<(DoclingDocument, usize, bool), PdfError> {
         let mut doc = DoclingDocument::new(name);
         let mut confs = std::collections::BTreeMap::new();
@@ -3947,7 +4025,7 @@ impl Pipeline {
         name: &str,
         range: Option<(usize, usize)>,
         selected: usize,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
     ) -> Result<(DoclingDocument, usize, bool), PdfError> {
         let mut doc = DoclingDocument::new(name);
         let mut confs = std::collections::BTreeMap::new();
@@ -4016,7 +4094,7 @@ impl Pipeline {
         bitmap: pdfium_backend::BitmapRender,
         extract_text: bool,
         range: Option<(usize, usize)>,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
         text: pdfium_backend::TextOptions,
         mut consume: F,
     ) -> Result<bool, PdfError>
@@ -4084,7 +4162,7 @@ impl Pipeline {
         name: &str,
         range: Option<(usize, usize)>,
         selected: usize,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
     ) -> Result<(DoclingDocument, usize, bool), PdfError> {
         let text = self.text_options();
         self.ensure_pool_for(selected)?;
@@ -4260,14 +4338,15 @@ impl Pipeline {
         let range = self.resolve_range(pages)?;
         let selected = range.map_or(pages, |(a, b)| b - a + 1);
         let r = if self.text_only_for(bytes, password)? {
-            self.convert_streaming_text_only(bytes, password, range, deadline, selected, emit)
+            self.convert_streaming_text_only(bytes, password, range, &deadline, selected, emit)
         } else if self.target_workers >= 2 && selected >= self.parallel_min {
-            self.convert_streaming_parallel(bytes, password, range, deadline, selected, emit)
+            self.convert_streaming_parallel(bytes, password, range, &deadline, selected, emit)
         } else {
-            self.convert_streaming_serial(bytes, password, range, deadline, selected, emit)
+            self.convert_streaming_serial(bytes, password, range, &deadline, selected, emit)
         };
         timing::report();
         let (done, timed_out) = r?;
+        Self::check_cancelled(&deadline)?;
         Ok(self.completion(timed_out, done, selected))
     }
 
@@ -4280,7 +4359,7 @@ impl Pipeline {
         bytes: &[u8],
         password: Option<&str>,
         range: Option<(usize, usize)>,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
         selected: usize,
         mut emit: F,
     ) -> Result<(usize, bool), PdfError>
@@ -4324,7 +4403,7 @@ impl Pipeline {
         bytes: &[u8],
         password: Option<&str>,
         range: Option<(usize, usize)>,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
         selected: usize,
         mut emit: F,
     ) -> Result<(usize, bool), PdfError>
@@ -4379,7 +4458,7 @@ impl Pipeline {
         bytes: &[u8],
         password: Option<&str>,
         range: Option<(usize, usize)>,
-        deadline: Option<std::time::Instant>,
+        deadline: &Budget,
         selected: usize,
         mut emit: F,
     ) -> Result<(usize, bool), PdfError>

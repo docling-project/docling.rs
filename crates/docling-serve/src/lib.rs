@@ -1291,7 +1291,12 @@ async fn convert(
 
     let st = state.clone();
     let rt = tokio::runtime::Handle::current();
+    // Cancelled when this handler is dropped — the client disconnected
+    // (#1260).
+    let cancel = docling::CancelToken::new();
+    let on_disconnect = CancelOnDrop::new(cancel.clone());
     let stored = tokio::task::spawn_blocking(move || {
+        let _cancel = CancelScope::enter(cancel);
         let out = run_conversion(
             &st,
             sources,
@@ -1306,6 +1311,7 @@ async fn convert(
     })
     .await
     .map_err(|e| ApiError::Internal(format!("convert task: {e}")))?;
+    on_disconnect.disarm();
     drop(permit);
     Ok(stored?.into_response())
 }
@@ -1428,6 +1434,72 @@ impl Drop for JobProgressScope {
     fn drop(&mut self) {
         JOB_PROGRESS.with(|s| *s.borrow_mut() = None);
     }
+}
+
+thread_local! {
+    /// The cancellation token of the sync request converting on this
+    /// blocking thread (#1260), set by the handler around its work — the
+    /// same thread-local route as [`JOB_PROGRESS`], for the same reason.
+    /// An async job sets none: nobody's connection is waiting on it.
+    static REQUEST_CANCEL: std::cell::RefCell<Option<docling::CancelToken>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets this thread's request cancellation token and clears it on drop,
+/// also on a panic, so a pooled thread never carries one request's token
+/// into the next.
+struct CancelScope;
+
+impl CancelScope {
+    fn enter(token: docling::CancelToken) -> Self {
+        REQUEST_CANCEL.with(|s| *s.borrow_mut() = Some(token));
+        Self
+    }
+}
+
+impl Drop for CancelScope {
+    fn drop(&mut self) {
+        REQUEST_CANCEL.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+/// This thread's request cancellation token, `None` off a sync request.
+fn request_cancel() -> Option<docling::CancelToken> {
+    REQUEST_CANCEL.with(|s| s.borrow().clone())
+}
+
+/// Cancels its token when dropped, unless [`disarm`](Self::disarm)ed first
+/// (#1260). A sync handler holds one across the `.await` on its blocking
+/// conversion — the streaming path in the response body too: when the client
+/// disconnects, hyper drops the handler future (or the body), this guard
+/// with it, and the conversion stops at its next page instead of holding
+/// the one shared warm pipeline for every PDF request queued behind it.
+struct CancelOnDrop(Option<docling::CancelToken>);
+
+impl CancelOnDrop {
+    fn new(token: docling::CancelToken) -> Self {
+        Self(Some(token))
+    }
+
+    /// The conversion finished and its answer is on its way: nothing to
+    /// cancel.
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = self.0.take() {
+            token.cancel();
+        }
+    }
+}
+
+/// The error of a conversion whose client went away (#1260) — never read by
+/// that client, but logged and counted like any failure.
+fn cancelled_error() -> ApiError {
+    ApiError::Internal("conversion cancelled: the client disconnected".into())
 }
 
 /// This thread's job progress slot as a progress callback, `None` on a
@@ -3229,6 +3301,14 @@ fn convert_document_inner(
     // buffered surface — sync, batch item, async job, cloud target — and the
     // streaming path's buffered branch pick it up in one place. A VLM failure
     // is a per-request error like any other, never a server crash.
+    // A batch whose client already went away (#1260) converts nothing more.
+    let cancel = request_cancel();
+    if cancel
+        .as_ref()
+        .is_some_and(docling::CancelToken::is_cancelled)
+    {
+        return Err(cancelled_error());
+    }
     check_picture_description(state, options, true)?;
     if let Some(vlm) = resolve_vlm_options(state, options, true)? {
         let finish = request_converter(state, options)?;
@@ -3297,6 +3377,10 @@ fn convert_document_inner(
             ));
             pipeline.set_script_positions(o.script_positions.unwrap_or(false));
             pipeline.set_document_timeout(o.document_timeout().map_err(bad)?);
+            // The client's disconnect stops the walk between pages like the
+            // budget does (#1260); reset after the conversion so no other
+            // user of the warm pipeline inherits the token.
+            pipeline.set_cancel(cancel.clone());
             // The document's progress events (#783) — an async job's status
             // reads them; the warm pipeline bypasses `convert`, so the
             // reporter brackets the conversion here.
@@ -3340,6 +3424,7 @@ fn convert_document_inner(
                     }),
             };
             pipeline.set_progress(None);
+            pipeline.set_cancel(None);
             reporter.note_ocr_status(pipeline.take_ocr_status());
             // The picture enrichment pass `convert` would have run (#896):
             // `keep_picture_images=false` and the picture description
@@ -3355,7 +3440,16 @@ fn convert_document_inner(
             });
             // An encrypted PDF is the client's to fix (422 + `code`, #636);
             // anything else the warm pipeline fails on keeps its status.
-            let mut converted = converted.map_err(|e| pdf_api_error(&e, ApiError::Internal))?;
+            let mut converted = converted.map_err(|e| match e {
+                docling::PdfError::Cancelled => {
+                    eprintln!(
+                        "docling-serve: {}: client disconnected, conversion cancelled",
+                        source.name
+                    );
+                    cancelled_error()
+                }
+                e => pdf_api_error(&e, ApiError::Internal),
+            })?;
             finish.finish_document(&mut converted.document);
             // The warm pipeline bypasses `DocumentConverter::convert`, so the
             // PII pass (#621) is applied here, like the serializer knobs.
@@ -3565,7 +3659,13 @@ async fn stream_markdown(
 ) -> Result<Response, ApiError> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Chunk, ApiError>>(8);
     let st = state.clone();
+    // Cancelled when the client goes away (#1260): held by this handler
+    // while it waits for the first chunk (a PDF converts whole before it),
+    // then by the response body — a disconnect drops either.
+    let cancel = docling::CancelToken::new();
+    let on_disconnect = CancelOnDrop::new(cancel.clone());
     tokio::task::spawn_blocking(move || {
+        let _cancel = CancelScope::enter(cancel);
         // Held until this worker (and thus the response body) is done.
         let _permit = permit;
         // Freed page bitmaps go back to the OS when this worker finishes.
@@ -3626,7 +3726,10 @@ async fn stream_markdown(
             let rest = tokio_stream::wrappers::ReceiverStream::new(rx);
             let stream = tokio_stream::once(Ok((first_chunk, Vec::new())))
                 .chain(rest)
-                .map(|item| {
+                .map(move |item| {
+                    // Lives as long as the body: dropped mid-stream, it
+                    // stops the batch's conversion in flight.
+                    let _ = &on_disconnect;
                     item.map(|(text, _)| text.into_bytes()).map_err(|e| {
                         std::io::Error::other(format!(
                             "conversion failed mid-stream: {}",
@@ -4049,5 +4152,97 @@ mod vlm_tests {
             }
             _ => panic!("expected Bad"),
         }
+    }
+}
+
+/// #1260: a sync request's conversion stops when its client disconnects —
+/// the handler's [`CancelOnDrop`] guard cancels the token the blocking
+/// thread's [`CancelScope`] hands the warm pipeline — and the pipeline stays
+/// usable for the next request. The text-layer path loads no models.
+#[cfg(test)]
+mod cancel_tests {
+    use super::{
+        convert_document, request_cancel, ApiError, AppState, CancelOnDrop, CancelScope,
+        ConvertOptions, ServeConfig,
+    };
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Semaphore;
+
+    fn state() -> AppState {
+        AppState {
+            pipeline: Mutex::new(None),
+            last_pipeline_use: Mutex::new(std::time::Instant::now()),
+            permits: Arc::new(Semaphore::new(1)),
+            jobs: Mutex::new(Default::default()),
+            readiness: Mutex::new(super::Readiness::Lazy),
+            memory_ceiling_mb: None,
+            cfg: ServeConfig::default(),
+        }
+    }
+
+    fn text_layer() -> ConvertOptions {
+        ConvertOptions {
+            convert: docling::ConvertOptions {
+                text_layer_only: Some(docling::TextLayerOnly::On),
+                ..Default::default()
+            },
+            ..ConvertOptions::default()
+        }
+    }
+
+    fn pdf() -> docling::SourceDocument {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("tests/data/pdf/sources/2206.01062.pdf");
+        docling::SourceDocument::from_file(&path).expect("multi-page PDF fixture")
+    }
+
+    #[test]
+    fn a_disconnected_requests_pdf_is_cancelled_and_the_pipeline_stays_usable() {
+        let st = state();
+        let token = docling::CancelToken::new();
+        let guard = CancelOnDrop::new(token.clone());
+        // The handler future dropped: the client went away.
+        drop(guard);
+        assert!(token.is_cancelled());
+        {
+            let _scope = CancelScope::enter(token);
+            match convert_document(&st, pdf(), &text_layer()) {
+                Err(ApiError::Internal(m)) => assert!(m.contains("cancelled"), "{m}"),
+                Err(e) => panic!("unexpected error: {}", super::api_error_message(e)),
+                Ok(_) => panic!("a cancelled request converted"),
+            }
+        }
+        // The scope cleared the thread's token…
+        assert!(request_cancel().is_none());
+        // …and the next request (same warm pipeline, a live token) converts
+        // in full: no cancellation was inherited.
+        let live = docling::CancelToken::new();
+        let _scope = CancelScope::enter(live);
+        let converted = convert_document(&st, pdf(), &text_layer()).expect("convert");
+        assert!(converted.errors.is_empty());
+        assert!(!converted.document.nodes.is_empty());
+    }
+
+    #[test]
+    fn a_disarmed_guard_cancels_nothing() {
+        let token = docling::CancelToken::new();
+        CancelOnDrop::new(token.clone()).disarm();
+        assert!(!token.is_cancelled());
+    }
+
+    /// The guard is dropped with an aborted handler future — what hyper does
+    /// to a request whose connection closed.
+    #[tokio::test]
+    async fn an_aborted_handler_cancels_its_token() {
+        let token = docling::CancelToken::new();
+        let guard = CancelOnDrop::new(token.clone());
+        let handler = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        handler.abort();
+        let _ = handler.await;
+        assert!(token.is_cancelled());
     }
 }

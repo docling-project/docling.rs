@@ -96,6 +96,12 @@ conversion cut by `document_timeout` answers `X-Docling-Status:
 partial_success` + `X-Docling-Errors` (batch and async items carry `status`
 and `errors`); `redact_pii` reports its counts in `X-Docling-Redaction`.
 
+PDF and image conversions take turns on the one warm pipeline, so a long PDF
+holds every PDF request queued behind it. A sync request whose client
+disconnects is cancelled at its next page (#1260) and frees the pipeline;
+callers with a read timeout should still send `document_timeout` (the
+pages that fit come back as `partial_success`) or use the async routes.
+
 
 ## Server flags
 
