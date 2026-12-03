@@ -2686,6 +2686,78 @@ async fn convert_source_takes_base64_files_and_gates_http() {
     assert!(body_string(response).await.contains("--allow-url-fetch"));
 }
 
+/// #1267: docling's `DoclingServiceClient` submits `presigned_url` first and
+/// falls back to `inbody` only on a 400/422 whose `detail` names
+/// `presigned_url` with an enum-validation phrase. Every compat route —
+/// sync and async, convert and chunk, form field and `target.kind` — refuses
+/// it that way before queuing (no task id) or fetching (the URL source is
+/// refused although this app has no `--allow-url-fetch`).
+#[tokio::test]
+async fn presigned_url_target_is_refused_for_the_inbody_fallback() {
+    // `_should_fallback_from_presigned_target`, docling v2.147.0.
+    let falls_back = |v: &serde_json::Value| {
+        let detail = v["detail"].as_str().unwrap_or_default().to_lowercase();
+        detail.contains("presigned_url")
+            && [
+                "input should be",
+                "unexpected value",
+                "validation error",
+                "literal_error",
+                "enum",
+            ]
+            .iter()
+            .any(|p| detail.contains(p))
+    };
+    for uri in [
+        "/v1/convert/file",
+        "/v1/convert/file/async",
+        "/v1/chunk/hierarchical/file",
+        "/v1/chunk/hierarchical/file/async",
+    ] {
+        let (ct, body) = upload(
+            &[("note.md", b"# Doc\n")],
+            &[("target_type", "presigned_url")],
+        );
+        let response = app().oneshot(post(uri, &ct, body)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        let v = json_body(response).await;
+        assert!(falls_back(&v), "{uri}: {v}");
+        assert!(v["task_id"].is_null(), "{uri}: nothing queued: {v}");
+        assert_eq!(v["error"], v["detail"], "{uri}: {v}");
+    }
+    let b64 = docling_b64("# Doc\n");
+    let file = format!(r#"{{"kind": "file", "base64_string": "{b64}", "filename": "doc.md"}}"#);
+    let http = r#"{"kind": "http", "url": "https://example.invalid/a.pdf"}"#.to_string();
+    for uri in [
+        "/v1/convert/source",
+        "/v1/convert/source/async",
+        "/v1/chunk/hierarchical/source/async",
+    ] {
+        for source in [&file, &http] {
+            let body =
+                format!(r#"{{"sources": [{source}], "target": {{"kind": "presigned_url"}}}}"#);
+            let response = app()
+                .oneshot(post(uri, "application/json", body.into_bytes()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            let v = json_body(response).await;
+            assert!(falls_back(&v), "{uri} {source}: {v}");
+        }
+    }
+    // The fallback itself — `target_type=inbody` — converts.
+    let (ct, body) = upload(&[("note.md", b"# Doc\n")], &[("target_type", "inbody")]);
+    let response = app()
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await["document"]["md_content"],
+        "# Doc\n"
+    );
+}
+
 /// The async variants: a `TaskStatusResponse`, `/v1/status/poll/{id}` until
 /// `success`, then the `ConvertDocumentResponse` from `/v1/result/{id}`.
 #[tokio::test]
