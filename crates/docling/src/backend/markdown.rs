@@ -591,6 +591,176 @@ fn normalize_table_edge_pipes(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out.join("\n"))
 }
 
+/// TeX's own math delimiters (#1274): `\(…\)` is rewritten to `$…$` and a
+/// `\[…\]` display — `\[` opening a line, `\]` closing one — to `$$…$$`, so
+/// pulldown's `ENABLE_MATH` reads them exactly as the dollar spellings (a
+/// standalone display is a formula item, inline math stays text spelled
+/// `$…$`, which the Typst export reads as math). CommonMark itself takes
+/// `\(` / `\[` for escaped punctuation, so the LaTeX, notebook and LLM
+/// exports that write them came out as `(a^2 …)` with the math mangled by
+/// emphasis. docling's marko has no math at all; this is an extension
+/// (`docs/MIGRATION.md`). Left literal: fenced and indented code, code
+/// spans, an escaped backslash (`\\(`), an opener with no closer in its
+/// paragraph, a body holding `$`, and a mid-line `\[…\]` — Markdown's
+/// escaped brackets (`\[1\]`, `\[x\]`), not a display. Input without a
+/// `\(` / `\[` borrows unchanged.
+fn normalize_tex_math(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("\\(") && !text.contains("\\[") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut block = String::new();
+    // An open fence: its character and length.
+    let mut fence: Option<(char, usize)> = None;
+    let mut prev_blank = true;
+    let mut in_indented_code = false;
+    let flush = |block: &mut String, out: &mut String| {
+        if !block.is_empty() {
+            out.push_str(&tex_math_block(block));
+            block.clear();
+        }
+    };
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let indent = body.len() - body.trim_start_matches(' ').len();
+        let trimmed = body.trim_start();
+        let fence_run = |t: &str| -> Option<(char, usize)> {
+            let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+            let n = t.chars().take_while(|&x| x == c).count();
+            (n >= 3).then_some((c, n))
+        };
+        if let Some((c, n)) = fence {
+            out.push_str(line);
+            if indent <= 3 {
+                if let Some((c2, n2)) = fence_run(trimmed) {
+                    if c2 == c && n2 >= n && trimmed[n2..].trim().is_empty() {
+                        fence = None;
+                    }
+                }
+            }
+            prev_blank = false;
+            continue;
+        }
+        let blank = trimmed.is_empty();
+        let opens_fence = indent <= 3 && fence_run(trimmed).is_some();
+        let indented =
+            !blank && (body.starts_with('\t') || indent >= 4) && (prev_blank || in_indented_code);
+        if blank || opens_fence || indented {
+            flush(&mut block, &mut out);
+            if opens_fence {
+                fence = fence_run(trimmed);
+            }
+            in_indented_code = indented || (in_indented_code && blank);
+            out.push_str(line);
+        } else {
+            in_indented_code = false;
+            block.push_str(line);
+        }
+        prev_blank = blank;
+    }
+    flush(&mut block, &mut out);
+    std::borrow::Cow::Owned(out)
+}
+
+/// [`normalize_tex_math`] over one paragraph-like run of prose lines.
+fn tex_math_block(block: &str) -> String {
+    let b = block.as_bytes();
+    let mut out = String::with_capacity(block.len());
+    let mut i = 0;
+    // `\` + `c` at `at`, the backslash itself unescaped (the scan below
+    // steps over escape pairs, so a backslash it stops on starts one).
+    let pair = |at: usize, c: u8| b.get(at) == Some(&b'\\') && b.get(at + 1) == Some(&c);
+    // The unescaped `\` + `close` closing a span opened before `from`.
+    let closer = |from: usize, close: u8| -> Option<usize> {
+        let mut k = from;
+        while k + 1 < b.len() {
+            if b[k] == b'\\' {
+                if b[k + 1] == close {
+                    return Some(k);
+                }
+                k += 2;
+            } else {
+                k += 1;
+            }
+        }
+        None
+    };
+    let line_start = |at: usize| {
+        block[..at]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|l| l.trim().is_empty())
+    };
+    let line_end = |at: usize| {
+        block[at..]
+            .split('\n')
+            .next()
+            .is_some_and(|l| l.trim().is_empty())
+    };
+    while i < b.len() {
+        match b[i] {
+            b'`' => {
+                // A code span: the run, its body and the closing run of the
+                // same length are copied verbatim; an unclosed run is text.
+                let n = b[i..].iter().take_while(|&&c| c == b'`').count();
+                let mut k = i + n;
+                let mut end = i + n;
+                while k < b.len() {
+                    if b[k] == b'`' {
+                        let m = b[k..].iter().take_while(|&&c| c == b'`').count();
+                        if m == n {
+                            end = k + m;
+                            break;
+                        }
+                        k += m;
+                    } else {
+                        k += 1;
+                    }
+                }
+                out.push_str(&block[i..end]);
+                i = end;
+            }
+            b'\\' if pair(i, b'(') || (pair(i, b'[') && line_start(i)) => {
+                let display = b[i + 1] == b'[';
+                let close = if display { b']' } else { b')' };
+                let span = closer(i + 2, close).filter(|&k| {
+                    let inner = &block[i + 2..k];
+                    !inner.trim().is_empty()
+                        && !inner.contains('$')
+                        && (!display || line_end(k + 2))
+                });
+                match span {
+                    Some(k) => {
+                        let inner = block[i + 2..k].trim();
+                        let delim = if display { "$$" } else { "$" };
+                        out.push_str(delim);
+                        out.push_str(inner);
+                        out.push_str(delim);
+                        i = k + 2;
+                    }
+                    None => {
+                        out.push_str(&block[i..i + 2]);
+                        i += 2;
+                    }
+                }
+            }
+            b'\\' => {
+                // An escape pair (`\\`, `\*`, …) is copied whole, so an
+                // escaped backslash never opens math (`\\(x\\)`).
+                let n = block[i + 1..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&block[i..i + 1 + n]);
+                i += 1 + n;
+            }
+            _ => {
+                let n = block[i..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&block[i..i + n]);
+                i += n;
+            }
+        }
+    }
+    out
+}
+
 /// Whether the byte at `at` is a backslash escape's escaped character: an
 /// odd number of backslashes right before it (an even run is escaped
 /// backslashes, not an escape of what follows).
@@ -726,7 +896,8 @@ impl DeclarativeBackend for MarkdownBackend {
         // not content — dropped before either walk parses the text.
         let text = strip_frontmatter(&text);
         let normalized = normalize_table_edge_pipes(text);
-        let text = normalized.as_ref();
+        let math = normalize_tex_math(normalized.as_ref());
+        let text = math.as_ref();
         let mut opts = Options::empty();
         opts.insert(Options::ENABLE_TABLES);
         opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -1918,6 +2089,67 @@ mod tests {
         );
         let md = doc.export_to_markdown();
         assert!(md.contains("$$H(y) = -\\sum_i y_i \\log y_i$$"), "{md}");
+    }
+
+    /// #1274: TeX's `\(…\)` / `\[…\]` read as the dollar spellings; code,
+    /// escaped backslashes, unclosed openers and Markdown's escaped
+    /// brackets stay literal.
+    #[test]
+    fn tex_math_delimiters_read_as_dollar_math() {
+        let src = "Inline: \\(a^2 + b^2 = c^2\\).\n\n\
+                   \\[\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\\]\n\n\
+                   `\\(not math\\)` and `\\[not math\\]`\n\n\
+                   ```latex\n\\[\nliteral code, not a formula\n\\]\n```\n\n\
+                   ~~~\n\\(tilde\\)\n~~~\n\n\
+                   Escaped \\\\(x\\\\) and open \\(y only, \\[1\\] cite.\n\n\
+                   \\[ E = mc^2 \\]\n";
+        let doc = convert(src);
+        let nodes: Vec<String> = doc
+            .nodes
+            .iter()
+            .map(|n| match n {
+                Node::Paragraph { text } => format!("P:{text}"),
+                Node::Formula { latex, .. } => format!("F:{latex}"),
+                Node::Code { text, .. } => format!("C:{text}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                "P:Inline: $a^2 + b^2 = c^2$.",
+                "F:\\int_0^1 x^2\\,dx = \\frac{1}{3}",
+                "P:`\\(not math\\)` and `\\[not math\\]`",
+                "C:\\[\nliteral code, not a formula\n\\]",
+                "C:\\(tilde\\)",
+                "P:Escaped \\(x\\) and open (y only, [1] cite.",
+                "F:E = mc^2",
+            ]
+        );
+        // Dollar math is untouched, and input without TeX delimiters
+        // borrows.
+        assert!(matches!(
+            normalize_tex_math("$x$ and $$y$$"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            normalize_tex_math("    \\(indented code\\)\n"),
+            "    \\(indented code\\)\n"
+        );
+
+        // End to end with #1273: TeX-delimited math reaches the Typst
+        // export as math, a fenced `latex` block stays literal code.
+        let typ = convert(
+            "\\[\n\\begin{cases}\nx^2 & x \\ge 0 \\\\\n-x & x < 0\n\\end{cases}\n\\]\n\n\
+             Inline \\(\\left(\\frac{a}{b}\\right)\\).\n\n```latex\n\\[x\\]\n```\n",
+        )
+        .export_to_typst();
+        assert!(
+            typ.contains("$ cases(x^(2) & x ≥ 0, - x & x < 0) $"),
+            "{typ}"
+        );
+        assert!(typ.contains("Inline $lr(\\( frac(a, b) \\))$."), "{typ}");
+        assert!(typ.contains("```latex\n\\[x\\]\n```"), "{typ}");
     }
 
     #[test]
