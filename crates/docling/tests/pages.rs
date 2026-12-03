@@ -521,11 +521,12 @@ fn text_layer_auto_runs_ocr_on_a_scan() {
             .document
             .export_to_markdown()
     };
-    let on = md(TextLayerOnly::On);
-    assert!(
-        on.trim().is_empty(),
-        "the text path reads nothing off a scan"
-    );
+    // The text path reads nothing off a scan: the typed error (#1277).
+    let on = DocumentConverter::new()
+        .text_layer_only(TextLayerOnly::On)
+        .convert(src())
+        .expect_err("text-layer-only on a scan is an error");
+    assert!(on.no_text_layer().is_some(), "{on}");
     let auto = md(TextLayerOnly::Auto);
     assert!(!auto.trim().is_empty(), "auto falls through to OCR");
     assert_eq!(

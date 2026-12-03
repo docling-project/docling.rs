@@ -115,6 +115,35 @@ impl ConversionError {
         None
     }
 
+    /// The error for a PDF converted without OCR that yielded no text
+    /// (#1277): displays as `parse error: <the NoTextLayer text>`, the
+    /// wording the `pdf-text` build always had, with the typed
+    /// [`NoTextLayer`] on the source chain for
+    /// [`no_text_layer`](Self::no_text_layer).
+    pub fn no_text_layer_error(value: NoTextLayer) -> Self {
+        Self::with_source(String::new(), value)
+    }
+
+    /// The typed value when a PDF conversion without OCR — the `pdf-text`
+    /// build, or `text_layer_only(TextLayerOnly::On)` with the `pdf`
+    /// feature — found no extractable text (#1277): anywhere on the
+    /// [`source`](std::error::Error::source) chain, like
+    /// [`limit`](Self::limit) and [`encryption`](Self::encryption), so a
+    /// caller retries with OCR (or reports the page as blank) without
+    /// matching message text, whatever features Cargo unified. `None` for
+    /// every other failure — a malformed, encrypted or over-limit PDF
+    /// included.
+    pub fn no_text_layer(&self) -> Option<&NoTextLayer> {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = self.source();
+        while let Some(c) = cause {
+            if let Some(e) = c.downcast_ref::<NoTextLayer>() {
+                return Some(e);
+            }
+            cause = c.source();
+        }
+        None
+    }
+
     /// The typed reason when this error says the document is encrypted
     /// (#636): anywhere on the [`source`](std::error::Error::source) chain —
     /// the PDF reader's [`docling_pdf::PdfError::Encrypted`], the Office
@@ -132,6 +161,47 @@ impl ConversionError {
         None
     }
 }
+
+/// A PDF converted without OCR yielded no document content (#1277): it has
+/// no extractable text layer in the selected pages — a scan, an image-only
+/// or blank page, a page range with no text. It describes what was
+/// observed, not that OCR would find text. See
+/// [`ConversionError::no_text_layer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NoTextLayer {
+    /// Whether this build has the OCR pipeline (the `pdf` feature): the
+    /// message then says how to OCR, else that OCR needs that build.
+    pub ocr_available: bool,
+}
+
+impl NoTextLayer {
+    /// The value for this build.
+    pub fn new() -> Self {
+        Self {
+            ocr_available: cfg!(feature = "pdf"),
+        }
+    }
+}
+
+impl Default for NoTextLayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for NoTextLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PDF has no embedded text layer (scanned/image-only?); ")?;
+        if self.ocr_available {
+            f.write_str("convert it without `text_layer_only` to OCR it")
+        } else {
+            f.write_str("OCR needs a build with the `pdf` feature")
+        }
+    }
+}
+
+impl std::error::Error for NoTextLayer {}
 
 /// An encryption error in a backend's own words; the typed value is its
 /// cause. See [`ConversionError::encrypted_with_message`].
@@ -177,8 +247,9 @@ impl fmt::Display for ConversionError {
             ConversionError::WithSource { context, source } => {
                 // A source that already names its format (`PdfError`'s
                 // `pdf: …`) is not prefixed twice (`pdf: pdf: …`).
+                // No context (`no_text_layer_error`): the source's own words.
                 let msg = source.to_string();
-                if msg.starts_with(&format!("{context}: ")) {
+                if context.is_empty() || msg.starts_with(&format!("{context}: ")) {
                     write!(f, "parse error: {msg}")
                 } else {
                     write!(f, "parse error: {context}: {msg}")
@@ -208,6 +279,44 @@ impl From<std::io::Error> for ConversionError {
 mod tests {
     use super::*;
     use std::error::Error;
+
+    /// #1277: the typed no-text-layer value, found directly and behind a
+    /// wrapper; the `pdf-text` wording kept; other errors answer `None`.
+    #[test]
+    fn no_text_layer_is_found_anywhere_on_the_chain() {
+        let err = ConversionError::no_text_layer_error(NoTextLayer {
+            ocr_available: false,
+        });
+        assert_eq!(
+            err.to_string(),
+            "parse error: PDF has no embedded text layer (scanned/image-only?); OCR needs a \
+             build with the `pdf` feature"
+        );
+        assert_eq!(
+            err.no_text_layer(),
+            Some(&NoTextLayer {
+                ocr_available: false
+            })
+        );
+        assert!(err.encryption().is_none() && err.limit().is_none());
+        let stacked = ConversionError::with_source("archive entry", err);
+        assert!(stacked.no_text_layer().is_some());
+        assert!(
+            ConversionError::Parse("PDF has no embedded text layer".into())
+                .no_text_layer()
+                .is_none()
+        );
+        assert!(
+            ConversionError::with_source("pdf", std::io::Error::other("bad xref"))
+                .no_text_layer()
+                .is_none()
+        );
+        assert!(NoTextLayer {
+            ocr_available: true
+        }
+        .to_string()
+        .contains("without `text_layer_only`"));
+    }
 
     #[test]
     fn with_source_keeps_the_cause_on_the_chain() {

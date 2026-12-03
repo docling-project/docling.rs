@@ -60,7 +60,7 @@ pub use docling_core::{
     CustomPattern, ImageRedaction, PiiKind, RedactionOptions, RedactionReport, Replacement,
 };
 pub use email_attachments::{EmailAttachmentInfo, EmailAttachments};
-pub use error::{ConversionError, EncryptionError};
+pub use error::{ConversionError, EncryptionError, NoTextLayer};
 pub use fetch::FetchPolicy;
 pub use format::{InputFormat, OUTPUT_FORMATS};
 pub use options::{
