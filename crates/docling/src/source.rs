@@ -42,6 +42,14 @@ pub struct SourceDocument {
     /// registered for it (#680, [`crate::BackendMatcher::media_types`]) still
     /// sees it at conversion time. `None` for files and nameless bytes.
     pub media_type: Option<String>,
+    /// Sibling assets the caller holds in memory (#1276) — the images a
+    /// Markdown, HTML or AsciiDoc source references by relative path
+    /// (`media/diagram.png`), resolved against the document as the root of
+    /// a virtual directory with no filesystem or network access, under every
+    /// `image_sources` tier and within the conversion's image limits. Empty
+    /// by default; set with [`Self::with_asset`] / [`Self::with_assets`].
+    /// See [`SourceAssets`](crate::SourceAssets).
+    pub assets: crate::SourceAssets,
 }
 
 impl SourceDocument {
@@ -100,6 +108,7 @@ impl SourceDocument {
             base_url: None,
             encoding: None,
             media_type: None,
+            assets: crate::SourceAssets::default(),
         })
     }
 
@@ -208,6 +217,7 @@ impl SourceDocument {
             base_url: None,
             encoding: None,
             media_type: None,
+            assets: crate::SourceAssets::default(),
         }
     }
 
@@ -225,6 +235,38 @@ impl SourceDocument {
     pub fn with_encoding(mut self, label: Option<String>) -> Self {
         self.encoding = label;
         self
+    }
+
+    /// Supply the asset a relative reference `path` names (#1276) — a
+    /// Markdown `![](media/diagram.png)`, an HTML `<img src>`, an AsciiDoc
+    /// `image::` target — as bytes the caller already holds, so an in-memory
+    /// source resolves its images without temp files, a directory or a
+    /// fetch. `path` is relative to the document (`media/diagram.png`,
+    /// `./media/diagram.png`); see [`SourceAssets`](crate::SourceAssets) for
+    /// how it is normalized and how references match it. Supplied assets
+    /// take precedence over [`Self::path`] / [`Self::base_url`] resolution,
+    /// resolve under every `image_sources` tier, and are charged to the
+    /// conversion's image limits when a reference resolves to them.
+    ///
+    /// # Errors
+    /// [`AssetPathError`](crate::AssetPathError) for an empty, absolute,
+    /// `..`-bearing, backslashed or scheme/drive-prefixed path, or one that
+    /// names an asset already supplied (ambiguous).
+    pub fn with_asset(mut self, path: &str, bytes: Vec<u8>) -> Result<Self, crate::AssetPathError> {
+        self.assets.insert(path, bytes)?;
+        Ok(self)
+    }
+
+    /// [`Self::with_asset`] for every `(path, bytes)` pair; the first
+    /// refused path is the error.
+    pub fn with_assets<P: AsRef<str>>(
+        mut self,
+        assets: impl IntoIterator<Item = (P, Vec<u8>)>,
+    ) -> Result<Self, crate::AssetPathError> {
+        for (path, bytes) in assets {
+            self.assets.insert(path.as_ref(), bytes)?;
+        }
+        Ok(self)
     }
 
     /// Record the URL this document was fetched from (for resolving relative

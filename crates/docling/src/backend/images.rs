@@ -324,6 +324,10 @@ pub(crate) struct FsImageResolver {
     base_url: Option<String>,
     policy: ImagePolicy,
     budget: Budget,
+    /// Caller-supplied in-memory assets of the source (#1276), consulted
+    /// before any filesystem or network resolution and under every tier;
+    /// empty for most sources.
+    assets: crate::SourceAssets,
     /// Memoized remote fetches, keyed by the resolved absolute URL: fills as
     /// [`prefetch`](Self::prefetch) warms it (concurrently) and as `resolve`
     /// hits it (serially), so each distinct URL is fetched at most once even
@@ -347,9 +351,27 @@ impl FsImageResolver {
             base_url,
             budget: Budget::new(policy.limits),
             policy,
+            assets: crate::SourceAssets::default(),
             #[cfg(feature = "fetch-images")]
             cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The resolver for `source` under `policy`: its directory, its page
+    /// URL and its in-memory assets (#1276). `None` when nothing could
+    /// resolve — the `None` tier and no supplied asset — so the caller
+    /// keeps the no-op [`NoFetch`] path, the pre-#646 default.
+    pub(crate) fn for_source(source: &crate::SourceDocument, policy: ImagePolicy) -> Option<Self> {
+        if policy.sources == ImageSources::None && source.assets.is_empty() {
+            return None;
+        }
+        let mut resolver = Self::new(
+            source.base_dir().map(Path::to_path_buf),
+            source.base_url.clone(),
+            policy,
+        );
+        resolver.assets = source.assets.clone();
+        Some(resolver)
     }
 
     /// Resolve `src` to an absolute `http(s)` URL when possible: an already-
@@ -438,7 +460,7 @@ impl FsImageResolver {
 
 /// Whether `src` starts with a URL scheme (`scheme:`), so a path check
 /// never reads `file:…`, `c:…` or an unknown scheme as a relative file.
-fn has_scheme(src: &str) -> bool {
+pub(crate) fn has_scheme(src: &str) -> bool {
     let Some(colon) = src.find(':') else {
         return false;
     };
@@ -487,6 +509,18 @@ impl FsImageResolver {
                 return None;
             }
             return self.budget.filter(from_data_uri(src));
+        }
+        // A caller-supplied asset (#1276) wins over the directory and the
+        // page URL — it is what the caller said the reference names — and
+        // resolves under every tier (supplying it was the opt-in). The
+        // budget is charged on the stored length before the bytes are
+        // copied or decoded; a refused hit stays a placeholder rather than
+        // falling through to a file or a fetch of the same name.
+        if let Some((key, bytes)) = self.assets.lookup(src) {
+            if !self.budget.admit(bytes.len() as u64) {
+                return None;
+            }
+            return super::ooxml::picture_image(key, bytes.to_vec());
         }
         // Remote: an absolute URL, or a relative one resolved against the page
         // base URL (a page fetched from the web references images by relative
@@ -812,8 +846,9 @@ fn upright_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((img.width(), img.height(), png))
 }
 
-/// Minimal `%XX` percent-decoding for non-base64 `data:` URIs (rare for images).
-fn percent_decode(s: &str) -> Vec<u8> {
+/// Minimal `%XX` percent-decoding for non-base64 `data:` URIs (rare for
+/// images) and relative `src` paths (local files, in-memory assets).
+pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

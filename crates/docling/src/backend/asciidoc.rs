@@ -26,7 +26,7 @@ use super::html::{table_width, MAX_COLSPAN, MAX_ROWSPAN};
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind};
 use docling_core::{DoclingDocument, InlineRun, Node, Table, TableCell};
 
-use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, ImageSources, NoFetch};
+use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
 use crate::backend::markdown::escape_text;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
@@ -82,15 +82,10 @@ pub struct AsciiDocBackend {
 impl DeclarativeBackend for AsciiDocBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let text = source.text()?;
-        if self.images.sources != ImageSources::None {
-            let resolver = FsImageResolver::new(
-                source.base_dir().map(|p| p.to_path_buf()),
-                source.base_url.clone(),
-                self.images.clone(),
-            );
-            Ok(parse(&text, &source.name, &resolver))
-        } else {
-            Ok(parse(&text, &source.name, &NoFetch))
+        // In-memory assets (#1276) resolve under the `None` tier too.
+        match FsImageResolver::for_source(source, self.images.clone()) {
+            Some(resolver) => Ok(parse(&text, &source.name, &resolver)),
+            None => Ok(parse(&text, &source.name, &NoFetch)),
         }
     }
 }
@@ -2003,7 +1998,7 @@ fn is_caption(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::images::NoFetch;
+    use crate::backend::images::{ImageSources, NoFetch};
 
     fn md(src: &str) -> String {
         parse(src, "t", &NoFetch).export_to_markdown()

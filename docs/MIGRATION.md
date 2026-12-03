@@ -2238,6 +2238,28 @@ pointed at the wrong item).
   pictures in body order — a body without a resolvable image, and every
   default-tier conversion, keeps docling's paragraphs. JSON always embeds
   extracted images as data URIs.
+- **In-memory sibling assets** (#1276, an extension — docling's in-memory
+  `DocumentStream` has no directory and resolves nothing): a caller holding
+  a Markdown / HTML / AsciiDoc document *and* its images in memory (WASM, a
+  sandbox, an upload service) supplies them with
+  `SourceDocument::with_asset("media/diagram.png", bytes)` /
+  `with_assets(…)` (a `SourceAssets` map), and `![diagram](media/diagram.png)`
+  becomes an ordinary picture with its bytes, no temp files. The logical base
+  is the document at the root of a virtual directory; keys are normalized
+  once (`./` and `.` segments dropped) and refused with a typed
+  `AssetPathError` when empty, absolute, `..`-bearing, backslashed,
+  scheme/drive-prefixed, with an empty segment, or a duplicate after
+  normalization (ambiguous); references are read as the local resolver reads
+  a relative `src` (query/fragment dropped, percent-decoded once, the name as
+  written the fallback), matched exactly and case-sensitively, so `../x.png`
+  never reaches the map. The map is consulted before the directory and page
+  URL and never touches the filesystem or the network; supplied assets
+  resolve under every `image_sources` tier — supplying them is the opt-in —
+  but each hit is charged to the per-document image limits (`max_image_bytes`,
+  `max_images`, `max_image_total_mb`, `min_image_bytes`) before its bytes are
+  copied or decoded, and a refused or missing one stays a placeholder.
+  `from_file`, `source_uri` and URL resolution are unchanged. Library only
+  for now; the Python/Node bindings do not take assets yet.
 
 ---
 

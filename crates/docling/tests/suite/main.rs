@@ -41,6 +41,7 @@ mod html_export;
 mod html_source_blocks;
 mod html_upstream;
 mod image_output;
+mod in_memory_assets;
 mod input_robustness;
 mod ipynb;
 mod iwork;
