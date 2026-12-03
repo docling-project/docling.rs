@@ -91,7 +91,7 @@ xnnpack = ["pdf", "docling-pdf/xnnpack", "docling-asr?/xnnpack"]
 ort-load-dynamic = ["pdf", "docling-pdf/ort-load-dynamic", "docling-asr?/ort-load-dynamic"]
 
 [dependencies]
-calamine = { version = "0.38", features = ["dates"] }
+calamine = { version = "0.39", features = ["dates"] }
 csv = "1.4.0"
 # DjVu input (#434): pure-Rust decoder — hidden text layer + JB2/IW44 raster —
 # MIT, no GPL deps (written from the public spec), so no DjVuLibre binary or
@@ -222,6 +222,9 @@ name = "regression"
 path = "tests/regression.rs"
 
 [dev-dependencies]
+# Builds the crafted OLE2 containers of the `.xls` DoS regression tests
+# (#1271); already in the tree through calamine 0.39.
+cfb = "0.16"
 criterion = "0.5"
 tar = "0.4"
 
