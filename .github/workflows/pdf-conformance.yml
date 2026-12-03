@@ -154,19 +154,29 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      # Informational: the numbers the doc's "Current state" table quotes. A
-      # strict count that no longer matches the doc's headline is a warning,
-      # not a failure — the table is refreshed by hand, with the reasons.
+      # A ratchet on the upstream groundtruth: every file's diff-line count
+      # must equal tests/snapshots/pdf_groundtruth.tsv. A file that got worse
+      # fails the PR; one that got better fails too until the PR records it
+      # (`scripts/conformance/pdf_groundtruth.sh --write`), so the bar never
+      # slides back unnoticed. The doc's "Current state" headline is still
+      # only checked for drift — a warning, refreshed by hand with the reasons.
       - name: Groundtruth
         if: always()
         shell: bash
         run: |
-          scripts/conformance/pdf_groundtruth.sh | tee groundtruth.txt
+          status=0
+          scripts/conformance/pdf_groundtruth.sh --check | tee groundtruth.txt || status=$?
+          # `|| true`: no such line is the passing case, and grep's exit 1
+          # would fail the step under the runner's `-eo pipefail`.
+          { grep -E '^(WORSE|BETTER|NEW|MISSING) ' groundtruth.txt || true; } | while read -r kind stem rest; do
+            echo "::error file=tests/snapshots/pdf_groundtruth.tsv::groundtruth $kind: $stem $rest"
+          done
           got=$(sed -nE 's/^Fully conformant \(strict\): +([0-9]+) \/ ([0-9]+)$/\1 \/ \2/p' groundtruth.txt)
           doc=$(grep -oE '^\*\*[0-9]+ / [0-9]+ strict\*\*' docs/PDF_CONFORMANCE.md | head -1 | tr -d '*' | sed 's/ strict//')
           if [ -n "$got" ] && [ "$got" != "$doc" ]; then
             echo "::warning file=docs/PDF_CONFORMANCE.md::groundtruth reads $got strict, the doc's headline says $doc — refresh the Current state table"
           fi
+          exit "$status"
 
       # actions/cache saves target/ in its post-step, i.e. after this runs:
       # drop what is cheap to recreate so the cache stays under the runner's

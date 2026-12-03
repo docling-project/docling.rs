@@ -1,0 +1,25 @@
+# Per-PDF diff lines against tests/data/pdf/groundtruth (0 = byte-exact),
+# docling-parse renderer. The PR gate (pdf-conformance.yml) fails when a
+# file moves either way; refresh after an intended change with
+#   scripts/conformance/pdf_groundtruth.sh --write
+2203.01017v2	24
+2206.01062	24
+2305.03393v1	0
+2305.03393v1-pg9	0
+acroform_sample	16
+amt_handbook_sample	0
+base14_fonts_rot180	0
+base14_fonts_rot270	0
+base14_fonts_rot90	0
+code_and_formula	0
+elsevier-00	236
+multi_page	32
+newspaper-00	26
+normal_4pages	8
+picture_classification	0
+redp5110_sampled	28
+right_to_left_01	2
+right_to_left_02	2
+right_to_left_03	0
+table_misidentified_as_form	0
+table_mislabeled_as_picture	24

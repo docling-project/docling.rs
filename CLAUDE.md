@@ -326,11 +326,14 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   main CI jobs never run them (both need the models + the docling-parse shim);
   `pdf-conformance.yml` does, on every PR that touches the PDF stack, the
   serializers, the fixtures or the baselines — it fails on snapshot drift and
-  uploads the regenerated tree to refresh `tests/snapshots/` from. Still
-  re-run `scripts/conformance/pdf_conformance.sh` (snapshots) and
-  `scripts/conformance/pdf_groundtruth.sh` locally in the same PR when you
-  can, and keep `docs/PDF_CONFORMANCE.md`'s numbers honest (the job only
-  warns when its strict count disagrees with the doc's headline). The
+  uploads the regenerated tree to refresh `tests/snapshots/` from, and it
+  fails when any groundtruth file's diff count leaves
+  `tests/snapshots/pdf_groundtruth.tsv` in either direction (a ratchet: an
+  intended move is recorded with `scripts/conformance/pdf_groundtruth.sh
+  --write`, in the same PR). Still re-run `scripts/conformance/pdf_conformance.sh`
+  (snapshots) and `pdf_groundtruth.sh --check` locally in the same PR when
+  you can, and keep `docs/PDF_CONFORMANCE.md`'s numbers honest (the job
+  only warns when its strict count disagrees with the doc's headline). The
   groundtruth `.md` is a serialization of the committed `groundtruth/*.json`,
   so a serializer-only change is refreshed by re-exporting that JSON — no new
   docling run needed.

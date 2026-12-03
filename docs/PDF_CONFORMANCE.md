@@ -29,8 +29,11 @@ counts as 2). `tests/snapshots/` pins the pipeline's own output
 deterministic). CI (`.github/workflows/pdf-conformance.yml`) runs both on
 every PR that touches the PDF stack, the serializers, the fixtures or the
 baselines: it fails on snapshot drift, uploads the regenerated tree to
-refresh `tests/snapshots/` from, and warns when the strict count no longer
-matches the headline below.
+refresh `tests/snapshots/` from, and fails when any groundtruth file's diff
+count differs from `tests/snapshots/pdf_groundtruth.tsv` — worse, or better
+but not recorded (`pdf_groundtruth.sh --write`), a ratchet, so the score
+only moves on purpose. It warns when the strict count no longer matches the
+headline below.
 
 ## Current state
 
