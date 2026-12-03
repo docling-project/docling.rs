@@ -988,9 +988,12 @@ fn api_error_code(e: &ApiError) -> Option<&'static str> {
     }
 }
 
-/// `{"error": msg}` plus `"code"` when the error has one.
+/// `{"error": msg, "detail": msg}` plus `"code"` when the error has one.
+/// `detail` is upstream docling-serve's spelling (FastAPI's
+/// `HTTPException`): docling's `DoclingServiceClient` reads only it, e.g. to
+/// fall back from a refused `presigned_url` target to `inbody` (#1267).
 fn error_body(msg: &str, code: Option<&'static str>) -> Json<serde_json::Value> {
-    let mut body = json!({"error": msg});
+    let mut body = json!({"error": msg, "detail": msg});
     if let Some(code) = code {
         body["code"] = json!(code);
     }

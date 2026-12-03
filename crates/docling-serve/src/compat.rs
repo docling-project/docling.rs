@@ -192,7 +192,7 @@ pub(crate) fn parse_fields(fields: &[(String, String)]) -> Result<(ConvertOption
                     _ => None,
                 }
             }
-            "target_type" => zip = value.trim() == "zip",
+            "target_type" => zip = target_is_zip(value)?,
             // docling's `PictureDescriptionApiOptions` as JSON (#670): its
             // `url` is the endpoint, `params.model` the model, an
             // `Authorization: Bearer …` header the key, `prompt` and
@@ -232,6 +232,24 @@ pub(crate) fn parse_fields(fields: &[(String, String)]) -> Result<(ConvertOption
             image_mode,
         },
     ))
+}
+
+/// Upstream's `target_type` field / `target.kind`: `inbody` (or unset) and
+/// `zip` are served here. Anything else — above all `presigned_url`, which
+/// docling's `DoclingServiceClient` asks for first — is refused with a 422
+/// before anything is fetched or queued, worded as upstream's enum
+/// validation error (`Unsupported target enum …`, carried in the body's
+/// `detail`) so that client retries with `inbody` (#1267) instead of
+/// receiving an in-body answer it cannot read as a presigned one.
+fn target_is_zip(kind: &str) -> Result<bool, ApiError> {
+    match kind.trim() {
+        "" | "inbody" => Ok(false),
+        "zip" => Ok(true),
+        other => Err(ApiError::Unsupported(format!(
+            "Unsupported target enum '{other}'. Supported values: inbody, zip. \
+             (/v1/convert takes the object-store and put targets)"
+        ))),
+    }
 }
 
 /// docling's `PictureDescriptionApiOptions` (a JSON object: `url`,
@@ -625,6 +643,18 @@ async fn read_source_request(
         .map_err(|e| body_error("bad body", e))?;
     let req: SourceRequest =
         serde_json::from_slice(&bytes).map_err(|e| ApiError::Bad(format!("bad JSON body: {e}")))?;
+    // The target is read before any source is gated or fetched: a refused one
+    // (`presigned_url`, #1267) costs the client one round trip, not a
+    // download it then repeats.
+    let zip_target = match req
+        .target
+        .as_ref()
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+    {
+        None => false,
+        Some(kind) => target_is_zip(kind)?,
+    };
     let mut specs = req.sources;
     specs.extend(
         req.http_sources
@@ -690,20 +720,8 @@ async fn read_source_request(
     } else {
         json_fields(&req.options)
     };
-    match req
-        .target
-        .as_ref()
-        .and_then(|t| t.get("kind"))
-        .and_then(Value::as_str)
-    {
-        None | Some("inbody") => {}
-        Some("zip") => fields.push(("target_type".into(), "zip".into())),
-        Some(other) => {
-            return Err(ApiError::Unsupported(format!(
-                "target kind {other:?} is not served on this route (inbody, zip); \
-                 /v1/convert takes the object-store and put targets"
-            )))
-        }
+    if zip_target {
+        fields.push(("target_type".into(), "zip".into()));
     }
     Ok((named, fields))
 }
@@ -914,7 +932,7 @@ pub(crate) fn split_chunk_fields(
         match name.as_str() {
             "chunking_include_raw_text" => chunk.include_raw_text = flag()?,
             "include_converted_doc" => chunk.include_converted_doc = flag()?,
-            "target_type" => chunk.zip = value.trim() == "zip",
+            "target_type" => chunk.zip = target_is_zip(value)?,
             // `HierarchicalChunkerOptions` has no tokenizer fields.
             "chunking_max_tokens" if hybrid => {
                 let n: usize = value

@@ -1738,6 +1738,12 @@ components:
       type: object
       properties:
         error: { type: string }
+        detail:
+          type: string
+          description: >
+            The same message under upstream docling-serve's name (FastAPI's
+            `HTTPException.detail`), which docling's `DoclingServiceClient`
+            reads — e.g. a refused `presigned_url` target (#1267).
         code:
           type: string
           enum: [password_required, wrong_password, not_decryptable, malformed_encryption]
@@ -1849,7 +1855,8 @@ components:
         `do_picture_classification`, `document_timeout`, `images_scale`,
         `pipeline` (vlm; others select by input format), `ocr_engine`
         (tesseract / tesserocr / tesseract_cli → Tesseract, the rest → the
-        built-in PP-OCR), `ocr_lang`, `target_type` (zip). This server's own
+        built-in PP-OCR), `ocr_lang`, `target_type` (zip; any value but `inbody` / `zip` — e.g.
+        `presigned_url` — is a 422, #1267). This server's own
         option names (`strict`, `password`, …) are read too; everything
         else is ignored.
       properties:

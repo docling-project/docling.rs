@@ -2737,6 +2737,14 @@ These are deliberate or unavoidable divergences, not bugs.
     `image` (#1258), as upstream's does. `doctags_content` is `null`, because there is no DocTags writer.
     `timings` is `{}`. A failed document answers a `200` envelope with
     `status: "failure"`, as upstream does for a conversion error.
+    Targets are `inbody` and `zip`; any other `target_type` / `target.kind`
+    — `presigned_url`, which docling's `DoclingServiceClient` (and so
+    `docling-mcp`) asks for first — is a 422 before anything is fetched or
+    queued, its body's `detail` worded as upstream's enum validation error
+    (`Unsupported target enum 'presigned_url'. Supported values: inbody,
+    zip.`), so the client retries with `inbody` as it does against an
+    upstream server without artifact storage (#1267). Every error body
+    carries upstream's `detail` beside this server's `error`.
     Upstream's chunk routes are served too (#1259): `POST
     /v1/chunk/{hybrid,hierarchical}/{file,source}` and their `/async`
     variants, with `convert_*` / `chunking_*` fields (or `convert_options` /
