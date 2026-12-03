@@ -900,10 +900,12 @@ fn chunk_tokenizer(value: &str) -> Result<Option<String>, ApiError> {
 /// flattened into the same names — into the conversion options (`convert_*`,
 /// read as [`parse_fields`] reads `/v1/convert/file`'s; `to_formats` is not
 /// one) and the chunker's (`chunking_*`, `include_converted_doc`,
-/// `target_type`). The chunker knobs with no equivalent here
-/// (`use_markdown_tables`, `use_markdown_images`, `image_placeholder`) are
-/// accepted and ignored, as the convert routes ignore theirs; `chunker` is
-/// the route's.
+/// `target_type`). `use_markdown_tables` prints the tables as Markdown
+/// tables (#1269), for either chunker as docling-serve's
+/// `HierarchicalChunkerOptions` / `HybridChunkerOptions` both carry it; the
+/// knobs with no equivalent here (`use_markdown_images`,
+/// `image_placeholder`) are accepted and ignored, as the convert routes
+/// ignore theirs; `chunker` is the route's.
 pub(crate) fn split_chunk_fields(
     kind: docling::chunks::ChunkerKind,
     fields: &[(String, String)],
@@ -944,6 +946,7 @@ pub(crate) fn split_chunk_fields(
                 chunk.options.max_tokens = Some(n);
             }
             "chunking_merge_peers" if hybrid => chunk.options.merge_peers = Some(flag()?),
+            "chunking_use_markdown_tables" => chunk.options.markdown_tables = Some(flag()?),
             "chunking_tokenizer" if hybrid => chunk.options.tokenizer = chunk_tokenizer(value)?,
             _ => {}
         }
