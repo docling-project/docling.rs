@@ -2339,11 +2339,12 @@ fn drop_shadow_runs(glyphs: &mut Vec<Glyph>) {
                 }
                 _ => false,
             };
-        let start = pen(b).filter(|p| p[2] > 0.0 && !b.ch.is_whitespace() && !continues);
-        let mut copy = 0;
-        if let Some([xj, yj, sj]) = start {
+        let sized = pen(b).filter(|p| p[2] > 0.0 && !b.ch.is_whitespace());
+        let start = sized.filter(|_| !continues);
+        let mut copy = usize::from(sized.is_some() && lone_restamp(glyphs, j));
+        if let (0, Some([xj, yj, sj])) = (copy, start) {
             let lo = j.saturating_sub(LOOKBACK);
-            let candidates = earlier.entry((b.ch, b.font)).or_default();
+            let candidates = earlier.get(&(b.ch, b.font)).map_or(&[][..], Vec::as_slice);
             for &i in candidates.iter().rev().take_while(|&&i| i >= lo) {
                 let Some([xi, yi, si]) = pen(&glyphs[i]) else {
                     continue;
@@ -2395,9 +2396,13 @@ fn drop_shadow_runs(glyphs: &mut Vec<Glyph>) {
                     break;
                 }
             }
-            if copy == 0 {
-                candidates.push(j);
-            }
+        }
+        // Every kept glyph may be an original — also one that continues the
+        // glyph before it: faux bold stamps `).` again right after `kann).`,
+        // whose `)` continues the `n` (#1279). Only a copy's *start* has to
+        // open a run (the `PAT` guard above).
+        if copy == 0 && sized.is_some() {
+            earlier.entry((b.ch, b.font)).or_default().push(j);
         }
         if copy > 0 {
             keep[j..j + copy].iter_mut().for_each(|k| *k = false);
@@ -2408,6 +2413,58 @@ fn drop_shadow_runs(glyphs: &mut Vec<Glyph>) {
     }
     let mut it = keep.into_iter();
     glyphs.retain(|_| it.next().unwrap_or(true));
+}
+
+/// Whether glyph `j` re-stamps the glyph drawn just before it, alone — faux
+/// bold of a lone mark (#1279: Prince prints a bold `;` or footnote `4` as
+/// the glyph drawn twice, the copy 0.01–0.05 em along the line), which
+/// [`drop_shadow_runs`] leaves alone (a copy is two glyphs at least) and the
+/// sanitizer's overprint fold misses once the shift passes its 0.5 pt (a
+/// 12 pt `;` shifted 0.047 em) or the copy sits on a tiny glyph's own pen
+/// (0.012 em of a 4.8 pt marker reads like a decomposed ligature). The same
+/// character, font and size, its pen shifted by more than 0.01 em and at
+/// most 0.15 em on each axis, and by less than half the glyph's own width,
+/// so its box lies mostly over the original's: a doubled letter sits a whole
+/// advance on (`ll`, 0.22 em). A series of the same character at one step —
+/// dot leaders squeezed by `Tc` — is no re-stamp: neither the glyph before
+/// the original nor the one after the copy may repeat it within the window.
+/// An upright pen is needed; a rotated run is left alone, and so is a
+/// right-to-left letter (a kashida segment, see below).
+fn lone_restamp(glyphs: &[Glyph], j: usize) -> bool {
+    const NEAR_EM: f32 = 0.15;
+    const SAME_EM: f32 = 0.01;
+    let pen = |g: &Glyph| if g.quad.is_none() { g.pen } else { None };
+    let Some(i) = j.checked_sub(1) else {
+        return false;
+    };
+    let (a, b) = (&glyphs[i], &glyphs[j]);
+    let (Some([xa, ya, sa]), Some([xb, yb, sb])) = (pen(a), pen(b)) else {
+        return false;
+    };
+    if a.ch != b.ch || a.font != b.font || sb <= 0.0 || (sa - sb).abs() > SAME_EM * sb {
+        return false;
+    }
+    // A right-to-left letter drawn again just past itself is a kashida
+    // (elongation) segment re-drawn for length, which docling-parse folds by
+    // its own 0.5 pt rule only (`dp_lines`, the overprint duplicate):
+    // `right_to_left_02`'s `واووود` keeps docling's reading.
+    if crate::dp_lines::is_rtl_char(b.ch) {
+        return false;
+    }
+    let (dx, dy) = ((xb - xa).abs(), (yb - ya).abs());
+    let width = (b.r - b.l).abs();
+    if dx + dy <= SAME_EM * sb || dx.max(dy) > NEAR_EM * sb || dx.hypot(dy) >= 0.5 * width {
+        return false;
+    }
+    let near_same = |k: usize, of: [f32; 3]| {
+        glyphs.get(k).is_some_and(|g| {
+            g.ch == b.ch
+                && pen(g).is_some_and(|[x, y, _]| {
+                    (x - of[0]).abs() <= NEAR_EM * sb && (y - of[1]).abs() <= NEAR_EM * sb
+                })
+        })
+    };
+    !(i > 0 && near_same(i - 1, [xa, ya, sa])) && !near_same(j + 1, [xb, yb, sb])
 }
 
 /// How many marked-content spans may be open for one's `/ActualText` to be
@@ -6189,6 +6246,87 @@ mod base14_fonts {
         ];
         for (name, content, want) in cases {
             assert_eq!(lines(&[H, HB], &content), want, "{name}");
+        }
+    }
+
+    /// #1279: faux bold — each run drawn twice, the copy right after its
+    /// original and 0.01–0.05 em along the line (Prince). A lone mark (`;`
+    /// at 12 pt shifted 0.047 em, a 4.8 pt raised `4` shifted 0.012 em) and
+    /// a two-glyph run starting where the word before ends (`).`, whose `)`
+    /// continues the `n`) read once, as the page shows them; a doubled
+    /// letter, squeezed dot leaders, a lone mark drawn again a full advance
+    /// on and `BAT` / `PAT` (#1151, above) stay.
+    #[test]
+    fn faux_bold_restamps_read_once() {
+        const H: &[u8] =
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+        let read = |runs: &[(f32, f32, f32, &str)]| -> Vec<String> {
+            let content: String = runs
+                .iter()
+                .map(|(x, y, size, t)| format!("BT /F1 {size} Tf 1 0 0 1 {x} {y} Tm ({t}) Tj ET\n"))
+                .collect();
+            cells(&pdf_with_fonts(&[H], content.as_bytes()))
+                .into_iter()
+                .map(|c| c.text)
+                .collect()
+        };
+        let twice = |runs: &[(f32, f32, f32, &'static str)], along: f32| {
+            runs.iter()
+                .flat_map(|&(x, y, s, t)| [(x, y, s, t), (x + along * s, y, s, t)])
+                .collect::<Vec<_>>()
+        };
+        type Runs = Vec<(f32, f32, f32, &'static str)>;
+        let cases: [(&str, Runs, f32); 3] = [
+            (
+                "lone ;",
+                vec![
+                    (50.0, 700.0, 12.0, "Dies kann"),
+                    (103.352, 700.0, 12.0, ";"),
+                ],
+                0.047,
+            ),
+            (
+                "lone 4",
+                vec![(50.0, 700.0, 8.0, "Dies kann"), (85.968, 702.0, 4.8, "4")],
+                0.012,
+            ),
+            (
+                "two-glyph",
+                vec![
+                    (50.0, 700.0, 13.0, "Dies kann"),
+                    (107.798, 700.0, 13.0, ")."),
+                ],
+                0.047,
+            ),
+        ];
+        for (name, runs, along) in cases {
+            assert_eq!(read(&twice(&runs, along)), read(&runs), "{name}");
+        }
+        // Counter-cases that stay.
+        for (name, content, want) in [
+            (
+                "doubled letter",
+                vec![(72.0, 700.0, 12.0, "Hello")],
+                "Hello",
+            ),
+            (
+                "leaders",
+                vec![
+                    (72.0, 700.0, 12.0, "a"),
+                    (80.0, 700.0, 12.0, "."),
+                    (81.0, 700.0, 12.0, "."),
+                    (82.0, 700.0, 12.0, "."),
+                    (83.0, 700.0, 12.0, "."),
+                ],
+                "a....",
+            ),
+            (
+                "mark an advance on",
+                vec![(72.0, 700.0, 12.0, "x;"), (78.0, 700.0, 12.0, ";")],
+                "x;;",
+            ),
+        ] {
+            assert_eq!(read(&content).concat().replace(' ', ""), want, "{name}");
         }
     }
 
