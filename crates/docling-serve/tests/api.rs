@@ -3206,6 +3206,59 @@ async fn hybrid_chunk_route_counts_tokens_with_the_requested_tokenizer() {
     }
 }
 
+/// #1269: `chunking_use_markdown_tables=true` prints the table as a
+/// Markdown table on both chunk routes — the issue's `prices.md`, whose
+/// chunk text Python docling-serve 1.41.0 answers with — and `false` keeps
+/// the triplets; the native `to=chunks` takes `chunk_markdown_tables`.
+#[tokio::test]
+async fn chunk_routes_honor_use_markdown_tables() {
+    const PRICES: &str = "# Plans\n\n| Plan | Price | Seats |\n|------|-------|-------|\n\
+                          | Pro  | $49   | 5     |\n| Team | $99   | 20    |\n";
+    const MARKDOWN: &str =
+        "Plans\n| Plan   | Price   |   Seats |\n|--------|---------|---------|\n\
+                            | Pro    | $49     |       5 |\n| Team   | $99     |      20 |";
+    const TRIPLETS: &str =
+        "Plans\nPro, Price = $49. Pro, Seats = 5. Team, Price = $99. Team, Seats = 20";
+    let tok = TestTokenizer::new("1269-markdown-tables");
+    for (route, markdown, want) in [
+        ("hybrid", "true", MARKDOWN),
+        ("hybrid", "false", TRIPLETS),
+        ("hierarchical", "true", MARKDOWN),
+        ("hierarchical", "false", TRIPLETS),
+    ] {
+        let mut fields = vec![("chunking_use_markdown_tables", markdown)];
+        let path = tok.path();
+        if route == "hybrid" {
+            fields.push(("chunking_tokenizer", &path));
+            fields.push(("chunking_max_tokens", "512"));
+        }
+        let (ct, body) = upload(&[("prices.md", PRICES.as_bytes())], &fields);
+        let response = app()
+            .oneshot(post(&format!("/v1/chunk/{route}/file"), &ct, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{route} {markdown}");
+        let v = json_body(response).await;
+        let chunks = v["chunks"].as_array().unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(chunks.len(), 1, "{v}");
+        assert_eq!(chunks[0]["text"], want, "{route} {markdown}");
+    }
+
+    let (ct, body) = multipart(
+        "prices.md",
+        PRICES.as_bytes(),
+        &[
+            ("to", "chunks"),
+            ("chunker", "hierarchical"),
+            ("chunk_markdown_tables", "true"),
+        ],
+    );
+    let response = app().oneshot(convert_request(&ct, body, "")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+    assert_eq!(v["hierarchical"][0]["contextualize"], MARKDOWN, "{v}");
+}
+
 #[tokio::test]
 async fn chunk_routes_reject_what_they_cannot_serve() {
     // An unknown chunker is upstream's 404.

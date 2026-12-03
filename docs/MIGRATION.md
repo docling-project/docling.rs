@@ -2755,8 +2755,14 @@ These are deliberate or unavoidable divergences, not bugs.
     Differences: `chunking_tokenizer` names a server-local `tokenizer.json`
     — upstream's default id is the server's default tokenizer, another id
     reads `.models/chunk/<id>/tokenizer.json`, and an id with no file is a
-    400 rather than a download; `use_markdown_tables`,
-    `use_markdown_images` and `image_placeholder` are accepted and ignored;
+    400 rather than a download; `use_markdown_tables` prints the tables
+    as Markdown tables (#1269 — docling-core's `MarkdownTableSerializer`
+    and the hybrid chunker's `repeat_table_header` split, the header row
+    atop every piece and a too-wide table cut into column sub-tables,
+    byte-identical to docling-core 2.108 on our cross-checks; also
+    `chunk_markdown_tables` on `to=chunks`, `--chunk-markdown-tables`,
+    the bindings' `use_markdown_tables`); `use_markdown_images` and
+    `image_placeholder` are accepted and ignored;
     `captions` is `null`, as docling-core's chunkers leave it.
 
 20. **PDF text-layer typography** (#919, #920, #922, #923). Four fixes to how

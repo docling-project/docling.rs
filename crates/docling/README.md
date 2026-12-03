@@ -186,7 +186,12 @@ for chunk in chunker.chunk(doc):
 (`DOCLING_CHUNK_TOKENIZER`, `DOCLING_CHUNK_MAX_TOKENS` override it;
 per run `--chunker hierarchical|hybrid`, `--chunk-tokenizer`,
 `--chunk-max-tokens`, `--no-chunk-merge-peers` and the matching serve
-fields, #256). Also in the [Node bindings](../docling-node)
+fields, #256). Tables print as docling's triplet sentences by default;
+`TableFormat::Markdown` (`HybridChunker::with_table_format`,
+`HierarchicalChunker::chunk_as`; `--chunk-markdown-tables`, serve's
+`chunk_markdown_tables` / `chunking_use_markdown_tables`, the bindings'
+`use_markdown_tables` / `useMarkdownTables`, #1269) prints them as Markdown
+tables, a split table repeating its header row in every piece. Also in the [Node bindings](../docling-node)
 (`chunkFile` / `chunkDocument`), the [Python bindings](../docling-py)
 (`docling_rs.chunking`) and the [RAG subsystem](../docling-rag).
 

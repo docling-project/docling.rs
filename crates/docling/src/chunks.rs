@@ -10,7 +10,7 @@
 //! override the environment-derived tokenizer/budget; the env knobs stay the
 //! operator-side defaults.
 
-use docling_core::chunker::{contextualize, DocChunk, HierarchicalChunker};
+use docling_core::chunker::{contextualize, DocChunk, HierarchicalChunker, TableFormat};
 use docling_core::DoclingDocument;
 
 /// Which chunker's records `to=chunks` returns (docling's service-datamodel
@@ -54,6 +54,18 @@ pub struct ChunkOptions {
     /// Hybrid peer-merging (docling's `merge_peers`, default true); `None`
     /// keeps the chunker default.
     pub merge_peers: Option<bool>,
+    /// Print the tables as Markdown tables instead of docling's triplets
+    /// (docling's `use_markdown_tables`, default false, #1269) — both
+    /// chunkers; the hybrid one repeats the header row atop every piece of
+    /// a table it splits.
+    pub markdown_tables: Option<bool>,
+}
+
+impl ChunkOptions {
+    /// The table format [`Self::markdown_tables`] selects.
+    pub fn table_format(&self) -> TableFormat {
+        TableFormat::from_markdown_flag(self.markdown_tables.unwrap_or(false))
+    }
 }
 
 fn records(chunks: &[DocChunk]) -> serde_json::Value {
@@ -96,7 +108,7 @@ pub fn chunk_records_with(
 ) -> Result<serde_json::Value, String> {
     let mut out = serde_json::json!({});
     if options.chunker != Some(ChunkerKind::Hybrid) {
-        let hierarchical = HierarchicalChunker.chunk(document);
+        let hierarchical = HierarchicalChunker.chunk_as(document, options.table_format());
         out["hierarchical"] = records(&hierarchical);
     }
     if options.chunker == Some(ChunkerKind::Hierarchical) {
@@ -154,7 +166,8 @@ fn hybrid_chunker(
         .or_else(|| docling_core::env::parse("DOCLING_CHUNK_MAX_TOKENS"))
         .unwrap_or(256);
     let tok = docling_core::chunker::HuggingFaceTokenizer::from_file(tok_path, max_tokens)?;
-    let mut chunker = docling_core::chunker::HybridChunker::new(tok);
+    let mut chunker =
+        docling_core::chunker::HybridChunker::new(tok).with_table_format(options.table_format());
     if let Some(mp) = options.merge_peers {
         chunker = chunker.with_merge_peers(mp);
     }
@@ -196,7 +209,9 @@ pub fn chunk_list(
             .collect()
     };
     match kind {
-        ChunkerKind::Hierarchical => Ok(plain(HierarchicalChunker.chunk(document))),
+        ChunkerKind::Hierarchical => Ok(plain(
+            HierarchicalChunker.chunk_as(document, options.table_format()),
+        )),
         #[cfg(feature = "chunking")]
         ChunkerKind::Hybrid => {
             use docling_core::chunker::ChunkTokenizer;

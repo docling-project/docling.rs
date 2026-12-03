@@ -2315,6 +2315,9 @@ pub struct ChunkOptions {
     /// Merge undersized peer chunks with the same headings (hybrid only).
     /// Default `true`, matching docling.
     pub merge_peers: Option<bool>,
+    /// Print tables as Markdown tables instead of docling's triplet
+    /// sentences (docling's `use_markdown_tables`, #1269). Default `false`.
+    pub use_markdown_tables: Option<bool>,
 }
 
 /// One chunk record — the analogue of docling's `DocChunk`.
@@ -2340,6 +2343,7 @@ struct ChunkConfig {
     tokenizer: Option<String>,
     max_tokens: usize,
     merge_peers: bool,
+    tables: docling::chunker::TableFormat,
 }
 
 fn build_chunk_config(options: Option<ChunkOptions>) -> Result<ChunkConfig> {
@@ -2359,6 +2363,9 @@ fn build_chunk_config(options: Option<ChunkOptions>) -> Result<ChunkConfig> {
         tokenizer: o.tokenizer,
         max_tokens: o.max_tokens.unwrap_or(256) as usize,
         merge_peers: o.merge_peers.unwrap_or(true),
+        tables: docling::chunker::TableFormat::from_markdown_flag(
+            o.use_markdown_tables.unwrap_or(false),
+        ),
     })
 }
 
@@ -2398,9 +2405,10 @@ fn run_chunker_with(
         .map_err(convert_err)?;
         HybridChunker::new(tok)
             .with_merge_peers(cfg.merge_peers)
+            .with_table_format(cfg.tables)
             .chunk_with(doc, &mut native_sink);
     } else {
-        HierarchicalChunker.chunk_with(doc, &mut native_sink);
+        HierarchicalChunker.chunk_with_format(doc, cfg.tables, &mut native_sink);
     }
     Ok(())
 }

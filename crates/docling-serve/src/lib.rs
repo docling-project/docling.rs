@@ -178,12 +178,15 @@
 //!   the instance's taxonomy (extension schema and linkbases, taxonomy
 //!   packages), docling's `XBRLBackendOptions.taxonomy`; without it the fact
 //!   graph has no presentation/calculation hierarchy
-//! - `chunker`, `chunk_tokenizer`, `chunk_max_tokens`, `chunk_merge_peers` —
-//!   per-request `to=chunks` configuration (#256, mirroring docling's
-//!   service-datamodel `ChunkerType`/`HybridChunkerOptions`): pick one
-//!   chunker (`hierarchical` | `hybrid`; unset returns both), a server-local
+//! - `chunker`, `chunk_tokenizer`, `chunk_max_tokens`, `chunk_merge_peers`,
+//!   `chunk_markdown_tables` — per-request `to=chunks` configuration (#256,
+//!   mirroring docling's service-datamodel
+//!   `ChunkerType`/`HybridChunkerOptions`): pick one chunker
+//!   (`hierarchical` | `hybrid`; unset returns both), a server-local
 //!   relative `tokenizer.json` path, the hybrid token budget (default 256 /
-//!   `DOCLING_CHUNK_MAX_TOKENS`) and peer-merging (default true). An
+//!   `DOCLING_CHUNK_MAX_TOKENS`), peer-merging (default true) and Markdown
+//!   tables instead of triplets (`use_markdown_tables`, default false,
+//!   #1269). An
 //!   explicitly requested `chunker=hybrid` without a usable tokenizer is a
 //!   400 instead of the legacy silent skip
 //!
@@ -848,6 +851,9 @@ struct ConvertOptions {
     /// Hybrid peer-merging for `to=chunks` (docling's `merge_peers`, default
     /// true, #256).
     chunk_merge_peers: Option<bool>,
+    /// Markdown tables instead of triplets in `to=chunks` (docling's
+    /// `use_markdown_tables`, default false, #1269) — both chunkers.
+    chunk_markdown_tables: Option<bool>,
 }
 
 impl ConvertOptions {
@@ -1267,6 +1273,7 @@ fn parse_chunk_options(
         tokenizer: options.chunk_tokenizer.clone(),
         max_tokens: options.chunk_max_tokens,
         merge_peers: options.chunk_merge_peers,
+        markdown_tables: options.chunk_markdown_tables,
     })
 }
 

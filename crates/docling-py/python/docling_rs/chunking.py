@@ -273,6 +273,7 @@ def _run(
     size: int = 256,
     merge_peers: bool = True,
     overlap: float = 0.05,
+    use_markdown_tables: bool = False,
 ) -> Iterator[DocChunk]:
     # `size` is the chunk budget in the chunker's unit: tokens for "hybrid"
     # (max_tokens), words for "window" (max_words); "hierarchical" ignores it.
@@ -282,7 +283,9 @@ def _run(
     # iterator early cancels the background chunking.
     doc_json = _document_json(dl_doc)
     mapper = _RefMapper(json.loads(doc_json))
-    stream = _chunk_document(doc_json, chunker, tokenizer, size, merge_peers, overlap)
+    stream = _chunk_document(
+        doc_json, chunker, tokenizer, size, merge_peers, overlap, use_markdown_tables
+    )
     for record in stream:
         r = json.loads(record)
         doc_items = r["doc_items"]
@@ -312,10 +315,18 @@ BaseChunker = _BaseChunker
 class HierarchicalChunker(_BaseChunker):
     """docling's structure-driven chunker: one chunk per document item (whole
     lists, triplet-serialized tables, picture captions), heading path as
-    metadata."""
+    metadata.
+
+    :param use_markdown_tables: print tables as Markdown tables instead of
+        triplet sentences — docling's ``ChunkingDocSerializer`` given a
+        ``MarkdownTableSerializer`` (docling-serve's ``use_markdown_tables``).
+    """
+
+    def __init__(self, use_markdown_tables: bool = False):
+        self.use_markdown_tables = use_markdown_tables
 
     def chunk(self, dl_doc: Any) -> Iterator[DocChunk]:
-        return _run(dl_doc, "hierarchical")
+        return _run(dl_doc, "hierarchical", use_markdown_tables=self.use_markdown_tables)
 
 
 class HybridChunker(_BaseChunker):
@@ -330,10 +341,17 @@ class HybridChunker(_BaseChunker):
         MiniLM embedding model is 256).
     :param merge_peers: merge undersized peer chunks with identical headings
         (docling's default ``True``).
+    :param use_markdown_tables: print tables as Markdown tables instead of
+        triplet sentences (docling-serve's ``use_markdown_tables``); a table
+        split across chunks repeats its header row in each.
     """
 
     def __init__(
-        self, tokenizer: Optional[str] = None, max_tokens: int = 256, merge_peers: bool = True
+        self,
+        tokenizer: Optional[str] = None,
+        max_tokens: int = 256,
+        merge_peers: bool = True,
+        use_markdown_tables: bool = False,
     ):
         if tokenizer is not None and not isinstance(tokenizer, str):
             raise TypeError(
@@ -343,6 +361,7 @@ class HybridChunker(_BaseChunker):
         self.tokenizer = tokenizer
         self.max_tokens = max_tokens
         self.merge_peers = merge_peers
+        self.use_markdown_tables = use_markdown_tables
 
     def chunk(self, dl_doc: Any) -> Iterator[DocChunk]:
         # The document goes to the engine as docling-JSON (``_document_json``)
@@ -359,7 +378,12 @@ class HybridChunker(_BaseChunker):
             if cached.exists():
                 tokenizer = str(cached)
         return _run(
-            dl_doc, "hybrid", tokenizer, size=self.max_tokens, merge_peers=self.merge_peers
+            dl_doc,
+            "hybrid",
+            tokenizer,
+            size=self.max_tokens,
+            merge_peers=self.merge_peers,
+            use_markdown_tables=self.use_markdown_tables,
         )
 
 

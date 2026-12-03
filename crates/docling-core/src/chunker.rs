@@ -6,8 +6,9 @@
 //! * [`HierarchicalChunker`] walks the document tree and yields one chunk per
 //!   top-level item (paragraph, whole list, table, picture caption, …), each
 //!   carrying the heading path it sits under. Tables are serialized in
-//!   docling's *triplet* form (`row, column = value`), pictures contribute
-//!   their captions.
+//!   docling's *triplet* form (`row, column = value`) by default, or as
+//!   Markdown tables ([`TableFormat::Markdown`], docling's
+//!   `MarkdownTableSerializer`, #1269); pictures contribute their captions.
 //! * [`HybridChunker`] refines the hierarchical chunks with a tokenizer:
 //!   oversized chunks are split (at item boundaries first, then within the
 //!   text by docling's `semchunk` algorithm), and undersized neighbours that
@@ -23,6 +24,35 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::document::{DoclingDocument, Node, Table};
+
+mod markdown_table;
+
+/// How a chunk prints a table — the table serializer docling's
+/// `ChunkingDocSerializer` is given (docling-serve's
+/// `chunking_use_markdown_tables`, #1269).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableFormat {
+    /// `TripletTableSerializer`: `row, column = value` sentences — docling's
+    /// default, what embedders read best.
+    #[default]
+    Triplet,
+    /// `MarkdownTableSerializer`: the table as the Markdown export prints it
+    /// (a padded GitHub pipe table), so a chunk keeps the rows and columns.
+    /// [`HybridChunker`] splits an oversized one repeating the header row on
+    /// every piece, and cuts a table too wide for that by columns.
+    Markdown,
+}
+
+impl TableFormat {
+    /// docling's `use_markdown_tables` flag.
+    pub fn from_markdown_flag(markdown: bool) -> Self {
+        if markdown {
+            Self::Markdown
+        } else {
+            Self::Triplet
+        }
+    }
+}
 
 /// What kind of document item a [`ChunkItem`] points at — only what the
 /// hybrid splitting logic needs to know.
@@ -108,13 +138,39 @@ impl HierarchicalChunker {
     /// numbering only for a document without an item tree, so the refs are
     /// mapped onto the export's items ([`RefMapper`]).
     pub fn chunk_with(&self, doc: &DoclingDocument, sink: &mut dyn FnMut(DocChunk) -> bool) {
+        self.chunk_with_format(doc, TableFormat::Triplet, sink);
+    }
+
+    /// [`Self::chunk`] with the tables printed as `tables` says (#1269) —
+    /// docling's `HierarchicalChunker` over a `ChunkingDocSerializer` given
+    /// that table serializer.
+    pub fn chunk_as(&self, doc: &DoclingDocument, tables: TableFormat) -> Vec<DocChunk> {
+        let mut chunks = Vec::new();
+        self.chunk_with_format(doc, tables, &mut |c| {
+            chunks.push(c);
+            true
+        });
+        chunks
+    }
+
+    /// [`Self::chunk_with`] with the tables printed as `tables` says.
+    pub fn chunk_with_format(
+        &self,
+        doc: &DoclingDocument,
+        tables: TableFormat,
+        sink: &mut dyn FnMut(DocChunk) -> bool,
+    ) {
         let mut mapper = RefMapper::new(&doc.export_to_json_value());
-        Self::walk_nodes(doc, &mut |c| sink(mapper.remap(c)));
+        Self::walk_nodes(doc, tables, &mut |c| sink(mapper.remap(c)));
     }
 
     /// The walk itself, its refs in the flat nodes' numbering — what
     /// [`HybridChunker`] splits and merges before the refs are mapped.
-    fn walk_nodes(doc: &DoclingDocument, sink: &mut dyn FnMut(DocChunk) -> bool) {
+    fn walk_nodes(
+        doc: &DoclingDocument,
+        tables: TableFormat,
+        sink: &mut dyn FnMut(DocChunk) -> bool,
+    ) {
         // The Markdown-fallback marks (#1205) are the Markdown export's alone.
         let strip = crate::fallback::any_marks();
         let mut sink = |mut c: DocChunk| {
@@ -130,6 +186,7 @@ impl HierarchicalChunker {
             sink(c)
         };
         let mut w = Walker {
+            tables,
             alloc: Alloc::default(),
             headings: BTreeMap::new(),
             stopped: false,
@@ -556,6 +613,8 @@ impl Alloc {
 }
 
 struct Walker<'s> {
+    /// How the tables print (#1269).
+    tables: TableFormat,
     alloc: Alloc,
     /// Active heading per docling level (title = 0, `section_header` = its
     /// `level`), pruned like docling's `heading_by_level`.
@@ -928,7 +987,10 @@ impl Walker<'_> {
                     });
                 }
                 let self_ref = self.alloc.table();
-                let body = triplet_table_text(t);
+                let body = match self.tables {
+                    TableFormat::Triplet => triplet_table_text(t),
+                    TableFormat::Markdown => markdown_table_text(t),
+                };
                 items.push(ChunkItem {
                     self_ref,
                     kind: ChunkItemKind::Table,
@@ -1223,7 +1285,7 @@ fn triplet_table_text(t: &Table) -> String {
         .enumerate()
         .map(|(ri, r)| {
             (0..r.len())
-                .map(|ci| cell_chunk_text(t, &anchors, ri, ci))
+                .map(|ci| cell_chunk_text(t, &anchors, ri, ci, TableFormat::Triplet))
                 .collect()
         })
         .collect();
@@ -1315,6 +1377,33 @@ fn triplet_table_text(t: &Table) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(". ")
+}
+
+/// docling's `MarkdownTableSerializer` under the chunking serializer (#1269):
+/// the Markdown export's table ([`crate::markdown`]'s `render_table` — one
+/// header row, docling-core#723's stacked-header flattening, tabulate's
+/// padding and numeric right-alignment) over the cells' raw text, as the
+/// chunking serializer neither escapes underscores nor HTML. A rich cell
+/// prints its blocks, a nested table as a Markdown table of its own, which
+/// the grid then folds onto one line.
+fn markdown_table_text(t: &Table) -> String {
+    let anchors = t.span_anchors();
+    let mut grid = t.clone();
+    grid.cell_blocks = None;
+    for (ri, row) in grid.rows.iter_mut().enumerate() {
+        for (ci, cell) in row.iter_mut().enumerate() {
+            // The Markdown-fallback marks (#1205) go before the widths are
+            // measured — the chunk text drops them.
+            *cell = crate::fallback::strip_owned(cell_chunk_text(
+                t,
+                &anchors,
+                ri,
+                ci,
+                TableFormat::Markdown,
+            ));
+        }
+    }
+    crate::markdown::render_table(&grid, false)
 }
 
 /// Split a markdown-flavoured text into docling's inline-item granularity: a
@@ -1604,7 +1693,13 @@ fn split_plain_by_runs(segment: &str, runs: &[crate::InlineRun]) -> Option<Vec<S
 /// sentences, pictures as an empty placeholder. Plain cells use the flat text
 /// with the markdown image placeholder stripped (the chunking serializer's
 /// `image_placeholder` is empty).
-fn cell_chunk_text(t: &Table, anchors: &[Vec<(usize, usize)>], r: usize, c: usize) -> String {
+fn cell_chunk_text(
+    t: &Table,
+    anchors: &[Vec<(usize, usize)>],
+    r: usize,
+    c: usize,
+    tables: TableFormat,
+) -> String {
     // A rich cell's blocks live on its anchor; every position it covers
     // reads them (docling-core#857, #777).
     let (ar, ac) = anchors
@@ -1621,7 +1716,7 @@ fn cell_chunk_text(t: &Table, anchors: &[Vec<(usize, usize)>], r: usize, c: usiz
     {
         let mut parts: Vec<String> = Vec::new();
         for node in blocks.iter() {
-            let part = block_chunk_text(node);
+            let part = block_chunk_text(node, tables);
             if !part.is_empty() {
                 parts.push(part);
             }
@@ -1641,13 +1736,16 @@ fn cell_chunk_text(t: &Table, anchors: &[Vec<(usize, usize)>], r: usize, c: usiz
 }
 
 /// One block of a rich cell, serialized for chunking.
-fn block_chunk_text(node: &Node) -> String {
+fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
     match node {
         Node::Paragraph { text } | Node::ListText { text, .. } => unescape_text(text),
-        Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph()),
+        Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph(), tables),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
         Node::Code { text, .. } => crate::markdown::code_fence("", &unescape_text(text)),
-        Node::Table(inner) => triplet_table_text(inner),
+        Node::Table(inner) => match tables {
+            TableFormat::Triplet => triplet_table_text(inner),
+            TableFormat::Markdown => markdown_table_text(inner),
+        },
         Node::Picture { caption, .. } => caption
             .as_deref()
             .filter(|c| !c.is_empty())
@@ -1675,11 +1773,11 @@ fn block_chunk_text(node: &Node) -> String {
         | Node::Prov { inner, .. }
         | Node::Track { inner, .. }
         | Node::ScriptText { inner, .. }
-        | Node::Commented { inner, .. } => block_chunk_text(inner),
+        | Node::Commented { inner, .. } => block_chunk_text(inner, tables),
         Node::Group { layer: Some(_), .. } => String::new(),
         Node::Group { children, .. } => children
             .iter()
-            .map(block_chunk_text)
+            .map(|n| block_chunk_text(n, tables))
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
@@ -1714,6 +1812,7 @@ pub trait ChunkTokenizer {
 pub struct HybridChunker<T: ChunkTokenizer> {
     tokenizer: T,
     merge_peers: bool,
+    tables: TableFormat,
 }
 
 impl<T: ChunkTokenizer> HybridChunker<T> {
@@ -1721,12 +1820,22 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         Self {
             tokenizer,
             merge_peers: true,
+            tables: TableFormat::Triplet,
         }
     }
 
     /// Disable merging of undersized same-heading neighbours.
     pub fn with_merge_peers(mut self, merge_peers: bool) -> Self {
         self.merge_peers = merge_peers;
+        self
+    }
+
+    /// Print the tables as `tables` says (#1269; triplets by default) —
+    /// docling's `HybridChunker` with `serializer_provider` handing out a
+    /// `ChunkingDocSerializer(table_serializer=MarkdownTableSerializer())`
+    /// for [`TableFormat::Markdown`].
+    pub fn with_table_format(mut self, tables: TableFormat) -> Self {
+        self.tables = tables;
         self
     }
 
@@ -1764,7 +1873,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         let sink = &mut |c: DocChunk| sink(mapper.remap(c));
         let mut merger = PeerMerger::default();
         let mut alive = true;
-        HierarchicalChunker::walk_nodes(doc, &mut |c| {
+        HierarchicalChunker::walk_nodes(doc, self.tables, &mut |c| {
             for split in self.split_by_doc_items(c) {
                 for chunk in self.split_using_plain_text(split) {
                     if !alive {
@@ -1871,7 +1980,40 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                 })
                 .collect()
         };
-        if chunk.doc_items.len() == 1 && chunk.doc_items[0].kind == ChunkItemKind::Table {
+        let one_table =
+            chunk.doc_items.len() == 1 && chunk.doc_items[0].kind == ChunkItemKind::Table;
+        if one_table && self.tables == TableFormat::Markdown {
+            // docling-core's `_split_using_plain_text` over `segment`'s
+            // table path (#1269): the header repeats atop every piece, and
+            // the budget shrinks by the observed overflow until every
+            // contextualized piece fits.
+            let mut budget = available;
+            while budget > 0 {
+                let pieces = make(markdown_table::segment(
+                    &chunk.text,
+                    budget,
+                    &self.tokenizer,
+                ));
+                let overflow = pieces
+                    .iter()
+                    .map(|p| self.count_chunk_tokens(p).saturating_sub(max))
+                    .max()
+                    .unwrap_or(0);
+                if overflow == 0 {
+                    return pieces;
+                }
+                budget = budget.saturating_sub(overflow);
+            }
+            // The heading path leaves no room: drop it and retry, as text.
+            if chunk.headings.is_some() {
+                return self.split_using_plain_text(DocChunk {
+                    headings: None,
+                    ..chunk
+                });
+            }
+            return make(markdown_table::segment(&chunk.text, max, &self.tokenizer));
+        }
+        if one_table {
             // Table: split line-based. The triplet serializer has no header
             // lines, so this is a line-preserving split of the table text.
             // docling-core ≥ 2.103 (docling-core#690, docling.rs#987) budgets
@@ -3162,6 +3304,139 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(triplet_table_text(&single), "a = b");
+    }
+
+    /// #1269: `TableFormat::Markdown` prints the table as docling's
+    /// `MarkdownTableSerializer` does — the issue's `prices.md`, chunked by
+    /// Python docling-serve 1.41.0 with `chunking_use_markdown_tables=true`.
+    #[test]
+    fn markdown_tables_match_docling_serve() {
+        let doc = doc_with(vec![
+            Node::Heading {
+                level: 1,
+                text: "Plans".into(),
+            },
+            Node::Table(Table {
+                rows: vec![
+                    vec!["Plan".into(), "Price".into(), "Seats".into()],
+                    vec!["Pro".into(), "$49".into(), "5".into()],
+                    vec!["Team".into(), "$99".into(), "20".into()],
+                ],
+                ..Default::default()
+            }),
+        ]);
+        let want = "Plans\n| Plan   | Price   |   Seats |\n|--------|---------|---------|\n\
+                    | Pro    | $49     |       5 |\n| Team   | $99     |      20 |";
+        let md = HierarchicalChunker.chunk_as(&doc, TableFormat::Markdown);
+        assert_eq!(md.len(), 1);
+        assert_eq!(contextualize(&md[0]), want);
+        assert_eq!(md[0].doc_items[0].kind, ChunkItemKind::Table);
+        assert_eq!(md[0].doc_items[0].text, md[0].text);
+        let hybrid = HybridChunker::new(WordTok(512)).with_table_format(TableFormat::Markdown);
+        assert_eq!(contextualize(&hybrid.chunk(&doc)[0]), want);
+        // The default stays docling's triplets, the hierarchical chunker's
+        // `chunk` too.
+        let triplets =
+            "Plans\nPro, Price = $49. Pro, Seats = 5. Team, Price = $99. Team, Seats = 20";
+        assert_eq!(
+            contextualize(&HybridChunker::new(WordTok(512)).chunk(&doc)[0]),
+            triplets
+        );
+        assert_eq!(contextualize(&HierarchicalChunker.chunk(&doc)[0]), triplets);
+        assert_eq!(
+            HierarchicalChunker.chunk_as(&doc, TableFormat::Triplet),
+            HierarchicalChunker.chunk(&doc)
+        );
+    }
+
+    /// #1269: an oversized Markdown table splits by rows with the header row
+    /// and separator repeated atop every piece (docling's
+    /// `repeat_table_header`), each piece within budget.
+    #[test]
+    fn markdown_table_split_repeats_the_header() {
+        let mut rows = vec![vec!["Name".to_string(), "Score".to_string()]];
+        for i in 0..20 {
+            rows.push(vec![format!("n{i}"), format!("{i}")]);
+        }
+        let doc = doc_with(vec![Node::Table(Table {
+            rows,
+            ..Default::default()
+        })]);
+        let hybrid = HybridChunker::new(WordTok(40)).with_table_format(TableFormat::Markdown);
+        let chunks = hybrid.chunk(&doc);
+        assert!(chunks.len() > 1, "{chunks:?}");
+        let mut seen = Vec::new();
+        for c in &chunks {
+            assert!(WordTok(40).count_tokens(&contextualize(c)) <= 40, "{c:?}");
+            let lines: Vec<&str> = c.text.lines().collect();
+            assert!(lines[0].starts_with("| Name"), "{c:?}");
+            assert!(lines[1].starts_with("|---"), "{c:?}");
+            for l in &lines[2..] {
+                seen.push(l.split('|').nth(1).unwrap().trim().to_string());
+            }
+        }
+        // Every row once, in order.
+        let want: Vec<String> = (0..20).map(|i| format!("n{i}")).collect();
+        assert_eq!(seen, want);
+    }
+
+    /// #1269: a row too wide to fit beside the header is not cut mid-cell —
+    /// the table splits by columns into complete compact sub-tables
+    /// (docling's `_split_table_by_columns`).
+    #[test]
+    fn markdown_table_too_wide_splits_by_columns() {
+        let header: Vec<String> = (0..6).map(|c| format!("h{c}")).collect();
+        let row: Vec<String> = (0..6).map(|c| format!("a{c} b{c} c{c}")).collect();
+        let doc = doc_with(vec![Node::Table(Table {
+            rows: vec![header, row],
+            ..Default::default()
+        })]);
+        let hybrid = HybridChunker::new(WordTok(24))
+            .with_table_format(TableFormat::Markdown)
+            .with_merge_peers(false);
+        let chunks = hybrid.chunk(&doc);
+        assert!(chunks.len() > 1, "{chunks:?}");
+        let mut cols = Vec::new();
+        for c in &chunks {
+            assert!(WordTok(24).count_tokens(&contextualize(c)) <= 24, "{c:?}");
+            let lines: Vec<&str> = c.text.trim_end().lines().collect();
+            assert_eq!(lines.len(), 3, "{c:?}");
+            let heads: Vec<&str> = lines[0]
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect();
+            let cells: Vec<&str> = lines[2]
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect();
+            assert_eq!(heads.len(), cells.len());
+            assert!(lines[1].starts_with("| - |"));
+            for (h, v) in heads.iter().zip(&cells) {
+                let i = &h[1..];
+                assert_eq!(*v, format!("a{i} b{i} c{i}"));
+                cols.push(i.to_string());
+            }
+        }
+        assert_eq!(cols, (0..6).map(|c| c.to_string()).collect::<Vec<_>>());
+    }
+
+    /// #1269: a pipe in a cell is escaped (the grid stays valid) and the
+    /// text is raw — the chunking serializer escapes no underscores.
+    #[test]
+    fn markdown_table_cells_escape_pipes() {
+        let t = Table {
+            rows: vec![
+                vec!["k".into(), "v".into()],
+                vec!["a|b".into(), "x_y".into()],
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            markdown_table_text(&t),
+            "| k        | v   |\n|----------|-----|\n| a&#124;b | x_y |"
+        );
     }
 
     /// The peer merge before docling-core#823 (#782): rebuild and re-count

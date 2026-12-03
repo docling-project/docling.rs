@@ -1523,6 +1523,7 @@ impl Drop for PyChunkStream {
     size = 256,
     merge_peers = true,
     overlap = 0.05,
+    use_markdown_tables = false,
 ))]
 fn chunk_document(
     document_json: String,
@@ -1531,11 +1532,16 @@ fn chunk_document(
     size: usize,
     merge_peers: bool,
     overlap: f32,
+    use_markdown_tables: bool,
 ) -> PyChunkStream {
     use docling::chunker::{
         contextualize, DocChunk, HierarchicalChunker, HybridChunker, WindowChunker,
     };
 
+    // docling's `use_markdown_tables` (#1269): the table serializer the
+    // chunking serializer is given; the window chunker reads the Markdown
+    // export, whose tables are Markdown already.
+    let tables = docling::chunker::TableFormat::from_markdown_flag(use_markdown_tables);
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(CHUNK_CHANNEL_DEPTH);
     let handle = std::thread::spawn(move || {
         let source = SourceDocument::from_bytes(
@@ -1587,6 +1593,7 @@ fn chunk_document(
                 };
                 HybridChunker::new(tok)
                     .with_merge_peers(merge_peers)
+                    .with_table_format(tables)
                     .chunk_with(&result.document, &mut |c| {
                         tx.send(Ok(record(&c, contextualize(&c)))).is_ok()
                     });
@@ -1599,7 +1606,7 @@ fn chunk_document(
                 });
             }
             _ => {
-                HierarchicalChunker.chunk_with(&result.document, &mut |c| {
+                HierarchicalChunker.chunk_with_format(&result.document, tables, &mut |c| {
                     tx.send(Ok(record(&c, contextualize(&c)))).is_ok()
                 });
             }
