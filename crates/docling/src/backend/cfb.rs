@@ -721,7 +721,8 @@ mod tests {
     /// sector) read every stream exactly as their version 3 source — FAT-
     /// chained streams, the mini stream, a two-sector directory, a DIFAT
     /// sector — and convert to the same document through each CFB backend
-    /// (.xls goes through calamine's own reader).
+    /// (.xls goes through calamine's own reader, the `cfb` crate since 0.39,
+    /// and is converted from the header-listed FAT layout only).
     #[test]
     fn v4_files_read_like_their_v3_source() {
         use crate::{DocumentConverter, InputFormat, SourceDocument};
@@ -758,6 +759,15 @@ mod tests {
                     all_streams(&cfb) == want_streams,
                     "{name} v4 (difat {difat}): streams differ"
                 );
+                // calamine ≥ 0.39 (#1271) opens `.xls` through the `cfb`
+                // crate, which follows MS-CFB in reading the header's 109
+                // FAT slots before any DIFAT sector: the synthetic DIFAT
+                // layout here (free header slots, the FAT listed only in a
+                // DIFAT sector) is one no writer produces, so it is checked
+                // through our reader (the streams above) but not converted.
+                if difat && name.ends_with(".xls") {
+                    continue;
+                }
                 assert_eq!(md(name, v4), want_md, "{name} v4 (difat {difat})");
             }
         }

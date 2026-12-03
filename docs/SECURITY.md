@@ -415,6 +415,10 @@ The `quick-xml` (RUSTSEC-2026-0194 / -0195) and `zip` 8.x
 (RUSTSEC-2026-0367 / -0368 / -0369) residuals of earlier releases are gone —
 `calamine` 0.37 moved to `quick-xml` 0.41 and `zip` 9, and the last
 `quick-xml` 0.38 came through `object_store` 0.12, bumped to 0.14 (#952).
+`calamine` 0.38 (RUSTSEC-2026-0628: crafted `.xls` / `.xlsb` / `.ods` record
+offsets, lengths and indices panicked or drove unbounded allocations) is
+bumped to 0.39 (#1271), which bounds them and reads the OLE2 container
+through the maintained `cfb` crate.
 
 One *maintenance* warning (`INFO unmaintained`, not a vulnerability) remains
 and is tracked, not suppressed (#952):

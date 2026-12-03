@@ -207,4 +207,48 @@ mod tests {
             assert_eq!(r.ok(), Some(true), "crafted OLE2 must be a plain error");
         }
     }
+
+    /// One BIFF record: type, length, payload.
+    fn biff(typ: u16, data: &[u8]) -> Vec<u8> {
+        let mut r = typ.to_le_bytes().to_vec();
+        r.extend((data.len() as u16).to_le_bytes());
+        r.extend_from_slice(data);
+        r
+    }
+
+    /// RUSTSEC-2026-0628 (#1271, calamine < 0.39): a well-formed OLE2
+    /// container whose `Workbook` stream's BoundSheet8 points its sheet's
+    /// substream (`lbPlyPos`) past the stream's end. calamine 0.38 sliced
+    /// `&stream[pos..]` unchecked and panicked in `Xls::new`; 0.39 bounds
+    /// the offset. A crafted upload must be a plain error, not a crash.
+    #[test]
+    fn boundsheet_offset_past_stream_is_an_error_not_a_panic() {
+        use std::io::Write;
+        // BOF: BIFF8, workbook globals.
+        let mut bof = vec![0u8; 16];
+        bof[0..2].copy_from_slice(&0x0600u16.to_le_bytes());
+        bof[2..4].copy_from_slice(&0x0005u16.to_le_bytes());
+        // BoundSheet8: lbPlyPos = i32::MAX, visible worksheet, name "S".
+        let mut sheet = 0x7FFF_FFFFu32.to_le_bytes().to_vec();
+        sheet.extend([0, 0, 1, 0, b'S']);
+        let mut stream = biff(0x0809, &bof);
+        stream.extend(biff(0x0085, &sheet));
+        stream.extend(biff(0x000A, &[]));
+
+        let mut comp = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        comp.create_stream("/Workbook")
+            .unwrap()
+            .write_all(&stream)
+            .unwrap();
+        comp.flush().unwrap();
+        let bytes = comp.into_inner().into_inner();
+
+        let src = SourceDocument::from_bytes("x.xls", InputFormat::Xls, bytes);
+        let r = std::panic::catch_unwind(|| XlsBackend::default().convert(&src).is_err());
+        assert_eq!(
+            r.ok(),
+            Some(true),
+            "crafted BoundSheet8 must be a plain error"
+        );
+    }
 }

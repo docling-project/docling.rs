@@ -80,7 +80,16 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     }
     // `from_sparse` wants row order; a sheet's XML may list rows out of order.
     cells.sort_by_key(|c| c.get_position());
-    Some(Range::from_sparse(cells))
+    // calamine ≥ 0.39 (#1271) caps the dense range itself at its `MAX_CELLS`
+    // (100M) — only reachable when `DOCLING_RS_SHEET_MAX_CELLS` is raised
+    // past it; that sheet is skipped like an oversized one.
+    match Range::from_sparse(cells) {
+        Ok(range) => Some(range),
+        Err(e) => {
+            eprintln!("docling: sheet {name:?}: {e}; sheet skipped");
+            None
+        }
+    }
 }
 use docling_core::{DoclingDocument, Node, PictureDescription, Table, TableCell};
 use quick_xml::events::Event;

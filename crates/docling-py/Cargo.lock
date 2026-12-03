@@ -256,12 +256,13 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "calamine"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
+checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
 dependencies = [
  "atoi_simd",
  "byteorder",
+ "cfb",
  "chrono",
  "codepage",
  "encoding_rs",
@@ -289,6 +290,17 @@ checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "shlex",
+]
+
+[[package]]
+name = "cfb"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -765,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "docling"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -804,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "docling-asr"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "docling-core",
  "docling-onnx",
@@ -815,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "docling-cli"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "axum",
  "docling",
@@ -830,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "docling-core"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "libc",
  "png",
@@ -844,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "docling-onnx"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "docling-core",
  "libloading 0.8.9",
@@ -853,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "docling-pdf"
-version = "2.90.1"
+version = "2.94.1"
 dependencies = [
  "docling-core",
  "docling-onnx",
@@ -3893,6 +3905,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
