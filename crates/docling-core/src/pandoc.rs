@@ -37,7 +37,8 @@
 //! | key-value / form graph | `Div .key-value-region` / `.form-container` holding a `DefinitionList` (or the nested `BulletList` of a hierarchical graph) |
 //! | form `field_region` | `Div .field-region` holding a `DefinitionList`: `marker` + `field_key` as the term, each `field_value` a definition |
 //! | any other text label (`caption` without an owner, `footnote` without one, `reference`, `handwritten_text`, `page_header`, …) | `Div .docling-<label> [Para]` |
-//! | the document's metadata (#836) | `meta`: `title`, `subject`, `description`, `date` (the document's own, else its creation date), `publisher`, `rights`, `identifier` as `MetaInlines`, `author` and `keywords` as `MetaList`s of `MetaInlines`, `lang` as `MetaString` |
+//! | Pandoc citation syntax in a Markdown source's text (#1275, [`DoclingDocument::pandoc_citations`]) | `Cite`: `[@a; see @b, p. 3]` one `Citation` per part (prefix, suffix, `-@` `SuppressAuthor`), a bare `@a` `AuthorInText` — for `--citeproc` |
+//! | the document's metadata (#836; a Markdown source's YAML frontmatter, #1275) | `meta`: `title`, `subject`, `description`, `date` (the document's own, else its creation date), `publisher`, `rights`, `identifier` as `MetaInlines`, `author` and `keywords` as `MetaList`s of `MetaInlines`, `lang` as `MetaString` |
 //! | a tracked change kept under `track_changes=all` (#851: a DOCX `w:ins` / `w:del` / `w:moveTo` / `w:moveFrom` run, `_revision`) | `Span .insertion` / `Span .deletion` with `author` and `date` around the run's inlines — Pandoc's docx reader's `--track-changes=all` shape; under an explicit `accept` / `reject` the document holds that view's text alone and the comments below are left out, as Pandoc leaves them |
 //! | a reviewer comment on an item (#836) | Pandoc's docx reader's `--track-changes=all` shape: a `Span .comment-start` with `comment-id`, `author` and `date` holding the comment's text before the item's inlines, and an empty `Span .comment-end` with the `comment-id` after them; a thread's replies follow as further pairs |
 //!
@@ -235,7 +236,7 @@ pub fn to_pandoc(
     // The JSON with the note calls docling's model has no field for (#538),
     // its tables typed (#875).
     let (json, tables) = crate::json::to_json_with_notes(doc);
-    render_json(&json, &tables, options)
+    render_json(&json, &tables, options, doc.pandoc_citations)
 }
 
 /// [`to_pandoc`] for a document already in docling's JSON wire format —
@@ -245,7 +246,7 @@ pub fn from_docling_json(
     json: &Value,
     options: &PandocExportOptions,
 ) -> Result<PandocOutput, PandocError> {
-    render_json(json, &[], options)
+    render_json(json, &[], options, false)
 }
 
 /// [`from_docling_json`] with the typed tables the JSON's table items name
@@ -254,6 +255,7 @@ fn render_json(
     json: &Value,
     tables: &[TableData],
     options: &PandocExportOptions,
+    citations: bool,
 ) -> Result<PandocOutput, PandocError> {
     if let Some(v) = &options.api_version {
         check_api_version(v)?;
@@ -263,6 +265,7 @@ fn render_json(
     let render = || {
         let mut ser = Serializer::new(json, options);
         ser.tables = tables;
+        ser.citations = citations;
         let blocks = ser.body();
         let doc = ast::document_with_meta(meta_of(json), blocks);
         (
@@ -533,6 +536,30 @@ pub mod ast {
     pub fn note(blocks: Vec<Value>) -> Value {
         node("Note", Value::Array(blocks))
     }
+    /// A `Citation` record (#1275); `mode` is the `CitationMode`
+    /// constructor (`NormalCitation`, `AuthorInText`, `SuppressAuthor`).
+    pub fn citation(
+        id: &str,
+        prefix: Vec<Value>,
+        suffix: Vec<Value>,
+        mode: &str,
+        note_num: u32,
+    ) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("citationId".into(), Value::String(id.into()));
+        m.insert("citationPrefix".into(), Value::Array(prefix));
+        m.insert("citationSuffix".into(), Value::Array(suffix));
+        m.insert("citationMode".into(), json!({ "t": mode }));
+        m.insert("citationNoteNum".into(), json!(note_num));
+        m.insert("citationHash".into(), json!(0));
+        Value::Object(m)
+    }
+    pub fn cite(citations: Vec<Value>, inlines: Vec<Value>) -> Value {
+        node(
+            "Cite",
+            arr([Value::Array(citations), Value::Array(inlines)]),
+        )
+    }
 }
 
 /// Text as `Str` words and `Space`s, `\n` as `LineBreak`; surrounding
@@ -643,22 +670,6 @@ fn text_with_notes(text: &str, notes: &[Value]) -> Vec<Value> {
     calls.sort_by_key(|&(offset, _)| offset);
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<Value> = Vec::new();
-    let push_segment = |out: &mut Vec<Value>, seg: &str| {
-        let inlines = text_inlines(seg);
-        if inlines.is_empty() {
-            if !out.is_empty() && seg.chars().any(char::is_whitespace) {
-                out.push(ast::space());
-            }
-            return;
-        }
-        if !out.is_empty() && seg.starts_with(char::is_whitespace) {
-            out.push(ast::space());
-        }
-        out.extend(inlines);
-        if seg.ends_with(char::is_whitespace) {
-            out.push(ast::space());
-        }
-    };
     let mut prev = 0usize;
     for (offset, note) in calls {
         let at = offset.clamp(prev, chars.len());
@@ -669,13 +680,272 @@ fn text_with_notes(text: &str, notes: &[Value]) -> Vec<Value> {
     }
     let rest: String = chars[prev..].iter().collect();
     push_segment(&mut out, &rest);
+    trim_trailing_space(&mut out);
+    out
+}
+
+/// Append the inlines of `seg`, a piece of a run cut around a spliced
+/// inline (a `Note`, a `Cite`): whitespace at either edge becomes a `Space`
+/// against its neighbour.
+fn push_segment(out: &mut Vec<Value>, seg: &str) {
+    let inlines = text_inlines(seg);
+    if inlines.is_empty() {
+        if !out.is_empty() && seg.chars().any(char::is_whitespace) {
+            out.push(ast::space());
+        }
+        return;
+    }
+    if !out.is_empty() && seg.starts_with(char::is_whitespace) {
+        out.push(ast::space());
+    }
+    out.extend(inlines);
+    if seg.ends_with(char::is_whitespace) {
+        out.push(ast::space());
+    }
+}
+
+fn trim_trailing_space(out: &mut Vec<Value>) {
     while out
         .last()
         .is_some_and(|v| v.get("t").and_then(Value::as_str) == Some("Space"))
     {
         out.pop();
     }
+}
+
+/// [`text_inlines`] with Pandoc's citations read as `Cite`s (#1275), as
+/// Pandoc's Markdown reader (`citations` extension) writes them: a
+/// bracketed cluster `[see @doe2024, p. 33; -@roe2025]` — one `Citation`
+/// per `;`-separated part, its text before the key the prefix, after it the
+/// suffix, `-@` suppressing the author — and a bare `@doe2024` in running
+/// text as an `AuthorInText` citation. The `Cite`'s own inlines are the
+/// literal source text, which a writer without `--citeproc` prints.
+/// `cluster` counts the clusters through the document (`citationNoteNum`).
+/// Nothing here resolves a bibliography; a code span is a separate `code`
+/// item and never reaches this.
+fn text_with_citations(text: &str, cluster: &std::cell::Cell<u32>) -> Vec<Value> {
+    let found = find_citations(text);
+    if found.is_empty() {
+        return text_inlines(text);
+    }
+    let mut out = Vec::new();
+    let mut prev = 0;
+    for (range, cites) in found {
+        push_segment(&mut out, &text[prev..range.start]);
+        cluster.set(cluster.get() + 1);
+        let note_num = cluster.get();
+        let citations = cites
+            .into_iter()
+            .map(|c| {
+                ast::citation(
+                    c.id,
+                    text_inlines(c.prefix),
+                    suffix_inlines(c.suffix),
+                    c.mode,
+                    note_num,
+                )
+            })
+            .collect();
+        out.push(ast::cite(citations, text_inlines(&text[range.clone()])));
+        prev = range.end;
+    }
+    push_segment(&mut out, &text[prev..]);
+    // A cluster glued to the next word (`[@a].`) keeps Pandoc's shape:
+    // `Cite, Str "."`, no `Space` between (push_segment adds one only for
+    // whitespace actually there).
+    trim_trailing_space(&mut out);
     out
+}
+
+/// A citation's suffix: Pandoc keeps a leading `,` glued (`[@a, p. 3]` →
+/// `Str ",", Space, Str "p.", …`) and a leading space as a `Space`.
+fn suffix_inlines(suffix: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if suffix.starts_with(char::is_whitespace) && !suffix.trim().is_empty() {
+        out.push(ast::space());
+    }
+    out.extend(text_inlines(suffix));
+    out
+}
+
+/// One citation of a cluster.
+#[derive(Debug, PartialEq)]
+struct Citation<'a> {
+    id: &'a str,
+    prefix: &'a str,
+    suffix: &'a str,
+    mode: &'static str,
+}
+
+/// The citations of `text` with the byte range each cluster spans, in
+/// order: bracketed clusters, then — outside them — bare `@key`s.
+fn find_citations(text: &str) -> Vec<(std::ops::Range<usize>, Vec<Citation<'_>>)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut plain_from = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => {
+                // A Markdown link or image `[label](target)` the flat chain
+                // left in the text is a `Link` (#852), never a citation —
+                // nor is an `@` inside it a bare one.
+                if let Some((before, _, _, after)) = markdown_link(&text[i..]) {
+                    if before.is_empty() {
+                        bare_citations(text, plain_from, i, &mut out);
+                        i = text.len() - after.len();
+                        plain_from = i;
+                        continue;
+                    }
+                }
+                if i > 0 && bytes[i - 1] == b'!' {
+                    i += 1;
+                    continue;
+                }
+                if let Some((end, cites)) = bracketed_cluster(text, i) {
+                    bare_citations(text, plain_from, i, &mut out);
+                    out.push((i..end, cites));
+                    i = end;
+                    plain_from = end;
+                    continue;
+                }
+            }
+            b'\\' => i += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bare_citations(text, plain_from, text.len(), &mut out);
+    out
+}
+
+/// A bracketed cluster opening at `open` (`[`): its end (after `]`) and
+/// citations, when every `;`-separated part holds exactly one key and the
+/// bracket is not a link's label (`[@a](url)`) or reference (`[@a][r]`).
+fn bracketed_cluster(text: &str, open: usize) -> Option<(usize, Vec<Citation<'_>>)> {
+    let body_start = open + 1;
+    let close = body_start + text[body_start..].find([']', '['])?;
+    if text.as_bytes()[close] != b']' {
+        return None;
+    }
+    if text[close + 1..].starts_with(['(', '[']) {
+        return None;
+    }
+    let body = &text[body_start..close];
+    let mut cites = Vec::new();
+    for part in body.split(';') {
+        let (at, key_end, suppress) = citation_key(part)?;
+        // Exactly one key: no second `@key` in the suffix.
+        if citation_key(&part[key_end..]).is_some() {
+            return None;
+        }
+        let prefix_end = if suppress { at - 1 } else { at };
+        cites.push(Citation {
+            id: key_id(&part[at + 1..key_end]),
+            prefix: &part[..prefix_end],
+            suffix: &part[key_end..],
+            mode: if suppress {
+                "SuppressAuthor"
+            } else {
+                "NormalCitation"
+            },
+        });
+    }
+    (!cites.is_empty()).then_some((close + 1, cites))
+}
+
+/// The first citation key in `s`: the byte offset of its `@`, the end of
+/// the key, and whether a `-` before the `@` suppresses the author. The `@`
+/// opens a key only at the start of a word (`a@b.org` is no citation).
+fn citation_key(s: &str) -> Option<(usize, usize, bool)> {
+    let mut from = 0;
+    while let Some(off) = s[from..].find('@') {
+        let at = from + off;
+        from = at + 1;
+        let before = s[..at].chars().next_back();
+        let suppress = before == Some('-')
+            && s[..at - 1]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || c == '[');
+        let opens = match before {
+            None => true,
+            Some(c) => c.is_whitespace() || c == '[' || c == '(' || suppress,
+        };
+        if !opens {
+            continue;
+        }
+        if let Some(len) = key_len(&s[at + 1..]) {
+            return Some((at, at + 1 + len, suppress));
+        }
+    }
+    None
+}
+
+/// Pandoc's citation key after the `@`: it starts with a letter, digit or
+/// `_`, and may hold `:.#$%&-+?<>~/` when a letter or digit follows; or a
+/// `{…}` brace-quoted key. Its length in bytes.
+fn key_len(s: &str) -> Option<usize> {
+    if let Some(inner) = s.strip_prefix('{') {
+        let close = inner.find('}')?;
+        return (close > 0).then_some(close + 2);
+    }
+    let mut chars = s.char_indices().peekable();
+    let (_, first) = chars.next()?;
+    if !(first.is_alphanumeric() || first == '_') {
+        return None;
+    }
+    let mut end = first.len_utf8();
+    while let Some((i, c)) = chars.next() {
+        if c.is_alphanumeric() || c == '_' {
+            end = i + c.len_utf8();
+        } else if ":.#$%&-+?<>~/".contains(c)
+            && chars.peek().is_some_and(|&(_, n)| n.is_alphanumeric())
+        {
+            continue;
+        } else {
+            break;
+        }
+    }
+    Some(end)
+}
+
+/// A key as Pandoc names it: `{Foo 2024}` without its braces.
+fn key_id(key: &str) -> &str {
+    key.strip_prefix('{')
+        .and_then(|k| k.strip_suffix('}'))
+        .unwrap_or(key)
+}
+
+/// Bare `@key` citations in `text[from..to]` (`AuthorInText`).
+fn bare_citations<'a>(
+    text: &'a str,
+    from: usize,
+    to: usize,
+    out: &mut Vec<(std::ops::Range<usize>, Vec<Citation<'a>>)>,
+) {
+    let mut pos = from;
+    while pos < to {
+        let Some((at, end, suppress)) = citation_key(&text[pos..to]) else {
+            break;
+        };
+        let (at, end) = (pos + at, pos + end);
+        let start = if suppress { at - 1 } else { at };
+        out.push((
+            start..end,
+            vec![Citation {
+                id: key_id(&text[at + 1..end]),
+                prefix: "",
+                suffix: "",
+                mode: if suppress {
+                    "SuppressAuthor"
+                } else {
+                    "AuthorInText"
+                },
+            }],
+        ));
+        pos = end;
+    }
 }
 
 /// Concatenated inline runs: consecutive `Space`s (one run's trailing
@@ -952,6 +1222,12 @@ struct Serializer<'a> {
     /// rendered by their owner, skipped where the walk meets them.
     owned_captions: HashSet<String>,
     owned_footnotes: HashSet<String>,
+    /// Read Pandoc citation syntax in the text runs (#1275,
+    /// [`DoclingDocument::pandoc_citations`]).
+    citations: bool,
+    /// The citation clusters written so far — Pandoc's `citationNoteNum`
+    /// counts them through the document, 1-based.
+    cite_clusters: std::cell::Cell<u32>,
 }
 
 impl<'a> Serializer<'a> {
@@ -991,6 +1267,8 @@ impl<'a> Serializer<'a> {
             visited: HashSet::new(),
             owned_captions,
             owned_footnotes,
+            citations: false,
+            cite_clusters: std::cell::Cell::new(0),
         }
     }
 
@@ -1394,6 +1672,7 @@ impl<'a> Serializer<'a> {
                             text_with_notes(text, &shifted)
                         }
                     }
+                    _ if self.citations => text_with_citations(text, &self.cite_clusters),
                     _ => text_inlines(text),
                 }
             }
@@ -2427,6 +2706,95 @@ mod tests {
             b[0]["c"][0],
             json!([3, {"t": "Decimal"}, {"t": "TwoParens"}])
         );
+    }
+
+    /// #1275: Pandoc's citation syntax as `Cite`s, as Pandoc's Markdown
+    /// reader writes them — clusters with prefix / suffix / `-@`, bare
+    /// `@key`s, brace keys — and what is not one: an e-mail address, a
+    /// link's label, a bracket that holds no key or two keys in one part.
+    #[test]
+    fn citations_are_cites() {
+        let n = std::cell::Cell::new(0);
+        let cite = |text: &str| -> Vec<Value> { text_with_citations(text, &n) };
+        let v = cite("Claim [@doe2024].");
+        assert_eq!(
+            v,
+            vec![
+                ast::str_("Claim"),
+                ast::space(),
+                ast::cite(
+                    vec![ast::citation(
+                        "doe2024",
+                        vec![],
+                        vec![],
+                        "NormalCitation",
+                        1
+                    )],
+                    vec![ast::str_("[@doe2024]")]
+                ),
+                ast::str_("."),
+            ]
+        );
+        let v = cite("More [see @doe2024, p. 33; -@roe2025] here");
+        assert_eq!(
+            v[2],
+            ast::cite(
+                vec![
+                    ast::citation(
+                        "doe2024",
+                        vec![ast::str_("see")],
+                        vec![
+                            ast::str_(","),
+                            ast::space(),
+                            ast::str_("p."),
+                            ast::space(),
+                            ast::str_("33")
+                        ],
+                        "NormalCitation",
+                        2
+                    ),
+                    ast::citation("roe2025", vec![], vec![], "SuppressAuthor", 2),
+                ],
+                vec![
+                    ast::str_("[see"),
+                    ast::space(),
+                    ast::str_("@doe2024,"),
+                    ast::space(),
+                    ast::str_("p."),
+                    ast::space(),
+                    ast::str_("33;"),
+                    ast::space(),
+                    ast::str_("-@roe2025]"),
+                ]
+            )
+        );
+        assert_eq!(v[3], ast::space());
+        let v = cite("@{Doe 2024} says");
+        assert_eq!(
+            v[0]["c"][0][0]["citationId"], "Doe 2024",
+            "a brace-quoted key"
+        );
+        assert_eq!(v[0]["c"][0][0]["citationMode"]["t"], "AuthorInText");
+        // Not citations.
+        for text in [
+            "mail a@b.org now",
+            "see [@user](https://x.org/u)",
+            "[no key here]",
+            "[x@y]",
+            "price @ 3",
+        ] {
+            let v = cite(text);
+            let json = serde_json::to_string(&v).unwrap();
+            assert!(!json.contains("\"Cite\""), "{text}: {json}");
+        }
+        // The flag gates it: a document from any other reader keeps the text.
+        let mut doc = DoclingDocument::new("d");
+        doc.push(crate::Node::Paragraph {
+            text: "Claim [@doe2024].".into(),
+        });
+        assert!(!doc.export_to_pandoc_json().contains("Cite"));
+        doc.pandoc_citations = true;
+        assert!(doc.export_to_pandoc_json().contains("\"Cite\""));
     }
 
     /// #836: the document's metadata is Pandoc's `meta`; a reviewer

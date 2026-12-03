@@ -34,6 +34,13 @@ pub struct DoclingDocument {
     /// HTML stay byte-for-byte docling's; strict Markdown renders it
     /// regardless. Set by `DocumentConverter::picture_alt_text`.
     pub picture_alt_text: bool,
+    /// Read Pandoc citation syntax (`[@doe2024]`, `[see @doe2024, p. 3;
+    /// -@roe2025]`, a bare `@doe2024`) in the text items' runs as `Cite`
+    /// inlines in the Pandoc export (#1275), so `pandoc --citeproc` can
+    /// resolve them. Set by the Markdown backend — the one input whose text
+    /// is written in Pandoc's own syntax; every other source keeps such text
+    /// literal. Only the Pandoc export reads it.
+    pub pandoc_citations: bool,
     /// What the file says about itself (#679): an EPUB's Dublin Core, an
     /// Office package's properties, a photo's EXIF, an audio file's tags —
     /// see [`crate::metadata`]. Read by the converter when
@@ -1650,6 +1657,7 @@ impl DoclingDocument {
             strict_markdown: false,
             compact_tables: false,
             picture_alt_text: false,
+            pandoc_citations: false,
             metadata: Default::default(),
             metadata_output: Default::default(),
             page_break_placeholder: None,
