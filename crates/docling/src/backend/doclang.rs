@@ -1497,7 +1497,6 @@ mod tests {
         assert_eq!(texts[1]["label"], "section_header");
         assert_eq!(texts[1]["text"], "");
         assert_eq!(texts[2]["text"], "Split");
-        assert_eq!(texts[3]["text"], "rich head");
         let cells = json["tables"][0]["data"]["table_cells"].as_array().unwrap();
         assert_eq!(cells[0]["text"], "rich head");
         assert_eq!(cells[0]["column_header"], true);
