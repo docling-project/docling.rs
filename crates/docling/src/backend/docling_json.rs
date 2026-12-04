@@ -694,10 +694,24 @@ fn walk_inner(
     let Some(item) = resolve(reference, root) else {
         return;
     };
+    let kind = ref_kind(reference);
     if item["content_layer"].as_str() == Some("furniture") {
+        // A furniture text item (a PDF page header / footer, which docling's
+        // PDF pipeline parents to the body) is kept as the furniture
+        // paragraph it is (#1280): Markdown and the chunker leave it out as
+        // before, but the JSON export keeps it — docling round-trips every
+        // item — and with it the input's `#/texts/N` numbering, which the
+        // chunks' `doc_items` refs are mapped onto. Other furniture items
+        // (groups, pictures, tables) are still left out.
+        if kind.starts_with("#/texts/") {
+            let text = item["text"].as_str().unwrap_or("").to_string();
+            let label = item["label"].as_str().unwrap_or("text").to_string();
+            with_prov(item, doc, g, |doc, _| {
+                doc.push(Node::FurnitureText { label, text })
+            });
+        }
         return;
     }
-    let kind = ref_kind(reference);
     if g.claimed_footnotes.contains(kind) {
         // A footnote renders with the floating item listing it.
         return;
@@ -1125,8 +1139,17 @@ fn list_group(
             }
             Marker::FromGroup => (enumerated_group, position, body),
         };
+        // Only an item that *continues* a list holds back the page marker
+        // (`enter_page`): the first item of a list group — a list after
+        // another one ending the previous page (#1280), with or without
+        // furniture between them — opens its own list either way, so its
+        // page and box are kept. The first item of a nested list stays held
+        // back: a marker between it and its parent item would cut the
+        // nesting.
+        let continues = !first
+            || matches!(doc.nodes.last(), Some(Node::ListItem { level: l, .. }) if *l < level);
         let location = prov_of(item)
-            .filter(|p| enter_page(p.page_no, true, doc, g))
+            .filter(|p| enter_page(p.page_no, continues, doc, g))
             .and_then(|p| grid_location(&p, g));
         doc.push(Node::ListItem {
             ordered,
@@ -2635,6 +2658,163 @@ mod tests {
         }
         let keyless = convert(&v.to_string());
         assert_eq!(chunk(&keyless), "2024, Revenue = 10");
+    }
+
+    /// #1280: a PDF document's JSON — a list ending page 1, the page footer
+    /// and header (furniture, parented to the body), a list opening page 2 —
+    /// re-exports every text item under its input ref with its page, and
+    /// the chunks' `doc_items` point at the input's refs. The second list's
+    /// items lost their `prov` (the page marker was held back as if they
+    /// continued the first list), and the dropped furniture renumbered every
+    /// later text.
+    #[test]
+    fn furniture_and_a_list_opening_the_next_page_keep_refs_and_pages() {
+        use crate::chunker::HierarchicalChunker;
+        let prov = |page: u32, top: u32| {
+            format!(
+                r#"[{{"page_no":{page},"bbox":{{"l":60,"t":{top},"r":500,"b":{},"coord_origin":"BOTTOMLEFT"}},"charspan":[0,3]}}]"#,
+                top - 20
+            )
+        };
+        let text = |i: usize, parent: &str, layer: &str, label: &str, t: &str, p: String| {
+            format!(
+                r##"{{"self_ref":"#/texts/{i}","parent":{{"$ref":"{parent}"}},"children":[],"content_layer":"{layer}","label":"{label}","prov":{p},"orig":"{t}","text":"{t}","enumerated":false,"marker":""}}"##
+            )
+        };
+        let texts = [
+            text(
+                0,
+                "#/body",
+                "body",
+                "section_header",
+                "Open questions",
+                prov(1, 700),
+            ),
+            text(
+                1,
+                "#/groups/0",
+                "body",
+                "list_item",
+                "First a.",
+                prov(1, 660),
+            ),
+            text(
+                2,
+                "#/groups/0",
+                "body",
+                "list_item",
+                "First b.",
+                prov(1, 620),
+            ),
+            text(3, "#/body", "furniture", "page_footer", "1/2", prov(1, 580)),
+            text(
+                4,
+                "#/body",
+                "furniture",
+                "page_header",
+                "Style guide",
+                prov(2, 540),
+            ),
+            text(
+                5,
+                "#/groups/1",
+                "body",
+                "list_item",
+                "Second a.",
+                prov(2, 500),
+            ),
+            text(
+                6,
+                "#/groups/1",
+                "body",
+                "list_item",
+                "Second b.",
+                prov(2, 460),
+            ),
+            text(
+                7,
+                "#/body",
+                "body",
+                "text",
+                "Thanks for reading.",
+                prov(2, 420),
+            ),
+        ]
+        .join(",");
+        let json = format!(
+            r##"{{"schema_name":"DoclingDocument","version":"1.11.0","name":"lists",
+            "body":{{"self_ref":"#/body","children":[{{"$ref":"#/texts/0"}},{{"$ref":"#/groups/0"}},{{"$ref":"#/texts/3"}},{{"$ref":"#/texts/4"}},{{"$ref":"#/groups/1"}},{{"$ref":"#/texts/7"}}]}},
+            "groups":[
+             {{"self_ref":"#/groups/0","parent":{{"$ref":"#/body"}},"children":[{{"$ref":"#/texts/1"}},{{"$ref":"#/texts/2"}}],"content_layer":"body","name":"list","label":"list"}},
+             {{"self_ref":"#/groups/1","parent":{{"$ref":"#/body"}},"children":[{{"$ref":"#/texts/5"}},{{"$ref":"#/texts/6"}}],"content_layer":"body","name":"list","label":"list"}}],
+            "texts":[{texts}],
+            "pages":{{"1":{{"size":{{"width":612,"height":792}},"page_no":1}},"2":{{"size":{{"width":612,"height":792}},"page_no":2}}}}}}"##
+        );
+        let d = convert(&json);
+        let out: Value = serde_json::from_str(&d.export_to_json()).unwrap();
+        let texts: Vec<(String, String, Vec<u64>)> = out["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["self_ref"].as_str().unwrap().to_string(),
+                    t["text"].as_str().unwrap().to_string(),
+                    t["prov"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p["page_no"].as_u64().unwrap())
+                        .collect(),
+                )
+            })
+            .collect();
+        let expect = [
+            ("Open questions", 1),
+            ("First a.", 1),
+            ("First b.", 1),
+            ("1/2", 1),
+            ("Style guide", 2),
+            ("Second a.", 2),
+            ("Second b.", 2),
+            ("Thanks for reading.", 2),
+        ];
+        assert_eq!(texts.len(), expect.len(), "{texts:?}");
+        for (i, ((r, t, pages), (et, ep))) in texts.iter().zip(expect).enumerate() {
+            assert_eq!(
+                (r.as_str(), t.as_str()),
+                (format!("#/texts/{i}").as_str(), et)
+            );
+            assert_eq!(pages, &[ep], "{t}");
+        }
+        assert_eq!(out["texts"][3]["content_layer"], "furniture");
+        assert_eq!(out["texts"][3]["label"], "page_footer");
+        // Two lists still: furniture and the page change split nothing more.
+        assert_eq!(out["groups"].as_array().unwrap().len(), 2);
+        // Markdown leaves the furniture out, as before.
+        assert_eq!(
+            d.export_to_markdown(),
+            "## Open questions\n\n- First a.\n- First b.\n\n- Second a.\n- Second b.\n\nThanks for reading.\n"
+        );
+        let refs: Vec<Vec<String>> = HierarchicalChunker
+            .chunk(&d)
+            .iter()
+            .map(|c| c.doc_items.iter().map(|i| i.self_ref.clone()).collect())
+            .collect();
+        let all: Vec<&str> = refs.iter().flatten().map(String::as_str).collect();
+        for r in [
+            "#/texts/1",
+            "#/texts/2",
+            "#/texts/5",
+            "#/texts/6",
+            "#/texts/7",
+        ] {
+            assert!(all.contains(&r), "{refs:?}");
+        }
+        assert!(
+            !all.contains(&"#/texts/3") && !all.contains(&"#/texts/4"),
+            "{refs:?}"
+        );
     }
 
     /// #1091: a `document_index` table (docling's TOC label) reads back as
