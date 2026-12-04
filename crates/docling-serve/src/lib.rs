@@ -183,9 +183,9 @@
 //!   mirroring docling's service-datamodel
 //!   `ChunkerType`/`HybridChunkerOptions`): pick one chunker
 //!   (`hierarchical` | `hybrid`; unset returns both), a server-local
-//!   relative `tokenizer.json` path, the hybrid token budget (default 256 /
-//!   `DOCLING_CHUNK_MAX_TOKENS`), peer-merging (default true) and Markdown
-//!   tables instead of triplets (`use_markdown_tables`, default false,
+//!   relative `tokenizer.json` path, the hybrid token budget
+//!   (`DOCLING_CHUNK_MAX_TOKENS`, else 254 — MiniLM's 256 less its special
+//!   tokens), peer-merging (default true) and Markdown tables instead of triplets (`use_markdown_tables`, default false,
 //!   #1269). An
 //!   explicitly requested `chunker=hybrid` without a usable tokenizer is a
 //!   400 instead of the legacy silent skip
@@ -846,7 +846,8 @@ struct ConvertOptions {
     /// `DOCLING_CHUNK_TOKENIZER`, else `.models/chunk/tokenizer.json`.
     chunk_tokenizer: Option<String>,
     /// Hybrid chunk budget for `to=chunks` (#256, docling's `max_tokens`);
-    /// default `DOCLING_CHUNK_MAX_TOKENS`, else 256.
+    /// default `DOCLING_CHUNK_MAX_TOKENS`, else 254 (the model's 256 less
+    /// its special tokens, docling-core#1084).
     chunk_max_tokens: Option<usize>,
     /// Hybrid peer-merging for `to=chunks` (docling's `merge_peers`, default
     /// true, #256).

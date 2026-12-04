@@ -3,7 +3,8 @@
 //! hybrid chunker's when a tokenizer is available — `DOCLING_CHUNK_TOKENIZER`,
 //! or `.models/chunk/tokenizer.json` as populated by
 //! `scripts/install/download_dependencies.sh` (requires the `chunking` build
-//! feature; `DOCLING_CHUNK_MAX_TOKENS` overrides the default budget of 256).
+//! feature; `DOCLING_CHUNK_MAX_TOKENS` overrides the default budget —
+//! the model's 256 less its special tokens, 254 for MiniLM).
 //!
 //! Per-call [`ChunkOptions`] (#256, mirroring the fields of docling's
 //! service-datamodel `HybridChunkerOptions`) select a single chunker and
@@ -49,7 +50,7 @@ pub struct ChunkOptions {
     /// overrides `DOCLING_CHUNK_TOKENIZER` and the `.models/chunk/` default.
     pub tokenizer: Option<String>,
     /// Hybrid chunk budget — overrides `DOCLING_CHUNK_MAX_TOKENS` (default
-    /// 256, docling's MiniLM budget).
+    /// 254: MiniLM's 256 less its two special tokens, docling's auto budget).
     pub max_tokens: Option<usize>,
     /// Hybrid peer-merging (docling's `merge_peers`, default true); `None`
     /// keeps the chunker default.
@@ -161,11 +162,16 @@ fn hybrid_chunker(
     options: &ChunkOptions,
 ) -> Result<docling_core::chunker::HybridChunker<docling_core::chunker::HuggingFaceTokenizer>, String>
 {
-    let max_tokens = options
+    // An explicit budget is used as given; the default is docling's
+    // auto-detected one, the model's 256 less its special tokens (254 for
+    // MiniLM, docling-core#1084).
+    let tok = match options
         .max_tokens
         .or_else(|| docling_core::env::parse("DOCLING_CHUNK_MAX_TOKENS"))
-        .unwrap_or(256);
-    let tok = docling_core::chunker::HuggingFaceTokenizer::from_file(tok_path, max_tokens)?;
+    {
+        Some(n) => docling_core::chunker::HuggingFaceTokenizer::from_file(tok_path, n)?,
+        None => docling_core::chunker::HuggingFaceTokenizer::from_file_auto(tok_path)?,
+    };
     let mut chunker =
         docling_core::chunker::HybridChunker::new(tok).with_table_format(options.table_format());
     if let Some(mp) = options.merge_peers {

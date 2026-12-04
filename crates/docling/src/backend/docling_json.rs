@@ -767,23 +767,28 @@ fn walk_inner(
     }
 }
 
-/// The Markdown of the inline group that is the one child of a title or
-/// section header with no text of its own — docling-core's `has_inline_repr`
-/// (with more children, it prints an empty heading and the group after it) —
-/// or `None` for any other item.
+/// The Markdown of the inline group that is the first child of a title or
+/// section header with no text of its own — docling-core's
+/// `get_inline_content_group`; since 2.109 (docling-core#933) the group may
+/// be followed by the section's body children, which stay ordinary content —
+/// or `None` for any other item. A heading line cannot hold a break, so the
+/// runs' (hard) newlines collapse to spaces, as upstream's
+/// `_heading_line_breaks`.
 fn heading_runs(item: &Value, root: &Value) -> Option<String> {
     if !matches!(item["label"].as_str(), Some("title" | "section_header"))
         || !item["text"].as_str().unwrap_or("").is_empty()
     {
         return None;
     }
-    let [first] = item["children"].as_array()?.as_slice() else {
-        return None;
-    };
+    let first = item["children"].as_array()?.first()?;
     if !leading_inline(first, root) {
         return None;
     }
-    let runs = inline_text(first, root, 0).trim().to_string();
+    let runs = inline_text(first, root, 0)
+        .replace("  \n", "\n")
+        .replace('\n', " ")
+        .trim()
+        .to_string();
     (!runs.is_empty()).then_some(runs)
 }
 
@@ -1678,6 +1683,39 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// #1289 K11 (docling-core#933, 2.109): a section header with no text
+    /// whose first child is an inline group is a rich heading even when its
+    /// section body follows the group — it used to print an empty heading
+    /// and the runs as a paragraph. Expected Markdown and chunk heading are
+    /// docling-core 2.109's for the same document.
+    #[test]
+    fn rich_heading_with_section_children() {
+        let json = r##"{"schema_name":"DoclingDocument","version":"1.12.0","name":"t",
+            "body":{"self_ref":"#/body","children":[{"$ref":"#/texts/0"}],"content_layer":"body","label":"unspecified"},
+            "groups":[{"self_ref":"#/groups/0","parent":{"$ref":"#/texts/0"},"children":[{"$ref":"#/texts/1"},{"$ref":"#/texts/2"}],"content_layer":"body","label":"inline","name":"group"}],
+            "texts":[
+              {"self_ref":"#/texts/0","parent":{"$ref":"#/body"},"children":[{"$ref":"#/groups/0"},{"$ref":"#/texts/3"}],"content_layer":"body","label":"section_header","level":1,"text":"","orig":"","prov":[]},
+              {"self_ref":"#/texts/1","parent":{"$ref":"#/groups/0"},"children":[],"content_layer":"body","label":"text","text":"Rich","orig":"Rich","prov":[],"formatting":{"bold":true,"italic":false,"underline":false,"strikethrough":false,"script":"baseline"}},
+              {"self_ref":"#/texts/2","parent":{"$ref":"#/groups/0"},"children":[],"content_layer":"body","label":"text","text":"heading","orig":"heading","prov":[]},
+              {"self_ref":"#/texts/3","parent":{"$ref":"#/texts/0"},"children":[],"content_layer":"body","label":"text","text":"Body.","orig":"Body.","prov":[]}],
+            "pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{}}"##;
+        assert_eq!(md(json).trim_end(), "## **Rich**heading\n\nBody.");
+        let doc = DoclingJsonBackend
+            .convert(&SourceDocument::from_bytes(
+                "t.json",
+                InputFormat::JsonDocling,
+                json.as_bytes().to_vec(),
+            ))
+            .unwrap();
+        let chunks = docling_core::chunker::HierarchicalChunker.chunk(&doc);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            chunks[0].headings,
+            Some(vec!["**Rich**heading".to_string()])
+        );
+        assert_eq!(chunks[0].text, "Body.");
     }
 
     fn md(json: &str) -> String {
