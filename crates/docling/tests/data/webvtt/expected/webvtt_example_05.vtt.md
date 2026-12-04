@@ -1,11 +1,13 @@
 # Ruby annotations
 
-漢字かんじ is the Japanese word for kanji.
+漢字 is the Japanese word for kanji.
 
-東京とうきょう is the capital of Japan.
+東京 is the capital of Japan.
 
-日に本ほん語 is the Japanese language.
+日本語 is the Japanese language.
 
-振り仮名ふりがな helps readers.
+振り仮名
+
+helps readers.
 
 Plain cue between ruby cues.
