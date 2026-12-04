@@ -18,7 +18,8 @@ no counterpart always counts against the score.
 
     dclx_diff.py REF.xml OURS.xml [--tol N]   # prints the diff-line count
 
-With ``--tol 0`` the output is identical to ``diff | grep -c '^[<>]'``.
+With ``--tol 0`` the output is identical to ``diff | grep -c '^[<>]'``, but for
+the root's ``version`` stamp, which is never scored (see ``_ROOT``).
 """
 from __future__ import annotations
 
@@ -28,6 +29,16 @@ import re
 import sys
 
 _LOC = re.compile(r'^\s*<location value="(-?\d+)"/>\s*$')
+# The root's version stamp. The mirrored groundtruth_dclx archives were
+# written by docling 2.148 (DocLang 0.9); we write docling-core 2.108's 0.10
+# (#1286), whose only other change is the renamed temporal tokens no fixture
+# has. Scoring the stamp would count one line against every fixture, so the
+# root line is compared without it.
+_ROOT = re.compile(r'^<doclang version="[^"]*">$')
+
+
+def _unstamp(lines):
+    return ["<doclang>" if _ROOT.match(l) else l for l in lines]
 
 
 def _loc_val(line: str):
@@ -69,7 +80,7 @@ def main():
         ref = f.read().splitlines()
     with open(args.ours, encoding="utf-8") as f:
         ours = f.read().splitlines()
-    print(diff_lines(ref, ours, args.tol))
+    print(diff_lines(_unstamp(ref), _unstamp(ours), args.tol))
     return 0
 
 

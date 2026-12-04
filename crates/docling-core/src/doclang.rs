@@ -1,6 +1,6 @@
 //! DocLang XML serialization of the flat nodes (`export_to_doclang`) — the
 //! markup inside a `.dclx` archive, mirroring docling-core's
-//! `DocLangDocSerializer` with `DocLangParams()` defaults (version 0.9,
+//! `DocLangDocSerializer` with `DocLangParams()` defaults (version 0.10,
 //! 2-space pretty indent, AUTO CDATA/content wrapping, placeholder image
 //! mode → no `<src>` data). A document with an item tree the tree port
 //! covers is serialized from the tree instead (`doclang_tree.rs`); this is
@@ -971,7 +971,7 @@ pub(crate) fn render(nodes: &[Node], pictures: Pictures) -> (String, Vec<(String
             && !nodes.iter().any(|n| matches!(n, Node::PageBreak)))
         .then(PageBreaks::default),
     };
-    out.push(0, "<doclang version=\"0.9\">".to_string());
+    out.push(0, "<doclang version=\"0.10\">".to_string());
     let mut i = 0usize;
     emit_nodes(&mut out, 1, nodes, &mut i, 0);
     out.push(0, "</doclang>".to_string());
@@ -2510,7 +2510,7 @@ mod tests {
         // key: a head element, so the body goes on a line of its own.
         assert_eq!(
             code(Some("python"), "print(\"Hello world!\")"),
-            "<doclang version=\"0.9\">\n  <code>\n    <label value=\"Python\"/>\n    \
+            "<doclang version=\"0.10\">\n  <code>\n    <label value=\"Python\"/>\n    \
              <![CDATA[print(\"Hello world!\")]]>\n  </code>\n</doclang>"
         );
         // Aliased label: bash -> Shell.
@@ -2537,7 +2537,7 @@ mod tests {
             md_text: String::new(),
         }]);
         // strip the <doclang> envelope for readable assertions
-        body.trim_start_matches("<doclang version=\"0.9\">\n")
+        body.trim_start_matches("<doclang version=\"0.10\">\n")
             .trim_end_matches("\n</doclang>")
             .to_string()
     }
@@ -2612,7 +2612,7 @@ mod tests {
         }]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <heading>\n    <layer value=\"furniture\"/>\n    Anchor Links Test\n  </heading>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <heading>\n    <layer value=\"furniture\"/>\n    Anchor Links Test\n  </heading>\n</doclang>"
         );
     }
 
@@ -2651,7 +2651,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "<doclang version=\"0.9\">\n  <heading>\n{head}    Hidden slide\n  </heading>\n  <table>\n{head}    <ched/>\n    a\n    <nl/>\n  </table>\n  <picture>\n{head}  </picture>\n</doclang>"
+                "<doclang version=\"0.10\">\n  <heading>\n{head}    Hidden slide\n  </heading>\n  <table>\n{head}    <ched/>\n    a\n    <nl/>\n  </table>\n  <picture>\n{head}  </picture>\n</doclang>"
             )
         );
     }
@@ -2668,7 +2668,7 @@ mod tests {
         }]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <text>\n    <layer value=\"furniture\"/>\n    <checkbox class=\"unselected\"/>Main menu\n  </text>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <text>\n    <layer value=\"furniture\"/>\n    <checkbox class=\"unselected\"/>Main menu\n  </text>\n</doclang>"
         );
     }
 
@@ -2684,7 +2684,7 @@ mod tests {
         }]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <text>\n    <href uri=\"#bodyContent\"/>\n    <layer value=\"furniture\"/>\n    Jump to content\n  </text>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <text>\n    <href uri=\"#bodyContent\"/>\n    <layer value=\"furniture\"/>\n    Jump to content\n  </text>\n</doclang>"
         );
         // Text around the link is not the lone-link shape: layer token first.
         let mixed = export_to_doclang(&[Node::Furniture {
@@ -2709,7 +2709,7 @@ mod tests {
         }]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <text>\n    <href uri=\"https://br.wikipedia.org/wiki/Houad_(evn)\"/>\n    Brezhoneg\n  </text>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <text>\n    <href uri=\"https://br.wikipedia.org/wiki/Houad_(evn)\"/>\n    Brezhoneg\n  </text>\n</doclang>"
         );
     }
 
@@ -2727,7 +2727,7 @@ mod tests {
         ]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <text><rtl>العربية</rtl></text>\n  <text>Aragonés</text>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <text><rtl>العربية</rtl></text>\n  <text>Aragonés</text>\n</doclang>"
         );
         // The rule is docling's: a strong-RTL first character, or an RTL
         // majority. A Latin lead with a minority of Hebrew stays left-to-right.
@@ -2743,7 +2743,7 @@ mod tests {
         let out = export_to_doclang(&[Node::TextDump("a \"b\"\n*c*".into())]);
         assert_eq!(
             out,
-            "<doclang version=\"0.9\">\n  <text><content><![CDATA[a \"b\"\n*c*]]></content></text>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <text><content><![CDATA[a \"b\"\n*c*]]></content></text>\n</doclang>"
         );
     }
 
@@ -2751,7 +2751,7 @@ mod tests {
     fn code_without_language_stays_inline_and_unlabeled() {
         assert_eq!(
             code(None, "print(\"Hi!\")"),
-            "<doclang version=\"0.9\">\n  <code><![CDATA[print(\"Hi!\")]]></code>\n</doclang>"
+            "<doclang version=\"0.10\">\n  <code><![CDATA[print(\"Hi!\")]]></code>\n</doclang>"
         );
         // Unknown fence language: no label, still inline.
         assert!(!code(Some("brainfuck"), "+++.").contains("<label"));

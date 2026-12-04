@@ -177,7 +177,7 @@ fn inline_link_roundtrip() {
         let (doc, back) = roundtrip(
             t,
             &format!(
-                "<doclang version=\"0.9\">\n  <text>before <text><href uri=\"{attr}\"/><italic><bold>linked</bold></italic></text> after</text>\n</doclang>"
+                "<doclang version=\"0.10\">\n  <text>before <text><href uri=\"{attr}\"/><italic><bold>linked</bold></italic></text> after</text>\n</doclang>"
             ),
         );
         assert_eq!(runs(&back), runs(&doc), "{target}");
@@ -231,7 +231,7 @@ fn read_href_scope() {
         ),
     ];
     for (body, want) in cases {
-        let doc = read(&format!("<doclang version=\"0.9\">{body}</doclang>"));
+        let doc = read(&format!("<doclang version=\"0.10\">{body}</doclang>"));
         assert_eq!(runs(&doc), want, "{body}");
     }
 }
@@ -278,7 +278,10 @@ fn adjacent_links_preserve_text_and_targets() {
             "list" => "  <list>\n    <ldiv/>\n    <text>\n      <href uri=\"https://example.com/first\"/>\n      first\n    </text>\n    <text>\n      <href uri=\"https://example.com/second\"/>\n      second\n    </text>\n  </list>".to_string(),
             _ => format!("  <table>\n    <fcel/>\n    <text>{pair}</text>\n    <nl/>\n  </table>"),
         };
-        let (doc, back) = roundtrip(t, &format!("<doclang version=\"0.9\">\n{want}\n</doclang>"));
+        let (doc, back) = roundtrip(
+            t,
+            &format!("<doclang version=\"0.10\">\n{want}\n</doclang>"),
+        );
         assert_eq!(runs(&back), runs(&doc), "{container}");
     }
 }
@@ -340,7 +343,7 @@ fn conversation_links_survive() {
         },
     );
     let want = concat!(
-        "<doclang version=\"0.9\">\n",
+        "<doclang version=\"0.10\">\n",
         "  <heading>\n    <href uri=\"https://github.com/owner/repo/issues/1\"/>\n    Source\n  </heading>\n",
         "  <heading level=\"2\">\n    <href uri=\"https://github.com/owner/repo/labels\"/>\n    Labels\n  </heading>\n",
         "  <table>\n    <fcel/>\n    <text>\n      <href uri=\"https://github.com/owner/repo/labels/bug\"/>\n      bug\n    </text>\n",
@@ -378,7 +381,7 @@ fn linked_host_with_unlinked_run_roundtrip() {
     );
     let (doc, back) = roundtrip(
         t,
-        "<doclang version=\"0.9\">\n  <footnote>plain <text><href uri=\"https://example.com/run\"/>linked</text></footnote>\n</doclang>",
+        "<doclang version=\"0.10\">\n  <footnote>plain <text><href uri=\"https://example.com/run\"/>linked</text></footnote>\n</doclang>",
     );
     assert_eq!(runs(&back), runs(&doc));
 }
@@ -388,7 +391,7 @@ fn linked_host_with_unlinked_run_roundtrip() {
 #[test]
 fn heading_own_href_is_not_copied_to_runs() {
     let doc = read(
-        r#"<doclang version="0.9"><heading level="2"><href uri="https://example.com/"/>a <formula>x</formula></heading></doclang>"#,
+        r#"<doclang version="0.10"><heading level="2"><href uri="https://example.com/"/>a <formula>x</formula></heading></doclang>"#,
     );
     let links: Vec<Option<String>> = runs(&doc).into_iter().map(|r| r.1).collect();
     assert_eq!(links, vec![Some("https://example.com/".to_string())]);
@@ -412,7 +415,7 @@ fn link_shared_by_all_runs_moves_to_enclosing_element() {
     );
     let (doc, back) = roundtrip(
         t,
-        "<doclang version=\"0.9\">\n  <text>\n    <href uri=\"https://example.com/\"/>\n    plain <bold>bold</bold>\n  </text>\n</doclang>",
+        "<doclang version=\"0.10\">\n  <text>\n    <href uri=\"https://example.com/\"/>\n    plain <bold>bold</bold>\n  </text>\n</doclang>",
     );
     assert_eq!(runs(&back), runs(&doc));
 }
@@ -437,7 +440,7 @@ fn heading_with_shared_link_keeps_its_runs() {
     );
     let (doc, back) = roundtrip(
         t,
-        "<doclang version=\"0.9\">\n  <heading level=\"2\"><text><href uri=\"https://example.com/\"/><content>a </content></text><text><href uri=\"https://example.com/\"/><bold>b</bold></text></heading>\n</doclang>",
+        "<doclang version=\"0.10\">\n  <heading level=\"2\"><text><href uri=\"https://example.com/\"/><content>a </content></text><text><href uri=\"https://example.com/\"/><bold>b</bold></text></heading>\n</doclang>",
     );
     assert_eq!(runs(&back), runs(&doc));
     let v: Value = serde_json::from_str(&back.export_to_json()).unwrap();
@@ -496,7 +499,7 @@ fn markdown_keeps_the_link_scopes() {
         ),
     ];
     for (body, want) in cases {
-        let doc = read(&format!("<doclang version=\"0.9\">{body}</doclang>"));
+        let doc = read(&format!("<doclang version=\"0.10\">{body}</doclang>"));
         assert_eq!(doc.export_to_markdown().trim_end(), want, "{body}");
     }
 }

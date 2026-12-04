@@ -38,8 +38,9 @@ use crate::doclang::{code_lang_label, is_rtl, Pictures};
 use crate::tree::{ItemTree, TreeKind};
 use crate::ContentLayer;
 
-/// docling-core 2.106's `_DOCLANG_VERSION` — what docling 2.148 writes.
-const VERSION: &str = "0.9";
+/// docling-core 2.108's `_DOCLANG_VERSION` (docling-core#940) — 0.10 renames
+/// the temporal tokens; the body markup is otherwise 0.9's.
+const VERSION: &str = "0.10";
 
 /// The pretty-printing delimiter (`_get_delim` with an indentation set).
 const DELIM: &str = "\n";
@@ -997,7 +998,7 @@ mod tests {
         let (xml, _) = export(&t, Pictures::Placeholder).expect("covered tree");
         assert_eq!(
             xml,
-            "<doclang version=\"0.9\">\n  <list>\n    <ldiv/>\n    <![CDATA[\"C\" cell]]>\n    \
+            "<doclang version=\"0.10\">\n  <list>\n    <ldiv/>\n    <![CDATA[\"C\" cell]]>\n    \
              <ldiv/>\n    plain\n  </list>\n  <picture>\n    <caption>size <formula>k</formula></caption>\n  \
              </picture>\n  <footnote>A note.</footnote>\n  <text>Zhang* and Liu*</text>\n</doclang>"
         );

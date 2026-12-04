@@ -28,6 +28,12 @@ const ELEMENT_HEAD_TAGS: &[&str] = &[
     "custom",
     "thread",
     "xref",
+    // DocLang 0.10's temporal tokens (docling-core 2.108, docling-core#940);
+    // the 0.9 names below stay so older files still lay out the same.
+    "hours",
+    "minutes",
+    "seconds",
+    "msecs",
     "hour",
     "minute",
     "second",
