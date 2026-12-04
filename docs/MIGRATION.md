@@ -3007,7 +3007,18 @@ These are deliberate or unavoidable divergences, not bugs.
     the per-glyph re-stamp the sanitizer already folds is untouched; nor
     does a copy start on a glyph that continues the one before it on its
     line (`PAT` drawn 0.3 pt off `BAT` repeats its `AT` at one shift and
-    lost both letters before #1151; docling-parse keeps the word). On the
+    lost both letters before #1151; docling-parse keeps the word) — the
+    original itself may continue its line (#1279: faux bold stamps `).`
+    again right after `kann).`, whose `)` continues the `n`, and read twice
+    while only run starts could be originals). Faux bold of a lone mark
+    (#1279: Prince's bold `;` drawn again 0.047 em on, a 4.8 pt footnote `4`
+    0.012 em on) reads once too, `textparse::lone_restamp`: a glyph that
+    repeats the one drawn just before it — same character, font and size,
+    shifted more than 0.01 em, at most 0.15 em per axis and less than half
+    its own width — unless the character goes on as a series at that step
+    (squeezed leaders); a right-to-left letter is left to docling-parse's
+    0.5 pt fold, since one re-drawn just past itself is a kashida segment
+    (`right_to_left_02` keeps docling's reading). On the
     corpus: the text layer of every PDF is byte-identical
     (`--text-layer-only --to json`), so the PDF groundtruth and the
     snapshots are unchanged too. The one docling-parse case this still

@@ -802,7 +802,7 @@ fn to_text_cells(cells: Vec<Cell>, f: impl Fn(Cell) -> TextCell) -> Vec<TextCell
     out
 }
 
-fn is_rtl_char(c: char) -> bool {
+pub(crate) fn is_rtl_char(c: char) -> bool {
     let ch = c as u32;
     (0x0600..=0x06FF).contains(&ch)
         || (0x0750..=0x077F).contains(&ch)
