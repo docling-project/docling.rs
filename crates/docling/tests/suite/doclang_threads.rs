@@ -58,7 +58,7 @@ fn multi_prov_text_writes_a_thread() {
         let want = fs::read_to_string(dir().join(format!("{name}.dclg"))).unwrap();
         let got = doc
             .export_to_doclang()
-            .replacen("<doclang version=\"0.9\">", "<doclang>", 1);
+            .replacen("<doclang version=\"0.10\">", "<doclang>", 1);
         assert_eq!(got.trim_end(), want.trim_end(), "{name}");
         assert_eq!(
             got.matches("<thread thread_id=\"1\"/>").count(),

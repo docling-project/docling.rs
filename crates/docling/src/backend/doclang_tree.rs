@@ -41,6 +41,12 @@ pub(super) fn is_head_tag(name: &str) -> bool {
             | "custom"
             | "thread"
             | "xref"
+            // DocLang 0.10's temporal tokens (docling-core#940), then the
+            // 0.9 names they replaced — older files keep reading.
+            | "hours"
+            | "minutes"
+            | "seconds"
+            | "msecs"
             | "hour"
             | "minute"
             | "second"

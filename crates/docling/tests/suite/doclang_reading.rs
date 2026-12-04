@@ -75,6 +75,51 @@ fn whitespace_reads_per_spec() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #1286 (K1): DocLang 0.10 (docling-core#940) renames the temporal tokens
+/// `hour`/`minute`/`second`/`centisecond` → `hours`/`minutes`/`seconds`/
+/// `msecs`. Both spellings are element-head tokens — no text, whichever
+/// version wrote the file — and both versions read the same.
+#[test]
+fn temporal_tokens_of_both_versions_are_element_heads() {
+    for (version, units) in [
+        ("0.10", ["hours", "minutes", "seconds", "msecs"]),
+        ("0.9", ["hour", "minute", "second", "centisecond"]),
+    ] {
+        let head: String = units
+            .iter()
+            .map(|u| format!("\n  <{u} value=\"1\"/>"))
+            .collect();
+        let doc = read(&format!(
+            "<doclang version=\"{version}\"><text>{head}\n  Welcome\n</text></doclang>"
+        ));
+        assert_eq!(doc.export_to_text(), "Welcome", "DocLang {version}");
+    }
+}
+
+/// #1286 (K1): both DocLang writers — the flat nodes' and the item tree's —
+/// stamp docling-core 2.108's `<doclang version="0.10">`.
+#[test]
+fn writers_stamp_version_0_10() {
+    let doc = read_body("<text>Hello</text>");
+    assert!(
+        doc.export_to_doclang()
+            .starts_with("<doclang version=\"0.10\">"),
+        "{}",
+        doc.export_to_doclang()
+    );
+    let html = DocumentConverter::new()
+        .convert(SourceDocument::from_bytes(
+            "t.html",
+            InputFormat::Html,
+            b"<p>Hello</p>".to_vec(),
+        ))
+        .expect("html")
+        .document;
+    assert!(html
+        .export_to_doclang()
+        .starts_with("<doclang version=\"0.10\">"));
+}
+
 /// `test_doclang_literal_readings`: what an export may normalize, read from
 /// the item — a no-break or em space is no whitespace, `<content>` literal.
 #[test]
@@ -226,7 +271,7 @@ fn invisible_layer_stays_out_of_furniture_export() {
 #[test]
 fn float_keeps_all_captions_and_its_footnotes() {
     let doc = read(
-        "<doclang version=\"0.9\"><group><footnote>above</footnote><picture>\
+        "<doclang version=\"0.10\"><group><footnote>above</footnote><picture>\
          <caption>c1</caption><caption>c2</caption></picture><footnote>below</footnote></group></doclang>",
     );
     let v: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
