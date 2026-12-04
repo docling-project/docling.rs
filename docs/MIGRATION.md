@@ -2095,6 +2095,10 @@ pointed at the wrong item).
 - #852:
   - a Markdown `[label](target)` in an item's text — the flat node chain's hyperlink (`.doc`, AbiWord, …) — is a `Link` (an `![alt](src)` is not)
   - a `Node::Anchor` of the flat chain reaches the AST as `_anchors` on the next text item
+- #1275 (Markdown input, `DoclingDocument::pandoc_citations`, set by the Markdown backend only):
+  - Pandoc's citation syntax in a text run is a `Cite`, as `pandoc -f markdown` reads it — a bracketed cluster `[@doe2024; @roe2025]` one `Citation` per `;` part in order (its text before the key the prefix, after it the suffix, `-@key` `SuppressAuthor`), a bare `@doe2024` `AuthorInText`, a `{…}` brace key; `citationNoteNum` counts the clusters through the document; the `Cite`'s inlines are the source text, so a writer without `--citeproc` prints it as written. No bibliography is read during conversion — `pandoc -f json --citeproc --bibliography refs.bib` resolves them
+  - a code span or block is a `code` item and stays literal; an `@` inside a word (`a@b.org`) opens no citation; other inputs keep such text as `Str`s
+  - the YAML frontmatter docling drops (#1022) is the document's metadata — `title`, `author`/`authors` (a name, a list, or Pandoc's `- name:` mappings), `date`, `lang`/`language`, `subject`, `description`/`abstract`, `keywords`/`tags`, `publisher`, `rights`/`copyright`, `identifier`, other plain keys as `properties` — and so the AST's `meta` (#836); the JSON and Markdown show it only under `metadata=json|frontmatter`, so their defaults are unchanged
 
 ### Typst (`.typ`)
 
@@ -3418,7 +3422,7 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   file's own metadata in pure Rust — an EPUB's OPF, an Office package's
   `docProps/core.xml` + `app.xml`, an ODF `meta.xml`, EXIF (JPEG, PNG,
   TIFF, WebP, HEIF; the GPS position decoded), audio/video container tags,
-  a PDF's Info dictionary — into `document.metadata`, written as a
+  a PDF's Info dictionary, a Markdown file's YAML frontmatter (#1275) — into `document.metadata`, written as a
   `metadata` object after `origin` in the JSON (a foreign key docling's
   pydantic model ignores on load) and, under `frontmatter`, as YAML front
   matter at the top of the Markdown. Off by default, so every export is

@@ -76,7 +76,7 @@ mod latex_walker;
 mod lotus;
 pub(crate) mod lwp;
 pub(crate) mod macwp;
-mod markdown;
+pub(crate) mod markdown;
 mod mc;
 mod md_tree;
 mod metafile;

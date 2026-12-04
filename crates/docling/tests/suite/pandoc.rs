@@ -270,3 +270,114 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// #1275: a Markdown source's YAML frontmatter is the AST's `meta`, its
+/// Pandoc citations are `Cite`s (clusters ordered, `citationNoteNum`
+/// counting them), and citation-looking text in a code span or block stays
+/// literal. With a `pandoc` binary, `--citeproc` resolves the citations
+/// against a synthetic bibliography.
+#[test]
+fn markdown_frontmatter_and_citations_reach_the_ast() {
+    const MD: &str = "---\ntitle: Synthetic citation example\nauthor:\n  - Ada Example\n  - Lin Example\ndate: 2026-01-15\nlang: en-US\n---\n\nPrior work supports this claim [@doe2024].\nTwo sources support this one [@doe2024; @roe2025].\n\nInline code: `[@not-a-citation]`\n\n```\n[@in-block]\n```\n";
+    let doc = DocumentConverter::new()
+        .convert(SourceDocument::from_bytes(
+            "cites.md",
+            docling::InputFormat::Md,
+            MD.as_bytes().to_vec(),
+        ))
+        .expect("convert")
+        .document;
+    // The default exports stay as they were: no front matter, no metadata.
+    assert!(!doc.export_to_markdown().contains("Synthetic citation"));
+    let json = doc.export_to_pandoc_json();
+    let ast: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let meta = &ast["meta"];
+    assert_eq!(
+        meta["title"]["c"][0],
+        serde_json::json!({"t": "Str", "c": "Synthetic"})
+    );
+    let authors = meta["author"]["c"].as_array().expect("author list");
+    assert_eq!(authors.len(), 2, "{meta}");
+    assert_eq!(authors[1]["c"][0]["c"], "Lin");
+    assert_eq!(meta["date"]["c"][0]["c"], "2026-01-15");
+    assert_eq!(
+        meta["lang"],
+        serde_json::json!({"t": "MetaString", "c": "en-US"})
+    );
+
+    assert_eq!(count(&ast, "Cite"), 2, "{json}");
+    let mut cites = Vec::new();
+    fn collect<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.get("t").and_then(|t| t.as_str()) == Some("Cite") {
+                    out.push(v);
+                }
+                o.values().for_each(|x| collect(x, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
+            _ => {}
+        }
+    }
+    collect(&ast, &mut cites);
+    let ids = |c: &serde_json::Value| -> Vec<(String, u64)> {
+        c["c"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                assert_eq!(x["citationMode"]["t"], "NormalCitation");
+                (
+                    x["citationId"].as_str().unwrap().to_string(),
+                    x["citationNoteNum"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(ids(cites[0]), [("doe2024".to_string(), 1)]);
+    assert_eq!(
+        ids(cites[1]),
+        [("doe2024".to_string(), 2), ("roe2025".to_string(), 2)]
+    );
+    assert!(
+        json.contains(r#""t":"Code","c":[["",[],[]],"[@not-a-citation]"]"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""[@in-block]""#), "{json}");
+
+    let Some(bin) = pandoc_bin() else {
+        eprintln!("pandoc not found: skipping the --citeproc check");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("docling-citeproc-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let bib = dir.join("refs.bib");
+    fs::write(
+        &bib,
+        "@article{doe2024, author={Doe, Jane}, title={A Synthetic Study}, journal={J. Examples}, year={2024}}\n\
+         @book{roe2025, author={Roe, Richard}, title={Synthetic Sources}, publisher={Example Press}, year={2025}}\n",
+    )
+    .unwrap();
+    let mut child = Command::new(&bin)
+        .args(["-f", "json", "-t", "plain", "--citeproc", "--bibliography"])
+        .arg(&bib)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run pandoc");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(json.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "pandoc --citeproc failed");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let _ = fs::remove_dir_all(&dir);
+    assert!(text.contains("(Doe 2024)"), "{text}");
+    assert!(text.contains("(Doe 2024; Roe 2025)"), "{text}");
+    assert!(text.contains("Synthetic Sources"), "bibliography: {text}");
+    assert!(text.contains("[@not-a-citation]"), "{text}");
+}

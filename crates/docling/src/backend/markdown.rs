@@ -19,7 +19,7 @@
 //! the serializer.
 
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
-use docling_core::{DoclingDocument, Node, Table};
+use docling_core::{DoclingDocument, DocumentMetadata, Node, Table};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::backend::DeclarativeBackend;
@@ -780,22 +780,26 @@ pub(super) fn escaped_at(text: &str, at: usize) -> bool {
 /// `yaml.safe_load`; [`is_yaml_mapping`] is a conservative stand-in, so no
 /// YAML parser enters the library for one test.
 fn strip_frontmatter(text: &str) -> &str {
+    split_frontmatter(text).map_or(text, |(_, rest)| rest)
+}
+
+/// The leading frontmatter of `text` as `(YAML body, the text after it)`,
+/// under [`strip_frontmatter`]'s rules; `None` when there is none.
+fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
     let mut lines = text.split_inclusive('\n');
-    let Some(first) = lines.next() else {
-        return text;
-    };
+    let first = lines.next()?;
     fn line_body(l: &str) -> &str {
         l.trim_end_matches('\n').trim_end_matches('\r')
     }
     if line_body(first).trim_end_matches([' ', '\t']) != "---" || !first.ends_with('\n') {
-        return text;
+        return None;
     }
     let mut offset = first.len();
     let mut body_end = None;
     for (n, line) in lines.enumerate() {
         let content = line_body(line);
         if n == 0 && content.trim_matches([' ', '\t']).is_empty() {
-            return text;
+            return None;
         }
         let fence = content.trim_end_matches([' ', '\t']);
         if fence == "---" || fence == "..." {
@@ -804,14 +808,282 @@ fn strip_frontmatter(text: &str) -> &str {
         }
         offset += line.len();
     }
-    let Some((body_end, end)) = body_end else {
-        return text;
+    let (body_end, end) = body_end?;
+    let body = &text[first.len()..body_end];
+    is_yaml_mapping(body).then(|| (body, &text[end..]))
+}
+
+/// The document metadata a Markdown file's YAML frontmatter declares
+/// (#1275) — Pandoc's metadata block, which docling drops (#1022): `title`,
+/// `author` / `authors` (a name, a list of names, or Pandoc's list of
+/// `name:` mappings), `date`, `lang` / `language`, `subject`, `description`
+/// / `abstract`, `keywords` / `tags` (a list or a comma-separated string),
+/// `publisher`, `rights` / `copyright`, `identifier`; any other key with a
+/// plain value lands in `properties`. Read only into the in-memory
+/// [`DocumentMetadata`] — the Pandoc export's `meta` (#836), and the JSON /
+/// Markdown front matter when `metadata_output` asks — so the default
+/// exports are unchanged. Like [`is_yaml_mapping`] this is a reader for the
+/// block shapes frontmatter is written in (scalars — plain, quoted, `|` /
+/// `>` blocks — flow `[…]` lists, `- ` lists, one level of mappings), not a
+/// YAML parser; what it does not understand is skipped.
+pub(crate) fn frontmatter_metadata(text: &str) -> DocumentMetadata {
+    let mut m = DocumentMetadata::default();
+    let Some((body, _)) = split_frontmatter(text) else {
+        return m;
     };
-    if is_yaml_mapping(&text[first.len()..body_end]) {
-        &text[end..]
-    } else {
-        text
+    for (key, value) in yaml_entries(body) {
+        let one = || value.first_scalar();
+        match key.to_ascii_lowercase().as_str() {
+            "title" => m.title = one(),
+            "author" | "authors" => m.authors = value.names(),
+            "date" => m.date = one(),
+            "lang" | "language" => m.language = one(),
+            "subject" => m.subject = one(),
+            "description" | "abstract" if m.description.is_none() => m.description = one(),
+            "keywords" | "tags" => {
+                m.keywords = match value {
+                    YamlValue::Scalar(s) => s
+                        .split([',', ';'])
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    v => v.names(),
+                }
+            }
+            "publisher" => m.publisher = one(),
+            "rights" | "copyright" => m.rights = one(),
+            "identifier" => m.identifier = one(),
+            other => {
+                if let YamlValue::Scalar(s) = value {
+                    if !s.is_empty() {
+                        m.properties.insert(other.to_string(), s);
+                    }
+                }
+            }
+        }
     }
+    m
+}
+
+/// A frontmatter value, as far as [`frontmatter_metadata`] reads one.
+#[derive(Debug, PartialEq)]
+enum YamlValue {
+    Scalar(String),
+    List(Vec<YamlValue>),
+    Map(Vec<(String, YamlValue)>),
+}
+
+impl YamlValue {
+    fn first_scalar(&self) -> Option<String> {
+        match self {
+            Self::Scalar(s) => (!s.is_empty()).then(|| s.clone()),
+            Self::List(items) => items.iter().find_map(Self::first_scalar),
+            Self::Map(_) => self.name(),
+        }
+    }
+
+    /// A person or keyword: a scalar, or a mapping's `name` (Pandoc's
+    /// `author: [{name: …, affiliation: …}]`).
+    fn name(&self) -> Option<String> {
+        match self {
+            Self::Scalar(s) => (!s.is_empty()).then(|| s.clone()),
+            Self::Map(entries) => entries
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("name"))
+                .and_then(|(_, v)| v.first_scalar()),
+            Self::List(_) => None,
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        match self {
+            Self::List(items) => items.iter().filter_map(Self::name).collect(),
+            v => v.name().into_iter().collect(),
+        }
+    }
+}
+
+/// The top-level `key: value` entries of a frontmatter body.
+fn yaml_entries(body: &str) -> Vec<(String, YamlValue)> {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| {
+            let t = l.trim_start();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .collect();
+    let mut i = 0;
+    yaml_mapping(&lines, &mut i, 0)
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// A block mapping whose keys sit at `indent`, from `lines[*i]` on.
+fn yaml_mapping(lines: &[&str], i: &mut usize, indent: usize) -> Vec<(String, YamlValue)> {
+    let mut out = Vec::new();
+    while *i < lines.len() && indent_of(lines[*i]) == indent {
+        let line = lines[*i].trim_start_matches(' ');
+        if line.starts_with("- ") || line == "-" {
+            break;
+        }
+        let Some((key, rest)) = split_key(line) else {
+            *i += 1;
+            continue;
+        };
+        *i += 1;
+        out.push((key, yaml_value(rest, lines, i, indent)));
+    }
+    out
+}
+
+/// `key: rest` → `(key, rest)`, the key unquoted.
+fn split_key(line: &str) -> Option<(String, &str)> {
+    let (key, rest) = if let Some(q) = line.strip_prefix(['"', '\'']) {
+        let quote = line.as_bytes()[0] as char;
+        let close = q.find(quote)?;
+        (&q[..close], q[close + 1..].trim_start().strip_prefix(':')?)
+    } else {
+        let colon = line
+            .find(": ")
+            .or_else(|| line.strip_suffix(':').map(|k| k.len()))?;
+        (&line[..colon], &line[colon + 1..])
+    };
+    Some((key.trim().to_string(), rest.trim()))
+}
+
+/// The value after `key:` (`rest`, the line's remainder): inline, or the
+/// block below it, deeper than the key (a `- ` list may sit at its depth).
+fn yaml_value(rest: &str, lines: &[&str], i: &mut usize, indent: usize) -> YamlValue {
+    let rest = strip_comment(rest);
+    if rest.starts_with('|') || rest.starts_with('>') {
+        let folded = rest.starts_with('>');
+        let mut parts = Vec::new();
+        while *i < lines.len() && indent_of(lines[*i]) > indent {
+            parts.push(lines[*i].trim());
+            *i += 1;
+        }
+        return YamlValue::Scalar(parts.join(if folded { " " } else { "\n" }));
+    }
+    if !rest.is_empty() {
+        return flow_value(rest);
+    }
+    let Some(next) = lines.get(*i) else {
+        return YamlValue::Scalar(String::new());
+    };
+    let next_indent = indent_of(next);
+    let item = next.trim_start().starts_with("- ") || next.trim_start() == "-";
+    if item && next_indent >= indent {
+        return YamlValue::List(yaml_list(lines, i, next_indent));
+    }
+    if next_indent > indent {
+        return YamlValue::Map(yaml_mapping(lines, i, next_indent));
+    }
+    YamlValue::Scalar(String::new())
+}
+
+/// A block list whose `- ` markers sit at `indent`.
+fn yaml_list(lines: &[&str], i: &mut usize, indent: usize) -> Vec<YamlValue> {
+    let mut out = Vec::new();
+    while *i < lines.len() && indent_of(lines[*i]) == indent {
+        let line = lines[*i].trim_start_matches(' ');
+        let Some(rest) = line.strip_prefix('-') else {
+            break;
+        };
+        if !(rest.is_empty() || rest.starts_with(' ')) {
+            break;
+        }
+        let rest = rest.trim_start();
+        *i += 1;
+        // `- name: Ada` opens a mapping whose further keys line up with
+        // `name`, two or more columns in.
+        if let Some((key, value)) =
+            split_key(rest).filter(|_| !rest.starts_with(['"', '\'', '[', '{']))
+        {
+            let key_indent = indent + (line.len() - rest.len());
+            let mut entries = vec![(key, yaml_value(value, lines, i, key_indent))];
+            entries.extend(yaml_mapping(lines, i, key_indent));
+            out.push(YamlValue::Map(entries));
+        } else {
+            out.push(flow_value(strip_comment(rest)));
+        }
+    }
+    out
+}
+
+/// A one-line value: a flow list `[a, "b, c"]`, else a scalar.
+fn flow_value(s: &str) -> YamlValue {
+    match s.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(inner) => {
+            let mut items = Vec::new();
+            let (mut cur, mut quote) = (String::new(), None::<char>);
+            for c in inner.chars() {
+                match quote {
+                    Some(q) if c == q => quote = None,
+                    None if c == '"' || c == '\'' => quote = Some(c),
+                    None if c == ',' => items.push(std::mem::take(&mut cur)),
+                    _ => {}
+                }
+                cur.push(c);
+            }
+            items.push(cur);
+            YamlValue::List(
+                items
+                    .iter()
+                    .map(|t| t.trim().trim_start_matches(','))
+                    .map(|t| YamlValue::Scalar(scalar(t.trim())))
+                    .filter(|v| v != &YamlValue::Scalar(String::new()))
+                    .collect(),
+            )
+        }
+        None => YamlValue::Scalar(scalar(s)),
+    }
+}
+
+/// A plain or quoted scalar's text.
+fn scalar(s: &str) -> String {
+    let s = s.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let mut out = String::new();
+        let mut chars = s[1..s.len() - 1].chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        return out;
+    }
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return s[1..s.len() - 1].replace("''", "'");
+    }
+    s.to_string()
+}
+
+/// The value without a trailing ` # comment` (outside quotes).
+fn strip_comment(s: &str) -> &str {
+    let mut quote = None;
+    let mut prev = ' ';
+    for (i, c) in s.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && (prev == ' ' || prev == '\t') => return s[..i].trim_end(),
+            None => {}
+        }
+        prev = c;
+    }
+    s.trim()
 }
 
 /// Whether a frontmatter block reads as a YAML mapping: its first
@@ -947,6 +1219,9 @@ impl DeclarativeBackend for MarkdownBackend {
             None => &NoFetch,
         };
         let mut doc = DoclingDocument::new(&source.name);
+        // Markdown is written in Pandoc's syntax: its `[@key]` citations are
+        // `Cite`s in the Pandoc export (#1275).
+        doc.pandoc_citations = true;
         let mut i = 0;
         self.parse_blocks(&events, &mut i, &mut doc.nodes, 0, Stop::Eof, 0, images);
         // The JSON serializes docling's item tree — marko's CommonMark view of
@@ -1954,6 +2229,51 @@ mod tests {
         for word in ["Intro", "Section", "body"] {
             assert!(out.contains(word), "{out}");
         }
+    }
+
+    /// #1275: the frontmatter as document metadata — the issue's block,
+    /// Pandoc's `name:` author mappings, flow and comma keyword lists,
+    /// quoted and folded scalars, other keys as properties; no metadata
+    /// from a block that is not frontmatter.
+    #[test]
+    fn frontmatter_is_document_metadata() {
+        let m = frontmatter_metadata(
+            "---\ntitle: Synthetic citation example\nauthor:\n  - Ada Example\n  - Lin Example\ndate: 2026-01-15\nlang: en-US\n---\n\nBody\n",
+        );
+        assert_eq!(m.title.as_deref(), Some("Synthetic citation example"));
+        assert_eq!(m.authors, ["Ada Example", "Lin Example"]);
+        assert_eq!(m.date.as_deref(), Some("2026-01-15"));
+        assert_eq!(m.language.as_deref(), Some("en-US"));
+
+        let m = frontmatter_metadata(concat!(
+            "---\n",
+            "title: \"Quoted: \\\"title\\\"\" # a comment\n",
+            "author:\n",
+            "- name: Ada Example\n",
+            "  affiliation: Example Lab\n",
+            "- name: 'Lin O''Example'\n",
+            "keywords: [alpha, \"beta, gamma\"]\n",
+            "abstract: >\n",
+            "  Folded\n",
+            "  text.\n",
+            "documentclass: article\n",
+            "---\n",
+        ));
+        assert_eq!(m.title.as_deref(), Some("Quoted: \"title\""));
+        assert_eq!(m.authors, ["Ada Example", "Lin O'Example"]);
+        assert_eq!(m.keywords, ["alpha", "beta, gamma"]);
+        assert_eq!(m.description.as_deref(), Some("Folded text."));
+        assert_eq!(
+            m.properties.get("documentclass").map(String::as_str),
+            Some("article")
+        );
+
+        let m = frontmatter_metadata("---\nauthor: Solo Author\ntags: a, b\n---\n");
+        assert_eq!(m.authors, ["Solo Author"]);
+        assert_eq!(m.keywords, ["a", "b"]);
+
+        assert!(frontmatter_metadata("# Title\n\n---\ntitle: x\n---\n").is_empty());
+        assert!(frontmatter_metadata("---\nJust prose\n---\n").is_empty());
     }
 
     /// The mapping test behind [`strip_frontmatter`]: what `yaml.safe_load`

@@ -57,6 +57,11 @@ pub(crate) fn read(source: &SourceDocument, password: Option<&str>) -> DocumentM
             })
             .unwrap_or_default(),
         InputFormat::Image => from_exif(bytes),
+        // A YAML frontmatter block (#1275).
+        InputFormat::Md => source
+            .text()
+            .map(|t| crate::backend::markdown::frontmatter_metadata(&t))
+            .unwrap_or_default(),
         #[cfg(any(feature = "pdf", feature = "pdf-text"))]
         InputFormat::Pdf => from_pdf_info(docling_pdf::info::document_info(bytes, password)),
         #[cfg(feature = "asr")]
