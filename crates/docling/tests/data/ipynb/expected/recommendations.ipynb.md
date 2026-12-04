@@ -2,7 +2,7 @@
 
 Библиотеки
 
-```
+```python
 import pandas as pd
 import numpy as np
 
@@ -25,7 +25,7 @@ rc('font', **font)
 
 Считаем данные
 
-```
+```python
 def read_sessions(file_name):
     sessions = []
     with open(file_name, 'r') as f:
@@ -40,15 +40,15 @@ train = read_sessions ('coursera_sessions_train.txt')
 test = read_sessions ('coursera_sessions_test.txt')
 ```
 
-```
+```python
 train[:5]
 ```
 
-```
+```python
 test[:5]
 ```
 
-```
+```python
 from collections import Counter, defaultdict
 
 def calc_model(sessions):
@@ -64,16 +64,16 @@ def calc_model(sessions):
     return views, purchases
 ```
 
-```
+```python
 train_views, train_purchases = calc_model(train)
 test_views, test_purchases = calc_model(test)
 ```
 
-```
+```python
 train_purchases
 ```
 
-```
+```python
 train_views_list = np.array(list([k,v] for k,v in train_views.items()))
 train_purchases_list = np.array(list([k,v] for k,v in train_purchases.items()))
 
@@ -84,7 +84,7 @@ print(train_views_sorted[:5], '\n\n', train_views_sorted[-5:])
 print(train_purchases_sorted[:5], '\n\n', train_purchases_sorted[-5:])
 ```
 
-```
+```python
 import operator
 def recommend_by(sessions, recommendations_model):
     #   теперь надо показывать не последние просмотренные пользователем товары, 
@@ -136,29 +136,29 @@ def write_answer(filename, metrics):
         f.write(metrics_str)
 ```
 
-```
+```python
 write_answer('recommend_by_views_train.txt', recommend_by(train, train_views))
 ```
 
-```
+```python
 write_answer('recommend_by_views_test.txt', recommend_by(test, train_views))
 ```
 
-```
+```python
 res = recommend_by(train, train_purchases)    
 invalid=[0.66, 0.78, 0.92, 0.25]
 print(res == invalid)
 write_answer('recommend_by_purchases_train.txt', recommend_by(train, train_purchases))
 ```
 
-```
+```python
 res = recommend_by(test, train_purchases)    
 invalid=[0.4, 0.46, 0.76, 0.2]
 print(res == invalid)
 write_answer('recommend_by_purchases_test.txt', res)
 ```
 
-```
+```python
 # test
 views_t = ['59', '60', '61', '62', '60', '63', '64', '65', '66', '61', '67', '68', '67']
 purchases_t = ['67','60', '63']

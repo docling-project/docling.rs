@@ -175,7 +175,7 @@
 <div class='page'>
 <h1>Задание по программированию: Рекомендательные системы</h1>
 <p>Библиотеки</p>
-<pre><code>import pandas as pd
+<pre><code class="language-python">import pandas as pd
 import numpy as np
 
 %pylab inline
@@ -194,7 +194,7 @@ from matplotlib import rc
 font = {'family': 'Verdana','weight': 'normal'}
 rc('font', **font)</code></pre>
 <p>Считаем данные</p>
-<pre><code>def read_sessions(file_name):
+<pre><code class="language-python">def read_sessions(file_name):
     sessions = []
     with open(file_name, 'r') as f:
         for l in f.readlines():
@@ -206,9 +206,9 @@ rc('font', **font)</code></pre>
 
 train = read_sessions ('coursera_sessions_train.txt')
 test = read_sessions ('coursera_sessions_test.txt')</code></pre>
-<pre><code>train[:5]</code></pre>
-<pre><code>test[:5]</code></pre>
-<pre><code>from collections import Counter, defaultdict
+<pre><code class="language-python">train[:5]</code></pre>
+<pre><code class="language-python">test[:5]</code></pre>
+<pre><code class="language-python">from collections import Counter, defaultdict
 
 def calc_model(sessions):
     views = defaultdict(int)
@@ -221,10 +221,10 @@ def calc_model(sessions):
                 purchases[k] += v
 
     return views, purchases</code></pre>
-<pre><code>train_views, train_purchases = calc_model(train)
+<pre><code class="language-python">train_views, train_purchases = calc_model(train)
 test_views, test_purchases = calc_model(test)</code></pre>
-<pre><code>train_purchases</code></pre>
-<pre><code>train_views_list = np.array(list([k,v] for k,v in train_views.items()))
+<pre><code class="language-python">train_purchases</code></pre>
+<pre><code class="language-python">train_views_list = np.array(list([k,v] for k,v in train_views.items()))
 train_purchases_list = np.array(list([k,v] for k,v in train_purchases.items()))
 
 train_views_sorted = train_views_list[train_views_list[:,1].argsort(kind = 'mergesort')][::-1]
@@ -232,7 +232,7 @@ train_purchases_sorted = train_purchases_list[train_purchases_list[:,1].argsort(
 
 print(train_views_sorted[:5], '\n\n', train_views_sorted[-5:])
 print(train_purchases_sorted[:5], '\n\n', train_purchases_sorted[-5:])</code></pre>
-<pre><code>import operator
+<pre><code class="language-python">import operator
 def recommend_by(sessions, recommendations_model):
     #   теперь надо показывать не последние просмотренные пользователем товары, 
     # а те товары из просмотренных, которые он наиболее вероятно купит.
@@ -281,17 +281,17 @@ def write_answer(filename, metrics):
     print(filename, ':', metrics_str)
     with open(filename, 'w') as f:
         f.write(metrics_str)</code></pre>
-<pre><code>write_answer('recommend_by_views_train.txt', recommend_by(train, train_views))</code></pre>
-<pre><code>write_answer('recommend_by_views_test.txt', recommend_by(test, train_views))</code></pre>
-<pre><code>res = recommend_by(train, train_purchases)    
+<pre><code class="language-python">write_answer('recommend_by_views_train.txt', recommend_by(train, train_views))</code></pre>
+<pre><code class="language-python">write_answer('recommend_by_views_test.txt', recommend_by(test, train_views))</code></pre>
+<pre><code class="language-python">res = recommend_by(train, train_purchases)    
 invalid=[0.66, 0.78, 0.92, 0.25]
 print(res == invalid)
 write_answer('recommend_by_purchases_train.txt', recommend_by(train, train_purchases))</code></pre>
-<pre><code>res = recommend_by(test, train_purchases)    
+<pre><code class="language-python">res = recommend_by(test, train_purchases)    
 invalid=[0.4, 0.46, 0.76, 0.2]
 print(res == invalid)
 write_answer('recommend_by_purchases_test.txt', res)</code></pre>
-<pre><code># test
+<pre><code class="language-python"># test
 views_t = ['59', '60', '61', '62', '60', '63', '64', '65', '66', '61', '67', '68', '67']
 purchases_t = ['67','60', '63']
 recommend_by([[views_t, purchases_t]], Counter(views_t))</code></pre>

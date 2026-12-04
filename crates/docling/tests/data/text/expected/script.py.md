@@ -1,4 +1,4 @@
-```
+```python
 #!/usr/bin/env python3
 """A tiny script: the `#` lines must not become headings."""
 

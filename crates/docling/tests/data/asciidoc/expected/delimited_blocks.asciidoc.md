@@ -1,6 +1,6 @@
 # Doc
 
-```
+```python
 print("hi")
 ```
 

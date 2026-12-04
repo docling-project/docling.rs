@@ -1,4 +1,4 @@
-```
+```json
 {
   "description": "Oil and gas well production, four schemas with packed decimals",
   "records": [
