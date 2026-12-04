@@ -1471,6 +1471,43 @@ mod tests {
         assert_eq!(pic["meta"]["tabular_chart"]["chart_data"]["num_rows"], 2);
     }
 
+    /// docling-core#1092: an unthreaded heading without content is kept as
+    /// an empty title / section header with its prov; an empty fragment of
+    /// a threaded heading stays a fragment. docling-core#1116: a rich cell
+    /// after `<ched/>`, `<rhed/>` or `<srow/>` keeps its header flags.
+    #[test]
+    fn empty_headings_and_rich_header_cells() {
+        let json = json_of(
+            r#"<doclang version="0.7">
+  <heading level="1"><location value="1"/><location value="2"/><location value="3"/><location value="4"/></heading>
+  <heading level="2">  </heading>
+  <heading level="2"><thread id="t1"/>Split</heading>
+  <heading level="2"><thread id="t1"/></heading>
+  <table>
+    <ched/><text>rich head</text><ched/>plain<nl/>
+    <rhed/><text>rich row</text><fcel/>x<nl/>
+    <srow/><text>rich section</text><lcel/><nl/>
+  </table>
+</doclang>"#,
+        );
+        let texts = json["texts"].as_array().unwrap();
+        assert_eq!(texts[0]["label"], "title");
+        assert_eq!(texts[0]["text"], "");
+        assert_eq!(texts[0]["prov"].as_array().unwrap().len(), 1);
+        assert_eq!(texts[1]["label"], "section_header");
+        assert_eq!(texts[1]["text"], "");
+        assert_eq!(texts[2]["text"], "Split");
+        assert_eq!(texts[3]["text"], "rich head");
+        let cells = json["tables"][0]["data"]["table_cells"].as_array().unwrap();
+        assert_eq!(cells[0]["text"], "rich head");
+        assert_eq!(cells[0]["column_header"], true);
+        assert_eq!(cells[1]["column_header"], true);
+        assert_eq!(cells[2]["text"], "rich row");
+        assert_eq!(cells[2]["row_header"], true);
+        assert_eq!(cells[4]["text"], "rich section");
+        assert_eq!(cells[4]["row_section"], true);
+    }
+
     /// docling-core ≥ 2.93 renders a `<field_region>` and its `<field_item>`s
     /// to nothing (no `<!-- missing-text -->` placeholders); only each item's
     /// key and value survive, the marker is dropped.

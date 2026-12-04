@@ -3,8 +3,10 @@
 //!
 //! Each cue's payload becomes one paragraph per line. Cue-text spans are parsed:
 //! `<b>`/`<i>`/`<u>` apply formatting (bold inner, italic outer, underline no
-//! marker), `<v …>` records the voice, while `<c …>`, `<lang …>` and cue
-//! timestamps are transparent (their inner text is kept, the tag dropped). A
+//! marker), `<v …>` records the voice, while `<c …>`, `<lang …>`, `<ruby>` and
+//! cue timestamps are transparent (their inner text is kept, the tag dropped)
+//! and ruby text (`<rt>`) is left out (docling#5476). Cues are read in start
+//! time order (docling-core#1066). A
 //! line's components are each wrapped in their Markdown markers and joined with
 //! single spaces — docling-core's inline-group serialization.
 //!
@@ -38,8 +40,9 @@ struct Run {
     meta: Meta,
 }
 
-/// A cue component: a text line (with docling-core's optional line terminator)
-/// or a span with its nested components.
+/// A cue component: a text line or a span with its nested components, each
+/// with docling-core's optional line terminator after it — a span's is the
+/// line break right after its end tag (docling-core#1029).
 enum Comp {
     Text {
         text: String,
@@ -49,7 +52,16 @@ enum Comp {
         tag: Tag,
         annotation: Option<String>,
         children: Vec<Comp>,
+        terminator: bool,
     },
+}
+
+impl Comp {
+    fn terminator_mut(&mut self) -> &mut bool {
+        match self {
+            Comp::Text { terminator, .. } | Comp::Span { terminator, .. } => terminator,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,9 +73,9 @@ enum Tag {
     /// `<c>` and `<lang>`: no metadata of their own (docling-core parses the
     /// class list / language but the backend ignores both).
     Transparent,
-    /// `<ruby>` and `<rt>` (docling-core#935): transparent like `<c>`, so a
-    /// ruby base and each annotation become runs of their own, as docling's
-    /// backend reads them. Kept apart for the nesting rules.
+    /// `<ruby>` (docling-core#935): transparent like `<c>`. `<rt>`, the
+    /// reading aid of the base before it, is left out with its text
+    /// (docling#5476: kept, `東京とうきょう` glued base and furigana).
     Ruby,
     RubyText,
 }
@@ -112,17 +124,23 @@ impl DeclarativeBackend for WebVttBackend {
 /// cue's `TrackSource`. Shared with the YouTube transcript (#681), which
 /// puts the video's title and description ahead of the cues.
 pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: &str) {
-    for block in blank_line_blocks(body) {
-        if block.starts_with("NOTE") || block.starts_with("STYLE") || block.starts_with("REGION") {
-            continue;
-        }
-        let Some(cue) = parse_cue_block(&block) else {
-            continue;
-        };
+    let body = strip_note_blocks(skip_header(body));
+    let mut cues: Vec<Cue> = blank_line_blocks(&body)
+        .iter()
+        .filter_map(|block| parse_cue_block(block))
+        .collect();
+    // docling-core#1066: cues out of start time order are stably sorted by
+    // start time (the file used to be rejected); equal starts keep file order.
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for cue in &cues {
         let mut paras: Vec<Vec<Run>> = vec![Vec::new()];
         extract_components(&cue.payload, &mut Vec::new(), &mut paras);
         for para in &paras {
-            if para.is_empty() {
+            // Deliberate divergence (docling-core#1031 keeps the cue text as
+            // written, so docling adds a `" "` item for the whitespace-only
+            // line every YouTube cue starts with): a line of whitespace alone
+            // carries no text and gets no item.
+            if para.iter().all(|run| run.text.trim().is_empty()) {
                 continue;
             }
             // The runs carry their own whitespace (the tree's are schema
@@ -179,6 +197,66 @@ fn text_kind(label: &str, text: &str, formatting: Option<Formatting>) -> TreeKin
     }
 }
 
+/// docling-core#1031 (`WebVTTFile._pattern_header`): the lines after
+/// `WEBVTT` — yt-dlp's `Kind: captions` / `Language: en` — are a header that
+/// ends at the first empty line or where a cue timings line starts.
+fn skip_header(body: &str) -> &str {
+    let mut rest = body;
+    while let Some(line) = rest.split('\n').next() {
+        if line.is_empty() || line.contains("-->") {
+            break;
+        }
+        rest = rest.get(line.len() + 1..).unwrap_or("");
+    }
+    rest.trim_start_matches('\n')
+}
+
+/// docling-core's `WebVTTFile._pattern` (docling-core#1031): a `NOTE`,
+/// `STYLE` or `REGION` block — at the start of the body or after an empty
+/// line — is removed up to the next empty line, or up to a line holding cue
+/// timings (the cue that follows without a blank line is kept).
+fn strip_note_blocks(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut pos = 0;
+    let mut block_start = true;
+    while pos < body.len() {
+        let rest = &body[pos..];
+        let keyword = ["STYLE", "NOTE", "REGION"].iter().find(|k| {
+            rest.starts_with(*k)
+                && !rest[k.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        });
+        if block_start && keyword.is_some() {
+            // The block's end: the first `\n\n` (consumed) or `\n` before a
+            // timings line (kept), whichever comes first; else the end.
+            let mut end = body.len();
+            for (i, _) in rest.match_indices('\n') {
+                let next = &rest[i + 1..];
+                if next.starts_with('\n') {
+                    end = pos + i + 2;
+                    break;
+                }
+                if next.split('\n').next().is_some_and(|l| l.contains("-->")) {
+                    end = pos + i + 1;
+                    break;
+                }
+            }
+            // `(?<=\n\n)` looks at the original text: a block ended by an
+            // empty line is followed by another block start.
+            block_start = body[..end].ends_with("\n\n");
+            pos = end;
+            continue;
+        }
+        let line_end = rest.find('\n').map_or(body.len(), |i| pos + i + 1);
+        out.push_str(&body[pos..line_end]);
+        block_start = body[..line_end].ends_with("\n\n");
+        pos = line_end;
+    }
+    out
+}
+
 /// docling-core's `WebVTTFile._split_blocks` (docling-core#975): blocks are
 /// split at empty lines. A line holding only whitespace is cue text — the
 /// `" "` line every cue of a YouTube caption file starts with — unless the
@@ -186,7 +264,7 @@ fn text_kind(label: &str, text: &str, formatting: Option<Formatting>) -> TreeKin
 /// one after an identifier), when it still separates the two. Splitting at
 /// every whitespace-only line lost a YouTube file's first cue.
 fn blank_line_blocks(body: &str) -> Vec<String> {
-    let lines: Vec<&str> = body.trim().split('\n').collect();
+    let lines: Vec<&str> = body.trim_matches('\n').split('\n').collect();
     let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
     for (index, line) in lines.iter().enumerate() {
         let separates = line.is_empty()
@@ -212,7 +290,12 @@ fn blank_line_blocks(body: &str) -> Vec<String> {
 /// timings line (cue settings ignored), then the cue text. A block whose
 /// timings are missing or malformed is dropped, as upstream drops it.
 fn parse_cue_block(block: &str) -> Option<Cue> {
-    let lines: Vec<&str> = block.lines().collect();
+    // Whitespace-only lines before the identifier or timings are skipped.
+    let lines: Vec<&str> = block
+        .trim_end_matches('\n')
+        .split('\n')
+        .skip_while(|l| l.trim().is_empty())
+        .collect();
     let first = *lines.first()?;
     let (identifier, timing_line, cue_lines) = if !first.contains("-->") && lines.len() > 1 {
         (Some(first.to_string()), lines[1], &lines[2..])
@@ -231,8 +314,9 @@ fn parse_cue_block(block: &str) -> Option<Cue> {
         return None;
     }
     // A voice span that omits its end tag (it spans the whole cue) is closed
-    // with every other span left open at the end of the cue.
-    let cue_text = cue_lines.join("\n").trim().to_string();
+    // with every other span left open at the end of the cue. The cue text is
+    // kept as written (docling-core#1031): a run keeps its leading spaces.
+    let cue_text = cue_lines.join("\n");
     Some(Cue {
         start,
         end,
@@ -282,24 +366,34 @@ fn is_timestamp_tag(tag: &str) -> bool {
 /// `_pattern_tag` walk: `<i|b|c|u|v|lang[.class…][ annotation]>` open and
 /// `</…>` close; text between tags splits into one component per line, each
 /// but the last carrying a line terminator. A span still open at the end of
-/// the cue is closed there and keeps its text, a stray end tag is ignored and
-/// a misnested one rejects the cue (docling-core#875, 2.102: `He said <i>stop`
-/// is `He said <i>stop</i>`).
+/// the cue is closed there and keeps its text (docling-core#875, 2.102: `He
+/// said <i>stop` is `He said <i>stop</i>`), and an end tag that does not close
+/// the innermost open span is ignored (docling-core#1079, WebVTT 1, 6.4:
+/// `<b><i>both</b></i>` is bold and italic `both` — the cue used to be
+/// rejected).
 fn parse_components(cue_text: &str) -> Vec<Comp> {
-    // Open spans: the tag (`None` past `MAX_SPAN_DEPTH`), its annotation and
-    // the components parsed so far inside it.
-    let mut stack: Vec<(Option<Tag>, Option<String>, Vec<Comp>)> = Vec::new();
+    // Open spans: the tag, whether it is kept (`false` past
+    // `MAX_SPAN_DEPTH`), its annotation and the components parsed so far.
+    let mut stack: Vec<OpenSpan> = Vec::new();
     let mut root: Vec<Comp> = Vec::new();
     let mut buf = String::new();
     let mut rest = cue_text;
 
     // A text run, its character references resolved (docling-core#926);
     // `false` when one resolves to a line terminator, which rejects the cue.
+    // A line break at its start ends the component before it — a span just
+    // closed included (docling-core#1029: `<i>a</i>\nb` is two paragraphs).
+    // Right after a start tag it belongs to the span and ends nothing.
     let flush = |buf: &mut String, target: &mut Vec<Comp>| -> bool {
         if buf.is_empty() {
             return true;
         }
         let text = std::mem::take(buf);
+        if text.starts_with('\n') {
+            if let Some(last) = target.last_mut() {
+                *last.terminator_mut() = true;
+            }
+        }
         let pieces: Vec<&str> = text.split('\n').collect();
         let n = pieces.len();
         for (i, line) in pieces.iter().enumerate() {
@@ -336,7 +430,7 @@ fn parse_components(cue_text: &str) -> Vec<Comp> {
             continue;
         };
         buf.push_str(&rest[..lt]);
-        if !flush(&mut buf, stack.last_mut().map_or(&mut root, |s| &mut s.2)) {
+        if !flush(&mut buf, stack.last_mut().map_or(&mut root, |s| &mut s.3)) {
             return Vec::new();
         }
         rest = after;
@@ -344,22 +438,18 @@ fn parse_components(cue_text: &str) -> Vec<Comp> {
         // inside a `<ruby>` — elsewhere its start tag, and its end tag when
         // no `<rt>` is open, are ignored; `</ruby>` closes an open `<rt>`
         // (its end tag may be omitted, 4.2.2).
-        let top = stack.last().and_then(|s| s.0);
+        let top = stack.last().map(|s| s.0);
         if closing {
-            // A stray end tag (nothing open) is ignored.
-            if stack.is_empty() || (kind == Tag::RubyText && top != Some(Tag::RubyText)) {
-                continue;
-            }
             if kind == Tag::Ruby && top == Some(Tag::RubyText) {
                 let open = stack.pop().expect("an open rt");
-                close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.2));
+                close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.3));
             }
-            let open = stack.pop().expect("an open span");
-            if open.0.is_some_and(|t| t != kind) {
-                // Mismatched end tag: upstream rejects the cue block.
-                return Vec::new();
+            // A stray end tag (nothing open) or one that does not match the
+            // innermost open span is ignored.
+            if stack.last().map(|s| s.0) == Some(kind) {
+                let open = stack.pop().expect("an open span");
+                close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.3));
             }
-            close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.2));
         } else {
             if kind == Tag::RubyText && top != Some(Tag::Ruby) {
                 continue;
@@ -369,16 +459,15 @@ fn parse_components(cue_text: &str) -> Vec<Comp> {
                 Some(None) => return Vec::new(),
                 None => None,
             };
-            let tag = (stack.len() < MAX_SPAN_DEPTH).then_some(kind);
-            stack.push((tag, annotation, Vec::new()));
+            stack.push((kind, stack.len() < MAX_SPAN_DEPTH, annotation, Vec::new()));
         }
     }
     buf.push_str(rest);
-    if !flush(&mut buf, stack.last_mut().map_or(&mut root, |s| &mut s.2)) {
+    if !flush(&mut buf, stack.last_mut().map_or(&mut root, |s| &mut s.3)) {
         return Vec::new();
     }
     while let Some(open) = stack.pop() {
-        close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.2));
+        close_span(open, stack.last_mut().map_or(&mut root, |s| &mut s.3));
     }
     root
 }
@@ -499,16 +588,21 @@ fn numeric_reference(n: u32) -> String {
     }
 }
 
+/// An open span: its tag, whether it is kept (`false` past
+/// `MAX_SPAN_DEPTH`), its annotation and its components so far.
+type OpenSpan = (Tag, bool, Option<String>, Vec<Comp>);
+
 /// Append a closed span to its parent's components; one past
-/// `MAX_SPAN_DEPTH` (no tag) hands its children up instead.
-fn close_span(open: (Option<Tag>, Option<String>, Vec<Comp>), target: &mut Vec<Comp>) {
+/// `MAX_SPAN_DEPTH` hands its children up instead.
+fn close_span(open: OpenSpan, target: &mut Vec<Comp>) {
     match open {
-        (Some(tag), annotation, children) => target.push(Comp::Span {
+        (tag, true, annotation, children) => target.push(Comp::Span {
             tag,
             annotation,
             children,
+            terminator: false,
         }),
-        (None, _, children) => target.extend(children),
+        (_, false, _, children) => target.extend(children),
     }
 }
 
@@ -582,6 +676,7 @@ fn extract_components(comps: &[Comp], parents: &mut Vec<Meta>, paras: &mut Vec<V
                 tag,
                 annotation,
                 children,
+                terminator,
             } => {
                 match tag {
                     Tag::Bold => {
@@ -600,9 +695,15 @@ fn extract_components(comps: &[Comp], parents: &mut Vec<Meta>, paras: &mut Vec<V
                     Tag::Voice => meta.voice = annotation.clone(),
                     Tag::Transparent | Tag::Ruby | Tag::RubyText => {}
                 }
-                parents.push(meta);
-                extract_components(children, parents, paras);
-                parents.pop();
+                // Ruby text is left out, its terminator kept (docling#5476).
+                if *tag != Tag::RubyText {
+                    parents.push(meta);
+                    extract_components(children, parents, paras);
+                    parents.pop();
+                }
+                if *terminator {
+                    paras.push(Vec::new());
+                }
             }
         }
     }
@@ -705,35 +806,127 @@ mod tests {
             .is_none_or(|i| i.is_null()));
     }
 
-    /// docling-core#935 (`test_webvtt_ruby_spans` and the two `rt` rules):
-    /// a ruby base and each annotation are runs of their own.
+    /// docling-core#935 (the `rt` nesting rules) and docling#5476: the
+    /// ruby base is kept, the ruby text (`<rt>`) left out.
     #[test]
-    fn ruby_spans_keep_their_runs() {
+    fn ruby_text_is_left_out() {
         let runs = |cue: &str| texts(&format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{cue}\n"));
         assert_eq!(
+            md("WEBVTT\n\n00:01.000 --> 00:02.000\n<ruby>東京<rt>とうきょう</rt></ruby>\n").trim(),
+            "東京"
+        );
+        assert_eq!(
             runs("<ruby>漢字<rt>かんじ</rt></ruby> is kanji"),
-            ["漢字", "かんじ", " is kanji"]
+            ["漢字", " is kanji"]
         );
         assert_eq!(
             runs("<ruby>漢字<rt>かんじ</ruby> is kanji"),
-            ["漢字", "かんじ", " is kanji"]
+            ["漢字", " is kanji"]
         );
-        assert_eq!(
-            runs("<ruby>日<rt>に</rt>本<rt>ほん</ruby>"),
-            ["日", "に", "本", "ほん"]
-        );
+        assert_eq!(runs("<ruby>日<rt>に</rt>本<rt>ほん</ruby>"), ["日本"]);
         // The `<rt>` start tag inside an open `<rt>` is ignored: its text
-        // stays in the first annotation (two runs there, as docling reads it).
-        assert_eq!(
-            runs("<ruby>日<rt>に<rt>ほん</rt></ruby>"),
-            ["日", "に", "ほん"]
-        );
+        // stays in the first annotation, left out with it.
+        assert_eq!(runs("<ruby>日<rt>に<rt>ほん</rt></ruby>"), ["日"]);
+        // Outside a `<ruby>` an `<rt>` is no span: its text is kept.
         assert_eq!(
             runs("<rt>x</rt> and <i><rt>y</rt></i>"),
             ["x", " and ", "y"]
         );
-        // A mismatched end tag over an open inner span still drops the cue.
-        assert!(runs("<ruby>a<rt>b<i>c</ruby>").is_empty());
+        // `</ruby>` over an open inner span is ignored; the spans close at
+        // the end of the cue.
+        assert_eq!(runs("<ruby>a<rt>b<i>c</ruby>"), ["a"]);
+    }
+
+    /// docling-core#1066: out-of-order cues are stably sorted by start time
+    /// (the file used to be rejected).
+    #[test]
+    fn cues_are_sorted_by_start_time() {
+        let vtt = "WEBVTT\n\n00:05.000 --> 00:06.000\nthird\n\n\
+                   00:01.000 --> 00:02.000\nfirst\n\n\
+                   00:01.000 --> 00:03.000\nsecond\n";
+        assert_eq!(texts(vtt), ["first", "second", "third"]);
+    }
+
+    /// docling-core#1029: a line break after a span end tag ends the
+    /// paragraph — two voices on two lines are two items.
+    #[test]
+    fn line_break_after_end_tag_ends_the_paragraph() {
+        let cue = |text: &str| texts(&format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{text}\n"));
+        assert_eq!(cue("<i>a</i>\nb"), ["a", "b"]);
+        assert_eq!(cue("<v Ann>Hello</v>\n<v Bob>Hi</v>"), ["Hello", "Hi"]);
+        let v = convert("WEBVTT\n\n00:01.000 --> 00:02.000\n<v Ann>Hello</v>\n<v Bob>Hi</v>\n")
+            .export_to_json_value();
+        assert_eq!(v["texts"][0]["source"][0]["voice"], "Ann");
+        assert_eq!(v["texts"][1]["source"][0]["voice"], "Bob");
+        // A stray end tag keeps the line break after it.
+        assert_eq!(cue("a</i>\nb"), ["a", "b"]);
+        // A line break right after a start tag belongs to the span.
+        assert_eq!(cue("Hi <i>\nfoo</i>"), ["Hi ", "foo"]);
+    }
+
+    /// docling-core's `webvtt_example_06.vtt` (`test_webvtt_file_line_break_
+    /// after_start_tag`): line breaks right after start tags.
+    #[test]
+    fn example_06_line_breaks_after_start_tags() {
+        let vtt = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/webvtt/sources/webvtt_example_06.vtt"),
+        )
+        .unwrap();
+        assert_eq!(
+            md(&vtt).trim(),
+            "# Line breaks after start tags\n\n\
+             *Previously on the show* we met the team.\n\n\
+             Hello there\n\n\
+             Text before **bold and underlined** **text**\n\n\
+             No line break after this start tag"
+        );
+    }
+
+    /// docling-core's `webvtt_example_07.vtt` (docling-core#1031): yt-dlp's
+    /// `Kind` / `Language` header lines are skipped, not read as a cue
+    /// identifier; a cue keeps its leading spaces.
+    #[test]
+    fn example_07_youtube_header_is_skipped() {
+        let vtt = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/webvtt/sources/webvtt_example_07.vtt"),
+        )
+        .unwrap();
+        assert_eq!(
+            texts(&vtt),
+            [
+                "Welcome back to the channel. Today we are looking",
+                "at a simple example.",
+                "If you extract subtitles using yt-dlp,",
+                "this is the structure you get.",
+                "Each block has a timestamp and a line of text.",
+                "   This cue starts with blank spaces.",
+            ]
+        );
+        let v = convert(&vtt).export_to_json_value();
+        assert!(v["texts"][0]["source"][0]
+            .get("identifier")
+            .is_none_or(|i| i.is_null()));
+        // A header that runs straight into the first cue.
+        assert_eq!(
+            texts("WEBVTT\nKind: captions\n00:00.000 --> 00:01.000\nhi\n"),
+            ["hi"]
+        );
+    }
+
+    /// docling-core#1031: a NOTE / STYLE / REGION block also ends at a
+    /// timings line.
+    #[test]
+    fn note_block_ends_at_a_timings_line() {
+        let vtt = "WEBVTT\n\nNOTE a comment\n00:01.000 --> 00:02.000\nkept\n\n\
+                   STYLE\n::cue { color: red }\n\nNOTE\nmore\n\n00:02.000 --> 00:03.000\nalso\n";
+        assert_eq!(texts(vtt), ["kept", "also"]);
+        // A NOTE keyword that is a cue identifier's prefix is no NOTE block.
+        assert_eq!(
+            texts("WEBVTT\n\nNOTES\n00:01.000 --> 00:02.000\nx\n"),
+            ["x"]
+        );
     }
 
     #[test]
@@ -816,18 +1009,18 @@ mod tests {
         assert_eq!(texts[2]["text"], "there");
         assert_eq!(texts[2]["formatting"]["bold"], true);
         assert_eq!(texts[2]["source"][0]["voice"], "Chef");
-        // The line after the voice span carries no voice — and joins the
-        // span's paragraph: docling-core drops the terminator of the empty
-        // text piece before `Bye` (the docling#4105 quirk).
+        // The line after the voice span carries no voice — and, the line
+        // break after `</v>` ending the paragraph (docling-core#1029), is an
+        // item of its own.
         assert_eq!(texts[3]["text"], "Bye");
-        assert_eq!(texts[3]["parent"]["$ref"], "#/groups/0");
+        assert_eq!(texts[3]["parent"]["$ref"], "#/body");
         assert!(texts[3]["source"][0].get("voice").is_none());
-        assert_eq!(v["body"]["children"].as_array().unwrap().len(), 2);
+        assert_eq!(v["body"]["children"].as_array().unwrap().len(), 3);
     }
 
     /// docling-core#875 (2.102): a span still open at the end of the cue is
-    /// closed there, keeping its text; a stray end tag is ignored; a
-    /// misnested one still rejects the cue.
+    /// closed there, keeping its text; a stray end tag is ignored, and so is
+    /// a misnested one (docling-core#1079).
     #[test]
     fn unclosed_spans_close_at_the_end_of_the_cue() {
         let cue = |text: &str| md(&format!("WEBVTT\n\n00:01.000 --> 00:02.000\n{text}\n"));
@@ -835,7 +1028,8 @@ mod tests {
         assert_eq!(cue("what she said</i>").trim(), "what she said");
         assert_eq!(cue("He said <i>stop").trim(), "He said *stop*");
         assert_eq!(cue("<v Bob>Hi <b>there").trim(), "Hi **there**");
-        assert_eq!(cue("<i>a <b>b</i></b>").trim(), "");
+        assert_eq!(cue("<i>a <b>b</i></b>").trim(), "*a* ***b***");
+        assert_eq!(cue("<b><i>both</b></i>").trim(), "***both***");
         let v: serde_json::Value = serde_json::from_str(
             &convert("WEBVTT\n\n00:01.000 --> 00:02.000\n<v Bob>Hi <b>there\n").export_to_json(),
         )

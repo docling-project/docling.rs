@@ -914,7 +914,11 @@ impl Builder<'_> {
         let provs = self.provenance(el);
         let layer = layer_of(el);
         let text = get_text(el);
-        if text.is_empty() {
+        // An unthreaded heading without content (only `<location>`s or
+        // whitespace) is kept as an empty title / section header with its
+        // prov (docling-core#1092); an empty fragment of a threaded one is
+        // still nothing.
+        if text.is_empty() && (thread_id(el).is_some() || !is_empty_text_block(el)) {
             return;
         }
         // Flattening a heading with linked runs would discard each run's
@@ -1631,7 +1635,6 @@ impl Builder<'_> {
                         Vec::new()
                     };
                     let text = cell_text;
-                    let plain = rich.is_empty();
                     cells.push(OtslCell {
                         cell: TableCell {
                             text,
@@ -1640,9 +1643,11 @@ impl Builder<'_> {
                             start_col: c_idx,
                             row_span,
                             col_span,
-                            column_header: plain && matches!(t, "ched" | "corn"),
-                            row_header: plain && matches!(t, "rhed" | "corn"),
-                            row_section: plain && t == "srow",
+                            // A rich cell keeps its header flags too
+                            // (docling-core#1116).
+                            column_header: matches!(t, "ched" | "corn"),
+                            row_header: matches!(t, "rhed" | "corn"),
+                            row_section: t == "srow",
                         },
                         rich,
                     });
