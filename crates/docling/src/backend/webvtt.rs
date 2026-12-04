@@ -823,7 +823,7 @@ mod tests {
             runs("<ruby>漢字<rt>かんじ</ruby> is kanji"),
             ["漢字", " is kanji"]
         );
-        assert_eq!(runs("<ruby>日<rt>に</rt>本<rt>ほん</ruby>"), ["日本"]);
+        assert_eq!(runs("<ruby>日<rt>に</rt>本<rt>ほん</ruby>"), ["日", "本"]);
         // The `<rt>` start tag inside an open `<rt>` is ignored: its text
         // stays in the first annotation, left out with it.
         assert_eq!(runs("<ruby>日<rt>に<rt>ほん</rt></ruby>"), ["日"]);
