@@ -2464,7 +2464,10 @@ fn lone_restamp(glyphs: &[Glyph], j: usize) -> bool {
                 })
         })
     };
-    !(i > 0 && near_same(i - 1, [xa, ya, sa])) && !near_same(j + 1, [xb, yb, sb])
+    // A dot-leader series repeats the character on either side of the pair.
+    let series_before = i > 0 && near_same(i - 1, [xa, ya, sa]);
+    let series_after = near_same(j + 1, [xb, yb, sb]);
+    !(series_before || series_after)
 }
 
 /// How many marked-content spans may be open for one's `/ActualText` to be
