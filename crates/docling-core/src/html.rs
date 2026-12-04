@@ -823,10 +823,20 @@ impl<'a> Serializer<'a> {
         } else if is_formula {
             text = Self::formula(&text, inline, has_inline_repr);
         } else if is_code {
-            text = if inline {
-                format!("<code>{text}</code>")
-            } else {
-                format!("<pre><code>{text}</code></pre>")
+            // docling-core#1039 (2.109): a code block names its language
+            // label lowercased in `class="language-…"`, none for `unknown`.
+            let lang = item
+                .get("code_language")
+                .and_then(Value::as_str)
+                .filter(|l| !l.is_empty() && *l != "unknown")
+                .map(str::to_ascii_lowercase);
+            text = match lang {
+                _ if inline => format!("<code>{text}</code>"),
+                Some(lang) => format!(
+                    "<pre><code class=\"language-{}\">{text}</code></pre>",
+                    escape(&lang, true)
+                ),
+                None => format!("<pre><code>{text}</code></pre>"),
             };
         } else if label == "list_item" {
             let mut text_parts: Vec<String> = Vec::new();
@@ -1755,6 +1765,16 @@ mod tests {
             location: None,
         };
 
+        // docling-core#1039: a code block's language label, lowercased.
+        assert_eq!(
+            body(vec![Node::Code {
+                language: Some("Python".into()),
+                text: "x = 1".into(),
+                orig: None,
+                pretty: None,
+            }]),
+            "<pre><code class=\"language-python\">x = 1</code></pre>"
+        );
         assert_eq!(
             body(vec![code("conda create -n <CONDA_NAME>\nDict<str> x = \"<div>\";")]),
             "<pre><code>conda create -n &lt;CONDA_NAME&gt;\nDict&lt;str&gt; x = \"&lt;div&gt;\";</code></pre>"
