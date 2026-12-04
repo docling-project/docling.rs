@@ -230,6 +230,24 @@ the source's directory), `remote` (plus `http(s)`, confined to
 `min_image_bytes` bound a document — details in
 [`docs/OPTIONS.md`](../../docs/OPTIONS.md) and [`docs/SECURITY.md`](../../docs/SECURITY.md).
 
+An in-memory source has no directory to resolve `media/diagram.png`
+against; hand the images over with it instead (#1276) — no temp files, no
+filesystem or network access, under every `image_sources` tier, within the
+same per-document limits (a missing or over-budget asset stays a
+placeholder):
+
+```rust
+use docling::{DocumentConverter, InputFormat, SourceDocument};
+
+let source = SourceDocument::from_bytes("notes.md", InputFormat::Md, md_bytes)
+    .with_asset("media/diagram.png", png_bytes)?; // ../, /abs, C:, \ are refused
+let doc = DocumentConverter::new().convert(source)?.document;
+```
+
+Keys are relative to the document (`./media/x.png` = `media/x.png`);
+references match them after the usual query/fragment stripping and one
+percent-decode. Markdown, HTML and AsciiDoc sources use them.
+
 ## `strict` Markdown (Rust-only)
 
 By default `export_to_markdown()` reproduces docling's output byte-for-byte,

@@ -18,7 +18,7 @@
 //! formatted cell since 2.135 (docling#4488); pipe/newline escaping is done by
 //! the serializer.
 
-use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, ImageSources, NoFetch};
+use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
 use docling_core::{DoclingDocument, Node, Table};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -939,16 +939,12 @@ impl DeclarativeBackend for MarkdownBackend {
         // One resolver (and one per-document budget) for both walks; the
         // `None` tier keeps the no-op resolver, so the default path is the
         // pre-#646 one.
-        let fs_resolver;
-        let images: &dyn ImageResolver = if self.images.sources == ImageSources::None {
-            &NoFetch
-        } else {
-            fs_resolver = FsImageResolver::new(
-                source.base_dir().map(|p| p.to_path_buf()),
-                source.base_url.clone(),
-                self.images.clone(),
-            );
-            &fs_resolver
+        // A source with in-memory assets (#1276) gets the resolver under
+        // the `None` tier too, for those assets alone.
+        let fs_resolver = FsImageResolver::for_source(source, self.images.clone());
+        let images: &dyn ImageResolver = match &fs_resolver {
+            Some(resolver) => resolver,
+            None => &NoFetch,
         };
         let mut doc = DoclingDocument::new(&source.name);
         let mut i = 0;

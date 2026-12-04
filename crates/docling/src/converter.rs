@@ -3225,16 +3225,16 @@ impl DocumentConverter {
                     // UTF-8 check every other text backend applies.
                     let decoded = crate::backend::decode_html_bytes(&source.bytes);
                     let html = self.maybe_prerender(&decoded)?;
-                    let policy = self.image_policy();
-                    if policy.sources != crate::ImageSources::None {
-                        let resolver = crate::backend::FsImageResolver::new(
-                            source.base_dir().map(|p| p.to_path_buf()),
-                            source.base_url.clone(),
-                            policy,
-                        );
-                        crate::backend::convert_html(&source.name, &html, &resolver)
-                    } else {
-                        crate::backend::convert_html(&source.name, &html, &crate::backend::NoFetch)
+                    // In-memory assets (#1276) resolve under the `None` tier too.
+                    match crate::backend::FsImageResolver::for_source(source, self.image_policy()) {
+                        Some(resolver) => {
+                            crate::backend::convert_html(&source.name, &html, &resolver)
+                        }
+                        None => crate::backend::convert_html(
+                            &source.name,
+                            &html,
+                            &crate::backend::NoFetch,
+                        ),
                     }
                 }
                 InputFormat::Asciidoc => AsciiDocBackend {
