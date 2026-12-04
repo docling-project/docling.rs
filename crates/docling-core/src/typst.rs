@@ -34,9 +34,10 @@
 //!   [`ImageMode::Embedded`] falls back to the placeholder too;
 //! - formulas → Typst math when the LaTeX source only uses the constructs
 //!   [`latex_to_typst_math`] translates (scripts, `\frac`, `\sqrt`, Greek,
-//!   operators, relations, arrows, `\mathbf` & co., `\left…\right`), else
-//!   the LaTeX as a `latex` raw block / inline raw — never a guess that
-//!   might not compile.
+//!   operators, relations, arrows, `\mathbf` & co., `\left…\right` as
+//!   scaling `lr(…)`, the `aligned` / `gather` / `cases` / matrix / `array`
+//!   environments — #1273), else the LaTeX as a `latex` raw block / inline
+//!   raw — never a guess that might not compile.
 
 use crate::document::{DoclingDocument, FieldItem, Node, Table};
 use crate::markdown::ImageMode;
@@ -428,13 +429,15 @@ fn hyperlink(label: &[char], url: &str, formulas: bool) -> String {
 
 /// A formula: Typst math when [`latex_to_typst_math`] can translate the
 /// LaTeX, else the LaTeX source as raw text tagged `latex`.
+/// A multi-row translation (`aligned`, `gather`) only as a display: rows
+/// inside running text are not what the source meant.
 fn formula(latex: &str, block: bool) -> String {
     let latex = latex.trim();
-    match latex_to_typst_math(latex) {
-        Some(math) if block => format!("$ {math} $"),
-        Some(math) => format!("${math}$"),
-        None if block => crate::markdown::code_fence("latex", latex),
-        None => format!("#raw({}, lang: \"latex\")", string_lit(latex)),
+    match translate_math(latex) {
+        Some(math) if block => format!("$ {} $", math.text),
+        Some(math) if !math.multiline => format!("${}$", math.text),
+        _ if block => crate::markdown::code_fence("latex", latex),
+        _ => format!("#raw({}, lang: \"latex\")", string_lit(latex)),
     }
 }
 
@@ -922,21 +925,352 @@ fn render_list(items: &[Node], depth: usize) -> String {
 // ---------------------------------------------------------------------------
 
 /// Translate a LaTeX math source into Typst math, or `None` when it uses a
-/// construct outside the supported subset (environments, alignment `&`,
-/// `\\` rows, unknown macros) — the caller then keeps the LaTeX verbatim.
-/// Literal delimiters are backslash-escaped so they never group, letters
-/// are spaced apart (Typst reads `ab` as one identifier), symbols are
-/// written as their Unicode characters (stable across Typst versions,
-/// unlike the symbol names).
+/// construct outside the supported subset (unknown macros and
+/// environments, a row environment inside a larger formula, malformed
+/// input) — the caller then keeps the LaTeX verbatim. Literal delimiters
+/// are backslash-escaped so they never group, letters are spaced apart
+/// (Typst reads `ab` as one identifier), symbols are written as their
+/// Unicode characters (stable across Typst versions, unlike the symbol
+/// names).
+///
+/// #1273: `\left…\right` pairs become Typst's scaling `lr(…)`; `cases`
+/// becomes `cases(…)`, the matrices `mat(…)` with their delimiter, a
+/// uniformly aligned `array` a delimiter-less `mat` with its `|` / `\hline`
+/// rules as `augment`; `aligned`, `align(*)`, `split` (rows `\`, alignment
+/// points `&`) and `gather(*)`, `gathered` (rows) are translated when they
+/// are the whole formula — Typst's `&` / `\` only align at an equation's
+/// top level. Each cell is translated on its own; a cell outside the
+/// subset, a column spec mixing alignments or a rule on the outer edge
+/// sends the whole formula back to LaTeX rather than losing the layout.
 pub fn latex_to_typst_math(latex: &str) -> Option<String> {
-    let chars: Vec<char> = latex.chars().collect();
+    translate_math(latex).map(|m| m.text)
+}
+
+/// A translated formula; `multiline` when it has Typst line breaks.
+struct TypstMath {
+    text: String,
+    multiline: bool,
+}
+
+/// The environments laid out as an equation's rows: `true` = `&` columns.
+fn row_environment(name: &str) -> Option<bool> {
+    match name {
+        "aligned" | "align" | "align*" | "split" => Some(true),
+        "gather" | "gather*" | "gathered" => Some(false),
+        _ => None,
+    }
+}
+
+fn translate_math(latex: &str) -> Option<TypstMath> {
+    let chars: Vec<char> = latex.trim().chars().collect();
+    // A formula that is one environment from end to end.
+    if let Some((name, body_start, body_end, end)) = whole_environment(&chars) {
+        if end == chars.len() {
+            let body: String = chars[body_start..body_end].iter().collect();
+            if matches!(name.as_str(), "equation" | "equation*") {
+                return translate_math(&body);
+            }
+            if let Some(columns) = row_environment(&name) {
+                let body = skip_position_arg(&body);
+                let (rows, hlines) = split_rows(body)?;
+                if !hlines.is_empty() {
+                    return None;
+                }
+                let mut lines = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    if !columns && row.len() > 1 {
+                        return None;
+                    }
+                    let cells = row
+                        .iter()
+                        .map(|c| math_cell(c))
+                        .collect::<Option<Vec<_>>>()?;
+                    lines.push(cells.join(" & ").trim().to_string());
+                }
+                let text = lines.join(" \\ ").trim().to_string();
+                return (!text.is_empty()).then_some(TypstMath {
+                    text,
+                    multiline: rows.len() > 1,
+                });
+            }
+        }
+    }
     let mut p = MathParser { chars, pos: 0 };
     let out = p.seq(false)?;
     if p.pos != p.chars.len() {
         return None;
     }
-    let out = out.trim().to_string();
-    (!out.is_empty()).then_some(out)
+    let text = out.trim().to_string();
+    (!text.is_empty()).then_some(TypstMath {
+        text,
+        multiline: false,
+    })
+}
+
+/// `\begin{name}…\end{name}` at the start of `chars`: the name, the body's
+/// bounds and the index after `\end{name}`.
+fn whole_environment(chars: &[char]) -> Option<(String, usize, usize, usize)> {
+    let mut p = MathParser {
+        chars: chars.to_vec(),
+        pos: 0,
+    };
+    if p.peek()? != '\\' {
+        return None;
+    }
+    p.pos += 1;
+    if p.command()? != "begin" {
+        return None;
+    }
+    let name = p.text_argument()?;
+    let (body_end, end) = environment_end(chars, p.pos, &name)?;
+    Some((name, p.pos, body_end, end))
+}
+
+/// The `\end{name}` closing an environment whose body starts at `from`:
+/// its index and the index after it (nested same-name pairs skipped).
+fn environment_end(chars: &[char], from: usize, name: &str) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut k = from;
+    while k < chars.len() {
+        if chars[k] != '\\' {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        k += 1;
+        let cmd_start = k;
+        while k < chars.len() && chars[k].is_ascii_alphabetic() {
+            k += 1;
+        }
+        if k == cmd_start {
+            k += 1;
+            continue;
+        }
+        let cmd: String = chars[cmd_start..k].iter().collect();
+        if cmd != "begin" && cmd != "end" {
+            continue;
+        }
+        let mut j = k;
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        if chars.get(j) != Some(&'{') {
+            continue;
+        }
+        let close = chars[j..].iter().position(|&c| c == '}')? + j;
+        let arg: String = chars[j + 1..close].iter().collect();
+        if arg == name {
+            if cmd == "begin" {
+                depth += 1;
+            } else if depth == 0 {
+                return Some((start, close + 1));
+            } else {
+                depth -= 1;
+            }
+        }
+        k = close + 1;
+    }
+    None
+}
+
+/// `aligned` / `gathered` take an optional vertical position (`[t]`).
+fn skip_position_arg(body: &str) -> &str {
+    let t = body.trim_start();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            if rest[..close].chars().all(|c| matches!(c, 't' | 'b' | 'c')) {
+                return &rest[close + 1..];
+            }
+        }
+    }
+    body
+}
+
+/// An environment body's rows (split at top-level `\\`, an optional
+/// `[spacing]` after one dropped) and cells (at top-level unescaped `&`),
+/// and the `\hline` rules as the number of rows above each. A trailing
+/// empty row (a final `\\`) is dropped. `None` for a rule that is not on a
+/// line of its own or a rule command outside the subset.
+fn split_rows(body: &str) -> Option<(Vec<Vec<String>>, Vec<usize>)> {
+    let chars: Vec<char> = body.chars().collect();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut hlines = Vec::new();
+    let (mut braces, mut envs) = (0usize, 0usize);
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        let top = braces == 0 && envs == 0;
+        match c {
+            '{' => braces += 1,
+            '}' => braces = braces.checked_sub(1)?,
+            '&' if top => {
+                row.push(std::mem::take(&mut cell));
+                k += 1;
+                continue;
+            }
+            '\\' => {
+                let next = chars.get(k + 1).copied();
+                if next == Some('\\') && top {
+                    row.push(std::mem::take(&mut cell));
+                    rows.push(std::mem::take(&mut row));
+                    k += 2;
+                    let mut j = k;
+                    while j < chars.len() && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if chars.get(j) == Some(&'[') {
+                        k = chars[j..].iter().position(|&c| c == ']')? + j + 1;
+                    }
+                    continue;
+                }
+                if next.is_some_and(|n| n.is_ascii_alphabetic()) {
+                    let mut j = k + 1;
+                    while j < chars.len() && chars[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                    let cmd: String = chars[k + 1..j].iter().collect();
+                    match cmd.as_str() {
+                        "begin" => envs += 1,
+                        "end" => envs = envs.checked_sub(1)?,
+                        "hline" if top => {
+                            if !row.is_empty() || !cell.trim().is_empty() {
+                                return None;
+                            }
+                            hlines.push(rows.len());
+                            k = j;
+                            continue;
+                        }
+                        "cline" | "hdashline" | "toprule" | "midrule" | "bottomrule" => {
+                            return None
+                        }
+                        _ => {}
+                    }
+                    cell.extend(&chars[k..j]);
+                    k = j;
+                    continue;
+                }
+                // `\&`, `\{`, `\\` inside a group: copied whole.
+                cell.push(c);
+                if let Some(n) = next {
+                    cell.push(n);
+                }
+                k += 2;
+                continue;
+            }
+            _ => {}
+        }
+        cell.push(c);
+        k += 1;
+    }
+    if braces != 0 || envs != 0 {
+        return None;
+    }
+    row.push(cell);
+    if !(row.len() == 1 && row[0].trim().is_empty()) {
+        rows.push(row);
+    }
+    // A rule after the last row (a final `\\` then `\hline`) sits below it.
+    Some((rows, hlines))
+}
+
+/// One cell's Typst math: empty for an empty cell, `None` outside the
+/// subset (a row environment included — cells have no rows of their own).
+fn math_cell(latex: &str) -> Option<String> {
+    let chars: Vec<char> = latex.trim().chars().collect();
+    let mut p = MathParser { chars, pos: 0 };
+    let out = p.seq(false)?;
+    (p.pos == p.chars.len()).then(|| out.trim().to_string())
+}
+
+/// A translated fragment made safe as one argument of a Typst call: a
+/// top-level `,` / `;` (outside a call's parentheses and string literals)
+/// would split the arguments, so it is backslash-escaped — the literal
+/// character, as in the source.
+fn call_arg(math: &str) -> String {
+    let mut out = String::with_capacity(math.len());
+    let mut depth = 0i32;
+    let mut chars = math.chars();
+    let mut in_str = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+                continue;
+            }
+            '"' => in_str = !in_str,
+            '(' if !in_str => depth += 1,
+            ')' if !in_str => depth -= 1,
+            ',' | ';' if !in_str && depth == 0 => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A matrix-like call's rows: cells `, `, rows `; `, short rows padded with
+/// empty cells (Typst wants a rectangle), an empty cell as `""`.
+fn mat_rows(rows: &[Vec<String>]) -> Option<String> {
+    let width = rows.iter().map(Vec::len).max()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut cells = Vec::with_capacity(width);
+        for i in 0..width {
+            let cell = match row.get(i) {
+                Some(c) => math_cell(c)?,
+                None => String::new(),
+            };
+            cells.push(if cell.is_empty() {
+                "\"\"".to_string()
+            } else {
+                call_arg(&cell)
+            });
+        }
+        out.push(cells.join(", "));
+    }
+    Some(out.join("; "))
+}
+
+/// The Typst spelling of a `\left` / `\right` delimiter (`.` = none),
+/// escaped like [`MathParser::atom`]'s literal delimiters.
+fn lr_delimiter(p: &mut MathParser) -> Option<&'static str> {
+    p.skip_ws();
+    let c = p.peek()?;
+    p.pos += 1;
+    Some(match c {
+        '.' => "",
+        '(' => "\\(",
+        ')' => "\\)",
+        '[' => "\\[",
+        ']' => "\\]",
+        '|' => "|",
+        '/' => "\\/",
+        '<' => "⟨",
+        '>' => "⟩",
+        '\\' => match p.command()?.as_str() {
+            "{" | "lbrace" => "\\{",
+            "}" | "rbrace" => "\\}",
+            "lbrack" => "\\[",
+            "rbrack" => "\\]",
+            "|" | "Vert" | "lVert" | "rVert" => "‖",
+            "vert" | "lvert" | "rvert" => "|",
+            "langle" => "⟨",
+            "rangle" => "⟩",
+            "lfloor" => "⌊",
+            "rfloor" => "⌋",
+            "lceil" => "⌈",
+            "rceil" => "⌉",
+            "uparrow" => "↑",
+            "downarrow" => "↓",
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 struct MathParser {
@@ -1240,6 +1574,151 @@ impl MathParser {
         })
     }
 
+    /// The index of the `\right` closing the `\left` just read (nested
+    /// pairs skipped).
+    fn matching_right(&self) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut k = self.pos;
+        while k < self.chars.len() {
+            if self.chars[k] != '\\' {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            k += 1;
+            let cmd_start = k;
+            while k < self.chars.len() && self.chars[k].is_ascii_alphabetic() {
+                k += 1;
+            }
+            if k == cmd_start {
+                k += 1;
+                continue;
+            }
+            match self.chars[cmd_start..k].iter().collect::<String>().as_str() {
+                "left" => depth += 1,
+                "right" if depth == 0 => return Some(start),
+                "right" => depth -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// An environment inside a formula, after `\begin`: `cases`, the
+    /// matrices and `array` (#1273). Row environments are only translated
+    /// as a whole formula ([`translate_math`]), so here they are `None`.
+    fn environment(&mut self) -> Option<String> {
+        let name = self.text_argument()?;
+        let spec = if name == "array" {
+            Some(self.text_argument()?)
+        } else {
+            None
+        };
+        let (body_end, end) = environment_end(&self.chars, self.pos, &name)?;
+        let body: String = self.chars[self.pos..body_end].iter().collect();
+        self.pos = end;
+        let (rows, hlines) = split_rows(&body)?;
+        if rows.is_empty() {
+            return None;
+        }
+        let delim = match name.as_str() {
+            "cases" | "rcases" => {
+                let mut branches = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    if row.len() > 2 {
+                        return None;
+                    }
+                    let cells = row
+                        .iter()
+                        .map(|c| math_cell(c).map(|m| call_arg(&m)))
+                        .collect::<Option<Vec<_>>>()?;
+                    branches.push(cells.join(" & ").trim().to_string());
+                }
+                if !hlines.is_empty() || branches.iter().any(String::is_empty) {
+                    return None;
+                }
+                let reverse = if name == "rcases" {
+                    "reverse: #true, "
+                } else {
+                    ""
+                };
+                return Some(format!("cases({reverse}{})", branches.join(", ")));
+            }
+            "matrix" => "delim: #none, ",
+            "pmatrix" => "",
+            "bmatrix" => "delim: \"[\", ",
+            "Bmatrix" => "delim: \"{\", ",
+            "vmatrix" => "delim: \"|\", ",
+            "Vmatrix" => "delim: \"‖\", ",
+            "array" => {
+                // One alignment for every column (`mat` has one); `|`
+                // between columns and `\hline` between rows as `augment`
+                // lines. A rule on the outer edge or another column type
+                // has no `mat` spelling — keep the LaTeX.
+                let spec = spec?;
+                let mut aligns = Vec::new();
+                let mut vlines = Vec::new();
+                for c in spec.chars().filter(|c| !c.is_whitespace()) {
+                    match c {
+                        'l' | 'c' | 'r' => aligns.push(c),
+                        '|' => vlines.push(aligns.len()),
+                        _ => return None,
+                    }
+                }
+                let cols = aligns.len();
+                let width = rows.iter().map(Vec::len).max()?;
+                if cols == 0
+                    || width > cols
+                    || aligns.iter().any(|&a| a != aligns[0])
+                    || vlines.iter().any(|&v| v == 0 || v >= cols)
+                    || hlines.iter().any(|&h| h == 0 || h >= rows.len())
+                {
+                    return None;
+                }
+                let mut rows = rows;
+                for row in &mut rows {
+                    row.resize(cols, String::new());
+                }
+                let align = match aligns[0] {
+                    'l' => "align: #left, ",
+                    'r' => "align: #right, ",
+                    _ => "",
+                };
+                let list = |v: &[usize]| match v {
+                    [one] => format!("({one},)"),
+                    _ => format!(
+                        "({})",
+                        v.iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                let mut augment = Vec::new();
+                if !hlines.is_empty() {
+                    augment.push(format!("hline: {}", list(&hlines)));
+                }
+                if !vlines.is_empty() {
+                    augment.push(format!("vline: {}", list(&vlines)));
+                }
+                let augment = if augment.is_empty() {
+                    String::new()
+                } else {
+                    format!("augment: #({}), ", augment.join(", "))
+                };
+                return Some(format!(
+                    "mat(delim: #none, {align}{augment}{})",
+                    mat_rows(&rows)?
+                ));
+            }
+            _ => return None,
+        };
+        if !hlines.is_empty() {
+            return None;
+        }
+        Some(format!("mat({delim}{})", mat_rows(&rows)?))
+    }
+
     fn macro_atom(&mut self) -> Option<String> {
         let name = self.command()?;
         if let Some(sym) = math_symbol(&name) {
@@ -1301,9 +1780,28 @@ impl MathParser {
             ),
             "dot" => format!("dot({})", self.call_argument()?),
             "ddot" => format!("dot.double({})", self.call_argument()?),
+            // `\left X … \right Y`: Typst's `lr` scales its first and last
+            // delimiters to the body, as TeX does (#1273). The body ends at
+            // the `\right` matching this `\left`; an unmatched one is
+            // malformed and keeps the formula LaTeX.
+            "left" => {
+                let open = lr_delimiter(self)?;
+                let close_at = self.matching_right()?;
+                let body: String = self.chars[self.pos..close_at].iter().collect();
+                self.pos = close_at + "\\right".len();
+                let close = lr_delimiter(self)?;
+                let body = math_cell(&body)?;
+                if open.is_empty() && close.is_empty() {
+                    body
+                } else {
+                    format!("lr({open} {} {close})", call_arg(&body))
+                }
+            }
+            "right" => return None,
+            "begin" => return self.environment(),
+            "nonumber" | "notag" => String::new(),
             // Sizing hints: the delimiter that follows is kept as a literal.
-            "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl"
-            | "Bigr" => {
+            "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" => {
                 self.skip_ws();
                 if self.peek() == Some('.') {
                     self.pos += 1;
@@ -1548,17 +2046,14 @@ mod tests {
         );
         assert_eq!(
             latex_to_typst_math(r"\left( ab \right] / 3.5.").as_deref(),
-            Some(r"\( a b \] \/ 3.5 .")
+            Some(r"lr(\( a b \]) \/ 3.5 .")
         );
         assert_eq!(
             latex_to_typst_math(r"\mathrm{d}x \text{ if } f'(x)").as_deref(),
             Some("\"d\" x \" if \" f' \\( x \\)")
         );
         // Outside the subset → verbatim LaTeX.
-        assert_eq!(
-            latex_to_typst_math(r"\begin{pmatrix}a&b\end{pmatrix}"),
-            None
-        );
+        assert_eq!(latex_to_typst_math(r"\begin{weird}a&b\end{weird}"), None);
         assert_eq!(latex_to_typst_math(r"\frac{a,b}{c}"), None);
         assert_eq!(latex_to_typst_math(r"\unknownmacro x"), None);
         assert_eq!(latex_to_typst_math("{a"), None);
@@ -1603,7 +2098,130 @@ mod tests {
         assert_eq!(
             out,
             "$ E = m c^(2) $\n\nInline $α$ and #raw(\"\\\\weird\", lang: \"latex\") and \\$5 apples.\
-             \n\n```latex\n\\begin{cases}1\\end{cases}\n```\n"
+             \n\n$ cases(1) $\n"
+        );
+    }
+
+    /// #1273: row environments, `cases`, matrices, `array` and scaling
+    /// `\left…\right` delimiters.
+    #[test]
+    fn environments_and_scaling_delimiters() {
+        let t = |s: &str| latex_to_typst_math(s);
+        // Aligned rows: `&` alignment points and `\` line breaks, empty
+        // cells kept; an optional row spacing is dropped.
+        assert_eq!(
+            t("\\begin{aligned}\n213 \\times 4 &= (200 \\times 4) + (10 \\times 4) + (3 \\times 4)\\\\\n&= 800 + 40 + 12\\\\[2pt]\n&= 852\n\\end{aligned}")
+                .as_deref(),
+            Some(
+                "213 × 4 & = \\( 200 × 4 \\) + \\( 10 × 4 \\) + \\( 3 × 4 \\) \\ \
+                 & = 800 + 40 + 12 \\ & = 852"
+            )
+        );
+        assert_eq!(
+            t(r"\begin{align*} x &= \frac{1}{2} \\ y &= \frac{3}{4} \\ \end{align*}").as_deref(),
+            Some(r"x & = frac(1, 2) \ y & = frac(3, 4)")
+        );
+        assert_eq!(
+            t(r"\begin{equation}\begin{split} a &= b \\ &= c \end{split}\end{equation}").as_deref(),
+            Some(r"a & = b \ & = c")
+        );
+        assert_eq!(
+            t(r"\begin{gather} a = b \\ c = d \end{gather}").as_deref(),
+            Some(r"a = b \ c = d")
+        );
+        // An escaped `&` is a literal, not an alignment point.
+        assert_eq!(
+            t(r"\begin{aligned} a \& b &= c \end{aligned}").as_deref(),
+            Some(r"a \& b & = c")
+        );
+        // `gather` has no columns; a row environment inside a larger
+        // formula has no Typst spelling.
+        assert_eq!(t(r"\begin{gather} a & b \end{gather}"), None);
+        assert_eq!(t(r"x + \begin{aligned} a &= b \end{aligned}"), None);
+        // Cases: one branch per row, `&` between expression and condition.
+        assert_eq!(
+            t("\\begin{cases}\nx^2 & x \\ge 0 \\\\\n-x & x < 0\n\\end{cases}").as_deref(),
+            Some("cases(x^(2) & x ≥ 0, - x & x < 0)")
+        );
+        assert_eq!(
+            t(r"f = \begin{cases} a, b & \text{if } x \\ 0 & \text{else} \end{cases}").as_deref(),
+            Some(r#"f = cases(a \, b & "if " x, 0 & "else")"#)
+        );
+        // Matrices with their delimiters; empty and missing cells kept.
+        assert_eq!(
+            t(r"\begin{bmatrix}a & b\\c & d\end{bmatrix}").as_deref(),
+            Some(r#"mat(delim: "[", a, b; c, d)"#)
+        );
+        assert_eq!(
+            t(r"\begin{pmatrix}a & \\ & d \\ e\end{pmatrix}").as_deref(),
+            Some(r#"mat(a, ""; "", d; e, "")"#)
+        );
+        for (env, delim) in [
+            ("matrix", "delim: #none, "),
+            ("Bmatrix", "delim: \"{\", "),
+            ("vmatrix", "delim: \"|\", "),
+            ("Vmatrix", "delim: \"‖\", "),
+        ] {
+            assert_eq!(
+                t(&format!(r"\begin{{{env}}}1 & 2\end{{{env}}}")),
+                Some(format!("mat({delim}1, 2)"))
+            );
+        }
+        // A vertical calculation: one right-aligned column, two rules.
+        assert_eq!(
+            t("\\begin{array}{r}\n324\\\\\n\\times\\quad 26\\\\\n\\hline\n1\\,944\\\\\n+\\quad 6\\,480\\\\\n\\hline\n8\\,424\n\\end{array}")
+                .as_deref(),
+            Some(
+                "mat(delim: #none, align: #right, augment: #(hline: (2, 4)), 324; × quad 26; \
+                 1 thin 944; + quad 6 thin 480; 8 thin 424)"
+            )
+        );
+        assert_eq!(
+            t(r"\begin{array}{c|c} a & b \\ \hline c & \end{array}").as_deref(),
+            Some(r#"mat(delim: #none, augment: #(hline: (1,), vline: (1,)), a, b; c, "")"#)
+        );
+        // Mixed alignments, outer rules, other column types: kept LaTeX.
+        assert_eq!(t(r"\begin{array}{lr} a & b \end{array}"), None);
+        assert_eq!(t(r"\begin{array}{|c|} a \end{array}"), None);
+        assert_eq!(t(r"\begin{array}{c} \hline a \end{array}"), None);
+        assert_eq!(t(r"\begin{array}{p{2cm}} a \end{array}"), None);
+        // Scaling delimiters, nested; `.` is no delimiter; a top-level
+        // comma is escaped so it stays inside the call.
+        assert_eq!(
+            t(r"\left(\frac{a}{b}\right) + \left\{c\right\}").as_deref(),
+            Some(r"lr(\( frac(a, b) \)) + lr(\{ c \})")
+        );
+        assert_eq!(
+            t(r"\left[ \left( x \right) , y \right]").as_deref(),
+            Some(r"lr(\[ lr(\( x \)) \, y \])")
+        );
+        assert_eq!(
+            t(r"\left. \frac{d}{dx} \right|_{0}").as_deref(),
+            Some(r"lr( frac(d, d x) |)_(0)")
+        );
+        assert_eq!(t(r"\left( x"), None);
+        assert_eq!(t(r"x \right)"), None);
+        // Unknown environments and malformed bodies stay LaTeX.
+        assert_eq!(t(r"\begin{tikzcd} a \end{tikzcd}"), None);
+        assert_eq!(t(r"\begin{cases} a \end{matrix}"), None);
+        assert_eq!(t(r"\begin{cases} \frac{a,b}{c} \end{cases}"), None);
+        // `\boxed` next to multiline math and inside a cell (#1255).
+        assert_eq!(
+            t(r"\begin{aligned} x &= \boxed{\frac37} \end{aligned}").as_deref(),
+            Some("x & = box(stroke: #0.5pt, inset: #3pt, frac(3, 7))")
+        );
+        // Multiline rows are a display; inline they stay LaTeX.
+        let out = typ(vec![
+            Node::Formula {
+                latex: r"\begin{aligned} a &= b \\ &= c \end{aligned}".into(),
+                orig: String::new(),
+                location: None,
+            },
+            para(r"Inline $\begin{aligned} a &= b \\ &= c \end{aligned}$ text."),
+        ]);
+        assert_eq!(
+            out,
+            "$ a & = b \\ & = c $\n\nInline #raw(\"\\\\begin{aligned} a &= b \\\\\\\\ &= c \\\\end{aligned}\", lang: \"latex\") text.\n"
         );
     }
 
