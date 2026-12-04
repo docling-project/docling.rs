@@ -53,6 +53,12 @@ match converter.convert(SourceDocument::from_file("locked.pdf").unwrap()) {
 }
 ```
 
+A PDF converted without OCR — the `pdf-text` build, or
+`text_layer_only(TextLayerOnly::On)` with the `pdf` feature — that yields no
+content is `Err` with `err.no_text_layer()` = `Some(NoTextLayer)` (#1277): a
+scan, a blank page or a page range without text, the same outcome whatever
+features Cargo unified.
+
 `docling-rs serve` answers the same case with `422 {"error": …, "code":
 "password_required" | "wrong_password" | "not_decryptable" |
 "malformed_encryption"}`; the Python bindings raise `PasswordRequiredError` /

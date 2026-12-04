@@ -50,6 +50,8 @@ mod latex_upstream;
 mod legacy_216;
 mod md_upstream;
 mod mets_gbs;
+#[cfg(any(feature = "pdf", feature = "pdf-text"))]
+mod no_text_layer;
 mod numbers;
 mod odf_upstream;
 mod options_inventory;

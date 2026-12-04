@@ -3441,6 +3441,18 @@ impl DocumentConverter {
                     if let Some(message) = converted.completion.message() {
                         errors.push(crate::ErrorItem::timeout(message));
                     }
+                    // #1277: text-layer-only (no OCR) that found nothing is
+                    // the `pdf-text` build's typed error too, so a caller
+                    // sees one outcome whatever features Cargo unified. A
+                    // timed-out conversion keeps its (partial) result.
+                    if self.text_layer_only == TextLayerOnly::On
+                        && !has_content(&converted.document)
+                        && converted.completion.message().is_none()
+                    {
+                        return Err(ConversionError::no_text_layer_error(
+                            crate::NoTextLayer::new(),
+                        ));
+                    }
                     converted.document
                 }
                 // SVG (#212), the ML route: rasterize (resvg, white-backed PNG at
@@ -3532,11 +3544,9 @@ impl DocumentConverter {
                         self.pdf_text_options(),
                     )
                     .map_err(|e| ConversionError::with_source("pdf", e))?;
-                    if doc.nodes.is_empty() {
-                        return Err(ConversionError::Parse(
-                            "PDF has no embedded text layer (scanned/image-only?); OCR needs a \
-                         build with the `pdf` feature"
-                                .into(),
+                    if !has_content(&doc) {
+                        return Err(ConversionError::no_text_layer_error(
+                            crate::NoTextLayer::new(),
                         ));
                     }
                     doc
@@ -3626,6 +3636,19 @@ impl DocumentConverter {
 /// model's or the reader's answer replaces that fallback.
 fn undescribed(description: &Option<docling_core::PictureDescription>) -> bool {
     description.as_ref().is_none_or(|d| d.is_alt_text())
+}
+
+/// Whether a PDF conversion found any content (#1277): the ML pipeline
+/// records every page's size as a `PageInfo` marker, so a page with no
+/// text still leaves one — markers and page breaks are not content.
+#[cfg(any(feature = "pdf", feature = "pdf-text"))]
+fn has_content(doc: &docling_core::DoclingDocument) -> bool {
+    doc.nodes.iter().any(|n| {
+        !matches!(
+            n,
+            docling_core::Node::PageInfo { .. } | docling_core::Node::PageBreak
+        )
+    })
 }
 
 #[cfg(test)]

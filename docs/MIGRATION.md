@@ -171,6 +171,18 @@ against structural edits; Word and Excel leave a modify-password-only file
 unencrypted. A mislabelled encrypted file (a `.ppt` named `.pptx`) reports the
 encryption, not the declared format's parse error.
 
+**A PDF without a text layer converted without OCR is a typed error
+(#1277).** The `pdf-text` build (no OCR) and the `pdf` build with
+`text_layer_only(TextLayerOnly::On)` both answer a PDF whose selected pages
+yield no content — a scan, a blank page, a text-less page range — with
+`Err`, `ConversionError::no_text_layer()` returning the `NoTextLayer` value
+from the `source()` chain. Behavior change: the `pdf` build with
+`TextLayerOnly::On` used to return `Ok` with an empty document (a timed-out
+conversion still returns its partial result). The `pdf-text` message is
+unchanged; the `pdf` build's ends "convert it without `text_layer_only` to
+OCR it" instead of pointing at a feature it has. `Auto`, `Off` and OCR
+conversions are unaffected.
+
 **The encryption error is typed (#636; docling has no equivalent — its
 backends raise `DocumentLoadError` with a backend-worded message).**
 `ConversionError::encryption()` returns the
