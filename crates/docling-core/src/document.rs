@@ -425,6 +425,10 @@ pub enum Node {
     /// space), when it has one.
     TrackItem {
         caption: Option<String>,
+        /// The cover — a slide video's poster frame, an audio object's
+        /// speaker icon (docling#4752) — rendered like a picture's image
+        /// before the cues.
+        cover: Option<PictureImage>,
         children: Vec<Node>,
     },
     /// A node carrying layout provenance — the four DocLang `<location>` values
@@ -1172,6 +1176,56 @@ pub enum CaptionParent {
     /// The item itself — the caption is the picture's or table's first
     /// child, as docling's PDF pipeline attaches a layout caption.
     Item,
+}
+
+/// docling-core's `MediaRef` (docling-core#940): the recording a track's
+/// times refer to — a slide's video or audio file (docling#4752). `uri` is
+/// where it is: the part's path inside the package for an embedded file, the
+/// link target for a linked one; the backend records it and never reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRef {
+    pub mimetype: String,
+    pub uri: String,
+}
+
+/// docling-core's `MEDIA_EXTENSIONS`: the media types a track may reference,
+/// with the archive file extension of each.
+pub const MEDIA_EXTENSIONS: &[(&str, &str)] = &[
+    ("audio/mpeg", "mp3"),
+    ("audio/mp4", "m4a"),
+    ("audio/aac", "aac"),
+    ("audio/ogg", "ogg"),
+    ("audio/wav", "wav"),
+    ("audio/flac", "flac"),
+    ("audio/x-ms-wma", "wma"),
+    ("audio/x-aiff", "aiff"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("video/x-matroska", "mkv"),
+    ("video/quicktime", "mov"),
+    ("video/x-m4v", "m4v"),
+    ("video/x-ms-wmv", "wmv"),
+    ("video/x-ms-asf", "asf"),
+    ("video/x-msvideo", "avi"),
+    ("video/x-flv", "flv"),
+    ("video/mpeg", "mpg"),
+];
+
+/// docling-core's `media_type_of`: the media type a track may reference for
+/// a file name's extension — `MEDIA_EXTENSIONS` read backwards, plus
+/// `opus`, `aif` and `mpeg`.
+pub fn media_type_of(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "opus" => return Some("audio/ogg"),
+        "aif" => return Some("audio/x-aiff"),
+        "mpeg" => return Some("video/mpeg"),
+        _ => {}
+    }
+    MEDIA_EXTENSIONS
+        .iter()
+        .find(|(_, e)| *e == ext)
+        .map(|(m, _)| *m)
 }
 
 /// A simple row-major table. By default `rows[0]` is the header row; a

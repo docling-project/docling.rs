@@ -143,6 +143,9 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
         TreeKind::Track {
             captions: Vec::new(),
             image: None,
+            dpi: None,
+            audio: None,
+            video: None,
         },
     );
     let mut cue_nodes = Vec::new();
@@ -199,6 +202,7 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
     }
     doc.push(Node::TrackItem {
         caption: None,
+        cover: None,
         children: cue_nodes,
     });
 }

@@ -1386,13 +1386,30 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         Node::Group { children, .. } => render(children, blocks, ctx),
         // A track is written as its captions, then its cues (docling-core#940's
         // fallback; a cover, which slide media will bring, goes between).
-        Node::TrackItem { caption, children } => {
+        Node::TrackItem {
+            caption,
+            cover,
+            children,
+        } => {
             if let Some(c) = caption {
                 render(
                     std::slice::from_ref(&Node::Paragraph { text: c.clone() }),
                     blocks,
                     ctx,
                 );
+            }
+            // The cover, as a picture's image part (`_serialize_image_part`).
+            if cover.is_some() {
+                let picture = Node::Picture {
+                    caption: None,
+                    caption_href: None,
+                    image: cover.clone(),
+                    classification: None,
+                    description: None,
+                    caption_parent: Default::default(),
+                    caption_location: None,
+                };
+                render(std::slice::from_ref(&picture), blocks, ctx);
             }
             render(children, blocks, ctx)
         }

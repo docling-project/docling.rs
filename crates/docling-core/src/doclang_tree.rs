@@ -1035,7 +1035,8 @@ impl<'t> Ser<'t> {
     }
 
     /// `_serialize_track`: `<track>` — the element head (layer, captions),
-    /// the `<cover>`, then a cue block per time; nothing for an empty one.
+    /// the `<cover>`, then a cue block per time; an empty one is still
+    /// written (`suppress_empty_elements` is off by default).
     fn track(&mut self, id: usize) -> String {
         let tree = self.tree;
         let caption = self.captions(id);
@@ -1059,11 +1060,7 @@ impl<'t> Ser<'t> {
             .filter(|c| !caps.contains(c) && !tree.items[*c].deleted)
             .collect();
         inner.push_str(&self.track_cues(&items));
-        if inner.is_empty() {
-            String::new()
-        } else {
-            wrap(&inner, "track")
-        }
+        wrap(&inner, "track")
     }
 }
 

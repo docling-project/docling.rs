@@ -1303,6 +1303,7 @@ fn parse_track(el: XmlNode) -> Node {
     let captions = head_captions(el);
     let track = Node::TrackItem {
         caption: (!captions.is_empty()).then(|| captions.join(" ")),
+        cover: None,
         children,
     };
     match layer {

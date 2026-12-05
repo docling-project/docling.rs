@@ -664,7 +664,9 @@ fn render_one(node: &Node, list_level: usize, inline: bool, parts: &mut Vec<Stri
         Node::Group { layer: Some(_), .. } => {}
         // docling-core#940's fallback writes a track as its captions and
         // cues, joined like a group's parts.
-        Node::TrackItem { caption, children } => {
+        Node::TrackItem {
+            caption, children, ..
+        } => {
             let mut cues = render_nodes(children, list_level, inline);
             if let Some(c) = caption {
                 cues.insert(

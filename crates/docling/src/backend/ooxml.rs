@@ -491,6 +491,9 @@ pub struct Relationship {
     pub id: String,
     pub rel_type: String,
     pub target: String,
+    /// `TargetMode="External"`: `target` is a link (a URL, a file path), not
+    /// a part of the package.
+    pub external: bool,
 }
 
 /// Parse a `.rels` XML document into its relationships.
@@ -503,12 +506,14 @@ pub fn parse_rels(xml: &str) -> Vec<Relationship> {
             Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
                 let (mut id, mut rel_type, mut target) =
                     (String::new(), String::new(), String::new());
+                let mut external = false;
                 for attr in e.attributes().flatten() {
                     let value = String::from_utf8_lossy(attr.value.as_ref()).into_owned();
                     match attr.key.as_ref() {
                         b"Id" => id = value,
                         b"Type" => rel_type = value,
                         b"Target" => target = value,
+                        b"TargetMode" => external = value == "External",
                         _ => {}
                     }
                 }
@@ -516,6 +521,7 @@ pub fn parse_rels(xml: &str) -> Vec<Relationship> {
                     id,
                     rel_type,
                     target,
+                    external,
                 });
             }
             Ok(Event::Eof) | Err(_) => break,

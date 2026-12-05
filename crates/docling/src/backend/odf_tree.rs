@@ -1548,7 +1548,9 @@ impl<'s> Walker<'s> {
             .descendants()
             .filter(|n| n.has_tag_name("image"))
             .collect();
+        let first_picture = self.tree.items.len();
         self.add_images(&images, Some(slide), None, charts > 0);
+        self.add_media_track(frame, Some(slide), first_picture);
         let boxes: Vec<XmlNode> = frame
             .descendants()
             .filter(|n| n.has_tag_name("text-box"))
@@ -1560,6 +1562,69 @@ impl<'s> Walker<'s> {
                 is_title,
                 None,
             );
+        }
+    }
+
+    /// docling#4752's `_add_odf_media_track`: the video or audio a frame's
+    /// `draw:plugin` plays is a track. The first picture the frame added
+    /// (its `draw:image` preview) becomes the track, its image the cover —
+    /// docling inserts the track in its place and deletes it; a frame
+    /// without a preview gets a track without a cover. The kind comes from
+    /// `draw:mime-type`, else (LibreOffice's generic
+    /// `application/vnd.sun.star.media`) the file extension — docling asks
+    /// the manifest first, which agrees for any extension it knows.
+    fn add_media_track(&mut self, frame: XmlNode, parent: Option<usize>, first_item: usize) {
+        let Some(plugin) = frame.children().find(|c| c.has_tag_name("plugin")) else {
+            return;
+        };
+        let location = super::odf::attr(plugin, "href")
+            .unwrap_or("")
+            .trim_start_matches("./");
+        if location.is_empty() {
+            return;
+        }
+        let Some(kind) =
+            crate::backend::media::media_kind(super::odf::attr(plugin, "mime-type"), location)
+        else {
+            return;
+        };
+        let Some(media) = crate::backend::media::media_ref(kind, location) else {
+            return;
+        };
+        let (audio, video) = match kind {
+            crate::backend::media::MediaKind::Audio => (Some(media), None),
+            crate::backend::media::MediaKind::Video => (None, Some(media)),
+        };
+        let preview = (first_item..self.tree.items.len()).find(|&i| {
+            let it = &self.tree.items[i];
+            !it.deleted && it.parent == parent && matches!(it.kind, TreeKind::Picture { .. })
+        });
+        match preview {
+            Some(i) => {
+                let TreeKind::Picture { image, dpi, .. } = &self.tree.items[i].kind else {
+                    return;
+                };
+                self.tree.items[i].kind = TreeKind::Track {
+                    captions: Vec::new(),
+                    image: image.clone(),
+                    dpi: *dpi,
+                    audio,
+                    video,
+                };
+            }
+            None => {
+                self.tree.add(
+                    parent,
+                    None,
+                    TreeKind::Track {
+                        captions: Vec::new(),
+                        image: None,
+                        dpi: None,
+                        audio,
+                        video,
+                    },
+                );
+            }
         }
     }
 

@@ -538,7 +538,9 @@ fn render_one(ctx: &mut Ctx, node: &Node, indent: usize, parts: &mut Vec<String>
             push(parts, render_table(ctx, table));
         }
         Node::Group { layer: Some(_), .. } => {}
-        Node::TrackItem { caption, children } => {
+        Node::TrackItem {
+            caption, children, ..
+        } => {
             if let Some(c) = caption {
                 push(parts, inline_md(c));
             }

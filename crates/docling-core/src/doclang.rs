@@ -1311,8 +1311,19 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 }
                 emit_list(out, depth, nodes, i, *l);
             }
-            Node::TrackItem { caption, children } => {
-                emit_track(out, depth, caption.as_deref(), children);
+            Node::TrackItem {
+                caption,
+                cover,
+                children,
+            } => {
+                emit_track(
+                    out,
+                    depth,
+                    None,
+                    caption.as_deref(),
+                    cover.as_ref(),
+                    children,
+                );
                 *i += 1;
             }
             // DocLang has no group element: a group's children render in place.
@@ -1809,10 +1820,17 @@ fn picture_src(out: &mut Out, image: Option<&crate::document::PictureImage>) -> 
 /// item (a blank segment's paragraph) is left out, as upstream leaves out
 /// a track child that is no cue. One minified fragment: the
 /// post-processing lays it out as docling-core does.
-fn emit_track(out: &mut Out, depth: i32, caption: Option<&str>, children: &[Node]) {
+fn emit_track(
+    out: &mut Out,
+    depth: i32,
+    location: Option<&[u16; 4]>,
+    caption: Option<&str>,
+    cover: Option<&crate::document::PictureImage>,
+    children: &[Node],
+) {
     // `_with_pictures_refs` numbers a track (its cover) with the pictures,
     // cover or not — the frames after it count from the next index.
-    picture_src(out, None);
+    let cover = picture_src(out, cover);
     let mut cues = Vec::new();
     for child in children {
         let Node::Track { track, cue, inner } = child else {
@@ -1857,13 +1875,24 @@ fn emit_track(out: &mut Out, depth: i32, caption: Option<&str>, children: &[Node
         }
         s
     });
-    let head = caption
-        .filter(|c| !c.trim().is_empty())
-        .map(|c| format!("<caption>{}</caption>", escape_text(c)))
-        .unwrap_or_default();
-    if !head.is_empty() || !body.is_empty() {
-        out.push(depth, format!("<track>{head}{body}</track>"));
+    let mut head = String::new();
+    if let Some([x0, y0, x1, y1]) = location {
+        for v in [x0, y0, x1, y1] {
+            head.push_str(&format!("<location value=\"{v}\"/>"));
+        }
     }
+    if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
+        head.push_str(&format!("<caption>{}</caption>", escape_text(c)));
+    }
+    if let Some(src) = cover {
+        head.push_str(&format!(
+            "<cover><src uri=\"{}\"/></cover>",
+            attr_escape(&src)
+        ));
+    }
+    // An empty track is still written (`suppress_empty_elements` is off by
+    // default): a slide's audio without a preview keeps its place.
+    out.push(depth, format!("<track>{head}{body}</track>"));
 }
 
 /// A `<caption>` — inline when plain text, or block form with an `<href uri=…/>`
@@ -2054,6 +2083,20 @@ fn emit_threaded(out: &mut Out, depth: i32, nodes: &[Node], i: usize) -> Option<
 /// tokens as the first children.
 fn emit_located(out: &mut Out, depth: i32, location: &[u16; 4], inner: &Node) {
     match inner {
+        // A slide's media object (docling#4752): the track's location
+        // heads it.
+        Node::TrackItem {
+            caption,
+            cover,
+            children,
+        } => emit_track(
+            out,
+            depth,
+            Some(location),
+            caption.as_deref(),
+            cover.as_ref(),
+            children,
+        ),
         Node::Heading { level, text } => {
             let open = if *level <= 1 {
                 "heading".to_string()

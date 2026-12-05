@@ -143,6 +143,7 @@ pub fn track_nodes(nodes: Vec<Node>) -> Vec<Node> {
     if nodes.iter().any(|n| matches!(n, Node::Track { .. })) {
         vec![Node::TrackItem {
             caption: None,
+            cover: None,
             children: nodes,
         }]
     } else {

@@ -1993,7 +1993,13 @@ impl Builder<'_> {
         let track = self.add_text_item(
             parent,
             layer,
-            TreeKind::Track { captions, image },
+            TreeKind::Track {
+                captions,
+                image,
+                dpi: None,
+                audio: None,
+                video: None,
+            },
             provs,
             None,
         );

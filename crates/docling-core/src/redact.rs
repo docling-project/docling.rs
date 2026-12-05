@@ -1285,8 +1285,13 @@ impl<'a> Redactor<'a> {
                 self.redact_opt(name);
                 self.redact_nodes(children);
             }
-            Node::TrackItem { caption, children } => {
+            Node::TrackItem {
+                caption,
+                cover,
+                children,
+            } => {
                 self.redact_opt(caption);
+                self.redact_image(cover);
                 self.redact_nodes(children);
             }
             Node::FieldRegion { items } => self.redact_fields(items),
