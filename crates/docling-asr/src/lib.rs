@@ -144,6 +144,8 @@ pub fn track_nodes(nodes: Vec<Node>) -> Vec<Node> {
         vec![Node::TrackItem {
             caption: None,
             cover: None,
+            audio: None,
+            video: None,
             children: nodes,
         }]
     } else {

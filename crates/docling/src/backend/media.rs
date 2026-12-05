@@ -74,6 +74,7 @@ pub(crate) fn media_ref(kind: MediaKind, location: &str) -> Option<MediaRef> {
     mimetype.starts_with(major).then(|| MediaRef {
         mimetype: mimetype.to_string(),
         uri: location.to_string(),
+        data: None,
     })
 }
 

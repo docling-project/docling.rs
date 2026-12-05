@@ -1390,6 +1390,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             caption,
             cover,
             children,
+            ..
         } => {
             if let Some(c) = caption {
                 render(

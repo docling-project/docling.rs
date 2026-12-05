@@ -2537,6 +2537,8 @@ impl Builder {
             Node::TrackItem {
                 caption,
                 cover,
+                audio,
+                video,
                 children,
             } => {
                 // A caption is a body-side `caption` item created ahead of
@@ -2571,7 +2573,7 @@ impl Builder {
                     kids,
                     cover.as_ref(),
                     None,
-                    [None, None],
+                    [audio.as_ref(), video.as_ref()],
                     "body",
                     parent,
                 );
@@ -4858,6 +4860,8 @@ mod tests {
         doc.push(Node::TrackItem {
             caption: None,
             cover: None,
+            audio: None,
+            video: None,
             children: vec![
                 cue(
                     0.0,

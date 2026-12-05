@@ -47,6 +47,9 @@ struct Out {
     /// Page breaks from the page markers ([`PageBreaks`]); `None` for a
     /// stream that carries its own `Node::PageBreak`s.
     pages: Option<PageBreaks>,
+    /// The `<track>`s written so far: a track's position, which names its
+    /// recordings in the archive.
+    tracks: usize,
 }
 
 /// docling-core's document-level page breaks (`_iterate_items(…,
@@ -1091,6 +1094,7 @@ pub(crate) fn render(nodes: &[Node], pictures: Pictures) -> (String, Vec<(String
         pictures,
         digests,
         threads: 0,
+        tracks: 0,
         broken_onto: Vec::new(),
         pages: (nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }))
             && !nodes.iter().any(|n| matches!(n, Node::PageBreak)))
@@ -1311,19 +1315,8 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 }
                 emit_list(out, depth, nodes, i, *l);
             }
-            Node::TrackItem {
-                caption,
-                cover,
-                children,
-            } => {
-                emit_track(
-                    out,
-                    depth,
-                    None,
-                    caption.as_deref(),
-                    cover.as_ref(),
-                    children,
-                );
+            Node::TrackItem { .. } => {
+                emit_track(out, depth, None, &nodes[*i]);
                 *i += 1;
             }
             // DocLang has no group element: a group's children render in place.
@@ -1812,6 +1805,37 @@ fn picture_src(out: &mut Out, image: Option<&crate::document::PictureImage>) -> 
     Some(path)
 }
 
+/// A written `<track>`'s recordings as archive parts — `audio/N.<ext>` and
+/// `video/N.<ext>` for the `N`-th `<track>` (`out.tracks`), the extension
+/// the media type's — when the run collects assets (the archive) and the
+/// track holds the file (`keep_media`); one it only references is not
+/// stored, as docling-core cannot read it either.
+pub(crate) fn track_media_assets(
+    track_no: usize,
+    media: [Option<&crate::document::MediaRef>; 2],
+) -> Vec<(String, Vec<u8>)> {
+    let mut parts = Vec::new();
+    for (kind, m) in ["audio", "video"].into_iter().zip(media) {
+        let Some(m) = m else { continue };
+        match &m.data {
+            Some(data) => parts.push((
+                format!("{kind}/{track_no}.{}", m.extension()),
+                data.as_ref().clone(),
+            )),
+            None => crate::debug_log!(
+                "doclang: the {kind} of track {track_no} is not stored: the track does not hold it"
+            ),
+        }
+    }
+    parts
+}
+
+fn push_track_media(out: &mut Out, media: [Option<&crate::document::MediaRef>; 2]) {
+    if let Some(assets) = out.assets.as_mut() {
+        assets.extend(track_media_assets(out.tracks, media));
+    }
+}
+
 /// docling-core#940's `<track>` for a [`Node::TrackItem`] — an ASR or video
 /// transcript: a cue block per time ([`track_cues_markup`]), each segment a
 /// turn of its words (the [`Node::Track`]'s `cue`, not the `[time: …]`
@@ -1820,17 +1844,25 @@ fn picture_src(out: &mut Out, image: Option<&crate::document::PictureImage>) -> 
 /// item (a blank segment's paragraph) is left out, as upstream leaves out
 /// a track child that is no cue. One minified fragment: the
 /// post-processing lays it out as docling-core does.
-fn emit_track(
-    out: &mut Out,
-    depth: i32,
-    location: Option<&[u16; 4]>,
-    caption: Option<&str>,
-    cover: Option<&crate::document::PictureImage>,
-    children: &[Node],
-) {
+fn emit_track(out: &mut Out, depth: i32, location: Option<&[u16; 4]>, track: &Node) {
+    let Node::TrackItem {
+        caption,
+        cover,
+        audio,
+        video,
+        children,
+    } = track
+    else {
+        return;
+    };
+    let caption = caption.as_deref();
+    // The archive stores the recording a track holds as `audio/N.*` /
+    // `video/N.*`, `N` the `<track>`'s position (`_doclang_archive_media`).
+    out.tracks += 1;
+    push_track_media(out, [audio.as_ref(), video.as_ref()]);
     // `_with_pictures_refs` numbers a track (its cover) with the pictures,
     // cover or not — the frames after it count from the next index.
-    let cover = picture_src(out, cover);
+    let cover = picture_src(out, cover.as_ref());
     let mut cues = Vec::new();
     for child in children {
         let Node::Track { track, cue, inner } = child else {
@@ -2085,18 +2117,7 @@ fn emit_located(out: &mut Out, depth: i32, location: &[u16; 4], inner: &Node) {
     match inner {
         // A slide's media object (docling#4752): the track's location
         // heads it.
-        Node::TrackItem {
-            caption,
-            cover,
-            children,
-        } => emit_track(
-            out,
-            depth,
-            Some(location),
-            caption.as_deref(),
-            cover.as_ref(),
-            children,
-        ),
+        Node::TrackItem { .. } => emit_track(out, depth, Some(location), inner),
         Node::Heading { level, text } => {
             let open = if *level <= 1 {
                 "heading".to_string()

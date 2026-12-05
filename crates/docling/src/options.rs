@@ -278,6 +278,19 @@ pub struct ConvertOptions {
     /// Keep the embedded image bytes on the pictures (#645); `false` drops
     /// them after the enrichment pass. Default `true`.
     pub keep_picture_images: Option<bool>,
+    /// Transcribe the video and audio a slide plays into its track (#1286,
+    /// docling's `do_media_conversion`): the ASR pipeline for audio, the
+    /// video pipeline for video; a file that cannot be loaded or converted
+    /// makes the result a partial success. Default `false`.
+    #[serde(alias = "do_media_conversion")]
+    pub convert_media: Option<bool>,
+    /// Hold the recording a track references — an audio or video input, a
+    /// slide's media file — so a DocLang archive stores it (#1286). Default
+    /// `false`.
+    pub keep_media: Option<bool>,
+    /// Keep the input itself in a DocLang archive, as `source.<ext>` (#1286).
+    /// Default `false`.
+    pub keep_source: Option<bool>,
     /// Enrichment: describe the pictures of every format through an
     /// OpenAI-compatible vision endpoint (#670) — the answer is the
     /// picture's description annotation, as `do_picture_ocr` writes it.
@@ -730,6 +743,13 @@ pub const OPTIONS: &[OptionInfo] = &[
         cli: Some("--no-picture-images"),
         ..row("keep_picture_images")
     },
+    OptionInfo {
+        aliases: &["do_media_conversion"],
+        python: Some("do_media_conversion"),
+        ..row("convert_media")
+    },
+    row("keep_media"),
+    row("keep_source"),
     OptionInfo {
         cli: Some("--picture-description"),
         ..row("do_picture_description")
@@ -1565,6 +1585,15 @@ impl ConvertOptions {
         }
         if let Some(v) = self.keep_picture_images {
             c = c.keep_picture_images(v);
+        }
+        if let Some(v) = self.convert_media {
+            c = c.convert_media(v);
+        }
+        if let Some(v) = self.keep_media {
+            c = c.keep_media(v);
+        }
+        if let Some(v) = self.keep_source {
+            c = c.keep_source(v);
         }
         #[cfg(feature = "vlm")]
         if let Some(o) = self.picture_description_options()? {

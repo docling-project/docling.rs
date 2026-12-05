@@ -1576,12 +1576,16 @@ fn slide_media_track(frame: XmlNode, doc: &mut DoclingDocument, from: usize) {
             doc.nodes[i] = Node::TrackItem {
                 caption: None,
                 cover: image.clone(),
+                audio: None,
+                video: None,
                 children: Vec::new(),
             };
         }
         None => doc.push(Node::TrackItem {
             caption: None,
             cover: None,
+            audio: None,
+            video: None,
             children: Vec::new(),
         }),
     }

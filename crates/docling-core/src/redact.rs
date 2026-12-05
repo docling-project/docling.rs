@@ -1289,6 +1289,7 @@ impl<'a> Redactor<'a> {
                 caption,
                 cover,
                 children,
+                ..
             } => {
                 self.redact_opt(caption);
                 self.redact_image(cover);

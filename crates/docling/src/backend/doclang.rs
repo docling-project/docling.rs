@@ -57,6 +57,27 @@ impl DeclarativeBackend for DoclangBackend {
         // the deserializer lays every document out on 512×512 pages, one
         // per `<page_break>`, which the export's page map is built from.
         let (mut tree, pages) = super::doclang_tree::build(root, pkg.as_mut());
+        // An archive's track media (`audio/N.*`, `video/N.*`) is read by the
+        // tree walk; the flat stream's tracks — what a located document's
+        // DocLang is written from — hold the same, track for track.
+        let media: Vec<_> = tree
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                docling_core::tree::TreeKind::Track { audio, video, .. } => {
+                    Some((audio.clone(), video.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut tracks = Vec::new();
+        collect_tracks(&mut doc.nodes, &mut tracks);
+        for (node, (a, v)) in tracks.into_iter().zip(media) {
+            if let Node::TrackItem { audio, video, .. } = node {
+                *audio = a;
+                *video = v;
+            }
+        }
         // DocLang's reading rules give every run its own whitespace — the
         // runs schema 1.11.0 expects (#997).
         tree.inline_whitespace = true;
@@ -1256,6 +1277,20 @@ fn push_float(
     }
 }
 
+/// The flat stream's tracks in document order, through layer wrappers.
+fn collect_tracks<'a>(nodes: &'a mut [Node], out: &mut Vec<&'a mut Node>) {
+    for node in nodes {
+        match node {
+            Node::TrackItem { .. } => out.push(node),
+            Node::Furniture { inner, .. } | Node::Located { inner, .. } => {
+                collect_tracks(std::slice::from_mut(inner.as_mut()), out)
+            }
+            Node::Group { children, .. } => collect_tracks(children, out),
+            _ => {}
+        }
+    }
+}
+
 /// A `<track>` (docling-core#940) as a [`Node::TrackItem`]: each turn its
 /// text wrapped in the block's [`Node::Track`] timing — the text item a
 /// track's cue is, which Markdown prints as is — each `<frame>` a picture
@@ -1304,6 +1339,8 @@ fn parse_track(el: XmlNode) -> Node {
     let track = Node::TrackItem {
         caption: (!captions.is_empty()).then(|| captions.join(" ")),
         cover: None,
+        audio: None,
+        video: None,
         children,
     };
     match layer {

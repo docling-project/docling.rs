@@ -790,6 +790,8 @@ fn walk_inner(
         doc.push(Node::TrackItem {
             caption: caption_of(item, root),
             cover: None,
+            audio: None,
+            video: None,
             children,
         });
     }

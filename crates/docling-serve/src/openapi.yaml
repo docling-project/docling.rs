@@ -94,6 +94,9 @@ paths:
         - { $ref: "#/components/parameters/picture_ocr_min_side" }
         - { $ref: "#/components/parameters/picture_ocr_scale" }
         - { $ref: "#/components/parameters/keep_picture_images" }
+        - { $ref: "#/components/parameters/convert_media" }
+        - { $ref: "#/components/parameters/keep_media" }
+        - { $ref: "#/components/parameters/keep_source" }
         - { $ref: "#/components/parameters/do_picture_description" }
         - { $ref: "#/components/parameters/picture_description_endpoint" }
         - { $ref: "#/components/parameters/picture_description_model" }
@@ -203,6 +206,9 @@ paths:
                 picture_ocr_min_side: { type: integer }
                 picture_ocr_scale: { $ref: "#/components/schemas/PictureOcrScale" }
                 keep_picture_images: { type: boolean }
+                convert_media: { type: boolean }
+                keep_media: { type: boolean }
+                keep_source: { type: boolean }
                 do_picture_description: { type: boolean }
                 picture_description_endpoint: { type: string }
                 picture_description_model: { type: string }
@@ -1191,6 +1197,30 @@ components:
             `false` drops the embedded image bytes from every picture after
             the enrichment pass (#645): a slim JSON/DCLX and placeholder-only
             Markdown, the OCR text and captions kept.
+        convert_media:
+          type: boolean
+          default: false
+          description: >
+            Transcribe the video and audio a PPTX / ODP slide plays into its
+            track (#1286, docling's `do_media_conversion`, accepted as an
+            alias): the ASR pipeline for audio, the video pipeline for video
+            (`asr_model` / `asr_lang` apply); a linked file is loaded under
+            `image_sources`. A file that cannot be loaded or converted keeps
+            its track and makes the result `partial_success`.
+        keep_media:
+          type: boolean
+          default: false
+          description: >
+            Hold the recording each track references — an audio or video
+            upload, a slide's media file — so a `dclx` result stores it as
+            `audio/N.*` / `video/N.*` (#1286). The JSON keeps the reference
+            only.
+        keep_source:
+          type: boolean
+          default: false
+          description: >
+            Store the uploaded input itself in a `dclx` result, as
+            `source.<ext>` with its file name and media type (#1286).
         do_picture_description:
           type: boolean
           default: false
@@ -1949,6 +1979,12 @@ components:
       { name: picture_ocr_scale, in: query, schema: { $ref: "#/components/schemas/PictureOcrScale" } }
     keep_picture_images:
       { name: keep_picture_images, in: query, schema: { type: boolean } }
+    convert_media:
+      { name: convert_media, in: query, schema: { type: boolean } }
+    keep_media:
+      { name: keep_media, in: query, schema: { type: boolean } }
+    keep_source:
+      { name: keep_source, in: query, schema: { type: boolean } }
     do_picture_description:
       { name: do_picture_description, in: query, schema: { type: boolean } }
     picture_description_endpoint:

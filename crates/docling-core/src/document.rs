@@ -91,6 +91,12 @@ pub struct DoclingDocument {
     /// lacks instead of an unexplained success. The converter reports each
     /// as a `partial_success` error item.
     pub notices: Vec<Notice>,
+    /// The original input, kept for a DocLang archive (docling's
+    /// `--keep-source`, `save_as_doclang_archive(source=…)`, #1286): the
+    /// `.dclx` writer stores it unchanged as `source.<ext>` with its file
+    /// name and media type. `None` unless the converter was asked to keep
+    /// it.
+    pub archive_source: Option<ArchiveSource>,
 }
 
 /// Something the reader did instead of what it does by default (#912),
@@ -429,6 +435,10 @@ pub enum Node {
         /// speaker icon (docling#4752) — rendered like a picture's image
         /// before the cues.
         cover: Option<PictureImage>,
+        /// The recording the times refer to (docling's `TrackItem.audio` /
+        /// `.video`): an ASR or video input under `keep_media`.
+        audio: Option<MediaRef>,
+        video: Option<MediaRef>,
         children: Vec<Node>,
     },
     /// A node carrying layout provenance — the four DocLang `<location>` values
@@ -1179,13 +1189,39 @@ pub enum CaptionParent {
 }
 
 /// docling-core's `MediaRef` (docling-core#940): the recording a track's
-/// times refer to — a slide's video or audio file (docling#4752). `uri` is
-/// where it is: the part's path inside the package for an embedded file, the
-/// link target for a linked one; the backend records it and never reads it.
+/// times refer to — a slide's video or audio file (docling#4752), the
+/// input of an ASR or video conversion. `uri` is where it is: the part's
+/// path inside the package for an embedded file, the link target for a
+/// linked one, the input's path; the backend records it and never reads
+/// it. `data` is the file itself once held (`keep_media`: docling's
+/// `MediaRef.from_bytes` / `from_file`) — never in the JSON, stored by a
+/// DocLang archive as `audio/N.*` / `video/N.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaRef {
     pub mimetype: String,
     pub uri: String,
+    pub data: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl MediaRef {
+    /// The archive file extension of the media type (`MEDIA_EXTENSIONS`).
+    pub fn extension(&self) -> &'static str {
+        MEDIA_EXTENSIONS
+            .iter()
+            .find(|(m, _)| *m == self.mimetype)
+            .map_or("bin", |(_, e)| *e)
+    }
+}
+
+/// The original input a DocLang archive keeps ([`DoclingDocument::archive_source`]):
+/// its file name and media type (docling's `origin`), and its bytes —
+/// shared with a track's [`MediaRef::data`] when the input is itself the
+/// recording, which the archive then stores once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveSource {
+    pub name: String,
+    pub mimetype: String,
+    pub data: std::sync::Arc<Vec<u8>>,
 }
 
 /// docling-core's `MEDIA_EXTENSIONS`: the media types a track may reference,
@@ -1733,6 +1769,7 @@ impl DoclingDocument {
             tree: None,
             page_images: std::collections::BTreeMap::new(),
             notices: Vec::new(),
+            archive_source: None,
         }
     }
 

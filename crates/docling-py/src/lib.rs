@@ -389,6 +389,14 @@ impl PyDocumentConverter {
     ///   picture pixel under RapidOCR's 2000 px cap (#666; `1.0` = native
     ///   pixels, `None` = the image-input rule);
     ///   `keep_picture_images=False` drops the image bytes afterwards.
+    /// * `do_media_conversion` (#1286, docling's option): transcribe the
+    ///   video and audio a PPTX / ODP slide plays into its track (the ASR
+    ///   pipeline for audio, the video pipeline for video); a file that
+    ///   cannot be loaded or converted makes the result `partial_success`.
+    ///   `keep_media` holds each track's recording — an audio or video input,
+    ///   a slide's media file — so a DocLang archive stores it as
+    ///   `audio/N.*` / `video/N.*`; `keep_source` keeps the input itself in
+    ///   the archive as `source.<ext>`.
     /// * `do_picture_description` + `picture_description_endpoint` / `_model`
     ///   / `_api_key` / `_prompt` / `_mode` (`caption` | `ocr`) /
     ///   `_concurrency` (#670): describe every picture through an
@@ -541,6 +549,9 @@ impl PyDocumentConverter {
         picture_ocr_min_side = None,
         picture_ocr_scale = None,
         keep_picture_images = true,
+        do_media_conversion = false,
+        keep_media = false,
+        keep_source = false,
         do_picture_description = false,
         picture_description_endpoint = None,
         picture_description_model = None,
@@ -630,6 +641,9 @@ impl PyDocumentConverter {
         picture_ocr_min_side: Option<u32>,
         picture_ocr_scale: Option<f32>,
         keep_picture_images: bool,
+        do_media_conversion: bool,
+        keep_media: bool,
+        keep_source: bool,
         do_picture_description: bool,
         picture_description_endpoint: Option<String>,
         picture_description_model: Option<String>,
@@ -770,6 +784,9 @@ impl PyDocumentConverter {
             picture_ocr_min_side,
             picture_ocr_scale,
             keep_picture_images: Some(keep_picture_images),
+            convert_media: Some(do_media_conversion),
+            keep_media: Some(keep_media),
+            keep_source: Some(keep_source),
             do_picture_description: Some(do_picture_description),
             picture_description_endpoint,
             picture_description_model,

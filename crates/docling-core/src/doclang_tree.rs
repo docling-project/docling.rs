@@ -149,6 +149,9 @@ struct Ser<'t> {
     /// The referenced assets' digests and PNG bytes, decoded up front in
     /// parallel (#898); empty for the other modes.
     digests: crate::pixel_digest::Assets,
+    /// The `<track>`s written so far, implicit ones included — the
+    /// position that names a track's recordings in the archive.
+    tracks: usize,
 }
 
 impl<'t> Ser<'t> {
@@ -214,6 +217,7 @@ impl<'t> Ser<'t> {
             pictures,
             assets: matches!(pictures, Pictures::Referenced { collect: true }).then(Vec::new),
             digests,
+            tracks: 0,
         }
     }
 
@@ -261,6 +265,9 @@ impl<'t> Ser<'t> {
         {
             let run = self.implicit_track(id);
             let cues = self.track_cues(&run);
+            if !cues.is_empty() {
+                self.tracks += 1;
+            }
             return if cues.is_empty() {
                 String::new()
             } else {
@@ -1039,6 +1046,15 @@ impl<'t> Ser<'t> {
     /// written (`suppress_empty_elements` is off by default).
     fn track(&mut self, id: usize) -> String {
         let tree = self.tree;
+        self.tracks += 1;
+        if let (Some(assets), TreeKind::Track { audio, video, .. }) =
+            (self.assets.as_mut(), &tree.items[id].kind)
+        {
+            assets.extend(crate::doclang::track_media_assets(
+                self.tracks,
+                [audio.as_ref(), video.as_ref()],
+            ));
+        }
         let caption = self.captions(id);
         let mut inner = self.head(id, None, None, &caption, false);
         if let TreeKind::Track {

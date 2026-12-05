@@ -39,6 +39,7 @@ pub mod plugins;
 pub mod progress;
 mod redact;
 mod result;
+mod slide_media;
 mod sniff;
 mod source;
 mod source_assets;

@@ -912,6 +912,8 @@ fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, o
             Node::TrackItem {
                 caption: None,
                 cover: Some(img.clone()),
+                audio: None,
+                video: None,
                 children: Vec::new(),
             },
         );
