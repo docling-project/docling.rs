@@ -35,6 +35,12 @@ impl DeclarativeBackend for EpubBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let mut pkg = Package::open(&source.bytes)
             .ok_or_else(|| ConversionError::Parse("epub: not a zip".into()))?;
+        // docling#5602: the package limits the other OOXML-style readers
+        // apply (EPUB never checked them), and the spine counted once per
+        // entry — a chapter listed 10 000 times is read 10 000 times.
+        let limits = super::ooxml::PackageLimits::from_env();
+        pkg.check_limits(&limits)
+            .map_err(|e| ConversionError::with_source("epub", e))?;
 
         let container = pkg
             .read("META-INF/container.xml")
@@ -48,6 +54,8 @@ impl DeclarativeBackend for EpubBackend {
 
         let spine =
             spine_files(&opf, opf_dir).map_err(|e| ConversionError::Parse(format!("epub: {e}")))?;
+        pkg.check_reference_total(&spine, &limits)
+            .map_err(|e| ConversionError::with_source("epub", e))?;
 
         let mut combined =
             String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>");
@@ -333,6 +341,31 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::backend::images::ImageSources;
+
+    /// #1297 (docling#5602): a spine listing one chapter many times counts
+    /// the chapter once per listing against `max_total_bytes`.
+    #[test]
+    fn repeated_spine_entries_count_once_per_reference() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("OEBPS/c.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, &[b'x'; 1000]).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut pkg = crate::backend::ooxml::Package::open(&buf.into_inner()).unwrap();
+        let limits = crate::backend::ooxml::PackageLimits {
+            max_member_bytes: 1 << 20,
+            max_total_bytes: 10_000,
+            max_members: 10,
+        };
+        assert_eq!(pkg.check_limits(&limits), Ok(()));
+        let spine = |n: usize| vec!["OEBPS/c.xhtml".to_string(); n];
+        assert_eq!(pkg.check_reference_total(&spine(10), &limits), Ok(()));
+        let err = pkg.check_reference_total(&spine(11), &limits).unwrap_err();
+        assert_eq!((err.limit, err.actual), (10_000, 11_000));
+    }
     #[test]
     fn utf16_content_documents_decode_behind_their_bom() {
         // docling#4351: a UTF-16 content document used to be dropped.

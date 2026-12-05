@@ -264,6 +264,40 @@ impl<B: AsRef<[u8]>> Package<B> {
         Ok(())
     }
 
+    /// docling#5602: the declared sizes of `parts` summed once per
+    /// *reference* — a part a document lists several times (an EPUB spine
+    /// entry repeated, a slide or sheet listed twice) is read and walked
+    /// once per listing, so it counts once per listing against
+    /// `max_total_bytes`. A part that is not in the package counts nothing.
+    pub(crate) fn check_reference_total(
+        &mut self,
+        parts: &[String],
+        limits: &PackageLimits,
+    ) -> Result<(), docling_core::LimitExceeded> {
+        let mut sizes: HashMap<&str, u64> = HashMap::new();
+        let mut total = 0u64;
+        for part in parts {
+            let size = match sizes.get(part.as_str()) {
+                Some(&size) => size,
+                None => {
+                    let size = self.zip.by_name(part).map(|f| f.size()).unwrap_or(0);
+                    sizes.insert(part.as_str(), size);
+                    size
+                }
+            };
+            total = total.saturating_add(size);
+            if total > limits.max_total_bytes {
+                return Err(docling_core::LimitExceeded {
+                    variable: OOXML_MAX_TOTAL_MB_VAR,
+                    limit: usize::try_from(limits.max_total_bytes).unwrap_or(usize::MAX),
+                    actual: usize::try_from(total).unwrap_or(usize::MAX),
+                    what: "the parts the document references, each once per reference".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether any member cannot be read because it is encrypted — docling's
     /// `is_encrypted` for iWork packages. Standard ZIP encryption sets bit 0
     /// of the general-purpose flags; Pages does not use that: it leaves the

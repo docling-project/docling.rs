@@ -998,3 +998,43 @@ fn latex_list_items_from_input_file() {
     assert!(doc.export_to_markdown().contains("4. Paper D"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #1297 (docling#5610): a self-multiplying macro, in text and in math,
+/// spends the document's expansion budget instead of growing to 10¹⁰
+/// copies; past the budget the remaining calls stay as written.
+#[test]
+fn macro_expansion_budget_stops_exponential_growth() {
+    let tex = r"\documentclass{article}\def\a{\a\a\a\a\a\a\a\a\a\a}\begin{document}
+Text \a end. $x = \a$
+\end{document}";
+    let out = md(tex);
+    assert!(out.len() < 4_000_000, "output grew to {} bytes", out.len());
+    assert!(out.contains("end."), "{out}");
+}
+
+/// #1297: a one-argument macro invoking itself re-enters the fragment
+/// parser once per expansion; it stops (budget or depth) instead of
+/// overflowing the stack.
+#[test]
+fn self_recursive_macro_with_an_argument_terminates() {
+    let tex = r"\documentclass{article}\newcommand\a[1]{\a{#1}}\begin{document}
+Before \a{x} after.
+\end{document}";
+    let out = md(tex);
+    assert!(out.contains("Before"), "{out}");
+    assert!(out.contains("after."), "{out}");
+}
+
+/// The budget itself: one warning-worthy refusal ends all expansion.
+#[test]
+fn macro_budget_counts_expansions_and_chars() {
+    let b = MacroBudget::new(2, 10);
+    assert!(b.spend(4));
+    assert!(!b.spend(7), "chars over the limit");
+    assert!(b.is_exhausted());
+    assert!(!b.spend(1), "exhausted for the rest of the document");
+    let b = MacroBudget::new(1, 100);
+    assert!(b.spend(1));
+    assert!(!b.spend(1), "expansions over the limit");
+    assert_eq!(b.remaining_chars(), 99);
+}

@@ -249,6 +249,9 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `DOCLING_RS_DEBUG` (re-enables quiet pipeline diagnostics, e.g. the
   int8→fp32 layout-retry notice), `DOCLING_RS_MAX_XML_DEPTH` (512; XML
   element nesting any input/part may reach — roxmltree recurses per level),
+  `DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS` / `_MAX_MACRO_EXPANSION_CHARS`
+  (#1297; 50 000 / 2 000 000 — a LaTeX document's custom-macro budget,
+  docling#5610; past it the rest stay as written),
   `DOCLING_RS_SHEET_MAX_CELLS` (10M; a sheet's used area before it is
   skipped — calamine materializes a dense grid), `DOCLING_RS_MAX_TABLE_CELLS`
   / `DOCLING_RS_MAX_TOTAL_TABLE_CELLS` (#861; 1M per table, 5M per document —
