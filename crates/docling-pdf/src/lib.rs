@@ -2103,13 +2103,24 @@ impl Worker {
             // call for all of them: with the dynamic-batch decoder their
             // decode steps are shared (each step costs about the same for B
             // tables as for one).
-            let page1024 = tableformer::TableFormer::page_1024(&page.image);
             let (idx, boxes): (Vec<usize>, Vec<[f32; 4]>) = regions
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| assemble::is_table_like(r.label))
+                // docling#5538: no text, no decode — the table stays docling's
+                // empty table ([`assemble::table_box_has_text`]).
+                .filter(|(_, r)| {
+                    assemble::table_box_has_text(
+                        r,
+                        &[&page.word_cells, &page.cells, &page.code_cells],
+                    )
+                })
                 .map(|(i, r)| (i, [r.l, r.t, r.r, r.b]))
                 .unzip();
+            if idx.is_empty() {
+                return table_rows;
+            }
+            let page1024 = tableformer::TableFormer::page_1024(&page.image);
             let rows =
                 tf.predict_tables_on(page.image.height(), &page1024, &boxes, &page.word_cells);
             for (i, grid) in idx.into_iter().zip(rows) {

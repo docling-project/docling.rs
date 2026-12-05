@@ -586,6 +586,23 @@ pub fn drop_contained_regulars(regions: &mut Vec<Region>) {
     });
 }
 
+/// Whether any non-blank text cell touches the table box — docling#5538's
+/// test, made conservative. Upstream skips TableFormer for a table whose
+/// box yields no tokens when cell matching is on (its words, else the
+/// cluster's own cells) and emits the empty table with its text kept as
+/// children. The port already prints such a table empty (no word lands in
+/// the predicted grid, see the `"table"` arm of the assembly); skipping
+/// the decode only when *no* word or line cell overlaps the box at all
+/// keeps that output byte-identical — a box some text only grazes still
+/// decodes, as before — and saves the decode on the empty ones.
+pub fn table_box_has_text(region: &Region, cell_sets: &[&[TextCell]]) -> bool {
+    cell_sets.iter().flat_map(|cells| cells.iter()).any(|c| {
+        !c.text.trim().is_empty()
+            && c.r.min(region.r) > c.l.max(region.l)
+            && c.b.min(region.b) > c.t.max(region.t)
+    })
+}
+
 /// Drop layout `table` / `document_index` regions. docling 2.150 with
 /// `do_table_structure=False` still emits an empty table
 /// (`PageAssembleModel`, `text=""`, no cells). This port drops the region
@@ -3961,7 +3978,15 @@ fn match_table_pictures(
             if !is_table_like(tbl.label) {
                 continue;
             }
-            let Some(grid) = table_rows.get(t).and_then(Option::as_ref) else {
+            // A grid no word landed in is docling's empty table (upstream's
+            // cells come from the word matches, so it has none to nest a
+            // picture in): the picture stays standalone. Matched to a blank
+            // cell it was consumed, and the empty table then dropped it.
+            let Some(grid) = table_rows
+                .get(t)
+                .and_then(Option::as_ref)
+                .filter(|g| g.rows.iter().flatten().any(|c| !c.trim().is_empty()))
+            else {
                 continue;
             };
             if inter(pic, tbl.l, tbl.t, tbl.r, tbl.b) / pa < RICH_CELL_PICTURE_COVERAGE {
@@ -6158,6 +6183,23 @@ mod tests {
     /// TableFormer predicted a grid of blank cells or nothing at all. A
     /// table with text is untouched, and a text-less paragraph box is still
     /// nothing to emit.
+    /// docling#5538's decode skip: a table box no non-blank cell touches
+    /// skips TableFormer; one a word only grazes still decodes.
+    #[test]
+    fn table_box_has_text_needs_a_touching_non_blank_cell() {
+        let table = region("table", 0.9, 100.0, 100.0, 300.0, 200.0);
+        let inside = [cell("Total", 110.0, 110.0, 150.0, 120.0)];
+        let blank = [cell("   ", 110.0, 110.0, 150.0, 120.0)];
+        let outside = [cell("Note", 110.0, 210.0, 150.0, 220.0)];
+        let grazing = [cell("Below", 110.0, 195.0, 150.0, 205.0)];
+        let has = |cells: &[TextCell]| super::table_box_has_text(&table, &[&[], cells]);
+        assert!(has(&inside));
+        assert!(!has(&blank));
+        assert!(!has(&outside));
+        assert!(has(&grazing));
+        assert!(!super::table_box_has_text(&table, &[]));
+    }
+
     #[test]
     fn a_table_without_text_keeps_its_place_and_its_caption() {
         let caption_text = "Table 1 - Decision matrix for risk insurance";
@@ -6178,6 +6220,10 @@ mod tests {
                 region("table", 0.98, 59.0, 654.0, 560.0, 785.0),
                 // A paragraph box over nothing: no item.
                 region("text", 0.9, 57.0, 300.0, 400.0, 320.0),
+                // A logo inside the table, in its first blank cell: it stays
+                // a picture (it used to be nested into the blank grid's cell
+                // and vanish with the empty table).
+                region("picture", 0.9, 62.0, 657.0, 180.0, 685.0),
             ]
         };
         // TableFormer's 4 × 4 structure over the picture of a table: every
@@ -6203,10 +6249,15 @@ mod tests {
             let (nodes, _) = super::assemble_page(
                 &page,
                 regions(),
-                &[None, None, grid, None],
-                &[None, None, None, None],
+                &[None, None, grid, None, None],
+                &[None, None, None, None, None],
                 None,
             );
+            let pictures = nodes
+                .iter()
+                .filter(|n| matches!(n, Node::Located { inner, .. } if matches!(**inner, Node::Picture { .. })))
+                .count();
+            assert_eq!(pictures, 1, "the logo stays a picture: {nodes:?}");
             let tables: Vec<&docling_core::Table> = nodes
                 .iter()
                 .filter_map(|n| match n {
@@ -6229,8 +6280,10 @@ mod tests {
             let md = doc.export_to_markdown();
             assert_eq!(
                 md.trim(),
-                format!("Think about the consequences before you act.\n\n{caption_text}"),
-                "the caption prints, the empty grid does not"
+                format!(
+                    "Think about the consequences before you act.\n\n{caption_text}\n\n<!-- image -->"
+                ),
+                "the caption and the logo print, the empty grid does not"
             );
             let json = doc.export_to_json_value();
             let t = &json["tables"][0];
