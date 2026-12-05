@@ -84,7 +84,7 @@ fn foo() -> i32 {
 }
 \end{verbatim}
 
-The type of \texttt{...} is \texttt{VaList}, which is ABI-compatible with the C \texttt{va_list} type across targets. What types can be read from a \texttt{VaList} is guarded by the \texttt{VaArgSafe} trait.
+The type of \texttt{...} is \texttt{VaList}, which is ABI-compatible with the C \texttt{va\_list} type across targets. What types can be read from a \texttt{VaList} is guarded by the \texttt{VaArgSafe} trait.
 
 For more details on c-variadic functions, see the \href{https://doc.rust-lang.org/reference/items/functions.html\#c-variadic-functions}{Reference}. This release also stabilizes support for defining naked variadic functions with non-"C" ABIs, which must be written via inline assembly.
 
@@ -95,14 +95,14 @@ This release settles the safety requirements for retrieving the size and alignme
 This is done by stabilizing three functions:
 
 \begin{itemize}
-\item \texttt{Layout::for_value_raw}
-\item \texttt{mem::size_of_val_raw}
-\item \texttt{mem::align_of_val_raw}
+\item \texttt{Layout::for\_value\_raw}
+\item \texttt{mem::size\_of\_val\_raw}
+\item \texttt{mem::align\_of\_val\_raw}
 \end{itemize}
 
 \subsection{\texttt{Recommend against round-trip unleaking after Box::leak}}
 
-While there are no changes to the language semantics in Rust 1.99, we have updated the documentation on \texttt{Box::leak} to recommend against patterns that later deallocate that memory. This was done because such code was found to have problematic interactions with current and future potential compiler optimizations, and is especially problematic with the upcoming stabilization of custom allocators. Instead, \texttt{Box::into_non_null} or \texttt{Box::into_raw} should be preferred.
+While there are no changes to the language semantics in Rust 1.99, we have updated the documentation on \texttt{Box::leak} to recommend against patterns that later deallocate that memory. This was done because such code was found to have problematic interactions with current and future potential compiler optimizations, and is especially problematic with the upcoming stabilization of custom allocators. Instead, \texttt{Box::into\_non\_null} or \texttt{Box::into\_raw} should be preferred.
 
 This guidance also applies to other \texttt{leak} functions in the standard library.
 
@@ -112,20 +112,20 @@ This guidance also applies to other \texttt{leak} functions in the standard libr
 \item \href{https://doc.rust-lang.org/stable/std/iter/trait.IntoIterator.html\#impl-IntoIterator-for-Box\%3C\%5BT;+N\%5D,+A\%3E}{IntoIterator for Box<[T; N]>}
 \item \href{https://doc.rust-lang.org/stable/std/iter/trait.IntoIterator.html\#impl-IntoIterator-for-\%26Box\%3C\%5BT;+N\%5D,+A\%3E}{IntoIterator for \&Box<[T; N]>}
 \item \href{https://doc.rust-lang.org/stable/std/iter/trait.IntoIterator.html\#impl-IntoIterator-for-\%26mut+Box\%3C\%5BT;+N\%5D,+A\%3E}{IntoIterator for \&mut Box<[T; N]>}
-\item \texttt{VecDeque::retain_back}
+\item \texttt{VecDeque::retain\_back}
 \item \texttt{core::ffi::VaList}
-\item \texttt{Box::into_non_null}
-\item \texttt{Box::from_non_null}
-\item \texttt{Vec::into_parts}
-\item \texttt{Vec::from_parts}
-\item \texttt{core::mem::size_of_val_raw}
-\item \texttt{core::mem::align_of_val_raw}
-\item \texttt{core::alloc::Layout::for_value_raw}
-\item \texttt{String::from_utf8_lossy_owned}
-\item \texttt{string::FromUtf8Error::into_utf8_lossy}
+\item \texttt{Box::into\_non\_null}
+\item \texttt{Box::from\_non\_null}
+\item \texttt{Vec::into\_parts}
+\item \texttt{Vec::from\_parts}
+\item \texttt{core::mem::size\_of\_val\_raw}
+\item \texttt{core::mem::align\_of\_val\_raw}
+\item \texttt{core::alloc::Layout::for\_value\_raw}
+\item \texttt{String::from\_utf8\_lossy\_owned}
+\item \texttt{string::FromUtf8Error::into\_utf8\_lossy}
 \item \texttt{FusedIterator for StepBy<I>}
-\item \texttt{std::fs::set_times}
-\item \texttt{std::fs::set_times_nofollow}
+\item \texttt{std::fs::set\_times}
+\item \texttt{std::fs::set\_times\_nofollow}
 \end{itemize}
 
 \subsection{Other changes}
@@ -199,7 +199,7 @@ If your environment contained secrets, these can now be accessed by PRs via the 
 
 \section{Our fix}
 
-Our \href{https://github.com/rust-lang/miri/pull/5337}{short term fix} for this is to make Miri only preserve \texttt{CARGO_*} environment variables (excepting \texttt{CARGO_*_TOKEN}) and \texttt{OUT_DIR}. In the longer term, Miri and cargo may figure out better ways to inform Miri of the relevant list of environment variables. Note that this patch may not be available on nightly yet.
+Our \href{https://github.com/rust-lang/miri/pull/5337}{short term fix} for this is to make Miri only preserve \texttt{CARGO\_*} environment variables (excepting \texttt{CARGO\_*\_TOKEN}) and \texttt{OUT\_DIR}. In the longer term, Miri and cargo may figure out better ways to inform Miri of the relevant list of environment variables. Note that this patch may not be available on nightly yet.
 
 We also performed an ecosystem scan of GitHub repositories and identified 1 repository with this issue and 7 repositories that do not appear to be vulnerable but should be cautious anyway. We have reached out to those maintainers.
 

@@ -278,12 +278,15 @@ fn text_item(s: &str) -> String {
     escape_latex(&unescape_text(s))
 }
 
-/// Upstream escapes only `#` in inline code, with one backslash
-/// (docling-core#950): `\\#` is a line break followed by an unescaped macro
-/// parameter, which TeX rejects — the doubled form both used to write.
-/// `raw` is the unescaped text.
+/// Inline code, every LaTeX special escaped — a deliberate divergence:
+/// upstream escapes only `#` (docling-core#950, which fixed the doubled
+/// `\\#`), so `\\texttt{a_b}` is a "Missing $ inserted" error and a `%`,
+/// `&`, `{` or `\\` in the code breaks the document the same way. `\\texttt`
+/// is an ordinary text command, so the body-text escapes print the
+/// characters themselves (T1 has `_` in the typewriter face). `raw` is the
+/// unescaped text.
 fn code_inline(raw: &str) -> String {
-    format!("\\texttt{{{}}}", raw.replace('#', "\\#"))
+    format!("\\texttt{{{}}}", escape_latex(raw))
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,9 +1229,14 @@ mod tests {
 
     #[test]
     fn inline_code_and_formulas() {
-        // Only `#` is escaped in code, with one backslash (docling-core#950:
-        // `test_latex_inline_code_escapes_hash_with_a_single_backslash`).
-        assert_eq!(inline_md("Run `a_b #1`"), "Run \\texttt{a_b \\#1}");
+        // `#` with one backslash (docling-core#950:
+        // `test_latex_inline_code_escapes_hash_with_a_single_backslash`),
+        // and, unlike upstream, every other special too ([`code_inline`]).
+        assert_eq!(inline_md("Run `a_b #1`"), "Run \\texttt{a\\_b \\#1}");
+        assert_eq!(
+            inline_md("`50% & {x} ~a^b \\n`"),
+            "\\texttt{50\\% \\& \\{x\\} \\textasciitilde{}a\\textasciicircum{}b \\textbackslash{}n}"
+        );
         assert_eq!(
             inline_md("Use `C# and F#` here."),
             "Use \\texttt{C\\# and F\\#} here."
@@ -1241,7 +1249,7 @@ mod tests {
         // Formatting around a code span is dropped (a `CodeItem` upstream).
         assert_eq!(
             inline_md("Some *`formatted\\_code`*"),
-            "Some \\texttt{formatted_code}"
+            "Some \\texttt{formatted\\_code}"
         );
         assert_eq!(
             inline_md("area $A= \\pi r^{2}$ ."),

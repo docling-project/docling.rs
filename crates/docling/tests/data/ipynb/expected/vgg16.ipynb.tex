@@ -414,7 +414,7 @@ vgg = vgg16(imgs, 'vgg16_weights.npz', sess)
 
 \section{Задание 1.}
 
-Для начала нужно запустить готовую модель \texttt{vgg16}, предобученную на \texttt{imagenet}. Модель обучена с помощью \texttt{caffe} и сконвертирована в формат \texttt{tensorflow} - \texttt{vgg16_weights.npz}. Скрипт, иллюстрирующий применение этой модели к изображению, возвращает топ-5 классов из \texttt{imagenet} и уверенность в этих классах.
+Для начала нужно запустить готовую модель \texttt{vgg16}, предобученную на \texttt{imagenet}. Модель обучена с помощью \texttt{caffe} и сконвертирована в формат \texttt{tensorflow} - \texttt{vgg16\_weights.npz}. Скрипт, иллюстрирующий применение этой модели к изображению, возвращает топ-5 классов из \texttt{imagenet} и уверенность в этих классах.
 
 \textbf{Задание:} Загрузите уверенность для первого класса для изображения \texttt{train/00002.jpg} с точностью до 1 знака после запятой в файл с ответом.
 
@@ -432,7 +432,7 @@ save_answerNum("vgg16_answer1.txt", ans1 )
 
 \section{Задание 2.}
 
-Научитесь извлекать \texttt{fc2} слой. Возьмите за основу код \texttt{process_image}, и модифицируйте, чтобы вместо последнего слоя извлекались выходы \texttt{fc2}.
+Научитесь извлекать \texttt{fc2} слой. Возьмите за основу код \texttt{process\_image}, и модифицируйте, чтобы вместо последнего слоя извлекались выходы \texttt{fc2}.
 
 \textbf{Задание:} Посчитайте \texttt{fc2} для картинки \texttt{train/00002.jpg}.  Запишите первые 20 компонент.
 
@@ -462,12 +462,12 @@ save_answerArray("vgg16_answer2.txt",  prob_fc2[:20] )
 Теперь необходимо дообучить классификатор на нашей базе. В качестве бейзлайна предлагается воспользоваться классификатором \texttt{svm} из пакета \texttt{scipy}.
 
 \begin{itemize}
-\item Модифицировать функцию \texttt{get_features} и добавить возможность вычислять \texttt{fc2}. (Аналогично второму заданию).
-\item Применить \texttt{get_feautures}, чтобы получить \texttt{X_test} и \texttt{Y_test}.
-\item Воспользоваться классификатором \texttt{SVC} с \texttt{random_state=0}.
+\item Модифицировать функцию \texttt{get\_features} и добавить возможность вычислять \texttt{fc2}. (Аналогично второму заданию).
+\item Применить \texttt{get\_feautures}, чтобы получить \texttt{X\_test} и \texttt{Y\_test}.
+\item Воспользоваться классификатором \texttt{SVC} с \texttt{random\_state=0}.
 \end{itemize}
 
-\textbf{Важно!} Если вам не удалось поставить \texttt{tensorflow}, то необходимо вместо использования функции \texttt{get_features}, загрузить предпосчитанные \texttt{X}, \texttt{Y}, \texttt{X_test}, \texttt{Y_test} из архива: \href{https://yadi.sk/d/RzMOK8Fjvs6Ln}{https://yadi.sk/d/RzMOK8Fjvs6Ln} и воспользоваться функцией \texttt{np.load} для их загрузки, а после этого два последних пункта.
+\textbf{Важно!} Если вам не удалось поставить \texttt{tensorflow}, то необходимо вместо использования функции \texttt{get\_features}, загрузить предпосчитанные \texttt{X}, \texttt{Y}, \texttt{X\_test}, \texttt{Y\_test} из архива: \href{https://yadi.sk/d/RzMOK8Fjvs6Ln}{https://yadi.sk/d/RzMOK8Fjvs6Ln} и воспользоваться функцией \texttt{np.load} для их загрузки, а после этого два последних пункта.
 
 \textbf{Задание:} Сколько правильных ответов получается на валидационной выборке из папки \texttt{test}? Запишите в файл.
 
