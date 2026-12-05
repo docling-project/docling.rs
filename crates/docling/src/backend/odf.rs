@@ -684,7 +684,9 @@ pub(super) fn hyperlink_from_href(href: Option<&str>) -> Option<String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
     });
-    let Some(k) = scheme_len else {
+    // A one-letter scheme is a Windows drive (`C:\\docs\\page.html`), a path
+    // (docling#5462's `parse_hyperlink`).
+    let Some(k) = scheme_len.filter(|&k| k > 1) else {
         // A relative target is kept as a path — unless `urlsplit` would
         // still read a network location (`//host…`) and reject it.
         if let Some(authority) = href.strip_prefix("//") {
@@ -782,7 +784,68 @@ fn authority_parses(authority: &str) -> bool {
                 .chars()
                 .any(|c| c.is_control() || " #/<>?@[\\]^|".contains(c))
     });
-    port_ok && host_ok
+    // A host whose last label is a number is an IPv4 address to the WHATWG
+    // parser, and one it rejects (`1.2.3.256`) fails `AnyUrl` (docling#5462).
+    let ipv4_ok = host.is_none_or(|h| !ends_in_number(h) || whatwg_ipv4(h));
+    port_ok && host_ok && ipv4_ok
+}
+
+/// One WHATWG IPv4 part: decimal, `0x` hex or `0`-led octal.
+fn ipv4_part(p: &str) -> Option<u64> {
+    if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+        return if hex.is_empty() {
+            Some(0)
+        } else {
+            u64::from_str_radix(hex, 16).ok()
+        };
+    }
+    if p.len() > 1 && p.starts_with('0') {
+        return u64::from_str_radix(&p[1..], 8).ok();
+    }
+    if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    p.parse().ok()
+}
+
+/// The WHATWG "ends in a number" check: the last label (a trailing dot
+/// dropped) is all digits or a `0x` hex number.
+fn ends_in_number(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let last = host.rsplit('.').next().unwrap_or("");
+    (!last.is_empty() && last.chars().all(|c| c.is_ascii_digit()))
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Whether the WHATWG IPv4 parser accepts `host`: at most four parts, each
+/// a number, all but the last under 256, the last filling the rest.
+fn whatwg_ipv4(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 4 {
+        return false;
+    }
+    let Some(nums) = parts
+        .iter()
+        .map(|p| ipv4_part(p))
+        .collect::<Option<Vec<u64>>>()
+    else {
+        return false;
+    };
+    let (last, init) = nums.split_last().expect("one part at least");
+    init.iter().all(|&n| n <= 255) && *last < 256u64.pow(5 - nums.len() as u32)
+}
+
+/// Whether a link target of a text format is dropped (docling#5462's
+/// `parse_hyperlink`): an empty address, or one with a URL scheme that does
+/// not parse (`https://api.example.com:{port}/v1`, `http://1.2.3.256/x`) —
+/// the link text stays, without a target. A schemeless address is a path
+/// and always kept.
+pub(super) fn malformed_link(dest: &str) -> bool {
+    hyperlink_from_href(Some(dest)).is_none()
 }
 
 /// Collect runs from a paragraph/heading element (recursing spans).
@@ -3283,6 +3346,35 @@ pub(super) fn attr<'a>(node: XmlNode<'a, '_>, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    /// docling#5462 (#1300): `parse_hyperlink`'s cases — a bad port and a
+    /// host the WHATWG IPv4 parser rejects drop the link; a one-letter
+    /// scheme is a Windows drive path; numeric hosts it accepts stay.
+    #[test]
+    fn parse_hyperlink_rejects_bad_ports_and_ipv4_hosts() {
+        use super::{hyperlink_from_href as h, malformed_link};
+        assert_eq!(h(Some("https://api.example.com:{port}/v1")), None);
+        assert_eq!(h(Some("http://example.com:65536/")), None);
+        assert_eq!(h(Some("http://1.2.3.256/x")), None);
+        assert_eq!(h(Some("http://1.2.3.4.5/")), None);
+        assert_eq!(
+            h(Some("http://1.2.3.4/x")).as_deref(),
+            Some("http://1.2.3.4/x")
+        );
+        assert!(h(Some("http://0x7f.1/")).is_some());
+        assert!(h(Some("http://1.2.65535/")).is_some());
+        assert_eq!(
+            h(Some("http://v1.example.com/")).as_deref(),
+            Some("http://v1.example.com/")
+        );
+        assert_eq!(
+            h(Some("C:\\docs\\page.html")).as_deref(),
+            Some("C:\\docs\\page.html")
+        );
+        assert!(malformed_link(""));
+        assert!(malformed_link("  "));
+        assert!(!malformed_link("sub/page.html"));
+    }
+
     use super::*;
 
     /// Two cells a million rows and 16 000 columns apart: the region scan

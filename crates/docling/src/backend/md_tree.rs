@@ -368,10 +368,16 @@ fn heading_level(level: HeadingLevel) -> u8 {
 /// least one break — content the pending-line-break merge handles alone, so
 /// no `inline` group is opened for it.
 fn only_plain_line_breaks(children: &[El]) -> bool {
-    children.iter().any(|c| matches!(c, El::LineBreak { .. }))
+    // An inline `<br>` counts as a break (docling#5275).
+    let is_break = |c: &El| match c {
+        El::LineBreak { .. } => true,
+        El::InlineHtml(t) => super::markdown::is_html_break(t),
+        _ => false,
+    };
+    children.iter().any(is_break)
         && children
             .iter()
-            .all(|c| matches!(c, El::Text(_) | El::LineBreak { .. }))
+            .all(|c| matches!(c, El::Text(_)) || is_break(c))
 }
 
 /// `_cell_plain_text`: a cell's text with its markers dropped — a code
@@ -416,7 +422,7 @@ struct Walker<'a> {
     /// Resolves an image's destination to its bytes (#646).
     images: &'a dyn super::images::ImageResolver,
     tree: ItemTree,
-    pending_hard_break: bool,
+    pending_hard_breaks: usize,
     pending_soft_break: bool,
     html_blocks: usize,
     creation_stack: Vec<Pending>,
@@ -446,7 +452,7 @@ pub(super) fn build_tree(
             inline_whitespace: true,
             ..ItemTree::default()
         },
-        pending_hard_break: false,
+        pending_hard_breaks: 0,
         pending_soft_break: false,
         html_blocks: 0,
         creation_stack: Vec::new(),
@@ -724,7 +730,10 @@ impl Walker<'_> {
                     .get_or_insert_with(Formatting::default)
                     .strikethrough = true
             }
-            El::Link { dest, .. } => hyperlink = Some(docling_href(dest)),
+            // A malformed or empty target is no link (docling#5462).
+            El::Link { dest, .. } => {
+                hyperlink = (!super::odf::malformed_link(dest)).then(|| docling_href(dest))
+            }
             _ => {}
         }
         for child in el.children() {
@@ -826,14 +835,16 @@ impl Walker<'_> {
         // A line break only joins runs of the same paragraph (docling#4525):
         // no break pending at a block survives into it.
         if el.is_block() {
-            self.pending_hard_break = false;
+            self.pending_hard_breaks = 0;
             self.pending_soft_break = false;
         }
         // The payloads below this size were pushed by enclosing elements.
         let stack_size = self.creation_stack.len();
         match el {
             El::Heading { level, children } if !children.is_empty() => {
-                if children.len() > 1 {
+                // Runs joined only by breaks merge into the heading's own
+                // text (docling#5275's `_only_plain_line_breaks`).
+                if children.len() > 1 && !only_plain_line_breaks(children) {
                     // The inline group is created further down, under it.
                     parent = Some(self.create_heading_item(
                         parent,
@@ -958,7 +969,8 @@ impl Walker<'_> {
                 formatting = Some(f);
             }
             El::Link { dest, .. } => {
-                hyperlink = Some(docling_href(dest));
+                // A malformed or empty target is no link (docling#5462).
+                hyperlink = (!super::odf::malformed_link(dest)).then(|| docling_href(dest));
             }
             El::Text(original) => {
                 // The raw fragment: its edge whitespace is the boundary
@@ -989,14 +1001,15 @@ impl Walker<'_> {
                                     } => *f == formatting && *h == hyperlink,
                                     _ => false,
                                 });
-                        match (self.pending_hard_break, self.pending_soft_break, last) {
-                            (true, _, Some(id)) => self.append_text(id, "\n", &snippet),
+                        let hard = "\n".repeat(self.pending_hard_breaks);
+                        match (self.pending_hard_breaks > 0, self.pending_soft_break, last) {
+                            (true, _, Some(id)) => self.append_text(id, &hard, &snippet),
                             (false, true, Some(id)) => self.append_text(id, " ", &snippet),
                             _ => {
                                 // The break still separates runs that
                                 // cannot merge.
-                                let prefix = if self.pending_hard_break {
-                                    "\n"
+                                let prefix = if self.pending_hard_breaks > 0 {
+                                    hard.as_str()
                                 } else if self.pending_soft_break {
                                     " "
                                 } else {
@@ -1017,7 +1030,7 @@ impl Walker<'_> {
                             }
                         }
                     }
-                    self.pending_hard_break = false;
+                    self.pending_hard_breaks = 0;
                     self.pending_soft_break = false;
                 }
             }
@@ -1042,14 +1055,21 @@ impl Walker<'_> {
                     self.flush_creation_stack(&snippet, parent, formatting, hyperlink.as_deref());
                     return;
                 }
-                if self.pending_hard_break || self.pending_soft_break {
+                if self.pending_hard_breaks > 0 || self.pending_soft_break {
                     // The break's separator never goes inside the code run:
                     // a plain run of its own (docling#3891).
-                    let sep = if self.pending_hard_break { "\n" } else { " " };
-                    self.tree
-                        .add(parent, None, text_kind("text", sep, None, None, None, None));
+                    let sep = if self.pending_hard_breaks > 0 {
+                        "\n".repeat(self.pending_hard_breaks)
+                    } else {
+                        " ".to_string()
+                    };
+                    self.tree.add(
+                        parent,
+                        None,
+                        text_kind("text", &sep, None, None, None, None),
+                    );
                 }
-                self.pending_hard_break = false;
+                self.pending_hard_breaks = 0;
                 self.pending_soft_break = false;
                 self.tree.add(
                     parent,
@@ -1087,8 +1107,12 @@ impl Walker<'_> {
                 if *soft {
                     self.pending_soft_break = true;
                 } else {
-                    self.pending_hard_break = true;
+                    self.pending_hard_breaks += 1;
                 }
+            }
+            // An inline `<br>` is a hard break (docling#5275).
+            El::InlineHtml(t) if super::markdown::is_html_break(t) => {
+                self.pending_hard_breaks += 1;
             }
             El::HtmlBlock(body) => {
                 self.html_blocks += 1;
