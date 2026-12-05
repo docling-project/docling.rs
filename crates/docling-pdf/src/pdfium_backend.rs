@@ -1544,6 +1544,16 @@ pub(crate) struct Glyph {
     /// into one cell; a *new* show that repaints the previous glyph at the
     /// same spot is a re-stamp (docling-parse#499, #1291).
     pub(crate) cont: bool,
+    /// The text-showing operator (`Tj`, `TJ`, `'`, `"`) that drew the
+    /// glyph, a number no other show shares; 0 when unknown (a synthetic
+    /// glyph). docling-parse's `instr_count`: the overprint passes tell a
+    /// glyph repainted by a new show from letters of one show (#1291 P3,
+    /// docling-parse#490).
+    pub(crate) show: u32,
+    /// The text rendering mode (`Tr`) the glyph was drawn in, -1 when
+    /// unknown: a stroked copy (`1`) over a filled one (`0`) is one glyph
+    /// painted twice (#1291 P3).
+    pub(crate) render: i8,
 }
 
 impl Glyph {

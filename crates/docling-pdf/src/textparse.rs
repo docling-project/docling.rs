@@ -3217,7 +3217,7 @@ fn run_content(
                 if let (Some(f), Some(Object::String(s, _))) = (font, operands.last()) {
                     let first = out.len();
                     show_text(f, s, fsize, tc, tw, th, trise, &mut tm, ctm, out);
-                    stamp_clip(&mut out[first..], shape_gs.clip_box);
+                    stamp_show(&mut out[first..], shape_gs.clip_box, tr);
                 }
             }
             "TJ" => {
@@ -3245,7 +3245,7 @@ fn run_content(
                             }
                         }
                     }
-                    stamp_clip(&mut out[first..], shape_gs.clip_box);
+                    stamp_show(&mut out[first..], shape_gs.clip_box, tr);
                 }
             }
             "m" => {
@@ -3666,11 +3666,24 @@ impl ShapeGs {
     };
 }
 
-/// Give the glyphs a text operator just drew the clip box in force.
-fn stamp_clip(glyphs: &mut [Glyph], clip: Option<[f64; 4]>) {
+/// Give the glyphs a text operator just drew the clip box in force, the
+/// rendering mode `tr`, and a show number of their own ([`Glyph::show`]).
+fn stamp_show(glyphs: &mut [Glyph], clip: Option<[f64; 4]>, tr: i64) {
+    // Process-wide, so a form's shows and the page's never share one; only
+    // equality is ever asked of it. 0 is "unknown".
+    static SHOWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let show = loop {
+        let n = SHOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n != 0 {
+            break n;
+        }
+    };
     let clip = clip.map(|c| c.map(|v| v as f32));
+    let render = i8::try_from(tr).unwrap_or(-1);
     for g in glyphs {
         g.clip = clip;
+        g.show = show;
+        g.render = render;
     }
 }
 
@@ -4083,6 +4096,8 @@ fn show_text(
                     clip: None,
                     exact,
                     cont: k > 0,
+                    show: 0,
+                    render: -1,
                 });
             }
         }
@@ -6363,10 +6378,10 @@ mod base14_fonts {
         assert_eq!(read(tt, b"x\xe1y"), "xáy");
     }
 
-    /// docling-parse 7.26's duplicate passes (docling-parse#367, #1151):
-    /// its `test_unit_overprinted_text.py` cases with docling-parse 7.27's
-    /// line cells. Exact copies go wherever they fall, near copies on their
-    /// own line within `min(0.5, 0.5 × width)`, and a word or line drawn
+    /// docling-parse's duplicate passes (7.26's docling-parse#367, #1151;
+    /// 7.28's docling-parse#490, #1291): its `test_unit_overprinted_text.py`
+    /// cases with docling-parse 7.27's line cells, which 7.28 reads alike.
+    /// Copies painted again at their place go, and a word or line drawn
     /// again after other text within `min(0.5, 0.1 × its size)`; a copy 1 pt
     /// off its line — `shift1pt` — is the documented exception: docling-parse
     /// keeps both, the shadow pass ([`drop_shadow_runs`]) drops it.
@@ -6595,6 +6610,163 @@ mod base14_fonts {
             lines("BT /F1 10 Tf 72 700 Td (\\(Exercise 32 ) Tj (32\\) was) Tj ET"),
             ["(Exercise 32 32) was"]
         );
+    }
+
+    /// docling-parse 7.28's overprint passes (docling-parse#490, #1291 P3)
+    /// on its `test_unit_overprinted_text.py` cases: a copy is read once
+    /// when something explains it — painted again at the same place or
+    /// right after itself, a stroke over its fill, the same show stepping
+    /// back over a glyph, a pass shifted under one translation — and kept
+    /// otherwise: a different word drawn over this one (`PHI` over the
+    /// `PH` of `ALPHA` read `ALPHAI` under 7.26's rule), the same line
+    /// elsewhere, a different clip or face.
+    #[test]
+    fn an_overprint_is_read_once_only_with_evidence() {
+        const H: &[u8] =
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+        const HB: &[u8] =
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>";
+        const FIRST: &str = "ALPHA BETA GAMMA";
+        const SECOND: &str = "DELTA EPSILON ZETA";
+        let lines = |content: &str| -> Vec<String> {
+            let mut out: Vec<String> = cells(&pdf_with_fonts(&[H, HB], content.as_bytes()))
+                .into_iter()
+                .map(|c| c.text)
+                .collect();
+            out.sort();
+            out
+        };
+        let draws = |ds: &[(f64, f64, &str)]| -> String {
+            ds.iter()
+                .map(|(x, y, t)| format!("BT /F1 12 Tf {x} {y} Td ({t}) Tj ET\n"))
+                .collect()
+        };
+        fn sorted(mut v: Vec<&str>) -> Vec<&str> {
+            v.sort_unstable();
+            v
+        }
+        // Read once.
+        assert_eq!(lines(&draws(&[(72.0, 700.0, FIRST); 3])), [FIRST]);
+        let block = [(72.0, 700.0, FIRST), (72.0, 660.0, SECOND)];
+        assert_eq!(lines(&draws(&block.repeat(3))), sorted(vec![FIRST, SECOND]));
+        for adjustment in [667, 650] {
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 12 Tf 72 100 Td [(A) {adjustment} (ABC)] TJ ET"
+                )),
+                ["ABC"],
+                "TJ adjustment {adjustment}"
+            );
+        }
+        for clip in ["", "q 0 0 150 150 re W n "] {
+            let unclip = if clip.is_empty() { "" } else { " Q" };
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 12 Tf 1 0 0 1 72 100 Tm (A) Tj ET \
+                     {clip}BT /F1 12 Tf 1 Tr 1 0 0 1 80.004 100 Tm (B) Tj ET{unclip} \
+                     BT /F1 12 Tf 0 Tr 1 0 0 1 80.004 100 Tm (BC) Tj ET"
+                )),
+                ["ABC"],
+                "stroke and fill, clip {clip:?}"
+            );
+        }
+        assert_eq!(
+            lines(&draws(&[
+                (72.0, 700.0, "AB"),
+                (71.76, 699.76, "AB"),
+                (72.0, 699.76, "AB"),
+                (71.76, 700.0, "ABC"),
+            ])),
+            ["ABC"]
+        );
+        // Kept.
+        assert_eq!(
+            lines(&draws(&[(72.0, 700.0, "ALPHA"), (86.676, 700.0, "PHI")])),
+            ["ALPHA", "PHI"]
+        );
+        for x in [72.0, 72.3] {
+            assert_eq!(
+                lines(&draws(&[
+                    (72.0, 700.0, "BAT"),
+                    (72.0, 660.0, SECOND),
+                    (x, 700.0, "PAT")
+                ])),
+                sorted(vec!["BAT", SECOND, "PAT"]),
+                "PAT at {x}"
+            );
+        }
+        assert_eq!(
+            lines(
+                "BT /F1 12 Tf 1 Tr 1 0 0 1 72 100 Tm (ALPHA) Tj ET \
+                 BT /F1 12 Tf 0 Tr 1 0 0 1 72 100 Tm (ALPINE) Tj ET"
+            ),
+            ["ALPHA", "ALPINE"]
+        );
+        assert_eq!(
+            lines(&draws(&[(72.0, 700.0, FIRST), (72.0, 660.0, FIRST)])),
+            [FIRST, FIRST]
+        );
+        assert_eq!(
+            lines(&draws(&[
+                (72.0, 700.0, FIRST),
+                (72.0, 660.0, SECOND),
+                (72.0, 620.0, FIRST),
+                (72.0, 580.0, SECOND),
+            ]))
+            .len(),
+            4
+        );
+        assert_eq!(
+            lines(
+                "q 0 0 300 792 re W n BT /F1 12 Tf 72 700 Td (TOKEN) Tj ET Q\n\
+                 BT /F1 12 Tf 72 660 Td (OTHER LINE) Tj ET\n\
+                 q 0 0 400 792 re W n BT /F1 12 Tf 72.01 700.01 Td (TOKEN) Tj ET Q"
+            ),
+            ["OTHER LINE", "TOKEN", "TOKEN"]
+        );
+        assert_eq!(
+            lines(
+                "BT /F1 12 Tf 72 700 Td (.) Tj ET\n\
+                 BT /F1 12 Tf 72 660 Td (OTHER LINE) Tj ET\n\
+                 BT /F2 12 Tf 72.01 700.01 Td (.) Tj ET"
+            ),
+            [".", ".", "OTHER LINE"]
+        );
+    }
+
+    /// redp5110's p. 10 paints `ENFORCED FOR ALL ACCESS` and a sentence
+    /// again through strip clips, and p. 11 draws its `Proc1:` label in
+    /// pieces over itself: under docling-parse 7.26's per-glyph rule the
+    /// clipped bands read `NFORCED FOR ALL ACCESS` and `S ifi th t th … i t
+    /// b i iti ll di bl d` beside the lines, and the label `P 1` + `roc :`
+    /// (#1291 P3, docling-parse#490's verified improvements).
+    #[test]
+    fn a_line_repainted_through_a_clip_is_read_once() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/data/pdf/sources/redp5110_sampled.pdf");
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let pages = super::pdf_textlines(&bytes);
+        let page =
+            |i: usize| -> Vec<String> { pages[i].2.iter().map(|c| c.text.clone()).collect() };
+        let p10 = page(9);
+        let count = |t: &str| p10.iter().filter(|l| l.as_str() == t).count();
+        assert_eq!(count("ENFORCED FOR ALL ACCESS"), 1, "{p10:#?}");
+        assert_eq!(
+            count("Specifies that the row permission is to be initially disabled"),
+            1,
+            "{p10:#?}"
+        );
+        assert!(
+            !p10.iter().any(|l| l.starts_with("NFORCED")
+                || l.starts_with("pecifies")
+                || l.starts_with("S ifi")),
+            "{p10:#?}"
+        );
+        let p11 = page(10);
+        assert!(p11.iter().any(|l| l == "Proc1:"), "{p11:#?}");
+        assert!(!p11.iter().any(|l| l == "P 1" || l == "roc :"), "{p11:#?}");
     }
 
     /// docling-parse 7.26's clip boundary (docling-parse#443, #1150): its
@@ -7399,6 +7571,8 @@ mod base14_fonts {
             clip: None,
             exact: 0,
             cont: false,
+            show: 0,
+            render: -1,
         };
         let mut out = vec![
             glyph('o', 0.0, 0.0),
