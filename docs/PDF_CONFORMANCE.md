@@ -766,7 +766,8 @@ to add nothing on any corpus page and removed): a page it reads no text from
 is a scanned page for the OCR path. The parser supplies **all** text — prose, the **word cells**
 TableFormer matches against, and **code cells**.
 
-The parser handles Type0/CID + Identity-H and simple Type1/TrueType fonts,
+The parser handles Type0/CID + Identity-H, Adobe's predefined code → CID CMaps
+(`GBK-EUC-H`, `90ms-RKSJ-H`, …, split by their codespace, #1292), and simple Type1/TrueType fonts,
 ToUnicode CMaps (`bfchar`/`bfrange`), WinAnsi/MacRoman + `/Differences`
 encodings, **Form XObject recursion** (`Do` — bulk body text in heavy PDFs lives
 inside a form; 2206 p1 was dropping ~9000 chars), a **glyph-name fallback**

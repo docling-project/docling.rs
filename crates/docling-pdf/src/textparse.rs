@@ -94,6 +94,12 @@ struct Font {
     to_unicode: HashMap<u32, String>,
     /// For codes ToUnicode lacks (ISO 32000-1, 9.10.2).
     cid_fallback: CidFallback,
+    /// A Type0 font's predefined non-Unicode `/Encoding` CMap (`GBK-EUC-H`,
+    /// `90ms-RKSJ-H`, …): how its strings split into codes and which CID
+    /// each code selects — the CID keys `/W` and the collection's Unicode
+    /// table; `/ToUnicode` stays keyed by the code (#1292 P8). `None` for
+    /// `Identity-H/V`, where the two-byte code is the CID.
+    cmap: Option<PredefinedCMap>,
     /// code → glyph advance, in 1000-unit glyph space.
     widths: HashMap<u32, f64>,
     default_width: f64,
@@ -152,11 +158,10 @@ impl Font {
     /// (`mL⁻¹` reading `mL1`). A glyph whose embedded program paints nothing
     /// is a space — a word boundary — instead.
     fn decode_code(&self, code: u32) -> (Option<String>, f64, bool) {
-        let w = self
-            .widths
-            .get(&code)
-            .copied()
-            .unwrap_or(self.default_width);
+        // Under a predefined CMap the code selects a CID (an unmapped code
+        // the `.notdef` CID 0); otherwise the code is the CID.
+        let cid = self.cmap.map_or(code, |m| m.cid(code).unwrap_or(0));
+        let w = self.widths.get(&cid).copied().unwrap_or(self.default_width);
         if let Some(s) = self.to_unicode.get(&code) {
             return (Some(decompose_ligatures(s)), w, false);
         }
@@ -212,7 +217,7 @@ impl Font {
                     }
                 }
                 CidFallback::Collection(table) => {
-                    if let Some(s) = collection_text(table, code) {
+                    if let Some(s) = collection_text(table, cid) {
                         return (Some(decompose_ligatures(&s)), w, false);
                     }
                 }
@@ -382,6 +387,11 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
     } else {
         CidFallback::None
     };
+    let cmap = if two_byte {
+        PredefinedCMap::of_font(doc, fdict)
+    } else {
+        None
+    };
 
     let (mut widths, mut default_width) = if two_byte {
         cid_widths(doc, fdict)
@@ -460,6 +470,7 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         two_byte,
         to_unicode,
         cid_fallback,
+        cmap,
         widths,
         default_width,
         simple_encoding,
@@ -693,11 +704,158 @@ fn cid_fallback(doc: &Document, fdict: &Dictionary) -> CidFallback {
             utf16: encoding.windows(5).any(|w| w == b"UTF16"),
         };
     }
-    if encoding != b"Identity-H" && encoding != b"Identity-V" {
-        // Other CMaps need code → CID tables that are not bundled.
-        return CidFallback::None;
+    if encoding == b"Identity-H" || encoding == b"Identity-V" {
+        return cid_collection(doc, fdict).map_or(CidFallback::None, CidFallback::Collection);
     }
-    cid_collection(doc, fdict).map_or(CidFallback::None, CidFallback::Collection)
+    // A predefined CMap selects CIDs of its own collection; the font's
+    // `CIDSystemInfo` names the same one and wins when present.
+    match predefined_cmap_table(encoding) {
+        Some((ordering, _, _)) => cid_collection(doc, fdict)
+            .or_else(|| collection_table(ordering))
+            .map_or(CidFallback::None, CidFallback::Collection),
+        // Other CMaps (an embedded CMap stream) need tables we do not have.
+        None => CidFallback::None,
+    }
+}
+
+#[cfg(feature = "cid-collections")]
+include!(concat!(env!("OUT_DIR"), "/predefined_cmaps.rs"));
+
+#[cfg(not(feature = "cid-collections"))]
+#[allow(clippy::type_complexity)]
+fn predefined_cmap_table(
+    _name: &[u8],
+) -> Option<(&'static [u8], Option<&'static [u8]>, &'static [u8])> {
+    None
+}
+
+/// One of Adobe's predefined code → CID CMaps (`data/cmap-resources/`,
+/// compacted by build.rs): a Type0 font's `/Encoding` by name, without a
+/// CMap stream. docling-parse ships the same resources; before #1292 P8 a
+/// font on one read every string as two-byte CIDs, so a `GBK-EUC-H` font
+/// without `/ToUnicode` read U+FFFD for every character (and lost the
+/// alignment after its first one-byte ASCII code).
+#[derive(Clone, Copy)]
+struct PredefinedCMap {
+    /// Codespace count, then per range its byte length and low/high bytes;
+    /// the run count (u32 LE), then `lo, hi, cid` (u32 LE) per run, sorted.
+    table: &'static [u8],
+    /// The `usecmap` parent, consulted for codes (and a codespace) this
+    /// table lacks — the `-V` CMaps carry only their vertical forms.
+    parent: Option<&'static [u8]>,
+}
+
+impl PredefinedCMap {
+    fn named(name: &[u8]) -> Option<Self> {
+        let (_, parent, table) = predefined_cmap_table(name)?;
+        Some(Self { table, parent })
+    }
+
+    fn of_font(doc: &Document, fdict: &Dictionary) -> Option<Self> {
+        let encoding = fdict
+            .get(b"Encoding")
+            .ok()
+            .and_then(|o| deref(doc, o))
+            .and_then(|o| o.as_name().ok())?;
+        Self::named(encoding)
+    }
+
+    fn parent(self) -> Option<Self> {
+        self.parent.and_then(Self::named)
+    }
+
+    /// The codespace ranges as `(length, low, high)` byte slices — this
+    /// table's, or its parent's when it declares none.
+    fn codespace(self) -> Vec<(usize, &'static [u8], &'static [u8])> {
+        let t = self.table;
+        let mut out = Vec::new();
+        let mut at = 1;
+        for _ in 0..t[0] {
+            let len = t[at] as usize;
+            out.push((
+                len,
+                &t[at + 1..at + 1 + len],
+                &t[at + 1 + len..at + 1 + 2 * len],
+            ));
+            at += 1 + 2 * len;
+        }
+        if out.is_empty() {
+            if let Some(parent) = self.parent() {
+                return parent.codespace();
+            }
+        }
+        out
+    }
+
+    /// The `lo, hi, cid` runs.
+    fn runs(self) -> &'static [u8] {
+        let t = self.table;
+        let mut at = 1;
+        for _ in 0..t[0] {
+            at += 1 + 2 * t[at] as usize;
+        }
+        &t[at + 4..]
+    }
+
+    /// The CID `code` selects, through the `usecmap` chain.
+    fn cid(self, code: u32) -> Option<u32> {
+        let runs = self.runs();
+        let field = |i: usize, k: usize| {
+            let at = 12 * i + 4 * k;
+            u32::from_le_bytes(runs[at..at + 4].try_into().expect("4 bytes"))
+        };
+        let (mut lo, mut hi) = (0, runs.len() / 12);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if field(mid, 1) < code {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo < runs.len() / 12 && field(lo, 0) <= code {
+            return Some(field(lo, 2) + (code - field(lo, 0)));
+        }
+        self.parent().and_then(|p| p.cid(code))
+    }
+
+    /// Whether `code` is a one-byte code of the codespace.
+    fn one_byte(self, code: u32) -> bool {
+        code <= 0xff
+            && self
+                .codespace()
+                .iter()
+                .any(|&(len, lo, hi)| len == 1 && (lo[0]..=hi[0]).contains(&(code as u8)))
+    }
+
+    /// Split a string into codes by the codespace (ISO 32000-1, 9.7.6.2):
+    /// the shortest code length a codespace range of that length matches
+    /// byte by byte; a byte sequence no range matches is consumed as one
+    /// code of the shortest length (pdf.js and docling-parse do likewise),
+    /// so a malformed string cannot stall the scan.
+    fn split(self, bytes: &[u8]) -> Vec<u32> {
+        let ranges = self.codespace();
+        let shortest = ranges.iter().map(|r| r.0).min().unwrap_or(2).max(1);
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let len = (1..=4)
+                .find(|&n| {
+                    i + n <= bytes.len()
+                        && ranges.iter().any(|&(len, lo, hi)| {
+                            len == n && (0..n).all(|k| (lo[k]..=hi[k]).contains(&bytes[i + k]))
+                        })
+                })
+                .unwrap_or(shortest.min(bytes.len() - i));
+            out.push(
+                bytes[i..i + len]
+                    .iter()
+                    .fold(0, |v, &b| (v << 8) | b as u32),
+            );
+            i += len;
+        }
+        out
+    }
 }
 
 /// The CID → Unicode table of the character collection a Type0 font uses.
@@ -1110,6 +1268,9 @@ fn real(r: f32) -> f64 {
 /// Decode a PDF string literal into codes, retaining packed UTF-16 pairs
 /// as the original four-byte keys used by ToUnicode.
 fn codes(font: &Font, bytes: &[u8]) -> Vec<u32> {
+    if let Some(cmap) = font.cmap {
+        return cmap.split(bytes);
+    }
     if font.two_byte {
         let mut units = bytes
             .chunks(2)
@@ -3925,8 +4086,10 @@ fn show_text(
                 });
             }
         }
-        // Advance the text matrix. Word spacing applies to single-byte code 32.
-        let is_space = !font.two_byte && code == 32;
+        // Advance the text matrix. Word spacing applies to single-byte code
+        // 32: a simple font's, or a composite font's whose CMap defines it
+        // as one byte (ISO 32000-1, 9.3.3 — `GBK-EUC-H`'s ASCII half).
+        let is_space = code == 32 && (!font.two_byte || font.cmap.is_some_and(|m| m.one_byte(32)));
         let tx = (w0 * fsize + tc + if is_space { tw } else { 0.0 }) * th;
         *tm = Mat {
             a: 1.0,
@@ -7575,6 +7738,44 @@ mod cid_collections {
     #[cfg(feature = "cid-collections")]
     fn identity_codes_read_through_the_collection() {
         assert_eq!(text(&type0("Identity-H"), "0CD40E8A07A0"), "日本語");
+    }
+
+    /// #1292 P8: a Type0 font on a predefined non-Unicode CMap with no
+    /// `/ToUnicode` — ReportLab's `CIDFont('STSong-Light', 'GBK-EUC-H')`,
+    /// non-embedded, the shape of Acrobat-era Chinese PDFs — reads through
+    /// the CMap's code → CID table and the collection's CID → Unicode one
+    /// (docling-parse ships Adobe's CMaps and does the same); it used to read
+    /// U+FFFD for every character.
+    #[test]
+    #[cfg(feature = "cid-collections")]
+    fn predefined_cmaps_read_through_their_cids() {
+        let pdf = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/gbk_euc_h_no_tounicode.pdf"),
+        )
+        .unwrap();
+        let text: Vec<String> = cells(&pdf).into_iter().map(|c| c.text).collect();
+        assert!(
+            text.iter().any(|t| t == "中华人民共和国 2024年 统计公报"),
+            "{text:?}"
+        );
+        assert!(text.iter().any(|t| t == "ASCII line for reference"));
+    }
+
+    /// Shift-JIS mixes one-byte ASCII with two-byte kanji: the codespace
+    /// splits them, and a `-V` CMap, holding only its vertical forms,
+    /// defers the kanji to its `-H` parent.
+    #[test]
+    #[cfg(feature = "cid-collections")]
+    fn predefined_cmaps_split_by_codespace_and_defer_to_usecmap() {
+        assert_eq!(text(&type0("90ms-RKSJ-H"), "93FA967B8CEA41"), "日本語A");
+        assert_eq!(text(&type0("90ms-RKSJ-V"), "93FA967B8CEA"), "日本語");
+        let cmap = super::PredefinedCMap::named(b"90ms-RKSJ-H").unwrap();
+        // `A`, `日`, then a lone lead byte at the end: one code each.
+        assert_eq!(cmap.split(&[0x41, 0x93, 0xfa, 0x93]), [0x41, 0x93fa, 0x93]);
+        assert!(cmap.one_byte(0x20));
+        assert!(super::PredefinedCMap::named(b"Identity-H").is_none());
+        assert!(super::PredefinedCMap::named(b"UniJIS-UCS2-H").is_none());
     }
 
     #[test]
