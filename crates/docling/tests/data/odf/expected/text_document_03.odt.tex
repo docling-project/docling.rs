@@ -17,7 +17,7 @@
 \subsection{Table with rich cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
 \hline
 Column A & Column B \\ \hline
 This is a list:  \begin{itemize} \item A First \item A Second \item A Third \end{itemize} & This is a formatted list:  \begin{itemize} \item B \textbf{First} \item B \textit{Second} \item B Third \end{itemize} \\ \hline
@@ -57,7 +57,7 @@ Owner avatar &  \\ \hline
 \subsection{Lists with same numId in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
 \begin{itemize} \item Cell 1 item 1 \item Cell 1 item 2 \end{itemize} \\ \hline
 \begin{itemize} \item Cell 2 item 1 \item Cell 2 item 2 \end{itemize} \\ \hline
@@ -67,7 +67,7 @@ Owner avatar &  \\ \hline
 \subsection{Lists with different numIds in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
 \begin{itemize} \item Cell 1 item 1 \item Cell 1 item 2 \end{itemize} \\ \hline
 \begin{itemize} \item Cell 2 item 1 \item Cell 2 item 2 \end{itemize} \\ \hline
@@ -77,7 +77,7 @@ Owner avatar &  \\ \hline
 \subsection{Multiple columns with lists}
 
 \begin{table}[h]
-\begin{tabular}{|l|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
 \hline
 \begin{itemize} \item R1C1 item 1 \item R1C1 item 2 \end{itemize} & \begin{itemize} \item R1C2 item 1 \item R1C2 item 2 \end{itemize} \\ \hline
 \begin{itemize} \item R2C1 item 1 \item R2C1 item 2 \end{itemize} & \begin{itemize} \item R2C2 item 1 \item R2C2 item 2 \end{itemize} \\ \hline
@@ -87,7 +87,7 @@ Owner avatar &  \\ \hline
 \subsection{Mixed content - list and regular text in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
 \begin{itemize} \item List item 1 \item List item 2 \end{itemize} \\ \hline
 Regular text in second cell \\ \hline
