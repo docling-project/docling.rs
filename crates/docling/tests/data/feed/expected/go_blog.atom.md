@@ -15,7 +15,7 @@ Nicholas Husin and Damien Neil
 
 Take a look at the following function:
 
-```
+```go
 func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
@@ -68,7 +68,7 @@ Because responses are sent back-to-back on the same stream, [`net/http`](https:/
 
 Now look back at our example program, where we never read `resp.Body`:
 
-```
+```go
 func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
@@ -95,7 +95,7 @@ Even programs that do read the response body can run into this issue if they sto
 
 The unread body problem has been a long-standing sharp edge. Over the years, many Go developers came up with their own workarounds. Most commonly, this is done by draining the response body prior to closing it:
 
-```
+```go
 func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
@@ -113,7 +113,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 
 While this works for small responses, if the unread body is large, establishing a new TCP connection can be faster than downloading and discarding the rest of the body. A better approach is to cap the number of bytes we are willing to drain:
 
-```
+```go
 func drainAndCloseBody(body io.ReadCloser) {
     io.CopyN(io.Discard, body, 256<<10) // Only drain up to 256 KB.
     body.Close()
@@ -122,7 +122,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 
 However, a server might send a response body that trickles in slowly, so we also need to cap the time we spend draining:
 
-```
+```go
 func drainAndCloseBody(body io.ReadCloser) {
     drainDone := make(chan struct{}, 1)
     go func() {
@@ -142,7 +142,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 
 Of course, we also do not want to block for up to 50 milliseconds when closing a response body. Instead, we can drain the body asynchronously in the background and let it race against subsequent requests:
 
-```
+```go
 func drainAndCloseBody(body io.ReadCloser) {
     drainDone := make(chan struct{}, 1)
     go func() {
@@ -175,7 +175,7 @@ Starting in Go 1.27, [`net/http.Transport`](https://go.dev/pkg/net/http#Transpor
 
 As a general best practice, we now recommend that users simply close their HTTP bodies once they no longer need them, like in our original example:
 
-```
+```go
 func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
@@ -276,7 +276,7 @@ Portable algorithms like inner product can easily be implemented using the porta
 
 On `amd64`, the GFNI extension exposes `GaloisFieldAffineTransform` operations. Putting aside what a Galois Field is, these operations do a simple thing:
 
-```
+```go
 // Each element of A is interpreted as a matrix of 8 rows of vectors of 8 bits.
 // Each element of x is interpreted as a vector of 8 bits.
 // The b argument is likewise a vector of 8 bits.
@@ -293,7 +293,7 @@ Each 8x8 bit matrix `A` is packed row-by-row into a single `uint64`. Because any
 
 For example, reversing the bit order of every byte (`bits.Reverse8`) normally requires nibble lookup tables, masks, shifts, and ORs in SIMD. With `GaloisFieldAffineTransform`, we can simply multiply each byte by the 8x8 anti-diagonal identity matrix (`0x8040201008040201`) to reverse all 8 bits of 64 bytes at a time in a single instruction:
 
-```
+```go
 /*
     Anti-diagonal 8x8 bit matrix (0x8040201008040201):
     [ 0 0 0 0 0 0 0 1 ]   [ x7 ]   [ x0 ]
@@ -331,7 +331,7 @@ func ReverseBits(dst, src []uint8) {
 
 Another example is matrix transpose. On `amd64`, the permutation instructions are shaped in a non-portable way, so using `simd` is cumbersome and might incur emulations. An efficient implementation can be written more directly in `archsimd`. The example below transposes an 8-by-8 matrix of 32-bit integers in registers on `amd64` using AVX2's 128-bit lane-grouped interleaves (`InterleaveLoGrouped`, `InterleaveHiGrouped`) and cross-lane permutations (`ConcatPermuteScalarsGrouped`, `ConcatPermute128Scalars`):
 
-```
+```go
 func Transpose8(a0, a1, a2, a3, a4, a5, a6, a7 archsimd.Int32x8) (
     b0, b1, b2, b3, b4, b5, b6, b7 archsimd.Int32x8) {
     if !archsimd.X86.AVX2() {

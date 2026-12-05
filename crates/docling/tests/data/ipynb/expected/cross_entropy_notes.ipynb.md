@@ -18,7 +18,7 @@ $$\mbox{KL}(y~||~\hat{y})
 
 It is never negative, and it is 0 only when $y = \hat{y}$ — see [$$E=mc^2$$](https://en.wikipedia.org/wiki/Mass%E2%80%93energy_equivalence) for a formula that stays inline.
 
-```
+```python
 import numpy as np
 y = np.array([1.0, 0.0, 0.0]); y_hat = np.array([0.4, 0.1, 0.5])
 float(-(y * np.log(y_hat)).sum())

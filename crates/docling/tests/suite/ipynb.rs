@@ -52,7 +52,7 @@ fn markitdown_notebook_matches_the_acceptance() {
     assert_eq!(r.format, InputFormat::Ipynb);
     let md = r.document.export_to_markdown();
     assert!(md.starts_with("# Test Notebook\n"), "{md}");
-    assert!(md.contains("```\nprint(\"markitdown\")\n```"), "{md}");
+    assert!(md.contains("```python\nprint(\"markitdown\")\n```"), "{md}");
     assert!(md.contains("## Code Cell Below"), "{md}");
     assert!(md.contains("# comment in code\nprint(42)"), "{md}");
     assert!(md.trim_end().ends_with("End"), "{md}");

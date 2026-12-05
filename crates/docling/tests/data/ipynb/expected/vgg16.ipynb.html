@@ -236,10 +236,10 @@
 <p>docker run -it -p 127.0.0.1:8888:8888 -v $PWD:/notebooks gcr.io/tensorflow/tensorflow</p>
 <p>при запуске из папки, где лежит данный ноутбук и все нужные файлы, они сразу окажутся в рабочей папке Jupyter Notebook.</p>
 <p>Следующие две ячейки содержат команды, доустанавливающие нужные библиотеки.</p>
-<pre><code>!pip install sklearn</code></pre>
-<pre><code>!pip install -U pillow</code></pre>
+<pre><code class="language-python">!pip install sklearn</code></pre>
+<pre><code class="language-python">!pip install -U pillow</code></pre>
 <p>Импортируем всё, что нам нужно для работы.</p>
-<pre><code># inspired by
+<pre><code class="language-python"># inspired by
 # http://www.cs.toronto.edu/~frossard/post/vgg16/                               
 # Model from https://gist.github.com/ksimonyan/211839e770f7b538e2d8#file-readme-md     #
 # Weights from Caffe converted using https://github.com/ethereon/caffe-tensorflow      #
@@ -253,7 +253,7 @@ from imagenet_classes import class_names
 import sys
 from sklearn.svm import SVC</code></pre>
 <p>В этом классе содержится описание модели VGG - структура, инициализация, загрузка весов. Следует помнить - пока не запущена сессия Tensorflow, никакой реальной работы не производится.</p>
-<pre><code>class vgg16:
+<pre><code class="language-python">class vgg16:
     def __init__(self, imgs, weights=None, sess=None):
         self.imgs = imgs
         self.convlayers()
@@ -490,15 +490,15 @@ from sklearn.svm import SVC</code></pre>
         for i, k in enumerate(keys):
             print(i, k, np.shape(weights[k]))
             sess.run(self.parameters[i].assign(weights[k]))</code></pre>
-<pre><code># Функция сохранения в файл ответа, состоящего из одного числа
+<pre><code class="language-python"># Функция сохранения в файл ответа, состоящего из одного числа
 def save_answerNum(fname, number):
     with open(fname,"w") as fout:
         fout.write(str(number))</code></pre>
-<pre><code># Функция сохранения в файл ответа, представленного массивом
+<pre><code class="language-python"># Функция сохранения в файл ответа, представленного массивом
 def save_answerArray(fname,array):
     with open(fname,"w") as fout:
         fout.write(" ".join([str(el) for el in array]))</code></pre>
-<pre><code># Загрузка словаря из текстового файла. Словарь у нас используется для сохранения меток классов в выборке data.
+<pre><code class="language-python"># Загрузка словаря из текстового файла. Словарь у нас используется для сохранения меток классов в выборке data.
 def load_txt(fname):
     line_dict = {}
     for line in open(fname):
@@ -506,7 +506,7 @@ def load_txt(fname):
         line_dict[fname] = class_id
 
     return line_dict</code></pre>
-<pre><code># Функция обработки отдельного изображения, печатает метки TOP-5 классов и уверенность модели в каждом из них.
+<pre><code class="language-python"># Функция обработки отдельного изображения, печатает метки TOP-5 классов и уверенность модели в каждом из них.
 def process_image(fname):
     img1 = imread(fname, mode='RGB')
     img1 = imresize(img1, (224, 224))
@@ -514,7 +514,7 @@ def process_image(fname):
     prob = sess.run(vgg.probs, feed_dict={vgg.imgs: [img1]})[0]
     preds = (np.argsort(prob)[::-1])[0:5]
     return [(class_names[p], prob[p]) for p in preds]</code></pre>
-<pre><code># Инициируем TF сессию, и инициализируем модель. На этом шаге модель загружает веса. Веса - это 500Мб в сжатом виде
+<pre><code class="language-python"># Инициируем TF сессию, и инициализируем модель. На этом шаге модель загружает веса. Веса - это 500Мб в сжатом виде
 # и ~2.5Гб в памяти, процесс их загрузки послойно выводится ниже этой ячейки, и если вы увидите этот вывод ещё раз - 
 # у вас неистово кончается память. Остановитесь. Также, не запускайте эту ячейку на выполнение больше одного раза
 # за запуск ядра Jupyter.
@@ -525,16 +525,16 @@ vgg = vgg16(imgs, 'vgg16_weights.npz', sess)</code></pre>
 <h2>Задание 1.</h2>
 <span class='inline-group'>Для начала нужно запустить готовую модель <code>vgg16</code>, предобученную на <code>imagenet</code>. Модель обучена с помощью <code>caffe</code> и сконвертирована в формат <code>tensorflow</code> - <code>vgg16_weights.npz</code>. Скрипт, иллюстрирующий применение этой модели к изображению, возвращает топ-5 классов из <code>imagenet</code> и уверенность в этих классах.</span>
 <span class='inline-group'><strong>Задание:</strong> Загрузите уверенность для первого класса для изображения <code>train/00002.jpg</code> с точностью до 1 знака после запятой в файл с ответом.</span>
-<pre><code># Ваш код здесь
+<pre><code class="language-python"># Ваш код здесь
 prob1 = process_image('train/00002.jpg')
 print(prob1)</code></pre>
-<pre><code>ans1 = round(prob1[0][1], 1)
+<pre><code class="language-python">ans1 = round(prob1[0][1], 1)
 print(ans1)
 save_answerNum("vgg16_answer1.txt", ans1 )</code></pre>
 <h2>Задание 2.</h2>
 <span class='inline-group'>Научитесь извлекать <code>fc2</code> слой. Возьмите за основу код <code>process_image</code>, и модифицируйте, чтобы вместо последнего слоя извлекались выходы <code>fc2</code>.</span>
 <span class='inline-group'><strong>Задание:</strong> Посчитайте <code>fc2</code> для картинки <code>train/00002.jpg</code>.  Запишите первые 20 компонент.</span>
-<pre><code>def load_fc2_values(fname):
+<pre><code class="language-python">def load_fc2_values(fname):
     img1 = imread(fname, mode='RGB')
     img1 = imresize(img1, (224, 224))
     
@@ -543,7 +543,7 @@ save_answerNum("vgg16_answer1.txt", ans1 )</code></pre>
     
 
 prob_fc2 = load_fc2_values('train/00002.jpg')</code></pre>
-<pre><code>for p in prob_fc2[:20]:
+<pre><code class="language-python">for p in prob_fc2[:20]:
   print(p)
 # preds = (np.argsort(prob)[::-1])[0:5]
     # return [(class_names[p], prob[p]) for p in preds]
@@ -564,7 +564,7 @@ save_answerArray("vgg16_answer2.txt",  prob_fc2[:20] )</code></pre>
 </ul>
 <span class='inline-group'><strong>Важно!</strong> Если вам не удалось поставить <code>tensorflow</code>, то необходимо вместо использования функции <code>get_features</code>, загрузить предпосчитанные <code>X</code>, <code>Y</code>, <code>X_test</code>, <code>Y_test</code> из архива: <a href="https://yadi.sk/d/RzMOK8Fjvs6Ln">https://yadi.sk/d/RzMOK8Fjvs6Ln</a> и воспользоваться функцией <code>np.load</code> для их загрузки, а после этого два последних пункта.</span>
 <span class='inline-group'><strong>Задание:</strong> Сколько правильных ответов получается на валидационной выборке из папки <code>test</code>? Запишите в файл.</span>
-<pre><code># Функция, возвращающая признаковое описание для каждого файла jpg в заданной папке
+<pre><code class="language-python"># Функция, возвращающая признаковое описание для каждого файла jpg в заданной папке
 def get_features(folder, ydict):
 
     paths = glob.glob(folder)
@@ -582,22 +582,22 @@ def get_features(folder, ydict):
         X[i, :] = fc2
     
     return X, Y</code></pre>
-<pre><code># Функция обработки папки. Ожидается, что в этой папке лежит файл results.txt с метками классов, и 
+<pre><code class="language-python"># Функция обработки папки. Ожидается, что в этой папке лежит файл results.txt с метками классов, и 
 # имеются подразделы train и test с jpg файлами.
 def process_folder(folder):
     ydict = load_txt(os.path.join(folder,'results.txt'))
     
     return get_features(os.path.join(folder, 'train/*jpg'), ydict)</code></pre>
-<pre><code>X, Y = process_folder('.') # Вызови меня!</code></pre>
-<pre><code>%%time
+<pre><code class="language-python">X, Y = process_folder('.') # Вызови меня!</code></pre>
+<pre><code class="language-python">%%time
 ydict = load_txt('results.txt')
 X_test, Y_test = get_features(os.path.join('.', 'test/*jpg'), ydict)</code></pre>
-<pre><code># Ваш код здесь. 
+<pre><code class="language-python"># Ваш код здесь. 
 clf = SVC()
 clf.fit(X, Y)</code></pre>
-<pre><code>Y_test_pred = clf.predict(X_test)
+<pre><code class="language-python">Y_test_pred = clf.predict(X_test)
 print(len(Y_test), len(Y_test_pred), sum(Y_test == Y_test_pred)) # Число правильно предсказанных классов</code></pre>
-<pre><code>save_answerNum("vgg16_answer3.txt", sum(Y_test == Y_test_pred))</code></pre>
+<pre><code class="language-python">save_answerNum("vgg16_answer3.txt", sum(Y_test == Y_test_pred))</code></pre>
 </div>
 </body>
 </html>

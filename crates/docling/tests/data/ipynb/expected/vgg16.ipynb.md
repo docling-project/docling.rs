@@ -72,17 +72,17 @@ docker run -it -p 127.0.0.1:8888:8888 -v $PWD:/notebooks gcr.io/tensorflow/tenso
 
 Следующие две ячейки содержат команды, доустанавливающие нужные библиотеки.
 
-```
+```python
 !pip install sklearn
 ```
 
-```
+```python
 !pip install -U pillow
 ```
 
 Импортируем всё, что нам нужно для работы.
 
-```
+```python
 # inspired by
 # http://www.cs.toronto.edu/~frossard/post/vgg16/                               
 # Model from https://gist.github.com/ksimonyan/211839e770f7b538e2d8#file-readme-md     #
@@ -100,7 +100,7 @@ from sklearn.svm import SVC
 
 В этом классе содержится описание модели VGG - структура, инициализация, загрузка весов. Следует помнить - пока не запущена сессия Tensorflow, никакой реальной работы не производится.
 
-```
+```python
 class vgg16:
     def __init__(self, imgs, weights=None, sess=None):
         self.imgs = imgs
@@ -340,21 +340,21 @@ class vgg16:
             sess.run(self.parameters[i].assign(weights[k]))
 ```
 
-```
+```python
 # Функция сохранения в файл ответа, состоящего из одного числа
 def save_answerNum(fname, number):
     with open(fname,"w") as fout:
         fout.write(str(number))
 ```
 
-```
+```python
 # Функция сохранения в файл ответа, представленного массивом
 def save_answerArray(fname,array):
     with open(fname,"w") as fout:
         fout.write(" ".join([str(el) for el in array]))
 ```
 
-```
+```python
 # Загрузка словаря из текстового файла. Словарь у нас используется для сохранения меток классов в выборке data.
 def load_txt(fname):
     line_dict = {}
@@ -365,7 +365,7 @@ def load_txt(fname):
     return line_dict
 ```
 
-```
+```python
 # Функция обработки отдельного изображения, печатает метки TOP-5 классов и уверенность модели в каждом из них.
 def process_image(fname):
     img1 = imread(fname, mode='RGB')
@@ -376,7 +376,7 @@ def process_image(fname):
     return [(class_names[p], prob[p]) for p in preds]
 ```
 
-```
+```python
 # Инициируем TF сессию, и инициализируем модель. На этом шаге модель загружает веса. Веса - это 500Мб в сжатом виде
 # и ~2.5Гб в памяти, процесс их загрузки послойно выводится ниже этой ячейки, и если вы увидите этот вывод ещё раз - 
 # у вас неистово кончается память. Остановитесь. Также, не запускайте эту ячейку на выполнение больше одного раза
@@ -394,13 +394,13 @@ vgg = vgg16(imgs, 'vgg16_weights.npz', sess)
 
 **Задание:** Загрузите уверенность для первого класса для изображения `train/00002.jpg` с точностью до 1 знака после запятой в файл с ответом.
 
-```
+```python
 # Ваш код здесь
 prob1 = process_image('train/00002.jpg')
 print(prob1)
 ```
 
-```
+```python
 ans1 = round(prob1[0][1], 1)
 print(ans1)
 save_answerNum("vgg16_answer1.txt", ans1 )
@@ -412,7 +412,7 @@ save_answerNum("vgg16_answer1.txt", ans1 )
 
 **Задание:** Посчитайте `fc2` для картинки `train/00002.jpg`.  Запишите первые 20 компонент.
 
-```
+```python
 def load_fc2_values(fname):
     img1 = imread(fname, mode='RGB')
     img1 = imresize(img1, (224, 224))
@@ -424,7 +424,7 @@ def load_fc2_values(fname):
 prob_fc2 = load_fc2_values('train/00002.jpg')
 ```
 
-```
+```python
 for p in prob_fc2[:20]:
   print(p)
 # preds = (np.argsort(prob)[::-1])[0:5]
@@ -445,7 +445,7 @@ save_answerArray("vgg16_answer2.txt",  prob_fc2[:20] )
 
 **Задание:** Сколько правильных ответов получается на валидационной выборке из папки `test`? Запишите в файл.
 
-```
+```python
 # Функция, возвращающая признаковое описание для каждого файла jpg в заданной папке
 def get_features(folder, ydict):
 
@@ -466,7 +466,7 @@ def get_features(folder, ydict):
     return X, Y
 ```
 
-```
+```python
 # Функция обработки папки. Ожидается, что в этой папке лежит файл results.txt с метками классов, и 
 # имеются подразделы train и test с jpg файлами.
 def process_folder(folder):
@@ -475,27 +475,27 @@ def process_folder(folder):
     return get_features(os.path.join(folder, 'train/*jpg'), ydict)
 ```
 
-```
+```python
 X, Y = process_folder('.') # Вызови меня!
 ```
 
-```
+```python
 %%time
 ydict = load_txt('results.txt')
 X_test, Y_test = get_features(os.path.join('.', 'test/*jpg'), ydict)
 ```
 
-```
+```python
 # Ваш код здесь. 
 clf = SVC()
 clf.fit(X, Y)
 ```
 
-```
+```python
 Y_test_pred = clf.predict(X_test)
 print(len(Y_test), len(Y_test_pred), sum(Y_test == Y_test_pred)) # Число правильно предсказанных классов
 ```
 
-```
+```python
 save_answerNum("vgg16_answer3.txt", sum(Y_test == Y_test_pred))
 ```

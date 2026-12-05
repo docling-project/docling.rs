@@ -181,7 +181,7 @@
 <h1>Better HTTP/1 connection reuse</h1>
 <p>Nicholas Husin and Damien Neil<br>14 October 2026</p>
 <p>Take a look at the following function:</p>
-<pre><code>func getStatus(url string) (int, error) {
+<pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
         return 0, err
@@ -214,7 +214,7 @@
 <p>As shown in the diagram, [`net/http.Get`](https://go.dev/pkg/net/http#Get) reads and parses the status line and headers from the byte stream to populate [`net/http.Response`](https://go.dev/pkg/net/http#Response), then returns immediately. The response body remains unread on the connection and is consumed only as the caller reads from [`net/http.Response.Body`](https://go.dev/pkg/net/http#Response.Body).</p>
 <p>Because responses are sent back-to-back on the same stream, [`net/http`](https://go.dev/pkg/net/http) can only find the start of the next response after the current response body has been read to the very end (as determined by the `Content-Length` or `Transfer-Encoding` header).</p>
 <p>Now look back at our example program, where we never read `resp.Body`:</p>
-<pre><code>func getStatus(url string) (int, error) {
+<pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
         return 0, err
@@ -230,7 +230,7 @@
 <p>Even programs that do read the response body can run into this issue if they stop just short of the end of the body. For example, [`encoding/json.Decoder`](https://go.dev/pkg/encoding/json#Decoder) stops reading as soon as it sees the closing `}` of a JSON object. If a server sends a JSON response terminated with a newline, decoding the JSON object will leave the newline still unread. The connection cannot be reused for a new request until that newline is consumed. Thus, a healthy connection might end up being abandoned, even though it was only a single byte away from being reusable.</p>
 <h2>The manual solution</h2>
 <p>The unread body problem has been a long-standing sharp edge. Over the years, many Go developers came up with their own workarounds. Most commonly, this is done by draining the response body prior to closing it:</p>
-<pre><code>func getStatus(url string) (int, error) {
+<pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
         return 0, err
@@ -244,12 +244,12 @@ func drainAndCloseBody(body io.ReadCloser) {
     body.Close()
 }</code></pre>
 <p>While this works for small responses, if the unread body is large, establishing a new TCP connection can be faster than downloading and discarding the rest of the body. A better approach is to cap the number of bytes we are willing to drain:</p>
-<pre><code>func drainAndCloseBody(body io.ReadCloser) {
+<pre><code class="language-go">func drainAndCloseBody(body io.ReadCloser) {
     io.CopyN(io.Discard, body, 256&lt;&lt;10) // Only drain up to 256 KB.
     body.Close()
 }</code></pre>
 <p>However, a server might send a response body that trickles in slowly, so we also need to cap the time we spend draining:</p>
-<pre><code>func drainAndCloseBody(body io.ReadCloser) {
+<pre><code class="language-go">func drainAndCloseBody(body io.ReadCloser) {
     drainDone := make(chan struct{}, 1)
     go func() {
         io.CopyN(io.Discard, body, 256&lt;&lt;10) // Only drain up to 256 KB.
@@ -265,7 +265,7 @@ func drainAndCloseBody(body io.ReadCloser) {
     body.Close()
 }</code></pre>
 <p>Of course, we also do not want to block for up to 50 milliseconds when closing a response body. Instead, we can drain the body asynchronously in the background and let it race against subsequent requests:</p>
-<pre><code>func drainAndCloseBody(body io.ReadCloser) {
+<pre><code class="language-go">func drainAndCloseBody(body io.ReadCloser) {
     drainDone := make(chan struct{}, 1)
     go func() {
         io.CopyN(io.Discard, body, 256&lt;&lt;10) // Only drain up to 256 KB.
@@ -291,7 +291,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 <h2>The current state and conclusion</h2>
 <p>Starting in Go 1.27, [`net/http.Transport`](https://go.dev/pkg/net/http#Transport) automatically does everything we have implemented in the code above: it will asynchronously drain an unread HTTP/1 response body for up to 50 ms or 256 KB. It also implements additional optimizations; for example, when a response contains the `Connection: close` header, draining the body is guaranteed to be wasted work, and it therefore skips doing so. Note that this behavior might evolve in future versions of Go, as other possible enhancements become apparent.</p>
 <p>As a general best practice, we now recommend that users simply close their HTTP bodies once they no longer need them, like in our original example:</p>
-<pre><code>func getStatus(url string) (int, error) {
+<pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
         return 0, err
@@ -357,7 +357,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 <h2>Examples</h2>
 <p>Portable algorithms like inner product can easily be implemented using the portable `simd` package, as shown in the companion [simd blog](https://go.dev/blog/simd-experiment) post. However, we still expose `archsimd` to tap into exotic, architecture-specific instructions that do not fit into a portable intersection API, or instructions that can simply do things faster than what `simd` provides.</p>
 <p>On `amd64`, the GFNI extension exposes `GaloisFieldAffineTransform` operations. Putting aside what a Galois Field is, these operations do a simple thing:</p>
-<pre><code>// Each element of A is interpreted as a matrix of 8 rows of vectors of 8 bits.
+<pre><code class="language-go">// Each element of A is interpreted as a matrix of 8 rows of vectors of 8 bits.
 // Each element of x is interpreted as a vector of 8 bits.
 // The b argument is likewise a vector of 8 bits.
 // The result is z[i] = (A[i/8] * x[i]) + b.
@@ -369,7 +369,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 func (x Uint8x16) GaloisFieldAffineTransform(A Uint64x2, b uint8) Uint8x16</code></pre>
 <p>Each 8x8 bit matrix `A` is packed row-by-row into a single `uint64`. Because any linear combination or permutation of the 8 bits within a byte can be written as an 8x8 bit matrix, this single instruction is a Swiss Army knife for byte-level bit manipulation.</p>
 <p>For example, reversing the bit order of every byte (`bits.Reverse8`) normally requires nibble lookup tables, masks, shifts, and ORs in SIMD. With `GaloisFieldAffineTransform`, we can simply multiply each byte by the 8x8 anti-diagonal identity matrix (`0x8040201008040201`) to reverse all 8 bits of 64 bytes at a time in a single instruction:</p>
-<pre><code>/*
+<pre><code class="language-go">/*
     Anti-diagonal 8x8 bit matrix (0x8040201008040201):
     [ 0 0 0 0 0 0 0 1 ]   [ x7 ]   [ x0 ]
     [ 0 0 0 0 0 0 1 0 ]   [ x6 ]   [ x1 ]
@@ -403,7 +403,7 @@ func ReverseBits(dst, src []uint8) {
     }
 }</code></pre>
 <p>Another example is matrix transpose. On `amd64`, the permutation instructions are shaped in a non-portable way, so using `simd` is cumbersome and might incur emulations. An efficient implementation can be written more directly in `archsimd`. The example below transposes an 8-by-8 matrix of 32-bit integers in registers on `amd64` using AVX2's 128-bit lane-grouped interleaves (`InterleaveLoGrouped`, `InterleaveHiGrouped`) and cross-lane permutations (`ConcatPermuteScalarsGrouped`, `ConcatPermute128Scalars`):</p>
-<pre><code>func Transpose8(a0, a1, a2, a3, a4, a5, a6, a7 archsimd.Int32x8) (
+<pre><code class="language-go">func Transpose8(a0, a1, a2, a3, a4, a5, a6, a7 archsimd.Int32x8) (
     b0, b1, b2, b3, b4, b5, b6, b7 archsimd.Int32x8) {
     if !archsimd.X86.AVX2() {
         // A slow fallback emulation impl, details omitted.

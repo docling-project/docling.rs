@@ -55,9 +55,10 @@ fn generic_json_is_a_json_code_block() {
         text.trim(),
         std::fs::read_to_string(data("test.json")).unwrap().trim()
     );
-    // docling's Markdown prints a bare fence; strict Markdown keeps the language.
+    // docling's Markdown names the language label lowercased
+    // (docling-core#1039); strict Markdown keeps the backend's tag.
     let md = r.document.export_to_markdown();
-    assert!(md.starts_with("```\n{"), "{md}");
+    assert!(md.starts_with("```json\n{"), "{md}");
     assert!(md.contains("5b64c88c-b3c3-4510-bcb8-da0b200602d8"));
     assert!(md.trim_end().ends_with("```"), "{md}");
     assert!(r
@@ -137,7 +138,7 @@ fn unknown_xml_dialect_is_an_xml_code_block() {
     let (lang, text) = code_block(&r.document);
     assert_eq!(lang.as_deref(), Some("xml"));
     assert!(text.contains("<profile name=\"release\">") && text.contains("2.23.0"));
-    assert!(r.document.export_to_markdown().starts_with("```\n<?xml"));
+    assert!(r.document.export_to_markdown().starts_with("```xml\n<?xml"));
     assert!(r
         .document
         .export_to_markdown_with(true)

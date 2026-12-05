@@ -1617,7 +1617,7 @@ fn jupyter_notebooks_convert() {
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.starts_with("# Test Notebook\n"), "{stdout}");
     assert!(
-        stdout.contains("```\nprint(\"markitdown\")\n```"),
+        stdout.contains("```python\nprint(\"markitdown\")\n```"),
         "{stdout}"
     );
     assert!(stdout.contains("## Code Cell Below"), "{stdout}");
@@ -1653,7 +1653,7 @@ fn plain_text_and_code_inputs_convert() {
     let (code, stdout, stderr) = run(&[py]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.starts_with("```\n#!/usr/bin/env python3"),
+        stdout.starts_with("```python\n#!/usr/bin/env python3"),
         "{stdout}"
     );
     let (_, strict, _) = run(&["--strict", py]);
@@ -1668,7 +1668,7 @@ fn plain_text_and_code_inputs_convert() {
     let (code, stdout, _) = run(&[json]);
     assert_eq!(code, 0);
     assert!(
-        stdout.starts_with("```\n{") && stdout.contains("5b64c88c-b3c3-4510-bcb8-da0b200602d8"),
+        stdout.starts_with("```json\n{") && stdout.contains("5b64c88c-b3c3-4510-bcb8-da0b200602d8"),
         "{stdout}"
     );
     let (code, stdout, _) = run(&["--list-input-formats"]);

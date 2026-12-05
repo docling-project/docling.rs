@@ -1235,13 +1235,24 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             pretty,
             ..
         } => {
-            // Legacy docling never emits a language on the fence; strict keeps
-            // it. A `mermaid` block (#858, an extraction docling has no
-            // counterpart for) keeps its tag in either mode: without it the
-            // graph is a code block no renderer draws.
+            // docling-core#1039 (2.109): the fence carries the item's
+            // `code_language` label lowercased (`python`, `c++`, `c#`) and
+            // nothing for `unknown`; strict keeps the backend's own tag. A
+            // `mermaid` block (#858, an extraction docling has no counterpart
+            // for, no docling label) keeps its tag in either mode: without it
+            // the graph is a code block no renderer draws.
+            let label;
             let lang = match language {
                 Some(l) if ctx.strict || l == "mermaid" => l.as_str(),
-                _ => "",
+                Some(l) => {
+                    label = crate::json::code_language_label(l).to_ascii_lowercase();
+                    if label == "unknown" {
+                        ""
+                    } else {
+                        label.as_str()
+                    }
+                }
+                None => "",
             };
             // Strict prefers the line-preserving rendering when the backend
             // supplied one (PDF); legacy stays on docling's flat `text`.
@@ -2987,6 +2998,34 @@ mod tests {
         doc.add_paragraph("After.");
         assert_stream_matches(&doc, false, ImageMode::Placeholder, &[1, 2]);
         assert_stream_matches(&doc, true, ImageMode::Placeholder, &[1, 2]);
+    }
+
+    /// docling-core#1039 (2.109): a fence carries the code language label
+    /// lowercased — `python`, `c++` — and nothing for an unknown language;
+    /// streamed and buffered agree.
+    #[test]
+    fn code_fence_carries_the_lowercased_language_label() {
+        let fence = |lang: Option<&str>| {
+            let mut doc = crate::DoclingDocument::new("code");
+            doc.push(Node::Code {
+                language: lang.map(Into::into),
+                text: "x = 1".into(),
+                orig: None,
+                pretty: None,
+            });
+            let md = doc.export_to_markdown();
+            let mut s = MarkdownStreamer::new(false, ImageMode::Placeholder, false);
+            let mut streamed = s.push(&doc.nodes, &[]);
+            streamed.push_str(&s.finish());
+            assert_eq!(streamed, md);
+            md
+        };
+        assert_eq!(fence(Some("python")), "```python\nx = 1\n```\n");
+        assert_eq!(fence(Some("Python")), "```python\nx = 1\n```\n");
+        assert_eq!(fence(Some("cpp")), "```\nx = 1\n```\n");
+        assert_eq!(fence(Some("C++")), "```c++\nx = 1\n```\n");
+        assert_eq!(fence(Some("klingon")), "```\nx = 1\n```\n");
+        assert_eq!(fence(None), "```\nx = 1\n```\n");
     }
 
     /// #858: a `mermaid` code item extracted from a drawing takes the

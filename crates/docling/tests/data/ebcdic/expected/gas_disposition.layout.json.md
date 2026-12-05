@@ -1,4 +1,4 @@
-```
+```json
 {
   "description": "Casinghead gas disposition, single schema of character fields",
   "records": [

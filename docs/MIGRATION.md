@@ -395,7 +395,8 @@ converted once more as that format with a warning.
 - a `<li>` without text that holds a table or an image is an empty list item holding it, so it and the numbering stay (docling#4617; `wiki_duck`'s two footer badges)
 - **Divergence (Markdown):** a table inside a `<li>` is a table after the item, blank-line separated; docling prints its grid right below the item line. The Markdown path used to flatten the table into the item's text (`1. Lead text A B`), losing the grid in every format the flat nodes feed (DocLang, LaTeX, chunks); the item line and the grid are the same, only the blank lines differ
 - `code_language` is docling's `detect_code_language`, one port (`code_language.rs`) for HTML, Markdown, DOCX and AsciiDoc: a hint (`language-*` class, fence token, `[source,lang]`) with its aliases (`py`, `js`, `yml`, …), else the content markers — shebang, PHP, HTML, Dockerfile, C/C++, Go, Rust, Python, Java, C#, SQL, TypeScript, JavaScript, JSON (`html_code_snippets`' `from … import` block is `Python`). The HTML and DOCX backends each had a partial port; DOCX now also counts a detected language as a code signal, as upstream does
-  - #1303 (docling#5506): only a dotted namespace (`namespace Acme.Billing {`) means C#; a bare `namespace App {` (PHP, TypeScript) no longer does
+- #1288 (K6, docling-core#1039 / 2.109): the label reaches the output — a Markdown fence carries it lowercased (```` ```python ````, `c++`, `c#`; nothing for `unknown`) and the HTML export writes `<pre><code class="language-python">`; inline code is unchanged. Every exporter that reads docling's Markdown or HTML (all backends, not only these four) follows. The mirrored groundtruth that moves with it (`docx_code_blocks`, `html_code_snippets`, `md/blocks`, upstream's chunker outputs) is docling 2.156's, which also carries K5's list changes, so it is refreshed with K5
+- #1303 (docling#5506): only a dotted namespace (`namespace Acme.Billing {`) means C#; a bare `namespace App {` (PHP, TypeScript) no longer does
 - #371: non-UTF-8 input decodes in BeautifulSoup's `UnicodeDammit` order — BOM, then the declared XML/`<meta charset>`/`http-equiv` encoding (bs4's search windows, WHATWG labels via `encoding_rs`, so `iso-8859-1` reads as windows-1252 like a browser), then strict UTF-8, then windows-1252 — instead of failing the UTF-8 check
 - #1179 (docling#5274's tests): a UTF-32 byte-order mark is read (`encoding_rs` has no UTF-32), and a page without a mark whose markup is ASCII in UTF-16 or UTF-32 — valid UTF-8 full of NULs — is recognized by the NUL pattern around its first character rather than read as UTF-8. That pattern stands in for bs4's statistical detector (chardet / charset_normalizer), which is otherwise not reproduced: an undeclared legacy page that is not UTF-8 falls back to windows-1252, where the detector might guess another code page
 - bs4's optional chardet/charset_normalizer guess between declaration and fallback is the one step not reproduced
@@ -2369,8 +2370,11 @@ These are deliberate or unavoidable divergences, not bugs.
    ~9% of JSON→Markdown round-trips differ (URLs/`&`/`_` re-escaped by docling).
 
 3. **`strict` Markdown mode is Rust-only.** Default output reproduces docling's
-   legacy quirks (dropped code-fence languages, `\_` and
-   entity re-escaping); `strict` produces cleaner Markdown. docling has no such
+   legacy quirks (`\_` and entity re-escaping); `strict` produces cleaner
+   Markdown. Code fences name the language in both modes since #1288
+   (docling-core#1039): the default writes docling's label lowercased
+   (```` ```python ````, `c++`; nothing for `unknown`), strict the backend's
+   own tag. docling has no such
    switch. All conformance numbers are measured in **legacy** mode.
 
 4. **Tables use docling-core's padded GitHub format.** All backends emit the

@@ -1,4 +1,4 @@
-```
+```json
 {
   "description": "311 service requests, single schema of character fields",
   "records": [

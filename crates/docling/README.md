@@ -251,7 +251,7 @@ percent-decode. Markdown, HTML and AsciiDoc sources use them.
 ## `strict` Markdown (Rust-only)
 
 By default `export_to_markdown()` reproduces docling's output byte-for-byte,
-quirks included (`***x*** .`, dropped code-fence languages, `\_` escaping).
+quirks included (`***x*** .`, `\_` escaping).
 `strict(true)` gives cleaner, more conformant Markdown
 (`export_to_markdown_with(strict)` per call; Python docling has no such
 switch):
