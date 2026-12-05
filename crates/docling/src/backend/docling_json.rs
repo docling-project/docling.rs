@@ -283,6 +283,9 @@ fn add_transcript_item(
             TreeKind::Track {
                 captions: Vec::new(),
                 image: picture_image(item),
+                dpi: None,
+                audio: None,
+                video: None,
             },
         )
     } else if r.starts_with("#/texts/") {
@@ -786,6 +789,9 @@ fn walk_inner(
         let children = doc.nodes.split_off(start);
         doc.push(Node::TrackItem {
             caption: caption_of(item, root),
+            cover: None,
+            audio: None,
+            video: None,
             children,
         });
     }

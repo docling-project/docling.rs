@@ -746,6 +746,9 @@ pub(super) struct Builder<'p> {
     /// `_thread_registry` (#1207): the item each `(thread_id, element name)`
     /// started, which the thread's later fragments continue.
     threads: std::collections::HashMap<(String, String), usize>,
+    /// The `<track>`s read so far: the `N` of the archive's `audio/N.*` /
+    /// `video/N.*` parts.
+    tracks: usize,
 }
 
 /// Build the tree for `root` (the `<doclang>` element). Returns the tree and
@@ -757,6 +760,7 @@ pub(super) fn build(root: XmlNode, pkg: Option<&mut Package>) -> (ItemTree, usiz
         pages: 1,
         pkg,
         threads: Default::default(),
+        tracks: 0,
     };
     for el in root.children().filter(|n| n.is_element()) {
         b.dispatch(el, None);
@@ -1990,10 +1994,18 @@ impl Builder<'_> {
         let layer = layer_of(el);
         let (cover, blocks) = parse_track(el);
         let image = cover.and_then(|c| self.track_media_image(c));
+        self.tracks += 1;
+        let [audio, video] = ["audio", "video"].map(|kind| self.archive_media(kind, self.tracks));
         let track = self.add_text_item(
             parent,
             layer,
-            TreeKind::Track { captions, image },
+            TreeKind::Track {
+                captions,
+                image,
+                dpi: None,
+                audio,
+                video,
+            },
             provs,
             None,
         );
@@ -2037,6 +2049,31 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// `_restore_doclang_archive_track_media`: the `N`-th track's recording,
+    /// the archive's `audio/N.*` or `video/N.*` part, of a media type of
+    /// that kind — held, so an archive written from the document stores it
+    /// again. Its `uri` is the part's path in the archive, where docling
+    /// gives the path it extracted it to (a temporary directory's).
+    fn archive_media(&mut self, kind: &str, n: usize) -> Option<docling_core::MediaRef> {
+        let pkg = self.pkg.as_mut()?;
+        let prefix = format!("{kind}/{n}.");
+        let name = pkg
+            .names()
+            .find(|p| p.starts_with(&prefix) && !p[prefix.len()..].contains('/'))?
+            .to_string();
+        let mimetype = docling_core::media_type_of(&name)?;
+        if !mimetype.starts_with(&format!("{kind}/")) {
+            eprintln!("warning: doclang: ignoring {name}: unsupported media type");
+            return None;
+        }
+        let data = pkg.read_bytes(&name)?;
+        Some(docling_core::MediaRef {
+            mimetype: mimetype.to_string(),
+            uri: name,
+            data: Some(std::sync::Arc::new(data)),
+        })
     }
 
     /// `_track_media_image`: a `<cover>`'s or `<frame>`'s `<src>`, restored

@@ -1549,6 +1549,48 @@ pub(super) fn with_frame_display(
     })
 }
 
+/// docling#4752: a frame's `draw:plugin` video or audio is a track — the
+/// first picture the frame wrote since `from` (its preview) becomes the
+/// track's cover, a frame without one a coverless track (the item tree's
+/// `add_media_track` reads the same frame).
+fn slide_media_track(frame: XmlNode, doc: &mut DoclingDocument, from: usize) {
+    let Some(plugin) = frame.children().find(|c| c.has_tag_name("plugin")) else {
+        return;
+    };
+    let location = attr(plugin, "href").unwrap_or("").trim_start_matches("./");
+    if location.is_empty() {
+        return;
+    }
+    let Some(kind) = crate::backend::media::media_kind(attr(plugin, "mime-type"), location) else {
+        return;
+    };
+    if crate::backend::media::media_ref(kind, location).is_none() {
+        return;
+    }
+    let preview = (from..doc.nodes.len()).find(|&i| matches!(doc.nodes[i], Node::Picture { .. }));
+    match preview {
+        Some(i) => {
+            let Node::Picture { image, .. } = &doc.nodes[i] else {
+                return;
+            };
+            doc.nodes[i] = Node::TrackItem {
+                caption: None,
+                cover: image.clone(),
+                audio: None,
+                video: None,
+                children: Vec::new(),
+            };
+        }
+        None => doc.push(Node::TrackItem {
+            caption: None,
+            cover: None,
+            audio: None,
+            video: None,
+            children: Vec::new(),
+        }),
+    }
+}
+
 /// The picture node for a `<draw:image>`, or `None` when docling emits no
 /// `PictureItem` for it (docling#4015, 2.120.3):
 ///
@@ -3357,6 +3399,7 @@ fn walk_slide_notes(notes: XmlNode, styles: &Styles, doc: &mut DoclingDocument) 
 /// chart's `ObjectReplacements/` preview is skipped once the chart itself is
 /// emitted), then text boxes.
 fn walk_slide_frame(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument, is_title: bool) {
+    let pictures_from = doc.nodes.len();
     let mut chart_count = 0usize;
     if let Some(obj) = frame.children().find(|c| c.has_tag_name("object")) {
         let name = attr(obj, "href").unwrap_or("").trim_start_matches("./");
@@ -3402,6 +3445,7 @@ fn walk_slide_frame(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument, 
             doc.push(node);
         }
     }
+    slide_media_track(frame, doc, pictures_from);
     for tb in frame.descendants().filter(|n| n.has_tag_name("text-box")) {
         walk_textbox_children(
             tb.children().filter(XmlNode::is_element),

@@ -78,6 +78,7 @@ mod scanned;
 mod script_position;
 mod security_doc;
 mod sideways_outlines;
+mod slide_media;
 mod svg;
 mod tesseract;
 mod textline_orientation;
