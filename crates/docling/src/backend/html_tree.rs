@@ -1052,8 +1052,9 @@ impl<'a> Walker<'a> {
         if href.is_empty() {
             return None;
         }
-        let old = self.hyperlink.replace(docling_href(href));
-        Some(old)
+        // A malformed target with a scheme is no link (docling#5462).
+        let link = (!super::odf::malformed_link(href)).then(|| docling_href(href));
+        Some(std::mem::replace(&mut self.hyperlink, link))
     }
 
     fn restore_hyperlink(&mut self, saved: Option<Option<String>>) {
@@ -1469,6 +1470,10 @@ impl<'a> Walker<'a> {
                 self.walk(tag);
                 self.set_parent(self.level + 1, None);
                 self.level -= 1;
+                // The group is returned so a table cell holding the details
+                // claims it as a rich cell instead of leaving it after the
+                // table (docling#5545).
+                added.push(g);
             }
             _ => {}
         }
@@ -2818,6 +2823,29 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(t.items[0].children.contains(&1));
+    }
+
+    /// docling#5545 (#1300): a `<details>` in a table cell stays in the
+    /// cell — its section group is the cell's rich-cell content, not a
+    /// group parented outside the table.
+    #[test]
+    fn details_stay_in_their_table_cell() {
+        let t = tree(
+            r#"<body><table><tr><th>Tip</th></tr><tr><td><details><summary>Show example</summary><p>Run it twice</p></details></td></tr></table><p>After</p></body>"#,
+        );
+        let labels: Vec<String> = t.items.iter().map(label).collect();
+        let table = labels.iter().position(|l| l == "table").unwrap();
+        let details = labels
+            .iter()
+            .position(|l| l == "section:details")
+            .unwrap_or_else(|| panic!("{labels:?}"));
+        let group = t.items[details].parent.unwrap();
+        assert!(
+            labels[group].starts_with("unspecified:rich_cell_group_"),
+            "{labels:?}"
+        );
+        assert_eq!(t.items[group].parent, Some(table));
+        assert!(!t.items[table].children.is_empty());
     }
 
     /// #903: the issue's reduction — a heading with an `id`, an anonymous

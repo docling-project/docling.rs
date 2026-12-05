@@ -2259,8 +2259,8 @@ fn pre_runs_md(pre: ElementRef, base: Fmt) -> String {
                     match e.name() {
                         "br" => push(out, BR_SENTINEL, fmt, link),
                         "a" => {
-                            let href = e.attr("href").map(normalize_url);
-                            walk(cref, fmt, href.as_deref().or(link), out);
+                            let href = anchor_href(e);
+                            walk(cref, fmt, href.as_ref().map_or(link, |h| h.as_deref()), out);
                         }
                         name => walk(cref, tag_fmt(name, fmt), link, out),
                     }
@@ -2399,8 +2399,8 @@ fn collect_element(elem: ElementRef, fmt: Fmt, hyperlink: Option<&str>, runs: &m
             runs.merge_next = true;
         }
         "a" => {
-            let href = e.attr("href").map(normalize_url);
-            let link = href.as_deref().or(hyperlink);
+            let href = anchor_href(e);
+            let link = href.as_ref().map_or(hyperlink, |h| h.as_deref());
             // An anchor whose content is fragmented across elements (spans,
             // divs — e.g. a TOC entry `<a><span>1</span><span>Etymology</span></a>`
             // or a citation `<span>[</span>1<span>]</span>`) folds into a single
@@ -2474,6 +2474,16 @@ fn collect_element(elem: ElementRef, fmt: Fmt, hyperlink: Option<&str>, runs: &m
 /// Normalize an absolute `http(s)` URL the way docling's `pydantic.AnyUrl` does:
 /// a bare scheme + host (no path) gets a trailing slash. Other URLs (relative
 /// paths, fragments) are left as-is.
+/// An anchor's own target, docling's `_use_hyperlink`: `None` when it
+/// has none (no or an empty `href` — the enclosing link stays), else the
+/// normalized target, or `Some(None)` for a malformed one with a scheme
+/// (docling#5462's `parse_hyperlink`: `http://h:{port}/`, `http://1.2.3.256/`
+/// — the text stays, unlinked).
+fn anchor_href(e: &scraper::node::Element) -> Option<Option<String>> {
+    let href = e.attr("href").filter(|h| !h.is_empty())?;
+    Some((!super::odf::malformed_link(href)).then(|| normalize_url(href)))
+}
+
 pub(crate) fn normalize_url(href: &str) -> String {
     if let Some(rest) = href
         .strip_prefix("https://")

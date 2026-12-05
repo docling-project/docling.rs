@@ -1007,7 +1007,7 @@ impl Parser<'_> {
             .map(|r| r.hyperlink.as_deref());
         let first = targets.next().flatten();
         self.raw_caption_href = match first {
-            Some(t) if targets.all(|o| o == Some(t)) => Some(super::html_tree::docling_href(t)),
+            Some(t) if targets.all(|o| o == Some(t)) => link_href(t),
             _ => None,
         };
         self.raw_caption = cap.clone();
@@ -1131,7 +1131,7 @@ impl Parser<'_> {
         );
         let mut md_text = String::new();
         for run in spaced {
-            let href = run.hyperlink.as_deref().map(super::html_tree::docling_href);
+            let href = run.hyperlink.as_deref().and_then(link_href);
             let link = |md: String| match &href {
                 Some(h) => format!("[{md}]({h})"),
                 None => md,
@@ -1355,6 +1355,13 @@ fn url_start(prev: Option<char>) -> bool {
 /// docling's `_LINK_ATTRS` then `]`, from `at` (just past the `[`): the
 /// attribute list — a bracket in it must be escaped — and the end past the
 /// `]`.
+/// A link target as the item stores it: docling#5462's `parse_hyperlink`
+/// — a malformed or empty target gives no link (the text stays), anything
+/// else AnyUrl/Path-normalized.
+fn link_href(target: &str) -> Option<String> {
+    (!super::odf::malformed_link(target)).then(|| super::html_tree::docling_href(target))
+}
+
 fn link_attrs(text: &str, at: usize) -> Option<(String, usize)> {
     let mut chars = text[at..].char_indices();
     while let Some((i, c)) = chars.next() {

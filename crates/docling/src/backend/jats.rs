@@ -1261,6 +1261,10 @@ fn ext_link_href(node: XmlNode) -> Option<String> {
         .find(|a| a.name() == "href")
         .map(|a| a.value().trim())
         .filter(|v| !v.is_empty())?;
+    // A malformed target with a scheme is no link (docling#5462).
+    if super::odf::malformed_link(href) {
+        return None;
+    }
     Some(lowercase_http_host(&crate::backend::html::normalize_url(
         href,
     )))

@@ -354,6 +354,8 @@ converted once more as that format with a warning.
   - a soft one with a space
   - two runs of the same formatting merge into one item across the break (`**Bold A**` ⏎ `**Bold B**` → `**Bold A Bold B**`)
   - differently formatted ones stay separate items with the `\n` on the second
+- the 2026-12 upstream sync (#1300, docling#5275): an inline `<br>` — `<br/>`, `<BR>`, `<br class="x">` — is a hard break in a paragraph, heading or list item, both walks; consecutive ones count (`- First<br><br>second` → one item `First\n\nsecond`), an escaped (`\<br>`) or code `<br>` stays literal, a trailing one does not reach the next paragraph; a heading whose runs are joined only by breaks gets them as its own text, no empty heading + inline group (`_only_plain_line_breaks`). Was: the tag dropped, `First<br>Second` → `FirstSecond`
+- #1300 (docling#5462's `parse_hyperlink`): a link target that is empty (`[B]()`) or has a scheme pydantic's `AnyUrl` rejects — a bad port (`https://api.example.com:{port}/v1`), a host the WHATWG IPv4 parser rejects (`http://1.2.3.256/x`, five parts) — is no link, its text kept, in Markdown, HTML (`<a href>`, both walks: the anchor's text is unlinked, not given the enclosing link), AsciiDoc and JATS `ext-link` alike, through the one `odf::hyperlink_from_href` (which PPTX / ODF / Pages already used, now with the IPv4 rule); a one-letter scheme is a Windows drive path (`C:\docs\page.html`), kept
 - docling#4313/#4371: a `\|` and every character-reference spelling of `|` (`&#x7C;`, `&verbar;`) is cell content — carried as `&#124;` until the row is split, so it neither opens a table nor adds a column, and in prose stays a literal pipe (`escaped_pipes.md` is our own fixture)
 - a list item's blocks after its text — another paragraph, a code block, a quote, a table, raw HTML — follow the item in the flat Markdown as the blocks they are (they were dropped); the JSON already held them as the item's children. **Divergence (whitespace only):** they are blank-line separated from the item and the next one, where docling prints them on the very next line — `1. one⏎extra para` reads back as one item `one extra para` in any CommonMark renderer, so the blank lines keep the paragraph a paragraph; the list numbering goes on after them
 - docling#4318 (2.130.0-33): a table cell's text is its plain text stripped as a whole, so `**C** Cadre` keeps its space.
@@ -429,6 +431,8 @@ converted once more as that format with a warning.
   - an item's inline CSS string `list-style-type` (`<li style="list-style-type: '3. ';">`, how docling's HTML export writes an original marker) is its marker (docling#4669), so a marker survives the Markdown backend's HTML detour
   - `<ol start>` is read by the HTML integer rules — ` 3`, `+3`, `3.5` start at 3, `-5`, `²` or a value above 2³¹−1 at 1 (docling#4713, #771)
   - `--use-web-browser` keeps the text of a page that declares a non-UTF-8 charset (docling#4468, #772)
+
+- #1300 (docling#5545): a `<details>` inside a table cell stays in the cell in the JSON — its `details` section group is returned to the table walk, so the cell is a rich cell holding it (it was parented outside the table, the cell plain `Show exampleRun it twice`); the Markdown was already right. Still open from the same sync: `<span data-math-tex>` as an inline formula, a list item's `<figure><img><figcaption>` caption kept on the picture, a `<dl>` nested in a `<dt>` (docling#5536's HTML side)
 
 #### AsciiDoc
 
