@@ -24,7 +24,9 @@
 //! child is pinned to one OpenMP thread so the lanes, not libgomp, own the
 //! parallelism. Environment: `DOCLING_TESSERACT` (the binary; default
 //! `tesseract` on `PATH`), `DOCLING_RS_TESSERACT_PSM` (page segmentation
-//! mode 0–13, unset = Tesseract's default), `DOCLING_RS_TESSDATA_DIR`
+//! mode 0–13, unset = Tesseract's default), `DOCLING_RS_TESSERACT_DPI`
+//! (on; `0` drops the `--dpi` render-resolution hint and lets Tesseract
+//! estimate it — docling's `embed_render_dpi=False`), `DOCLING_RS_TESSDATA_DIR`
 //! (`--tessdata-dir`; `TESSDATA_PREFIX` is honored by Tesseract itself).
 //! Runs are deterministic (Tesseract is; the results are placed by crop
 //! index), so pinned outputs stay stable.
@@ -56,6 +58,12 @@ pub struct TesseractOptions {
     /// `--tessdata-dir` (`DOCLING_RS_TESSDATA_DIR`); `None` leaves the lookup
     /// to Tesseract (`TESSDATA_PREFIX`, then its build-time default).
     pub tessdata_dir: Option<String>,
+    /// Pass the render resolution (`72 × scale`) as `--dpi` to recognition
+    /// and OSD (`DOCLING_RS_TESSERACT_DPI`, default on). docling#5564's
+    /// `embed_render_dpi`: off lets Tesseract estimate the resolution, as
+    /// docling ≤ 2.143 did, for scans the hint misreads; the image is the
+    /// same either way.
+    pub embed_dpi: bool,
 }
 
 impl TesseractOptions {
@@ -84,6 +92,8 @@ impl TesseractOptions {
             lang,
             psm,
             tessdata_dir: docling_core::env::nonempty("DOCLING_RS_TESSDATA_DIR"),
+            embed_dpi: docling_core::env::nonempty("DOCLING_RS_TESSERACT_DPI").is_none()
+                || docling_core::env::flag("DOCLING_RS_TESSERACT_DPI"),
         }
     }
 }
@@ -691,7 +701,7 @@ impl TesseractOcr {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// Recognize one crop: `tesseract stdin stdout [-l L] [--psm N] --dpi D tsv`.
+    /// Recognize one crop: `tesseract stdin stdout [-l L] [--psm N] [--dpi D] tsv`.
     fn recognize(&self, png: &[u8], dpi: u32) -> Result<Vec<Word>, String> {
         let mut cmd = self.command();
         if let Some(lang) = &self.opts.lang {
@@ -700,7 +710,9 @@ impl TesseractOcr {
         if let Some(psm) = self.opts.psm {
             cmd.arg("--psm").arg(psm.to_string());
         }
-        cmd.arg("--dpi").arg(dpi.to_string());
+        if self.opts.embed_dpi {
+            cmd.arg("--dpi").arg(dpi.to_string());
+        }
         cmd.args(["stdin", "stdout", "tsv"]);
         Ok(parse_tsv(&self.run(cmd, png)?))
     }
@@ -820,9 +832,12 @@ impl TesseractOcr {
         }
         let png = encode_png(img)?;
         let mut cmd = self.command();
-        cmd.args(["--psm", "0", "-l", "osd", "--dpi"])
-            .arg(((scale * 72.0).round().max(1.0) as u32).to_string())
-            .args(["stdin", "stdout"]);
+        cmd.args(["--psm", "0", "-l", "osd"]);
+        if self.opts.embed_dpi {
+            cmd.arg("--dpi")
+                .arg(((scale * 72.0).round().max(1.0) as u32).to_string());
+        }
+        cmd.args(["stdin", "stdout"]);
         match self.run(cmd, &png) {
             Ok(out) => parse_osd(&out),
             Err(e) => {
