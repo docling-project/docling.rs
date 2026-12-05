@@ -38,7 +38,13 @@ headline below.
 ## Current state
 
 **10 / 21 strict** against upstream's groundtruth — **358 diff lines**
-(re-measured 2026-12-05 on the docling-parse 7.27 mirror, #1290: docling#5456
+(re-measured 2026-12-05 on the docling-parse 7.28 mirror, #1291: docling#5558
+regenerated seven files — `2206.01062`, `2305.03393v1`, `redp5110_sampled`
+JSON and pages meta, and `newspaper-00`'s Markdown, which lost the stray
+`n` / `m` fragments docling-parse 7.28's overprint passes drop — and with
+those passes ported every count stayed: `newspaper-00` 24, whose two lines
+moved with the groundtruth; snapshots 101/101 exact after `newspaper-00`'s
+same two lines. Before it, 358 on the docling-parse 7.27 mirror, #1290: docling#5456
 regenerated 28 groundtruth files at docling `4c0a96d` with what live docling
 2.151.1 already read, and the counts fell to the live column below —
 `multi_page` 32 → exact, `2203.01017v2` 24 → 6, `2206.01062` 24 → 12,
