@@ -61,15 +61,12 @@ pub(crate) fn build_tree(tokens: Vec<Tok>) -> Result<Vec<WNode>, &'static str> {
     let mut scopes: Vec<Syntax> = Vec::new();
     let mut next_id = 0usize;
     for tok in tokens {
-        if let Some(top) = scopes.last() {
-            if closes(&top.start, &tok) {
-                let done = scopes.pop().expect("scope");
-                match scopes.last_mut() {
-                    Some(parent) => parent.children.push(WNode::Syn(done)),
-                    None => root.push(WNode::Syn(done)),
-                }
-                continue;
+        if let Some(done) = scopes.pop_if(|top| closes(&top.start, &tok)) {
+            match scopes.last_mut() {
+                Some(parent) => parent.children.push(WNode::Syn(done)),
+                None => root.push(WNode::Syn(done)),
             }
+            continue;
         }
         if opens(&tok) {
             next_id += 1;
@@ -114,7 +111,7 @@ fn is_tok(n: &WNode, pred: impl Fn(&Tok) -> bool) -> bool {
 }
 
 /// `_split`: the nodes between separators of one kind.
-fn split<'a>(nodes: &'a [WNode], sep: impl Fn(&Tok) -> bool) -> Vec<Vec<&'a WNode>> {
+fn split(nodes: &[WNode], sep: impl Fn(&Tok) -> bool) -> Vec<Vec<&WNode>> {
     let mut parts: Vec<Vec<&WNode>> = vec![Vec::new()];
     for n in nodes {
         if is_tok(n, &sep) {

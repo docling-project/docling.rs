@@ -624,7 +624,7 @@ impl<'a> Tokenizer<'a> {
     /// `_read`: the segment at `head + delta`, charged to the work limit.
     fn read(&mut self, delta: isize) -> R<Seg<'a>> {
         let index = self.head as isize + delta;
-        let seg = (index >= 0 && (index as usize) < self.text.len()).then(|| index as usize);
+        let seg = (index >= 0 && (index as usize) < self.text.len()).then_some(index as usize);
         self.work += seg.map_or(1, |i| self.lens[i]);
         if self.work > self.work_limit {
             return Err(Fail::WorkLimit);

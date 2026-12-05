@@ -606,7 +606,7 @@ fn mediawiki_preserves_pitch_class_vectors_in_tables() {
     assert_eq!(tables.len(), 1);
     let cells: Vec<String> = tables[0].rows.iter().map(|r| r[0].clone()).collect();
     let mut want = vec!["Interval vector".to_string()];
-    want.extend(std::iter::repeat(vector.to_string()).take(64));
+    want.extend(std::iter::repeat_n(vector.to_string(), 64));
     assert_eq!(cells, want);
     let texts = texts(&doc);
     assert!(texts.iter().any(|t| t == "After the table"), "{texts:?}");
