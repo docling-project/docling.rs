@@ -980,6 +980,11 @@ fn handle_block(
                 );
             } else {
                 let (language, text) = extract_pre(elem);
+                // docling's `_code_language_hint`, else its guess from the
+                // text — what the item tree's code item carries, so the
+                // Markdown fence names the same language (docling-core#1039).
+                let language =
+                    language.or_else(|| super::code_language::detect_code_language(&text, None));
                 nodes.push(Node::Code {
                     language,
                     text,
@@ -1390,6 +1395,28 @@ fn walk_list(
         base,
         images,
     );
+    // An invisible wrapper list (docling#5643): its items' sub-lists take its
+    // place, at its own level.
+    if !ordered && is_invisible_wrapper_list(list) {
+        for li in children[n_leading..]
+            .iter()
+            .filter_map(|c| ElementRef::wrap(*c))
+        {
+            if li.value().name() != "li" {
+                continue;
+            }
+            for sub in li.children().filter_map(ElementRef::wrap) {
+                match sub.value().name() {
+                    "ul" | "ol" => {
+                        walk_list(sub, sub.value().name() == "ol", nodes, level, base, images)
+                    }
+                    "dl" => walk_dl(sub, nodes, level, base, images),
+                    _ => {}
+                }
+            }
+        }
+        return;
+    }
     let mut prev_item = false;
     for &child in &children[n_leading..] {
         let li = match child.value() {
@@ -1478,6 +1505,50 @@ fn walk_list(
             }
         }
     }
+}
+
+/// docling's `_is_invisible_wrapper_list` (docling#5643, docling 2.156): a
+/// `<ul>` whose every `<li>` has `list-style-type: none` and no text outside
+/// its own sub-lists draws nothing of its own — CMS output nests a list one
+/// level deeper with it. docling promotes the sub-lists to the wrapper's
+/// place instead of hanging them under empty items.
+pub(super) fn is_invisible_wrapper_list(ul: ElementRef) -> bool {
+    let mut found_li = false;
+    for li in ul.children().filter_map(ElementRef::wrap) {
+        if li.value().name() != "li" {
+            continue;
+        }
+        found_li = true;
+        let none = li
+            .value()
+            .attr("style")
+            .and_then(|s| inline_css_property(s, "list-style-type"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+        if !none || has_text_outside_sublists(li) {
+            return false;
+        }
+    }
+    found_li
+}
+
+/// docling's `_inline_css_property`: the value of the last-named property in
+/// an inline `style` — the first declaration of it, as upstream reads it.
+fn inline_css_property<'s>(style: &'s str, name: &str) -> Option<&'s str> {
+    style.split(';').find_map(|decl| {
+        let (prop, value) = decl.split_once(':')?;
+        prop.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+/// docling's `_has_text_outside_sublists`: any non-whitespace text in the
+/// element that is not inside a nested `<ul>` / `<ol>` / `<dl>`.
+fn has_text_outside_sublists(el: ElementRef) -> bool {
+    el.children().any(|child| match child.value() {
+        HtmlNode::Element(e) if matches!(e.name(), "ul" | "ol" | "dl") => false,
+        HtmlNode::Element(_) => ElementRef::wrap(child).is_some_and(has_text_outside_sublists),
+        HtmlNode::Text(t) => !t.trim().is_empty(),
+        _ => false,
+    })
 }
 
 /// docling's `_get_list_style_marker` (docling#4669): the marker an inline
@@ -3623,7 +3694,9 @@ mod tests {
             r#"<ul><li>item <figure><img src="test.png" alt="alt"><figcaption>cap</figcaption></figure></li></ul>"#,
         )
         .export_to_markdown();
-        assert_eq!(md.trim(), "- item\ncap\n<!-- image -->");
+        // The picture is a block child of the item (docling-core#830): at the
+        // content column, its caption a part of its own.
+        assert_eq!(md.trim(), "- item\n\n  cap\n\n  <!-- image -->");
     }
 
     /// docling#5536: a `<dl>` nested in a `<dt>` is a description list
@@ -4020,8 +4093,19 @@ mod tests {
                 .map(|t| t["text"].as_str().unwrap())
                 .collect();
             assert_eq!(codes, [expected], "{pre}");
+            // The fence names the language the item tree detects
+            // (docling-core#1039): the indented `def` block reads as Python.
+            let lang = json["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["label"] == "code")
+                .and_then(|t| t["code_language"].as_str())
+                .filter(|l| *l != "unknown")
+                .map(str::to_lowercase)
+                .unwrap_or_default();
             let md = doc.export_to_markdown();
-            assert_eq!(md, format!("```\n{expected}\n```\n"), "{pre}");
+            assert_eq!(md, format!("```{lang}\n{expected}\n```\n"), "{pre}");
         }
     }
 

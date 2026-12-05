@@ -51,7 +51,7 @@ If you'd like to help us out by testing future releases, you might consider upda
 
 Rust 1.99.0 stabilizes defining C-ABI variadic functions with "C" and "C-unwind" ABIs. Variadic functions defined this way use a variable argument list (`...`) and accept an arbitrary number of arguments. Rust could already call externally-defined variadic functions (e.g., `libc::printf`). With Rust 1.99, these functions can now be written in Rust itself:
 
-```
+```rust
 /// SAFETY: must be called with (at least) 2 i32 arguments.
 unsafe extern "C" fn sum(mut args: ...) -> i32 {
     // SAFETY: guaranteed by the caller.

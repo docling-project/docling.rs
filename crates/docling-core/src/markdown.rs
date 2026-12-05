@@ -1010,18 +1010,67 @@ fn render(nodes: &[Node], blocks: &mut Vec<String>, ctx: &mut Ctx) {
 /// Ordered items use their explicit `number`. A new sibling list (marked by
 /// `first_in_list`) at the same depth is separated by a blank line, matching
 /// docling-core's serializer.
+///
+/// The layout is docling-core 2.109's (docling-core#830 / #883, docling
+/// 2.156):
+/// - an item's *block children* — the pictures and code blocks the backends
+///   fold into its text, see [`folded_child_blocks`] — are written after a
+///   blank line, indented to the item's content column (the marker's width
+///   plus one: `- ` → 2, `1. ` → 3), with a blank line before the next item
+///   of the same list; the sub-lists of such an item follow its blocks at
+///   that same column (docling serializes them as further parts of the item,
+///   not of the enclosing list);
+/// - an item without block children leaves its sub-lists to the list
+///   serializer, which nests them four spaces deeper;
+/// - every line of an item is indented, not only the first (a nested item
+///   with a hard line break keeps its continuation line in the item);
+/// - a run that opens on a nested item — a list whose first child is a
+///   sub-list, which Markdown cannot express (an indented line with no item
+///   before it is an indented code block) — hangs that sub-list on an empty
+///   item of the outer list: `-   - inner a`.
 fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
+    /// An open item that later, deeper items nest under.
+    struct Open {
+        level: usize,
+        /// The column the item's sub-lists start at: its content column when
+        /// the item has block children, four spaces deeper otherwise.
+        child_col: usize,
+    }
     let mut lines: Vec<String> = Vec::new();
     // Whether a top-level item has been rendered yet — a fresh-list flag on
     // the very first item opens nothing.
     let mut any_top = false;
+    let mut open: Vec<Open> = Vec::new();
+    // The levels whose next item is owed a blank line: docling-core ends the
+    // text of an item with continuation blocks in `\n` and joins a list's
+    // items with `\n`; the list's own `rstrip` takes it off after its last
+    // item, so the debt lapses when a shallower item closes the list.
+    let mut owed: Vec<usize> = Vec::new();
 
-    for item in items {
+    // The column of an item or list text at `level`: under its nearest open
+    // ancestor's child column, four spaces per level beyond that.
+    let column = |open: &[Open], level: usize| match open.last() {
+        Some(p) if p.level < level => p.child_col + 4 * (level - p.level - 1),
+        _ => 4 * level,
+    };
+
+    for (idx, item) in items.iter().enumerate() {
         if let Node::ListText { level, text, glue } = item {
+            let level = *level as usize;
             let text = ctx.text(text);
             match lines.last_mut() {
                 Some(last) if *glue => last.push_str(&text),
-                _ => lines.push(format!("{}{text}", "    ".repeat(*level as usize))),
+                _ => {
+                    while open.last().is_some_and(|p| p.level > level) {
+                        open.pop();
+                    }
+                    if owed.contains(&level) && !lines.is_empty() {
+                        lines.push(String::new());
+                    }
+                    owed.retain(|&l| l < level);
+                    let col = column(&open, level);
+                    lines.push(indent_lines(&text, col));
+                }
             }
             continue;
         }
@@ -1049,6 +1098,14 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         }
         let level = *level as usize;
 
+        // Close the items this one is not nested under. One closed at this
+        // very level with continuation blocks owes the blank line.
+        while open.last().is_some_and(|p| p.level >= level) {
+            open.pop();
+        }
+        let is_owed = owed.contains(&level);
+        owed.retain(|&l| l < level);
+
         // A new sibling list at the top level gets a blank line — and only the
         // backend knows where one starts (`first_in_list`: Word's `numId`
         // changing, an HTML `<ul>` closing, a Markdown bullet switching
@@ -1057,19 +1114,59 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         // AsciiDoc `1.` … `5.`, mixed `*`/`1.` markers) — #385. Only at the
         // top level: nested sibling groups are children of a list item, and
         // docling joins an item's children without blank lines.
+        let mut blank = is_owed;
         if level == 0 {
             if any_top && *first_in_list {
-                lines.push(String::new());
+                blank = true;
             }
             any_top = true;
         }
+        if blank && !lines.is_empty() {
+            lines.push(String::new());
+        }
 
-        let indent = "    ".repeat(level);
-        lines.push(format!(
-            "{indent}{} {}",
-            list_item_marker(orig_marker.as_deref().unwrap_or(""), *ordered, *number),
-            list_item_text(text, ctx)
-        ));
+        let col = column(&open, level);
+        let marker = list_item_marker(orig_marker.as_deref().unwrap_or(""), *ordered, *number);
+        // docling-core's `content_indent`: the width of the marker it wrote
+        // (`-` in front of an informative `a)`), plus the space.
+        let content_col = marker.split(' ').next().map_or(0, str::len) + 1;
+        let (own, children) = list_item_parts(text, ctx);
+        let mut line = format!("{marker} {own}");
+        if own.is_empty() && !children.is_empty() {
+            // A blank line after a marker without text would end the item:
+            // its first block goes on the very next line.
+            line.push('\n');
+        } else if !children.is_empty() {
+            line.push_str("\n\n");
+        }
+        line.push_str(
+            &children
+                .iter()
+                .map(|b| indent_lines(b, content_col))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        );
+        let mut rendered = indent_lines(&line, col);
+        // Only the run's opening sub-list is an orphan: upstream hangs a
+        // sub-list no item of its list precedes.
+        if lines.is_empty() && level > 0 {
+            rendered = hang_orphan_sublist(&rendered, &items[idx + 1..], level);
+        }
+        lines.push(rendered);
+
+        // Sub-lists of an item with block children are further parts of it:
+        // they open after a blank line, at its content column.
+        let continued = !children.is_empty();
+        open.push(Open {
+            level,
+            child_col: col + if continued { content_col } else { 4 },
+        });
+        if continued {
+            owed.push(level);
+            if next_item_level(&items[idx + 1..]).is_some_and(|l| l > level) {
+                lines.push(String::new());
+            }
+        }
     }
 
     // A run consisting only of furniture (content-layer-filtered) items yields no
@@ -1077,6 +1174,60 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
     if !lines.is_empty() {
         blocks.push(lines.join("\n"));
     }
+}
+
+/// The level of the next list item in a run (a `ListText` has none).
+fn next_item_level(rest: &[Node]) -> Option<usize> {
+    rest.iter().find_map(|n| match n {
+        Node::ListItem { level, .. } => Some(*level as usize),
+        _ => None,
+    })
+}
+
+/// docling-core#883's `_fold_orphan_sublist`: a list whose first child is a
+/// sub-list hangs it on an empty item, the marker on the sub-list's first
+/// line (a bare marker on a line of its own would read as a setext underline
+/// after an item's text) and padded so the sub-list keeps its column. The
+/// marker follows the outer list's numbering (`1.` when that list is
+/// enumerated — the sub-list is its first child —, `-` otherwise); one level
+/// is hung per missing ancestor.
+fn hang_orphan_sublist(rendered: &str, rest: &[Node], level: usize) -> String {
+    let mut prefix = String::new();
+    for outer in 0..level {
+        // The outer list's own first item tells whether it is enumerated.
+        let enumerated = rest
+            .iter()
+            .filter_map(|n| match n {
+                Node::ListItem { level, ordered, .. } => Some((*level as usize, *ordered)),
+                _ => None,
+            })
+            .take_while(|(l, _)| *l >= outer)
+            .find(|(l, _)| *l == outer)
+            .is_some_and(|(_, ordered)| ordered);
+        let marker = if enumerated { "1." } else { "-" };
+        prefix.push_str(marker);
+        prefix.push_str(&" ".repeat((4usize.saturating_sub(marker.len())).clamp(1, 4)));
+    }
+    format!("{prefix}{}", rendered.trim_start_matches(' '))
+}
+
+/// `textwrap.indent(text, " " * col)`: every line that holds more than
+/// whitespace gets the prefix; blank lines stay empty.
+fn indent_lines(text: &str, col: usize) -> String {
+    if col == 0 {
+        return text.to_string();
+    }
+    let pad = " ".repeat(col);
+    text.split('\n')
+        .map(|l| {
+            if l.trim().is_empty() {
+                l.to_string()
+            } else {
+                format!("{pad}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// docling-core's list item marker (`orig_list_item_marker_mode=AUTO`,
@@ -1107,58 +1258,78 @@ fn list_item_marker(marker: &str, ordered: bool, number: u64) -> String {
     }
 }
 
-/// A list item's Markdown body. The GFM hard-line-break rule (docling-core#721)
-/// applies to the item's own text; pictures the HTML backend folded into the
-/// item (`"\n[alt\n]<!-- image -->"` per `<img>` inside the `<li>`) are
-/// docling's picture *children* of the item, which its serializer prints after
-/// the item line with plain newlines — so a folded tail keeps its newlines
-/// unmarked. The tail is recognised structurally: every line after the first is
-/// an image marker or an alt caption directly followed by one.
-fn list_item_text(text: &str, ctx: &Ctx) -> String {
-    let escaped = ctx.text(text);
-    if ctx.plain {
-        return escaped;
-    }
-    if let Some((own, tail)) = escaped.split_once('\n') {
-        if is_folded_child_tail(tail) {
-            return format!("{}\n{tail}", md_line_breaks(own));
+/// A list item's Markdown: its own text and its block children. The GFM
+/// hard-line-break rule (docling-core#721) applies to the item's own text;
+/// the pictures and code blocks a backend folded into the item (the HTML
+/// backend's `"\n[alt\n]<!-- image -->"` per `<img>` inside the `<li>`, the
+/// AsciiDoc `+` continuation blocks) are docling's *children* of the item,
+/// which its serializer prints as blocks of their own after the item line —
+/// so a folded tail keeps its newlines unmarked. Blocks that render empty
+/// (the plain export's empty image placeholder) are dropped, as docling joins
+/// only the parts that carry text.
+fn list_item_parts(text: &str, ctx: &Ctx) -> (String, Vec<String>) {
+    let own_text = |t: &str| {
+        let escaped = ctx.text(t);
+        if ctx.plain {
+            escaped
+        } else {
+            md_line_breaks(&escaped)
+        }
+    };
+    if let Some((own, tail)) = text.split_once('\n') {
+        if let Some(children) = folded_child_blocks(tail) {
+            let children = children
+                .iter()
+                .map(|b| ctx.text(b))
+                .filter(|b| !b.trim().is_empty())
+                .collect();
+            return (own_text(own), children);
         }
     }
-    md_line_breaks(&escaped)
+    (own_text(text), Vec::new())
 }
 
-/// Whether everything after a list item's own first line is a folded *child*
-/// block rather than a continuation of the item's text: an image marker
-/// (optionally preceded by its caption/alt line) or a fenced code block. The
-/// AsciiDoc backend indents such a block to the item's own depth (as
-/// docling-core's list serializer does for each part it emits), so a leading
-/// indent is ignored here.
-fn is_folded_child_tail(tail: &str) -> bool {
+/// The block children folded after a list item's own first line, when
+/// everything there is such a block: an image marker (optionally preceded by
+/// its caption/alt line) or a fenced code block; `None` when the tail is a
+/// continuation of the item's text instead. A backend may indent a block to
+/// the item's depth; that indent is taken off here, the serializer indents
+/// the blocks itself.
+fn folded_child_blocks(tail: &str) -> Option<Vec<String>> {
     const MARKER: &str = "<!-- image -->";
     let mut lines = tail.split('\n').peekable();
-    let mut any = false;
-    while let Some(line) = lines.next() {
-        let line = line.trim_start();
+    let mut blocks = Vec::new();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim_start();
         if line == MARKER {
-            any = true;
+            blocks.push(MARKER.to_string());
         } else if is_fence_line(line) {
-            // Skip the block's body; an unclosed fence is not a folded child.
-            // The closing fence is the opening one's length (#859).
+            // The block's body up to the closing fence — the opening one's
+            // length (#859); an unclosed fence is not a folded child.
+            let pad = raw.len() - line.len();
+            let mut block = vec![line.to_string()];
             loop {
-                match lines.next() {
-                    Some(l) if l.trim_start() == line => break,
-                    Some(_) => {}
-                    None => return false,
+                let l = lines.next()?;
+                let body = l
+                    .get(..pad)
+                    .filter(|p| p.trim().is_empty())
+                    .map_or(l, |_| &l[pad..]);
+                block.push(body.to_string());
+                if l.trim_start() == line {
+                    break;
                 }
             }
-            any = true;
-        } else if lines.next().map(str::trim_start) == Some(MARKER) {
-            any = true; // an alt caption line, then its marker
+            blocks.push(block.join("\n"));
+        } else if lines.peek().map(|l| l.trim_start()) == Some(MARKER) {
+            lines.next();
+            // A caption line, then its marker: one picture part, which
+            // docling joins with a blank line.
+            blocks.push(format!("{line}\n\n{MARKER}"));
         } else {
-            return false;
+            return None;
         }
     }
-    any
+    (!blocks.is_empty()).then_some(blocks)
 }
 
 /// Render one item: docling's content-layer gate first — an item whose layer
@@ -2164,24 +2335,107 @@ mod tests {
         assert_eq!(files[0].0, "My Report (final)_artifacts/image_000000.png");
     }
 
-    /// Pictures the HTML backend folds into a list item print after the item
-    /// line with plain newlines; a `<br>` newline in the item's own text is
-    /// still a GFM hard line break.
+    /// Pictures the HTML backend folds into a list item are its block
+    /// children; a `<br>` newline in the item's own text is still a GFM hard
+    /// line break.
     #[test]
-    fn folded_list_item_pictures_keep_plain_newlines() {
+    fn folded_list_item_pictures_are_block_children() {
         let doc = DoclingDocument::new("t");
         let ctx = Ctx::new(&doc, false, &MarkdownExportOptions::default());
+        let parts = |t: &str| list_item_parts(t, &ctx);
         assert_eq!(
-            list_item_text("Step\n<!-- image -->", &ctx),
-            "Step\n<!-- image -->"
+            parts("Step\n<!-- image -->"),
+            ("Step".into(), vec!["<!-- image -->".into()])
         );
         assert_eq!(
-            list_item_text("Step\nAlt text\n<!-- image -->\n<!-- image -->", &ctx),
-            "Step\nAlt text\n<!-- image -->\n<!-- image -->"
+            parts("Step\nAlt text\n<!-- image -->\n<!-- image -->"),
+            (
+                "Step".into(),
+                vec!["Alt text\n\n<!-- image -->".into(), "<!-- image -->".into()]
+            )
         );
         assert_eq!(
-            list_item_text("line one\nline two", &ctx),
-            "line one  \nline two"
+            parts("line one\nline two"),
+            ("line one  \nline two".into(), vec![])
+        );
+    }
+
+    fn list_md(nodes: Vec<Node>) -> String {
+        let mut doc = DoclingDocument::new("t");
+        doc.nodes = nodes;
+        doc.export_to_markdown()
+    }
+
+    fn li(level: u8, ordered: bool, number: u64, text: &str) -> Node {
+        Node::ListItem {
+            ordered,
+            number,
+            first_in_list: number == 1,
+            text: text.into(),
+            level,
+            marker: None,
+            location: None,
+            dclx: None,
+            split: None,
+            href: None,
+            layer: None,
+        }
+    }
+
+    /// docling-core#830: an item's block children go after a blank line at
+    /// its content column, its sub-lists after them at that same column, and
+    /// a blank line separates it from the next item of its list.
+    #[test]
+    fn list_item_block_children_sit_at_the_content_column() {
+        assert_eq!(
+            list_md(vec![
+                li(0, true, 1, "Step 1 text\n<!-- image -->"),
+                li(1, false, 1, "Note text"),
+                li(0, true, 2, "Step 2 text"),
+                li(0, true, 3, "\n<!-- image -->"),
+                li(0, true, 4, "Last"),
+            ]),
+            "1. Step 1 text\n\n   <!-- image -->\n\n   - Note text\n\n2. Step 2 text\n\
+             3. \n   <!-- image -->\n\n4. Last\n"
+        );
+        // A code block keeps its body lines at the content column too; the
+        // last item of a list owes no blank line.
+        assert_eq!(
+            list_md(vec![
+                li(0, false, 1, "outer"),
+                li(1, true, 1, "inner\n```\ndeep\n```"),
+                li(1, true, 2, "inner two\n<!-- image -->"),
+                li(0, false, 2, "next"),
+            ]),
+            "- outer\n    1. inner\n\n       ```\n       deep\n       ```\n\n\
+             \x20   2. inner two\n\n       <!-- image -->\n- next\n"
+        );
+    }
+
+    /// Every line of a nested item is indented, not only its first.
+    #[test]
+    fn a_nested_multi_line_item_indents_every_line() {
+        assert_eq!(
+            list_md(vec![li(0, false, 1, "a"), li(1, false, 1, "one\ntwo")]),
+            "- a\n    - one  \n    two\n"
+        );
+    }
+
+    /// docling-core#883: a list whose first child is a sub-list hangs it on
+    /// an empty item instead of an indented line CommonMark reads as code.
+    #[test]
+    fn an_orphan_sub_list_hangs_on_an_empty_item() {
+        assert_eq!(
+            list_md(vec![
+                li(1, false, 1, "inner a"),
+                li(1, false, 2, "inner b"),
+                li(0, false, 2, "outer two"),
+            ]),
+            "-   - inner a\n    - inner b\n- outer two\n"
+        );
+        assert_eq!(
+            list_md(vec![li(1, false, 1, "inner"), li(0, true, 2, "two")]),
+            "1.  - inner\n2. two\n"
         );
     }
 

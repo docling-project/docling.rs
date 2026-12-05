@@ -13,6 +13,10 @@
 //! of `br_outside_paragraphs` / `caption_partial_link` carry docling#5037
 //! (#1023, docling 2.149): the caption item moved under its picture, the one
 //! structural change that commit makes to these documents.
+//! Every `.md` was re-serialized from its reference JSON by docling-core
+//! 2.109.0 (docling 2.156's serializer, #1288): only `br_outside_paragraphs`
+//! moved — a nested item's continuation line is indented with the item
+//! (docling-core#830).
 use std::fs;
 use std::path::{Path, PathBuf};
 

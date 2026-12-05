@@ -115,6 +115,12 @@ struct Parser<'a> {
     /// flag (#385): a different `\ls` is a different list; without `\ls` on
     /// both sides, a marker-kind flip at the top level is.
     prev_list_key: Option<(Option<i32>, bool, u8)>,
+    /// The `\ilvl` the current list opened at: docling's Word backend
+    /// (`_add_list_item`'s `level_at_new_list`) nests relative to it, so a
+    /// list whose first paragraph sits at `\ilvl1` is a top-level list,
+    /// not a sub-list without a parent item (which Markdown would hang on
+    /// an empty item, docling-core#883).
+    list_base: u8,
     /// The table being assembled: completed rows (cells + their defs) and
     /// the current row's cells.
     rows: Vec<(Vec<String>, Vec<CellDef>)>,
@@ -153,6 +159,7 @@ impl<'a> Parser<'a> {
             list_marker: None,
             prev_was_list: false,
             prev_list_key: None,
+            list_base: 0,
             rows: Vec::new(),
             cells: Vec::new(),
             cell_defs: Vec::new(),
@@ -925,6 +932,13 @@ impl<'a> Parser<'a> {
                     (None, _) => true,
                 };
             self.prev_list_key = Some(key);
+            // Only a list opening after other content takes a new base: a
+            // `\ls` change right after another list's item continues the
+            // nesting there, as docling's does.
+            if !self.prev_was_list {
+                self.list_base = level;
+            }
+            let level = level.saturating_sub(self.list_base);
             let text = match &prefix {
                 Some(p) => format!("{p} {text}"),
                 None => text,
@@ -1467,6 +1481,25 @@ mod tests {
             &doc.nodes[2],
             Node::ListItem { ordered: true, number: 1, first_in_list: true, text, .. } if text == "Num"
         ));
+    }
+
+    /// A list that opens at `\ilvl1` is a top-level list (docling's Word
+    /// rule nests relative to the level a list opens at), not an orphan
+    /// sub-list the Markdown would hang on an empty item (#1288,
+    /// docling-core#883); a deeper item still nests under it.
+    #[test]
+    fn a_list_opening_below_level_zero_is_top_level() {
+        let doc = convert(concat!(
+            r"{\rtf1\ansi",
+            r"\pard Lead\par",
+            r"\pard\ls1\ilvl1{\listtext \'b7\tab}One\par",
+            r"\pard\ls1\ilvl1{\listtext \'b7\tab}Two\par",
+            r"\pard\ls1\ilvl2{\listtext \'b7\tab}Deep\par}",
+        ));
+        assert_eq!(
+            doc.export_to_markdown(),
+            "Lead\n\n- One\n- Two\n    - Deep\n"
+        );
     }
 
     /// #385: `\lsN` is Word's list identity (DOCX's `numId`). Items of one
