@@ -187,6 +187,11 @@ pub enum InputFormat {
     /// `Field: value` paragraphs and attendee / reminder / attachment lists —
     /// docling's `InputFormat.CALENDAR` (docling#4880).
     Calendar,
+    /// MediaWiki (#1301): an XML export (`Special:Export` / a dump — a
+    /// `.xml` whose root is `<mediawiki>`, routed by content) or standalone
+    /// wikitext (`.wiki`, `.wikitext`), either gzip-compressed (`.xml.gz`,
+    /// `.wiki.gz`); docling's `InputFormat.MEDIAWIKI` (docling#5536).
+    MediaWiki,
     /// A format only a backend registered on the converter reads (#680,
     /// [`DocumentConverter::register_backend`](crate::DocumentConverter::register_backend)):
     /// what [`DocumentConverter::load_file`](crate::DocumentConverter::load_file)
@@ -265,6 +270,7 @@ impl InputFormat {
             InputFormat::Feed => "feed",
             InputFormat::Boxnote => "boxnote",
             InputFormat::Calendar => "calendar",
+            InputFormat::MediaWiki => "mediawiki",
             InputFormat::Plugin => "plugin",
         }
     }
@@ -337,6 +343,7 @@ impl InputFormat {
             "feed" => InputFormat::Feed,
             "boxnote" => InputFormat::Boxnote,
             "calendar" => InputFormat::Calendar,
+            "mediawiki" => InputFormat::MediaWiki,
             "plugin" => InputFormat::Plugin,
             _ => return None,
         })
@@ -823,6 +830,10 @@ const EXTENSIONS: &[(&str, InputFormat)] = {
         // DjVu (#434): docling.rs extension, pure-Rust decode via `djvu-rs`.
         ("djvu", Djvu),
         ("djv", Djvu),
+        // MediaWiki wikitext (#1301, docling#5536); `.xml` exports and the
+        // gzip-compressed forms route by content (`source::refine_format`).
+        ("wiki", MediaWiki),
+        ("wikitext", MediaWiki),
         // METS/Google Books scan packages ship as `*.tar.gz`.
         ("gz", MetsGbs),
         ("targz", MetsGbs),

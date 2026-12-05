@@ -68,6 +68,7 @@ class InputFormat(str, enum.Enum):
     BOXNOTE = "boxnote"
     #: iCalendar files (``.ics``, docling#4880, #1032).
     CALENDAR = "calendar"
+    MEDIAWIKI = "mediawiki"
     #: A format only a registered backend reads (#680, ``register_backend``).
     PLUGIN = "plugin"
 

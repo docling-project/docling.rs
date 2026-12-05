@@ -14,6 +14,11 @@ DOCLING_RS_MAX_XML_DEPTH,limit,crates/docling/src/backend/xml_depth.rs
 DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS,limit,crates/docling/src/backend/latex.rs
 DOCLING_RS_LATEX_MAX_MACRO_EXPANSION_CHARS,limit,crates/docling/src/backend/latex.rs
 DOCLING_RS_MEMORY_WATERMARK_PCT,limit,crates/docling-serve/src/lib.rs
+DOCLING_RS_MEDIAWIKI_MAX_FILE_BYTES,limit,crates/docling/src/backend/mediawiki/mod.rs
+DOCLING_RS_MEDIAWIKI_MAX_INLINE_REFERENCE_BYTES,limit,crates/docling/src/backend/mediawiki/mod.rs
+DOCLING_RS_MEDIAWIKI_MAX_PAGE_CHARS,limit,crates/docling/src/backend/mediawiki/mod.rs
+DOCLING_RS_MEDIAWIKI_MAX_TOTAL_BYTES,limit,crates/docling/src/backend/mediawiki/mod.rs
+DOCLING_RS_MEDIAWIKI_MAX_TOTAL_TOKENIZER_WORK,limit,crates/docling/src/backend/mediawiki/mod.rs
 DOCLING_RS_SHEET_MAX_CELLS,limit,crates/docling/src/backend/xlsx.rs
 DOCLING_RS_ODS_MAX_REPEATED_CELLS,limit,crates/docling/src/backend/odf.rs
 DOCLING_RS_MAX_TABLE_CELLS,limit,crates/docling-core/src/limits.rs

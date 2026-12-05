@@ -503,7 +503,7 @@ fn html_unescape(text: &str) -> Option<String> {
 
 /// One reference after its `&`: the replacement and the bytes it consumed
 /// (`&` kept and nothing consumed when none matches).
-fn char_reference(tail: &str) -> (String, usize) {
+pub(crate) fn char_reference(tail: &str) -> (String, usize) {
     if let Some(num) = tail.strip_prefix('#') {
         let (hex, digits) = match num.strip_prefix(['x', 'X']) {
             Some(h) => (true, h),

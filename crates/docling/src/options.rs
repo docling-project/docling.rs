@@ -118,6 +118,13 @@ pub struct ConvertOptions {
     /// `none` (default: the notebook as written) or `text` (stream and
     /// `text/plain` results as code blocks, image outputs as pictures).
     pub ipynb_outputs: Option<String>,
+    /// MediaWiki (#1301): how `<ref>` citations render — `omit` (default),
+    /// `inline` or `list` (docling's `reference_mode`).
+    pub mediawiki_references: Option<String>,
+    /// MediaWiki (#1301): keep bold formatting (default `true`).
+    pub mediawiki_preserve_bold: Option<bool>,
+    /// MediaWiki (#1301): keep italic formatting (default `true`).
+    pub mediawiki_preserve_italic: Option<bool>,
     /// Document metadata (#679): where the file's own metadata (EPUB
     /// Dublin Core, Office properties, EXIF, audio tags, PDF Info) goes —
     /// `none` (default: nowhere, every export unchanged), `json` (a
@@ -621,6 +628,15 @@ pub const OPTIONS: &[OptionInfo] = &[
     row("ebcdic_layout"),
     row("encoding"),
     row("ipynb_outputs"),
+    row("mediawiki_references"),
+    OptionInfo {
+        cli: Some("--mediawiki-no-bold"),
+        ..row("mediawiki_preserve_bold")
+    },
+    OptionInfo {
+        cli: Some("--mediawiki-no-italic"),
+        ..row("mediawiki_preserve_italic")
+    },
     row("metadata"),
     row("track_changes"),
     row("extract_diagrams"),
@@ -860,6 +876,27 @@ impl ConvertOptions {
             .transpose()
     }
 
+    /// The MediaWiki reference mode `mediawiki_references` names (#1301);
+    /// `None` when unset (the converter's default, `omit`).
+    pub fn mediawiki_references(
+        &self,
+    ) -> Result<Option<crate::MediaWikiReferenceMode>, OptionsError> {
+        self.mediawiki_references
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                crate::MediaWikiReferenceMode::parse(s).ok_or_else(|| {
+                    OptionsError::new(
+                        "mediawiki_references",
+                        format!(
+                            "mediawiki_references must be one of omit, inline, list; got {s:?}"
+                        ),
+                    )
+                })
+            })
+            .transpose()
+    }
+
     /// The notebook outputs `ipynb_outputs` names (#673); `None` when unset
     /// (the converter's default, `none`).
     pub fn ipynb_outputs(&self) -> Result<Option<crate::IpynbOutputs>, OptionsError> {
@@ -1073,6 +1110,7 @@ impl ConvertOptions {
         self.page_range()?;
         self.document_timeout()?;
         self.ipynb_outputs()?;
+        self.mediawiki_references()?;
         self.formatting_fallback_mode()?;
         self.track_changes()?;
         self.extract_diagrams()?;
@@ -1392,6 +1430,15 @@ impl ConvertOptions {
         }
         if let Some(outputs) = self.ipynb_outputs()? {
             c = c.ipynb_outputs(outputs);
+        }
+        if let Some(mode) = self.mediawiki_references()? {
+            c = c.mediawiki_reference_mode(mode);
+        }
+        if let Some(v) = self.mediawiki_preserve_bold {
+            c = c.mediawiki_preserve_bold(v);
+        }
+        if let Some(v) = self.mediawiki_preserve_italic {
+            c = c.mediawiki_preserve_italic(v);
         }
         if let Some(mode) = self.metadata_output()? {
             c = c.metadata_output(mode);

@@ -142,6 +142,10 @@
 //! - `ipynb_outputs` — Jupyter notebooks (#673): `none` (default, the
 //!   notebook as written) | `text` (stream and `text/plain` results as code
 //!   blocks after their cell, image outputs as pictures)
+//! - `mediawiki_references` — MediaWiki (#1301): `omit` (default) |
+//!   `inline` (each `<ref>` citation in place) | `list` (numbered markers
+//!   and a References list); `mediawiki_preserve_bold` /
+//!   `mediawiki_preserve_italic` (default `true`) keep the emphasis
 //! - `metadata` — document metadata (#679): `none` (default) | `json` (a
 //!   `metadata` object in the docling JSON) | `frontmatter` (YAML front
 //!   matter at the top of the Markdown as well)
