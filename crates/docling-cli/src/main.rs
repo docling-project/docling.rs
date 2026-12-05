@@ -3811,6 +3811,16 @@ fn run_serve(args: Vec<String>) -> ExitCode {
                 Some(v) if !v.is_empty() => cfg.api_key = Some(v),
                 _ => return serve_usage("--api-key needs a key"),
             },
+            // docling-serve#715: the operator's pipeline policy
+            // (`DOCLING_SERVE_ALLOWED_PIPELINES` / `_DEFAULT_PIPELINE` when absent).
+            "--allowed-pipelines" => match it.next() {
+                Some(v) => cfg.allowed_pipelines = Some(v),
+                None => return serve_usage("--allowed-pipelines needs a list"),
+            },
+            "--default-pipeline" => match it.next() {
+                Some(v) => cfg.default_pipeline = Some(v),
+                None => return serve_usage("--default-pipeline needs a name"),
+            },
             // #892: the API without the web UI page (`DOCLING_RS_ENABLE_UI` /
             // `DOCLING_SERVE_ENABLE_UI` when absent); `--enable-ui` is
             // docling-serve's spelling of the default.
@@ -3838,7 +3848,7 @@ fn run_serve(args: Vec<String>) -> ExitCode {
 #[cfg(feature = "serve")]
 fn serve_usage(err: &str) -> ExitCode {
     eprintln!("error: {err}");
-    eprintln!("usage: docling-rs serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--strict] [--api-key KEY] [--no-ui | --enable-ui]");
+    eprintln!("usage: docling-rs serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--strict] [--api-key KEY] [--allowed-pipelines LIST] [--default-pipeline NAME] [--no-ui | --enable-ui]");
     ExitCode::from(2)
 }
 

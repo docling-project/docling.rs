@@ -3336,3 +3336,201 @@ async fn async_chunk_route_polls_to_a_chunk_response() {
     assert_eq!(v["chunks"].as_array().unwrap().len(), 2, "{v}");
     assert_eq!(v["documents"][0]["status"], "success");
 }
+
+// --- #1304: the 2026-12 docling-serve sync -------------------------------
+
+fn disposition(response: &axum::response::Response) -> String {
+    response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .unwrap_or_default()
+}
+
+/// docling-serve#732/#815: a compat zip of one document is `<stem>.zip`,
+/// `dclx` is an entry of it; several documents keep `converted_docs.zip`.
+#[tokio::test]
+async fn compat_zip_is_named_after_its_one_document_and_carries_dclx() {
+    let (ct, body) = upload(
+        &[("notes/Report.v2.md", b"# Doc\n\nText.\n")],
+        &[
+            ("target_type", "zip"),
+            ("to_formats", "md"),
+            ("to_formats", "dclx"),
+        ],
+    );
+    let response = app()
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        disposition(&response),
+        "attachment; filename=\"Report.v2.zip\""
+    );
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b".md"), "md entry missing");
+    assert!(has(b".dclx"), "dclx entry missing");
+
+    let (ct, body) = upload(
+        &[("a.md", b"# A\n"), ("b.md", b"# B\n")],
+        &[("target_type", "zip")],
+    );
+    let response = app()
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        disposition(&response),
+        "attachment; filename=\"converted_docs.zip\""
+    );
+}
+
+/// The `/v1/convert` zip target names its archive after a single source
+/// through the RFC 6266 helper: a `"` in the client's name cannot close the
+/// quoted parameter, and a non-ASCII name rides in `filename*`.
+#[tokio::test]
+async fn zip_target_download_name_is_escaped() {
+    let b64 = docling_b64("a,b\n1,2\n");
+    let body = format!(
+        r#"{{"sources": [{{"kind": "file", "base64_string": "{b64}", "filename": "Übersicht\"; filename*=x.csv"}}],
+            "target": {{"kind": "zip"}}, "to": "md"}}"#
+    );
+    let response = app().oneshot(json_convert(&body)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let d = disposition(&response);
+    assert!(d.is_ascii(), "{d}");
+    assert_eq!(
+        d,
+        "attachment; filename=\"Ubersicht_; filename_=x.zip\"; \
+         filename*=UTF-8''%C3%9Cbersicht_%3B%20filename_%3Dx.zip"
+    );
+}
+
+/// docling-serve#780: this server sends no callbacks, so a request
+/// registering some is refused as upstream refuses it with callbacks off —
+/// never silently dropped.
+#[tokio::test]
+async fn compat_callbacks_are_refused() {
+    let (ct, body) = upload(
+        &[("a.md", b"# A\n")],
+        &[("callbacks", "https://hooks.example/done")],
+    );
+    let response = app()
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let v = json_body(response).await;
+    assert_eq!(v["detail"], "Callbacks are disabled by server policy.");
+
+    let b64 = docling_b64("# A\n");
+    let body = format!(
+        r#"{{"sources": [{{"kind": "file", "base64_string": "{b64}", "filename": "a.md"}}],
+            "callbacks": [{{"url": "https://hooks.example/done"}}]}}"#
+    );
+    let response = app()
+        .oneshot(post(
+            "/v1/convert/source",
+            "application/json",
+            body.into_bytes(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // An empty list registers nothing.
+    let body = format!(
+        r#"{{"sources": [{{"kind": "file", "base64_string": "{b64}", "filename": "a.md"}}],
+            "callbacks": []}}"#
+    );
+    let response = app()
+        .oneshot(post(
+            "/v1/convert/source",
+            "application/json",
+            body.into_bytes(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// docling-serve#715: the operator's pipeline allowlist, on both APIs.
+#[tokio::test]
+async fn pipelines_outside_the_allowlist_are_refused() {
+    let standard_only = || {
+        router(ServeConfig {
+            allowed_pipelines: Some("standard".into()),
+            ..ServeConfig::default()
+        })
+    };
+    let (ct, body) = upload(&[("a.md", b"# A\n")], &[("pipeline", "vlm")]);
+    let response = standard_only()
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let v = json_body(response).await;
+    assert_eq!(
+        v["detail"],
+        "pipeline 'vlm' is not allowed. Allowed values: ['standard']."
+    );
+
+    let (ct, body) = multipart("a.md", b"# A\n", &[("pipeline", "vlm")]);
+    let response = standard_only()
+        .oneshot(convert_request(&ct, body, ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Unnamed or named `standard`, a request converts.
+    for fields in [&[][..], &[("pipeline", "standard")][..]] {
+        let (ct, body) = upload(&[("a.md", b"# A\n")], fields);
+        let response = standard_only()
+            .oneshot(post("/v1/convert/file", &ct, body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{fields:?}");
+    }
+
+    // Only `vlm` allowed: an explicit `standard` is the one refused.
+    let vlm_only = router(ServeConfig {
+        allowed_pipelines: Some(r#"["vlm"]"#.into()),
+        default_pipeline: Some("vlm".into()),
+        ..ServeConfig::default()
+    });
+    let (ct, body) = upload(&[("a.md", b"# A\n")], &[("pipeline", "standard")]);
+    let response = vlm_only
+        .oneshot(post("/v1/convert/file", &ct, body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        json_body(response).await["detail"],
+        "pipeline 'standard' is not allowed. Allowed values: ['vlm']."
+    );
+}
+
+/// docling-serve#715: a policy that cannot be served refuses to start.
+#[tokio::test]
+async fn an_unservable_pipeline_policy_refuses_to_start() {
+    for (allowed, default) in [
+        (Some("vlm"), None),
+        (Some("standard,turbo"), None),
+        (None, Some("asr")),
+        (Some("[vlm"), Some("vlm")),
+    ] {
+        let cfg = ServeConfig {
+            addr: "127.0.0.1:0".into(),
+            allowed_pipelines: allowed.map(str::to_string),
+            default_pipeline: default.map(str::to_string),
+            ..ServeConfig::default()
+        };
+        assert!(
+            docling_serve::serve(cfg).await.is_err(),
+            "{allowed:?} / {default:?}"
+        );
+    }
+}
