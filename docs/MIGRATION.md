@@ -435,7 +435,8 @@ converted once more as that format with a warning.
   - `<ol start>` is read by the HTML integer rules — ` 3`, `+3`, `3.5` start at 3, `-5`, `²` or a value above 2³¹−1 at 1 (docling#4713, #771)
   - `--use-web-browser` keeps the text of a page that declares a non-UTF-8 charset (docling#4468, #772)
 
-- #1300 (docling#5545): a `<details>` inside a table cell stays in the cell in the JSON — its `details` section group is returned to the table walk, so the cell is a rich cell holding it (it was parented outside the table, the cell plain `Show exampleRun it twice`); the Markdown was already right. Still open from the same sync: `<span data-math-tex>` as an inline formula, a list item's `<figure><img><figcaption>` caption kept on the picture, a `<dl>` nested in a `<dt>` (docling#5536's HTML side)
+- #1300 (docling#5545): a `<details>` inside a table cell stays in the cell in the JSON — its `details` section group is returned to the table walk, so the cell is a rich cell holding it (it was parented outside the table, the cell plain `Show exampleRun it twice`); the Markdown was already right.
+- #1300 (docling#5536's HTML side), both walks: `<span data-math-tex="E=mc^2">` is an inline formula holding the attribute's TeX — `Before $E=mc^2$ after.`, a `formula` item in an inline group in the JSON, a `<formula>` run in DocLang; its rendered children are not read, a blank attribute keeps them; a paragraph that is one formula alone is a display `$$…$$` formula item, a list item that is one a `formula` child of the item. A list item's `<figure><img><figcaption>` gives its caption to the picture (`- item`, `cap` above the `<!-- image -->`), no longer folded into the item text. A `<dl>` nested in a `<dt>` is a description list under that term (it was flattened into the term's text, and missing from the JSON); a `<dd>` holding a `<dl>` takes the nested path only under a term
 
 #### AsciiDoc
 

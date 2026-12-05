@@ -156,11 +156,18 @@ struct Part {
     hyperlink: Option<String>,
     formatting: Option<Formatting>,
     code: bool,
+    /// An inline formula (docling#5536's `data-math-tex` span): `text` is
+    /// the TeX, the item a `formula`.
+    formula: bool,
 }
 
 impl Part {
+    /// upstream's `simplify_text_elements` merge test: a formula never
+    /// merges with a neighbour.
     fn same_annotation(&self, other: &Part) -> bool {
-        self.hyperlink == other.hyperlink
+        !self.formula
+            && !other.formula
+            && self.hyperlink == other.hyperlink
             && self.formatting == other.formatting
             && self.code == other.code
     }
@@ -963,6 +970,32 @@ impl<'a> Walker<'a> {
                 if suppressed(e) || is_checkbox_like(e) || is_checkbox_label_tag(el) {
                     return Vec::new();
                 }
+                // docling#5536: a list item's walk leaves out the
+                // `<figcaption>` of a `<figure>` holding an `<img>` — the
+                // picture emits it as its own caption.
+                if ignore_list
+                    && e.name() == "figcaption"
+                    && el.parent().and_then(ElementRef::wrap).is_some_and(|f| {
+                        f.value().name() == "figure"
+                            && f.descendants()
+                                .any(|d| d.value().as_element().is_some_and(|x| x.name() == "img"))
+                    })
+                {
+                    return Vec::new();
+                }
+                // docling#5536: `<span data-math-tex="…">` is one formula
+                // part holding the attribute's TeX (blank → the children).
+                if e.name() == "span" {
+                    if let Some(tex) = super::html::math_tex(e) {
+                        return vec![Part {
+                            text: tex.to_string(),
+                            hyperlink: self.hyperlink.clone(),
+                            formatting: self.formatting(),
+                            code: false,
+                            formula: true,
+                        }];
+                    }
+                }
                 let mut out = Vec::new();
                 // Where a block child starts or ends in `out`: a word boundary.
                 let mut block_edges: Vec<usize> = Vec::new();
@@ -1036,6 +1069,7 @@ impl<'a> Walker<'a> {
             hyperlink: self.hyperlink.clone(),
             formatting: self.formatting(),
             code: self.in_code(),
+            formula: false,
         };
         if !text.is_empty() {
             return vec![part(text)];
@@ -1092,12 +1126,12 @@ impl<'a> Walker<'a> {
     fn emit_part(&mut self, part: &Part, seg: &str, formatting: Option<Formatting>) -> usize {
         let text = clean_unicode(seg);
         let orig = Some(seg.to_string());
-        if part.code {
+        if part.code && !part.formula {
             self.add_code(text, orig, None, formatting, part.hyperlink.clone())
         } else {
             let parent = self.parent();
             self.add_annotated(
-                "text",
+                if part.formula { "formula" } else { "text" },
                 text,
                 orig,
                 formatting,
@@ -1594,13 +1628,27 @@ impl<'a> Walker<'a> {
                         );
                         if let Some(dt) = current_dt {
                             self.set_parent(self.level + 1, Some(dt));
+                            // docling#5536: a `<dl>` nested in the term is
+                            // processed under it (it used to be dropped —
+                            // the term's text leaves nested lists out).
+                            let has_nested_dl = child
+                                .children()
+                                .filter_map(ElementRef::wrap)
+                                .any(|c| c.value().name() == "dl");
+                            if has_nested_dl {
+                                self.with_list_item_context(Some(dt), |w| {
+                                    w.process_list_item_nested_content(child)
+                                });
+                            }
                         }
                     } else {
                         let has_nested_dl = child
                             .children()
                             .filter_map(ElementRef::wrap)
                             .any(|c| c.value().name() == "dl");
-                        if has_nested_dl {
+                        // docling#5536: the nested-`<dl>` path only under a
+                        // term; a leading `<dd>` is an ordinary description.
+                        if has_nested_dl && current_dt.is_some() {
                             dd_group = None;
                             if let Some(dt) = current_dt {
                                 self.with_list_item_context(Some(dt), |w| {
@@ -1889,7 +1937,9 @@ impl<'a> Walker<'a> {
             enumerated,
             marker: marker.to_string(),
         };
-        if min_parts.len() > 1 {
+        // A lone formula is complex content too (docling#5536): the item
+        // holds it as a `formula` child.
+        if min_parts.len() > 1 || min_parts[0].formula {
             let item = self.tree.add(
                 Some(parent),
                 self.layer,
@@ -2174,6 +2224,7 @@ impl<'a> Walker<'a> {
                 hyperlink: Some(docling_href(a)),
                 formatting: None,
                 code: false,
+                formula: false,
             });
         }
         // The first picture of a figure claims its `<figcaption>`; a later
@@ -2198,6 +2249,7 @@ impl<'a> Walker<'a> {
                     hyperlink: None,
                     formatting: None,
                     code: false,
+                    formula: false,
                 });
             }
         }
@@ -2402,9 +2454,10 @@ fn normalize_whitespace(parts: Vec<Part>) -> Vec<Part> {
         let trailing = !trail.is_empty();
         if (pending || !lead.is_empty()) && !kept.is_empty() {
             let last = kept.last_mut().expect("non-empty");
-            if !last.code {
+            // Keep boundary whitespace outside code and formula delimiters.
+            if !(last.code || last.formula) {
                 last.text.push(' ');
-            } else if !at.code {
+            } else if !(at.code || at.formula) {
                 core.insert(0, ' ');
             } else {
                 kept.push(Part {
@@ -2412,6 +2465,7 @@ fn normalize_whitespace(parts: Vec<Part>) -> Vec<Part> {
                     hyperlink: None,
                     formatting: None,
                     code: false,
+                    formula: false,
                 });
             }
         }
@@ -2498,6 +2552,7 @@ fn to_single(parts: &[Part]) -> Part {
         hyperlink,
         formatting,
         code,
+        formula: false,
     }
 }
 
@@ -2546,6 +2601,7 @@ mod tests {
                 ..Formatting::default()
             }),
             code: false,
+            formula: false,
         };
         let out = simplify(vec![
             p("a", false),
@@ -2568,6 +2624,7 @@ mod tests {
             hyperlink: None,
             formatting: None,
             code: false,
+            formula: false,
         };
         let lists = split_by_newline(&[p(format!("a {BR} b{BR}{BR}c ")), p("d".into())]);
         let texts: Vec<Vec<&str>> = lists
@@ -3187,5 +3244,83 @@ mod tests {
         assert!(t.blocks[p79 + 1]
             .text
             .starts_with("80 Zu den Bestandteilen"));
+    }
+
+    fn dump(t: &ItemTree) -> Vec<(String, String, Option<usize>)> {
+        t.items
+            .iter()
+            .map(|it| (label(it), text(it).to_string(), it.parent))
+            .collect()
+    }
+
+    /// docling#5536 (#1300): `<span data-math-tex>` is an inline `formula`
+    /// item holding the attribute's TeX — its rendered children unread; a
+    /// blank attribute keeps the children's text.
+    #[test]
+    fn math_tex_span_is_an_inline_formula() {
+        let t = tree(
+            r#"<body><p>Before <span data-math-tex="E=mc^2">E = mc<sup>2</sup></span> after.</p><p><span data-math-tex=" ">Visible</span> text.</p></body>"#,
+        );
+        let s = |l: &str, t: &str, p: Option<usize>| (l.to_string(), t.to_string(), p);
+        assert_eq!(
+            dump(&t),
+            [
+                s("inline:group", "", None),
+                s("text", "Before ", Some(0)),
+                s("formula", "E=mc^2", Some(0)),
+                s("text", " after.", Some(0)),
+                s("text", "Visible text.", None),
+            ]
+        );
+    }
+
+    /// docling#5536: a list item's `<figure><img><figcaption>` keeps the
+    /// caption with its picture, out of the item text.
+    #[test]
+    fn list_figure_keeps_caption_with_its_picture() {
+        let t = tree(
+            r#"<body><ul><li>item <figure><img src="test.png"><figcaption>cap</figcaption></figure></li></ul></body>"#,
+        );
+        let s = |l: &str, t: &str, p: Option<usize>| (l.to_string(), t.to_string(), p);
+        assert_eq!(
+            dump(&t),
+            [
+                s("list:list", "", None),
+                s("list_item", "item", Some(0)),
+                s("picture", "", Some(1)),
+                s("caption", "cap", Some(2)),
+            ]
+        );
+        match &t.items[2].kind {
+            TreeKind::Picture { captions, .. } => assert_eq!(captions, &vec![3]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// docling#5536: a `<dl>` nested in a `<dt>` is processed under that
+    /// term; a leading `<dd>` holding a `<dl>` is an ordinary description.
+    #[test]
+    fn dl_nested_in_dt_goes_under_the_term() {
+        let t = tree(
+            r#"<body><dl><dt>Term<dl><dt>Inner</dt><dd>inner def</dd></dl></dt><dd>def</dd></dl><dl><dd>lead<dl><dt>T2</dt></dl></dd></dl></body>"#,
+        );
+        let s = |l: &str, t: &str, p: Option<usize>| (l.to_string(), t.to_string(), p);
+        assert_eq!(
+            dump(&t),
+            [
+                s("list:description list", "", None),
+                s("list_item", "Term", Some(0)),
+                s("list:description list", "", Some(1)),
+                s("list_item", "Inner", Some(2)),
+                s("list:descriptions", "", Some(3)),
+                s("list_item", "inner def", Some(4)),
+                s("list:descriptions", "", Some(1)),
+                s("list_item", "def", Some(6)),
+                s("list:description list", "", None),
+                s("list_item", "lead", Some(8)),
+                s("list:description list", "", Some(9)),
+                s("list_item", "T2", Some(10)),
+            ]
+        );
     }
 }
