@@ -494,8 +494,11 @@ impl ExportReader {
         if name != "text" && present {
             return;
         }
-        let keep = !present
-            && !(name == "text" && attrs.iter().any(|a| a == "deleted" || a == "location"));
+        // A suppressed revision's `<text deleted="deleted"/>` and a stub
+        // dump's `<text location="…"/>` (stored outside the file) hold no
+        // content to keep.
+        let hidden = name == "text" && attrs.iter().any(|a| a == "deleted" || a == "location");
+        let keep = !(present || hidden);
         self.field = Some(Field {
             name: name.to_string(),
             depth: self.depth,
