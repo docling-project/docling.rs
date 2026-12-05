@@ -10,13 +10,12 @@ venv — see scripts/conformance/setup-docling.sh)
 
     python scripts/dev/gen_omml_unicode.py > crates/docling/src/backend/omml_unicode.rs
 
-Deliberate differences from docling's strings, all checked below:
+docling unwraps pylatexenc's `\\ensuremath{…}` keeping the braces of the
+macro inside it (`ℝ` → `\\mathbb{R}`) since docling-project/docling#5609;
+before it every closing brace became a space (`\\mathbb{R`), and this script
+carried its own unwrapping. Every entry is now docling's string byte for byte
+but the deliberate differences below, all checked:
 
-- docling unwraps pylatexenc's `\\ensuremath{…}` with `replace("}", " ")`,
-  which turns *every* closing brace into a space, so a macro with an argument
-  comes out unbalanced (`ℝ` → `\\mathbb{R`, `𝐀` → `\\mathbf{A`). Here only the
-  wrapper's own brace is dropped; every character docling already gets right
-  keeps docling's string byte for byte.
 - `{` and `}` are left out of the table: pylatexenc's `{\\{}` / `{\\}}` go
   through `do_r`'s brace un-escaping afterwards and come out as `\\{\\{\\}` or an
   unbalanced `{\\}\\}`, so the Rust port escapes a literal brace with
@@ -63,8 +62,6 @@ RANGES = [
     (0x2900, 0x2AFF),  # Supplemental Arrows-B, Misc. Math Symbols-B, Supplemental Operators
     (0x1D400, 0x1D7FF),  # Mathematical Alphanumeric Symbols
 ]
-
-ENSUREMATH = "\\ensuremath{"
 
 # Characters left out of the table: `do_r` escapes them itself.
 SKIP = {"{", "}"}
@@ -144,40 +141,6 @@ def balanced(s: str) -> bool:
     return depth == 0
 
 
-def unwrap_ensuremath(s: str) -> str:
-    """`process_unicode`'s `\\ensuremath{…}` unwrapping, keeping inner braces."""
-    while (i := s.find(ENSUREMATH)) >= 0:
-        depth = 1
-        j = i + len(ENSUREMATH)
-        while depth:
-            if s[j] == "\\":
-                j += 2
-                continue
-            depth += {"{": 1, "}": -1}.get(s[j], 0)
-            j += 1
-        s = s[:i] + " " + s[i + len(ENSUREMATH) : j - 1] + " " + s[j:]
-    return s
-
-
-def process_unicode(conv: oMath2Latex, ch: str) -> str:
-    """docling's `process_unicode`, with only the brace handling changed."""
-    if ch in conv._MATH_CHAR_MAP:
-        return conv._MATH_CHAR_MAP[ch]
-    out = conv.u.unicode_to_latex(ch)
-    if (
-        not ch.startswith("{")
-        and out.startswith("{")
-        and not ch.endswith("}")
-        and out.endswith("}")
-    ):
-        out = f" {out[1:-1]} "
-    if ENSUREMATH in out:
-        out = unwrap_ensuremath(out)
-    if out.strip().startswith("\\text"):
-        out = f" \\text{{{out}}} "
-    return out
-
-
 def text_mode(s: str) -> str | None:
     """The command of a ` \\text{ \\textxxx } ` entry, else None."""
     s = s.strip()
@@ -221,10 +184,9 @@ def main() -> None:
             else:
                 # docling no longer writes it in text mode: drop the override.
                 assert ch not in MATH_MODE and ch not in AS_TYPED, (hex(cp), upstream)
-            ours = OVERRIDES.get(ch) or process_unicode(conv, ch)
-            if balanced(upstream) and ch not in OVERRIDES:
-                # Where docling's string is well-formed it is kept as is.
-                assert ours == upstream, (hex(cp), upstream, ours)
+            ours = OVERRIDES.get(ch, upstream)
+            # docling's strings are well-formed since docling#5609; one that
+            # is not stops the script rather than reach the table.
             assert balanced(ours), (hex(cp), ours)
             if ours != ch:
                 rows.append((ch, ours))
@@ -236,8 +198,7 @@ def main() -> None:
         "//!\n"
         "//! Source: docling's `oMath2Latex.process_unicode` on pylatexenc "
         f"{importlib.metadata.version('pylatexenc')},\n"
-        "//! with the `\\ensuremath{…}` wrapper dropped without the braces of the\n"
-        "//! macro inside it, `{` and `}` left to `escape_latex`, `√` as `\\surd`\n"
+        "//! with `{` and `}` left to `escape_latex`, `√` as `\\surd`\n"
         "//! and docling's text-mode commands math renderers reject as math-mode\n"
         "//! ones or the character (see the script). Characters that map to\n"
         "//! themselves are left out.\n"
