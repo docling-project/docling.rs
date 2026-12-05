@@ -1,0 +1,16 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <seconds value="2"/>
+    Inside a group.
+  </track>
+  <table>
+    <fcel/>
+    <track>
+      <bdiv/>
+      <seconds value="3"/>
+      Inside a table cell.
+    </track>
+    <nl/>
+  </table>
+</doclang>

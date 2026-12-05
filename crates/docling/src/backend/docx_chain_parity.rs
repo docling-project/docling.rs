@@ -113,7 +113,7 @@ fn node_words(node: &Node, into: &mut Words) {
             }
         }
         Node::Group { children, .. }
-        | Node::TrackItem { children }
+        | Node::TrackItem { children, .. }
         | Node::PictureChildren(children) => {
             for c in children {
                 node_words(c, into);

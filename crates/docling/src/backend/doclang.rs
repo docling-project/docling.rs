@@ -262,9 +262,7 @@ fn walk_body(parent: XmlNode, out: &mut Vec<Node>, threads: &mut Threads) {
             "code" => push_float(el, el, Vec::new(), Vec::new(), out),
             "list" => parse_list(el, 0, out),
             "table" | "picture" => push_float(el, el, Vec::new(), Vec::new(), out),
-            // docling-core#880: a media track is not supported yet — skipped
-            // with all its content (the tree walk warns).
-            "track" => {}
+            "track" => out.push(parse_track(el)),
             // A nameless group wrapping one float and its satellites — the
             // float's footnotes, extra captions — is the float.
             "group" if attr(el, "name").is_none_or(str::is_empty) && float_host(el).is_some() => {
@@ -1255,6 +1253,64 @@ fn push_float(
                 None => notes(out),
             }
         }
+    }
+}
+
+/// A `<track>` (docling-core#940) as a [`Node::TrackItem`]: each turn its
+/// text wrapped in the block's [`Node::Track`] timing — the text item a
+/// track's cue is, which Markdown prints as is — each `<frame>` a picture
+/// with an instant at the block's start. The cue blocks are read by
+/// [`super::doclang_tree::parse_track`], as the tree walk reads them.
+fn parse_track(el: XmlNode) -> Node {
+    let layer = super::doclang_tree::layer_of(el);
+    let (_, blocks) = super::doclang_tree::parse_track(el);
+    let mut children = Vec::new();
+    for block in blocks {
+        for cue in block.cues {
+            let (track, cue, inner) = match cue {
+                super::doclang_tree::TrackCue::Turn { text, voice } => (
+                    docling_core::tree::TreeTrack {
+                        start_time: block.start as f64 / 1000.0,
+                        end_time: block.end as f64 / 1000.0,
+                        identifier: None,
+                        voice,
+                    },
+                    text.clone(),
+                    Node::Paragraph { text },
+                ),
+                super::doclang_tree::TrackCue::Frame(frame) => {
+                    let captions = head_captions(frame);
+                    let caption = (!captions.is_empty()).then(|| captions.join(" "));
+                    (
+                        docling_core::tree::TreeTrack {
+                            start_time: block.start as f64 / 1000.0,
+                            end_time: block.start as f64 / 1000.0,
+                            identifier: None,
+                            voice: None,
+                        },
+                        String::new(),
+                        parse_picture(frame, caption),
+                    )
+                }
+            };
+            children.push(Node::Track {
+                track,
+                cue,
+                inner: Box::new(inner),
+            });
+        }
+    }
+    let captions = head_captions(el);
+    let track = Node::TrackItem {
+        caption: (!captions.is_empty()).then(|| captions.join(" ")),
+        children,
+    };
+    match layer {
+        Some(layer) => Node::Furniture {
+            layer,
+            inner: Box::new(track),
+        },
+        None => track,
     }
 }
 

@@ -1,0 +1,17 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <seconds value="0"/>
+    Cold open, no chapter yet.
+    <bdiv/>
+    <seconds value="20"/>
+    Welcome, everyone.
+    <bdiv/>
+    <seconds value="50"/>
+    Still the introduction; this cue block starts no chapter.
+    <bdiv/>
+    <minutes value="1"/>
+    <seconds value="30"/>
+    <![CDATA[Let's start with some history.]]>
+  </track>
+</doclang>

@@ -1,0 +1,14 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <seconds value="4"/>
+    <seconds value="12"/>
+    <voice>Alice</voice>
+    <![CDATA[That's the long version.]]>
+    <bdiv/>
+    <seconds value="4"/>
+    <seconds value="6"/>
+    <voice>Bob</voice>
+    Yep.
+  </track>
+</doclang>

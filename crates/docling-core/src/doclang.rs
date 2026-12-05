@@ -100,6 +100,131 @@ impl Out {
     }
 }
 
+/// A transcript turn of a `<track>` (docling-core#940's `_TrackTurn`): its
+/// text and its voice.
+pub(crate) struct TrackTurn {
+    pub text: String,
+    pub voice: Option<String>,
+}
+
+/// One cue of a `<track>`: a turn, or a frame (`F`: whatever the writer
+/// needs to write it) — each with its start and end in milliseconds.
+pub(crate) enum TrackCue<F> {
+    Turn(TrackTurn),
+    Frame(F),
+}
+
+/// Python's `round(seconds * 1000)` — half to even, as upstream rounds a
+/// `TrackSource` time to the milliseconds a timestamp run writes.
+pub(crate) fn track_msecs(seconds: f64) -> u64 {
+    (seconds * 1000.0).round_ties_even().max(0.0) as u64
+}
+
+/// `_create_timestamp_tokens`: `<seconds>` plus the other non-zero units
+/// (DocLang 0.10's `hours`, `minutes`, `seconds`, `msecs`).
+fn timestamp_tokens(msecs: u64) -> String {
+    let (hours, rest) = (msecs / 3_600_000, msecs % 3_600_000);
+    let (minutes, rest) = (rest / 60_000, rest % 60_000);
+    let (seconds, millis) = (rest / 1000, rest % 1000);
+    let mut s = String::new();
+    for (token, value) in [
+        ("hours", hours),
+        ("minutes", minutes),
+        ("seconds", seconds),
+        ("msecs", millis),
+    ] {
+        if value != 0 || token == "seconds" {
+            s.push_str(&format!("<{token} value=\"{value}\"/>"));
+        }
+    }
+    s
+}
+
+/// The cue blocks of a `<track>` (docling-core#940's `_track_cue_blocks`
+/// and the body `_serialize_track_cues` writes), minified: consecutive turns
+/// with the same start and end share a block; a frame is the still at its
+/// start, so it joins the first block that starts then and has no frame
+/// yet, else gets a block of its own; the blocks in start order. Each block
+/// is `<bdiv/>`, its start, its end when later than the start (an instant
+/// has none), its `<frame>` (`frame` writes the element's inside), then
+/// each turn — after its `<voice>`, or an empty one ending the previous
+/// turn's when it has none.
+pub(crate) fn track_cues_markup<F>(
+    mut cues: Vec<(u64, u64, TrackCue<F>)>,
+    mut frame: impl FnMut(F) -> String,
+) -> String {
+    struct Block<F> {
+        start: u64,
+        end: u64,
+        frame: Option<F>,
+        turns: Vec<TrackTurn>,
+    }
+    // `sorted(cues, key=start)`: stable, as Rust's sort is.
+    cues.sort_by_key(|c| c.0);
+    let mut blocks: Vec<Block<F>> = Vec::new();
+    let mut frames = Vec::new();
+    for (start, end, cue) in cues {
+        match cue {
+            TrackCue::Turn(turn) => {
+                if blocks
+                    .last()
+                    .is_none_or(|b| (b.start, b.end) != (start, end))
+                {
+                    blocks.push(Block {
+                        start,
+                        end,
+                        frame: None,
+                        turns: Vec::new(),
+                    });
+                }
+                if let Some(b) = blocks.last_mut() {
+                    b.turns.push(turn);
+                }
+            }
+            TrackCue::Frame(f) => frames.push((start, f)),
+        }
+    }
+    for (start, f) in frames {
+        match blocks
+            .iter_mut()
+            .find(|b| b.start == start && b.frame.is_none())
+        {
+            Some(b) => b.frame = Some(f),
+            None => blocks.push(Block {
+                start,
+                end: start,
+                frame: Some(f),
+                turns: Vec::new(),
+            }),
+        }
+    }
+    blocks.sort_by_key(|b| b.start);
+    let mut body = String::new();
+    for block in blocks {
+        body.push_str("<bdiv/>");
+        body.push_str(&timestamp_tokens(block.start));
+        if block.end > block.start {
+            body.push_str(&timestamp_tokens(block.end));
+        }
+        if let Some(f) = block.frame {
+            body.push_str(&format!("<frame>{}</frame>", frame(f)));
+        }
+        for (i, turn) in block.turns.into_iter().enumerate() {
+            match &turn.voice {
+                Some(v) => body.push_str(&format!(
+                    "<voice>{}</voice>",
+                    crate::doclang_xml::escape_text(v, true)
+                )),
+                // An empty voice ends the previous turn's.
+                None if i > 0 => body.push_str("<voice></voice>"),
+                None => {}
+            }
+            body.push_str(&crate::doclang_xml::escape_text(&turn.text, true));
+        }
+    }
+    body
+}
+
 /// Reverse the Markdown-oriented escaping backends bake into node text
 /// (`&amp;`/`&lt;`/`&gt;` and `\_`), recovering the raw text DocLang serializes:
 /// XML-1.0-illegal characters (C0 controls minus tab/LF/CR, U+FFFE/U+FFFF)
@@ -1186,11 +1311,8 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 }
                 emit_list(out, depth, nodes, i, *l);
             }
-            // Until the `<track>` writer (K3) a track's cues render in place,
-            // as they did before docling-core#940 gave them a container.
-            Node::TrackItem { children } => {
-                let mut j = 0usize;
-                emit_nodes(out, depth, children, &mut j, 0);
+            Node::TrackItem { caption, children } => {
+                emit_track(out, depth, caption.as_deref(), children);
                 *i += 1;
             }
             // DocLang has no group element: a group's children render in place.
@@ -1634,26 +1756,7 @@ fn emit_picture(
     // encoded bytes otherwise (pixel_digest.rs).
     // The index counts every body picture, image-less ones too — docling's
     // `_with_pictures_refs` bumps `img_count` per `PictureItem`, not per image.
-    let idx = out.pic_index;
-    out.pic_index += 1;
-    let src = image.and_then(|img| {
-        match out.pictures {
-            Pictures::Placeholder => return None,
-            Pictures::Embedded => return Some(crate::pixel_digest::docling_data_uri(img).1),
-            Pictures::Referenced { .. } => {}
-        }
-        let path = format!(
-            "assets/image_{idx:06}_{}.png",
-            out.digests.digest(&img.data)
-        );
-        if out.assets.is_some() {
-            let bytes = out.digests.take_png(&img.data);
-            if let Some(assets) = out.assets.as_mut() {
-                assets.push((path.clone(), bytes));
-            }
-        }
-        Some(path)
-    });
+    let src = picture_src(out, image);
     if location.is_none() && caption.is_none() && src.is_none() {
         out.push(depth, "<picture></picture>".to_string());
         return;
@@ -1672,6 +1775,95 @@ fn emit_picture(
         out.push(depth + 1, format!("<src uri=\"{}\"/>", attr_escape(&s)));
     }
     out.push(depth, "</picture>".to_string());
+}
+
+/// The `<src>` URI of the next body picture's `image` per the image mode,
+/// counting the picture whether it has an image or not.
+fn picture_src(out: &mut Out, image: Option<&crate::document::PictureImage>) -> Option<String> {
+    let idx = out.pic_index;
+    out.pic_index += 1;
+    let img = image?;
+    match out.pictures {
+        Pictures::Placeholder => return None,
+        Pictures::Embedded => return Some(crate::pixel_digest::docling_data_uri(img).1),
+        Pictures::Referenced { .. } => {}
+    }
+    let path = format!(
+        "assets/image_{idx:06}_{}.png",
+        out.digests.digest(&img.data)
+    );
+    if out.assets.is_some() {
+        let bytes = out.digests.take_png(&img.data);
+        if let Some(assets) = out.assets.as_mut() {
+            assets.push((path.clone(), bytes));
+        }
+    }
+    Some(path)
+}
+
+/// docling-core#940's `<track>` for a [`Node::TrackItem`] — an ASR or video
+/// transcript: a cue block per time ([`track_cues_markup`]), each segment a
+/// turn of its words (the [`Node::Track`]'s `cue`, not the `[time: …]`
+/// paragraph Markdown shows), each frame its block's `<frame>` with the
+/// picture's caption, description and `<src>`. A child that is no timed
+/// item (a blank segment's paragraph) is left out, as upstream leaves out
+/// a track child that is no cue. One minified fragment: the
+/// post-processing lays it out as docling-core does.
+fn emit_track(out: &mut Out, depth: i32, caption: Option<&str>, children: &[Node]) {
+    // `_with_pictures_refs` numbers a track (its cover) with the pictures,
+    // cover or not — the frames after it count from the next index.
+    picture_src(out, None);
+    let mut cues = Vec::new();
+    for child in children {
+        let Node::Track { track, cue, inner } = child else {
+            crate::debug_log!("doclang: a track child that is no timed item is not serialized");
+            continue;
+        };
+        let (start, end) = (track_msecs(track.start_time), track_msecs(track.end_time));
+        match inner.as_ref() {
+            Node::Picture { .. } => cues.push((start, end, TrackCue::Frame(inner.as_ref()))),
+            _ => cues.push((
+                start,
+                end,
+                TrackCue::Turn(TrackTurn {
+                    text: cue.clone(),
+                    voice: track.voice.clone(),
+                }),
+            )),
+        }
+    }
+    let body = track_cues_markup(cues, |frame| {
+        let Node::Picture {
+            caption,
+            image,
+            description,
+            ..
+        } = frame
+        else {
+            return String::new();
+        };
+        let mut s = String::new();
+        if let Some(c) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
+            s.push_str(&format!("<caption>{}</caption>", escape_text(c)));
+        }
+        if let Some(d) = description {
+            s.push_str(&format!(
+                "<description>{}</description>",
+                crate::doclang_xml::escape_text(&d.text, true)
+            ));
+        }
+        if let Some(src) = picture_src(out, image.as_ref()) {
+            s.push_str(&format!("<src uri=\"{}\"/>", attr_escape(&src)));
+        }
+        s
+    });
+    let head = caption
+        .filter(|c| !c.trim().is_empty())
+        .map(|c| format!("<caption>{}</caption>", escape_text(c)))
+        .unwrap_or_default();
+    if !head.is_empty() || !body.is_empty() {
+        out.push(depth, format!("<track>{head}{body}</track>"));
+    }
 }
 
 /// A `<caption>` — inline when plain text, or block form with an `<href uri=…/>`
@@ -2194,6 +2386,39 @@ fn emit_field_region(out: &mut Out, depth: i32, items: &[FieldItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// docling-core#940's cue blocks: turns with the same times share a
+    /// block, a voice before each turn that has one and an empty one ending
+    /// a speaker's turn, a frame joining the block that starts at its time
+    /// (else a block of its own, an instant with no end), the blocks in
+    /// start order; times rounded half to even, as Python's `round`.
+    #[test]
+    fn track_cue_blocks_follow_docling_core() {
+        let turn = |text: &str, voice: Option<&str>| {
+            TrackCue::<&str>::Turn(TrackTurn {
+                text: text.into(),
+                voice: voice.map(str::to_string),
+            })
+        };
+        let cues = vec![
+            (4_000, 6_500, turn("Second", None)),
+            (0, 3_723_500, turn("Hi", Some("Ann"))),
+            (0, 3_723_500, turn("there", None)),
+            (4_000, 4_000, TrackCue::Frame("f1")),
+            (9_000, 9_000, TrackCue::Frame("f2")),
+        ];
+        assert_eq!(
+            track_cues_markup(cues, |f| format!("<src uri=\"{f}\"/>")),
+            "<bdiv/><seconds value=\"0\"/><hours value=\"1\"/><minutes value=\"2\"/>\
+             <seconds value=\"3\"/><msecs value=\"500\"/><voice>Ann</voice>Hi<voice></voice>there\
+             <bdiv/><seconds value=\"4\"/><seconds value=\"6\"/><msecs value=\"500\"/>\
+             <frame><src uri=\"f1\"/></frame>Second\
+             <bdiv/><seconds value=\"9\"/><frame><src uri=\"f2\"/></frame>"
+        );
+        assert_eq!(track_msecs(0.0005), 0);
+        assert_eq!(track_msecs(0.0015), 2);
+        assert_eq!(track_msecs(2.12), 2120);
+    }
 
     /// #1207: a PDF paragraph the assembler joined across a page break
     /// (#1127) is one threaded fragment per box. docling's spans leave the

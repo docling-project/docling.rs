@@ -421,8 +421,12 @@ pub enum Node {
     /// puts the whole transcript under one track, the body's only child);
     /// Markdown, HTML, LaTeX and the other serializers render the children
     /// in place, as upstream's fallback serializers write a track as its
-    /// cues.
-    TrackItem { children: Vec<Node> },
+    /// cues — after its `caption` (docling's track captions, joined by a
+    /// space), when it has one.
+    TrackItem {
+        caption: Option<String>,
+        children: Vec<Node>,
+    },
     /// A node carrying layout provenance — the four DocLang `<location>` values
     /// (`x0,y0,x1,y1`, normalized to 0–511) docling attaches to elements from
     /// backends with real geometry (e.g. the slide shapes in PPTX). Markdown and
@@ -1604,7 +1608,7 @@ pub fn for_each_picture_in<'a>(nodes: &'a [Node], f: &mut dyn FnMut(&'a Node)) {
         match node {
             Node::Picture { .. } => f(node),
             Node::Group { children, .. }
-            | Node::TrackItem { children }
+            | Node::TrackItem { children, .. }
             | Node::PictureChildren(children) => for_each_picture_in(children, f),
             Node::Located { inner, .. }
             | Node::Prov { inner, .. }
@@ -1635,7 +1639,7 @@ pub fn for_each_picture_in_mut(nodes: &mut [Node], f: &mut dyn FnMut(&mut Node))
         match node {
             Node::Picture { .. } => f(node),
             Node::Group { children, .. }
-            | Node::TrackItem { children }
+            | Node::TrackItem { children, .. }
             | Node::PictureChildren(children) => for_each_picture_in_mut(children, f),
             Node::Located { inner, .. }
             | Node::Prov { inner, .. }
@@ -1790,7 +1794,7 @@ impl DoclingDocument {
                     | Node::Commented { inner, .. }
                     | Node::DoclangOnly(inner) => recurse(std::slice::from_mut(inner)),
                     Node::Group { children, .. }
-                    | Node::TrackItem { children }
+                    | Node::TrackItem { children, .. }
                     | Node::PictureChildren(children) => recurse(children),
                     Node::Table(t) | Node::Chart { table: t, .. } => table(t, scale_box, &recurse),
                     Node::Picture {

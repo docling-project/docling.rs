@@ -198,6 +198,7 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
         }
     }
     doc.push(Node::TrackItem {
+        caption: None,
         children: cue_nodes,
     });
 }

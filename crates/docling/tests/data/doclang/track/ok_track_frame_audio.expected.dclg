@@ -1,0 +1,12 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <minutes value="1"/>
+    <seconds value="4"/>
+    <minutes value="1"/>
+    <seconds value="9"/>
+    <frame></frame>
+    <voice>Narrator</voice>
+    The results are shown on screen.
+  </track>
+</doclang>

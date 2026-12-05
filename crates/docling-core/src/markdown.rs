@@ -1383,9 +1383,17 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             render(children, blocks, ctx);
             ctx.current_layer = outer;
         }
-        // A track is written as its cues (docling-core#940's fallback; its
-        // captions and cover, which slide media will bring, come first).
-        Node::Group { children, .. } | Node::TrackItem { children } => {
+        Node::Group { children, .. } => render(children, blocks, ctx),
+        // A track is written as its captions, then its cues (docling-core#940's
+        // fallback; a cover, which slide media will bring, goes between).
+        Node::TrackItem { caption, children } => {
+            if let Some(c) = caption {
+                render(
+                    std::slice::from_ref(&Node::Paragraph { text: c.clone() }),
+                    blocks,
+                    ctx,
+                );
+            }
             render(children, blocks, ctx)
         }
         Node::FieldRegion { items } => {

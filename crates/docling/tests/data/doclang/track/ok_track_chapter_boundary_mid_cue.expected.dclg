@@ -1,0 +1,16 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <minutes value="1"/>
+    <seconds value="0"/>
+    <minutes value="1"/>
+    <seconds value="30"/>
+    <![CDATA[A's content runs to 1:30.]]>
+    <bdiv/>
+    <minutes value="1"/>
+    <seconds value="15"/>
+    <minutes value="1"/>
+    <seconds value="45"/>
+    B begins at 1:15 regardless.
+  </track>
+</doclang>

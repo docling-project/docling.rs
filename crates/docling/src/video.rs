@@ -1040,7 +1040,7 @@ mod tests {
         )
         .unwrap();
         // docling#4752: frames and transcript are one track's children.
-        let [Node::TrackItem { children }] = doc.nodes.as_slice() else {
+        let [Node::TrackItem { children, .. }] = doc.nodes.as_slice() else {
             panic!("expected one track, got {:?}", doc.nodes);
         };
         let mut pictures = 0;
@@ -1111,7 +1111,7 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        let [Node::TrackItem { children }] = doc.nodes.as_slice() else {
+        let [Node::TrackItem { children, .. }] = doc.nodes.as_slice() else {
             panic!("expected one track, got {:?}", doc.nodes);
         };
         assert!(!children.is_empty());

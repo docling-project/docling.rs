@@ -21,8 +21,10 @@
 //! `multi_captions_footnotes[_top_level]` are docling-core's own fixtures
 //! (`tests/data/doc/*.gt.dclg.xml`, DocLang 0.8's several head captions and a
 //! float group's footnotes, docling-core#880) and `reading_0_9` ours (a
-//! skipped `<track>`, the checkbox run, the background layer), all captured
-//! with docling 2.148.0 the same way.
+//! `<track>`, the checkbox run, the background layer), all captured with
+//! docling 2.148.0 the same way — `reading_0_9` again with docling 2.151.1
+//! on docling-core 2.109.0 once `<track>` was read (docling-core#940: the
+//! track's caption, which 2.148 skipped with the track).
 use std::fs;
 use std::path::{Path, PathBuf};
 
