@@ -310,6 +310,9 @@ pub struct DocumentConverter {
     /// falls back to the `<stem>.layout.json` sidecar.
     ebcdic_layout: Option<String>,
     no_table_former: bool,
+    /// Table regions from the geometric grid, no TableFormer (#1330). See
+    /// [`Self::geometric_tables`].
+    geometric_tables: bool,
     no_text_panels: bool,
     /// The text layer only, no models (#611: `--text-layer-only`, the
     /// pre-2.0 `--no-ocr`) — or `auto`, per document.
@@ -581,6 +584,7 @@ struct PipelineSwitches {
     text_layer_only: bool,
     no_ocr: bool,
     no_table_former: bool,
+    geometric_tables: bool,
     no_text_panels: bool,
     enrich: crate::EnrichmentOptions,
 }
@@ -595,6 +599,7 @@ impl PipelineSwitches {
             text_layer_only: c.text_layer_only == TextLayerOnly::On,
             no_ocr: c.no_ocr,
             no_table_former: c.no_table_former,
+            geometric_tables: c.geometric_tables,
             no_text_panels: c.no_text_panels,
             enrich: c.enrich,
         }
@@ -603,6 +608,7 @@ impl PipelineSwitches {
     fn build(self) -> Result<docling_pdf::Pipeline, docling_pdf::PdfError> {
         Ok(docling_pdf::Pipeline::new()?
             .no_table_former(self.no_table_former)
+            .geometric_tables(self.geometric_tables)
             // docling-pdf's `Pipeline` keeps its pre-2.0 names: its `no_ocr`
             // is the text-layer fast path, its `skip_ocr` docling's do_ocr=False.
             .no_ocr(self.text_layer_only)
@@ -694,6 +700,7 @@ impl Default for DocumentConverter {
             formatting_fallback: docling_core::FormattingFallback::None,
             ebcdic_layout: None,
             no_table_former: false,
+            geometric_tables: false,
             no_text_panels: false,
             text_layer_only: TextLayerOnly::Off,
             no_ocr: false,
@@ -2334,17 +2341,30 @@ impl DocumentConverter {
         self
     }
 
-    /// Skip loading and running the TableFormer table-structure model for
-    /// PDF/image/METS sources.
+    /// Skip table structure for PDF/image/METS sources — docling's
+    /// `do_table_structure=False`.
     ///
-    /// Off by default. When enabled, table regions are still detected and
-    /// emitted, but their structure is reconstructed geometrically from cell
-    /// positions instead of the ONNX model's predicted structure — no model
-    /// load and no per-table inference, at the cost of table fidelity. Useful
-    /// when parsing speed matters more than exact table structure, especially
-    /// with [`convert_streaming`](Self::convert_streaming).
+    /// Off by default. When enabled, TableFormer is neither loaded nor run;
+    /// as in docling (since #1142), a table region's words stay text, each
+    /// with its own box. For tables at the same low cost, see
+    /// [`geometric_tables`](Self::geometric_tables).
     pub fn no_table_former(mut self, disable: bool) -> Self {
         self.no_table_former = disable;
+        self
+    }
+
+    /// Reconstruct the table regions of PDF/image/METS sources from the
+    /// geometric grid — rows and columns from the words' positions — without
+    /// TableFormer (#1330, a docling.rs extension; off by default).
+    ///
+    /// TableFormer is neither loaded nor run, as with
+    /// [`no_table_former`](Self::no_table_former), but each table region is
+    /// still a table: what `do_table_structure=False` gave before #1142,
+    /// and what a missing TableFormer model falls back to. A fraction of
+    /// TableFormer's cost per page, at the cost of fidelity on complex
+    /// tables (spans, multi-line headers). Wins over `no_table_former`.
+    pub fn geometric_tables(mut self, enable: bool) -> Self {
+        self.geometric_tables = enable;
         self
     }
 
@@ -3043,6 +3063,7 @@ impl DocumentConverter {
         crate::stream::StreamSettings {
             strict: self.strict,
             no_table_former: self.no_table_former,
+            geometric_tables: self.geometric_tables,
             no_text_panels: self.no_text_panels,
             text_layer_only: self.text_layer_only,
             no_ocr: self.no_ocr,

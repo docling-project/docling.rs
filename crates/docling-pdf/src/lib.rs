@@ -3004,6 +3004,9 @@ pub struct Pipeline {
     /// Skip loading/running TableFormer; table regions fall back to geometric
     /// reconstruction. See [`Pipeline::no_table_former`].
     no_table_former: bool,
+    /// Table regions from the geometric grid, TableFormer never loaded
+    /// (#1330). See [`Pipeline::geometric_tables`].
+    geometric_tables: bool,
     /// Skip layout, OCR, and TableFormer entirely. See [`Pipeline::no_ocr`].
     no_ocr: bool,
     /// Per document: the text layer alone when it carries the text, the
@@ -3083,6 +3086,7 @@ impl Pipeline {
             target_workers: pdf_worker_count(),
             parallel_min: pdf_parallel_min(),
             no_table_former: false,
+            geometric_tables: false,
             no_ocr: false,
             text_layer_auto: false,
             skip_ocr: false,
@@ -3414,6 +3418,19 @@ impl Pipeline {
     /// conversion.
     pub fn no_table_former(mut self, disable: bool) -> Self {
         self.no_table_former = disable;
+        self
+    }
+
+    /// Reconstruct every table region from the geometric grid — rows and
+    /// columns from the words' positions — and never load or run
+    /// TableFormer (#1330, a docling.rs extension). What this port did for
+    /// `do_table_structure=False` before #1142, and still does when
+    /// TableFormer is requested but its model files are missing: usable
+    /// tables at almost no cost, where [`no_table_former`](Self::no_table_former)
+    /// leaves the words as text (docling's behaviour). Wins over
+    /// `no_table_former`. No effect if a worker is already loaded.
+    pub fn geometric_tables(mut self, enable: bool) -> Self {
+        self.geometric_tables = enable;
         self
     }
 
@@ -3808,7 +3825,13 @@ impl Pipeline {
     /// The shared TableFormer slot handed to each worker, or `None` when the
     /// pipeline options skip TableFormer entirely.
     fn tables_slot(&self) -> Option<SharedTables> {
-        if self.no_table_former || self.no_ocr {
+        if self.no_ocr {
+            None
+        } else if self.geometric_tables {
+            // A slot that is already `Missing`: every table takes the
+            // geometric fallback, and nothing ever loads TableFormer.
+            Some(Arc::new(Mutex::new(TfSlot::Missing)))
+        } else if self.no_table_former {
             None
         } else {
             Some(Arc::clone(&self.tables))

@@ -83,6 +83,7 @@ paths:
         - { $ref: "#/components/parameters/force_full_page_ocr" }
         - { $ref: "#/components/parameters/replace_broken_text_layer" }
         - { $ref: "#/components/parameters/no_table_former" }
+        - { $ref: "#/components/parameters/geometric_tables" }
         - { $ref: "#/components/parameters/no_text_panels" }
         - { $ref: "#/components/parameters/heading_hierarchy" }
         - { $ref: "#/components/parameters/script_positions" }
@@ -195,6 +196,7 @@ paths:
                 force_full_page_ocr: { type: boolean }
                 replace_broken_text_layer: { type: boolean }
                 no_table_former: { type: boolean }
+                geometric_tables: { type: boolean }
                 no_text_panels: { type: boolean }
                 heading_hierarchy: { type: boolean }
                 script_positions: { type: boolean }
@@ -1105,6 +1107,16 @@ components:
             docling 2.150 emits an empty table; the words stay text, each
             with its own box. The geometric grid is the fallback when
             TableFormer was requested and its model files are missing.
+        geometric_tables:
+          type: boolean
+          default: false
+          description: >
+            Reconstruct PDF/image table regions from the geometric grid —
+            rows and columns from the words' positions — without TableFormer
+            (#1330, a docling.rs extension): usable tables at
+            `no_table_former`'s cost, where `no_table_former` leaves the
+            words as text (docling's `do_table_structure=false`). Wins over
+            `no_table_former`.
         no_text_panels:
           type: boolean
           default: false
@@ -1957,6 +1969,8 @@ components:
       { name: replace_broken_text_layer, in: query, schema: { type: boolean } }
     no_table_former:
       { name: no_table_former, in: query, schema: { type: boolean } }
+    geometric_tables:
+      { name: geometric_tables, in: query, schema: { type: boolean } }
     no_text_panels:
       { name: no_text_panels, in: query, schema: { type: boolean } }
     heading_hierarchy:

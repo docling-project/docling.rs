@@ -84,6 +84,7 @@ impl Drop for MarkdownStream {
 pub(crate) struct StreamSettings {
     pub strict: bool,
     pub no_table_former: bool,
+    pub geometric_tables: bool,
     pub no_text_panels: bool,
     pub text_layer_only: crate::TextLayerOnly,
     pub no_ocr: bool,
@@ -285,6 +286,7 @@ fn run_pdf(
             None => p,
         };
         p.no_table_former(settings.no_table_former)
+            .geometric_tables(settings.geometric_tables)
             .no_text_panels(settings.no_text_panels)
             // docling-pdf's pre-2.0 names (see `DocumentConverter::ml_pipeline`).
             .no_ocr(settings.text_layer_only == crate::TextLayerOnly::On)
