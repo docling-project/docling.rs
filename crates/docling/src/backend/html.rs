@@ -908,6 +908,18 @@ fn push_inline_paragraph(nodes: &mut Vec<Node>, text: String, runs: Vec<InlineRu
     // heading, so its `InlineGroup` serializes unwrapped once a body heading has
     // been emitted; before the first heading it sits in the body group (wrapped).
     let unwrapped = nodes.iter().any(|n| matches!(n, Node::Heading { .. }));
+    // A paragraph that is one `data-math-tex` formula alone is a formula item
+    // (docling#5536's `text_label`), `$$…$$` in Markdown.
+    if let [run] = runs.as_slice() {
+        if run.formula {
+            nodes.push(Node::Formula {
+                latex: run.text.clone(),
+                orig: run.text.clone(),
+                location: None,
+            });
+            return;
+        }
+    }
     nodes.push(docling_core::inline_paragraph_node(text, runs, unwrapped));
 }
 
@@ -1598,6 +1610,11 @@ fn collect_li_inline(li: ElementRef, base: Fmt, runs: &mut RunBuf) {
                 }
                 match e.name() {
                     "ul" | "ol" | "dl" | "img" | "table" => {} // pulled out as blocks
+                    // docling#5536: a figure's caption belongs to its picture
+                    // (folded in by `append_li_blocks`), not the item text.
+                    "figure" if has_descendant(cref, "img") => {
+                        collect_runs_skipping(cref, base, None, &["figcaption"], runs)
+                    }
                     "p" | "div" | "section" | "article" | "blockquote" => {
                         // A block child is a word boundary (docling#3891):
                         // `<li>a<p>para</p>` reads `a para`.
@@ -1626,9 +1643,20 @@ fn append_li_blocks<'a>(
     nested: &mut Vec<(&'a str, ElementRef<'a>)>,
 ) {
     fn fold_img(text: &mut String, img: ElementRef) {
+        fold_captioned(text, img, None);
+    }
+    /// `caption`: a figure's `<figcaption>`, which its first picture claims
+    /// in place of the `alt` (docling#5536).
+    fn fold_captioned(text: &mut String, img: ElementRef, caption: Option<String>) {
         text.push('\n');
-        if let Some(alt) = img.value().attr("alt").filter(|a| !a.is_empty()) {
-            text.push_str(&normalize_ws(alt));
+        let caption = caption.or_else(|| {
+            img.value()
+                .attr("alt")
+                .filter(|a| !a.is_empty())
+                .map(normalize_ws)
+        });
+        if let Some(cap) = caption {
+            text.push_str(&cap);
             text.push('\n');
         }
         text.push_str("<!-- image -->");
@@ -1650,8 +1678,11 @@ fn append_li_blocks<'a>(
                 // the wrapper's text is collected inline elsewhere; only its
                 // images surface here, like a direct `<img>` child.
                 if has_descendant(child, "img") {
+                    let mut caption = (e.name() == "figure")
+                        .then(|| figcaption_text(child))
+                        .flatten();
                     for img in child.select(cached_selector!("img")) {
-                        fold_img(text, img);
+                        fold_captioned(text, img, caption.take());
                     }
                 }
             }
@@ -1679,7 +1710,17 @@ fn walk_dl(
         };
         match c.value().name() {
             "dt" => {
-                let text = render_inline_fmt(c, bold);
+                // docling#5536: a `<dl>` nested in the term is processed under
+                // it — a description list one level deeper — and left out of
+                // the term's own text.
+                let mut runs = RunBuf::default();
+                collect_runs_skipping(c, bold, None, &["dl"], &mut runs);
+                let text = finalize(&runs);
+                let nested: Vec<ElementRef> = c
+                    .children()
+                    .filter_map(ElementRef::wrap)
+                    .filter(|e| e.value().name() == "dl")
+                    .collect();
                 if !text.is_empty() {
                     nodes.push(Node::ListItem {
                         ordered: false,
@@ -1694,6 +1735,9 @@ fn walk_dl(
                         href: first_href(c),
                         layer: None,
                     });
+                    for el in nested {
+                        walk_dl(el, nodes, level + 1, base, images);
+                    }
                 }
             }
             "dd" => walk_dd(c, nodes, level + 1, base, images),
@@ -1961,6 +2005,37 @@ impl RunBuf {
         self.md[n - 3] = serialize_run(&folded, fmt, None);
     }
 
+    /// Append an inline formula (docling#5536's `data-math-tex` span): `$tex$`
+    /// on the Markdown side, a `formula` run for DocLang. A formula is its own
+    /// annotation — never merged with a neighbour, and a pending `<br>` does
+    /// not fold into it (upstream's `simplify_text_elements` keeps formula
+    /// runs apart).
+    fn push_formula(&mut self, tex: &str) {
+        let md = format!("${tex}$");
+        self.parts.push(TextPart {
+            text: md.clone(),
+            fmt: Fmt {
+                raw: true,
+                ..Fmt::default()
+            },
+            hyperlink: None,
+            gap: self.pending,
+        });
+        self.push_md(md);
+        if self.merge_next {
+            self.merge_next = false;
+            self.drop_single_sentinel();
+        }
+        self.rich.push(InlineRun {
+            text: tex.to_string(),
+            formula: true,
+            ..InlineRun::default()
+        });
+        self.prev_link = false;
+        self.last_plain = None;
+        self.unmerged_runs += 1;
+    }
+
     /// Append a text segment as a structured run, folding it into the previous
     /// run across a pending `<br>` when the formatting matches.
     fn push_rich(&mut self, run: InlineRun) {
@@ -2021,6 +2096,15 @@ fn same_style(a: &InlineRun, b: &InlineRun) -> bool {
         && a.strike == b.strike
         && a.script == b.script
         && a.code == b.code
+        && a.formula == b.formula
+}
+
+/// The TeX of a `<span data-math-tex="…">`, trimmed; `None` when the attribute
+/// is missing or blank (docling#5536 — such a span keeps its children's text).
+pub(super) fn math_tex(e: &scraper::node::Element) -> Option<&str> {
+    e.attr("data-math-tex")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
 }
 
 /// Collect the inline content of `elem` as a Markdown string, the docling way:
@@ -2177,7 +2261,26 @@ fn finalize(buf: &RunBuf) -> String {
 }
 
 fn collect_runs(elem: ElementRef, fmt: Fmt, hyperlink: Option<&str>, runs: &mut RunBuf) {
+    collect_runs_skipping(elem, fmt, hyperlink, &[], runs);
+}
+
+/// [`collect_runs`] leaving out the direct element children named in `skip`
+/// (a term's nested `<dl>`, walked as a list of its own).
+fn collect_runs_skipping(
+    elem: ElementRef,
+    fmt: Fmt,
+    hyperlink: Option<&str>,
+    skip: &[&str],
+    runs: &mut RunBuf,
+) {
     for child in elem.children() {
+        if child
+            .value()
+            .as_element()
+            .is_some_and(|e| skip.contains(&e.name()))
+        {
+            continue;
+        }
         match child.value() {
             HtmlNode::Text(text) => {
                 runs.ws_before(text);
@@ -2466,6 +2569,11 @@ fn collect_element(elem: ElementRef, fmt: Fmt, hyperlink: Option<&str>, runs: &m
         // `<figure>` images become `<!-- image -->` pictures.
         "img" => {}
         "script" | "style" => {}
+        // docling#5536: a `<span data-math-tex="…">` (MediaWiki's rendered
+        // math, KaTeX/MathJax exports) is an inline formula holding the
+        // attribute's TeX — its rendered children are not read. An empty
+        // attribute is an ordinary span.
+        "span" if math_tex(e).is_some() => runs.push_formula(math_tex(e).unwrap_or_default()),
         // Transparent container (span, time, abbr, …): recurse.
         _ => collect_runs(elem, fmt, hyperlink, runs),
     }
@@ -3490,6 +3598,46 @@ mod tests {
             .iter()
             .map(|t| t["text"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// docling#5536 (#1300): `<span data-math-tex>` is an inline `$…$`
+    /// formula over the attribute's TeX; a blank attribute keeps the text;
+    /// a paragraph that is one formula alone is a display formula.
+    #[test]
+    fn math_tex_span_is_an_inline_formula() {
+        let md = convert(
+            r#"<p>Before <span data-math-tex="E=mc^2">E = mc<sup>2</sup></span> after.</p><p><span data-math-tex="">Visible</span> text.</p><p><span data-math-tex=" a_1 "></span></p>"#,
+        )
+        .export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "Before $E=mc^2$ after.\n\nVisible text.\n\n$$a_1$$"
+        );
+    }
+
+    /// docling#5536: a list item's `<figure><img><figcaption>` gives the
+    /// caption to the picture, not the item text.
+    #[test]
+    fn list_figure_keeps_caption_with_its_picture() {
+        let md = convert(
+            r#"<ul><li>item <figure><img src="test.png" alt="alt"><figcaption>cap</figcaption></figure></li></ul>"#,
+        )
+        .export_to_markdown();
+        assert_eq!(md.trim(), "- item\ncap\n<!-- image -->");
+    }
+
+    /// docling#5536: a `<dl>` nested in a `<dt>` is a description list
+    /// under that term, not part of its text.
+    #[test]
+    fn dl_nested_in_dt_goes_under_the_term() {
+        let md = convert(
+            r#"<dl><dt>Term<dl><dt>Inner</dt><dd>inner def</dd></dl></dt><dd>def</dd></dl>"#,
+        )
+        .export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "- **Term**\n    - **Inner**\n        - inner def\n    - def"
+        );
     }
 
     fn page(text: &str, head: &str) -> String {
