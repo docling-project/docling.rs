@@ -150,7 +150,7 @@ fn detect_from_content(text: &str) -> Option<&'static str> {
         (
             "C#",
             cached_regex!(
-                r"\busing\s+System\b|\bConsole\.(Write|WriteLine)\b|\bnamespace\s+[\w.]+\s*[{;]"
+                r"\busing\s+System\b|\bConsole\.(Write|WriteLine)\b|\bnamespace\s+\w+(\.\w+)+\s*[{;]"
             ),
         ),
     ];
@@ -275,6 +275,10 @@ mod tests {
         );
         assert_eq!(d("System.out.println(1);").as_deref(), Some("Java"));
         assert_eq!(d("Console.WriteLine(1);").as_deref(), Some("C#"));
+        // docling#5506: only a dotted namespace is C# — PHP, TypeScript and
+        // C++ (without `#include`) write a bare `namespace foo {` too.
+        assert_eq!(d("namespace Acme.Billing;\n").as_deref(), Some("C#"));
+        assert_eq!(d("namespace App {\n}\n").as_deref(), None);
         assert_eq!(d("const x: number = 1;").as_deref(), Some("TypeScript"));
         assert_eq!(d("console.log(1)").as_deref(), Some("JavaScript"));
         assert_eq!(d(r#"{"a": [1, 2]}"#).as_deref(), Some("JSON"));

@@ -454,15 +454,31 @@ fn author_inst_markers_are_inline_formulas() {
 
 // -- tables (test_tables) ------------------------------------------------------
 
+/// docling#5504 (#1303): what follows the last `\\` — whitespace, a rule —
+/// is no extra empty row (docling used to add one); a last row without
+/// `\\` is still a row, and `\tabularnewline` (its star and `[len]`
+/// consumed, docling#5560) ends a row like `\\`.
 #[test]
-fn tabular_keeps_the_trailing_blank_row() {
+fn tabular_has_no_trailing_blank_row() {
     let tex = "\\begin{document}\n\\begin{tabular}{|c|c|}\n\\hline\nH1 & H2 \\\\\n\\hline\n\
         a & b \\\\\n\\hline\n\\end{tabular}\n\\end{document}";
     let markdown = md(tex);
     assert!(
-        markdown.contains("| H1   | H2   |\n|------|------|\n| a    | b    |\n|      |      |"),
+        markdown.contains("| H1   | H2   |\n|------|------|\n| a    | b    |"),
         "got:\n{markdown}"
     );
+    assert!(!markdown.contains("|      |      |"), "got:\n{markdown}");
+
+    let tex = "\\begin{document}\n\\begin{tabular}{cc}\nH1 & H2 \\tabularnewline\n\
+        a & b \\tabularnewline*[2pt]\nc & d\n\\end{tabular}\n\\end{document}";
+    let j = json(tex);
+    let cells: Vec<&str> = j["tables"][0]["data"]["table_cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(cells, ["H1", "H2", "a", "b", "c", "d"], "{j}");
 }
 
 /// docling#4325: `tabular*`, `tabularx` and `longtable` are tables too;
@@ -483,10 +499,9 @@ fn wide_and_long_tables_are_tables() {
             .map(|c| c["text"].as_str().unwrap().to_string())
             .collect()
     };
-    // Each ends with docling's trailing blank row (the newline after
-    // the last `\\` is a chars node that finishes one more row).
-    assert_eq!(cells(0), ["H1", "H2", "a", "b", "", ""]);
-    assert_eq!(cells(1), ["c", "d", "", ""]);
+    // No trailing blank row after the last `\\` (docling#5504).
+    assert_eq!(cells(0), ["H1", "H2", "a", "b"]);
+    assert_eq!(cells(1), ["c", "d"]);
 }
 
 #[test]

@@ -96,6 +96,8 @@ const MACRO_SPECS: &[(&str, &str)] = &[
     ("author", "{"),
     ("date", "{"),
     ("\\", "*["),
+    // A row break like `\\` (docling#5560): its star and `[len]` consumed.
+    ("tabularnewline", "*["),
     ("item", "["),
     ("input", "{"),
     ("include", "{"),

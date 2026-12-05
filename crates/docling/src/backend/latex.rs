@@ -2829,16 +2829,31 @@ impl Converter {
             }
         };
 
+        // docling#5504: what follows a row's `\\` — whitespace, `\hline`,
+        // `\bottomrule` after the last one — is no row of one empty cell; a
+        // trailing cell is kept when the row has cells or it has content.
+        let finish_row = |current_cell: &mut Vec<N>,
+                          current_row: &mut Vec<Option<PendingCell>>,
+                          rows: &mut Vec<Vec<Option<PendingCell>>>| {
+            if !current_cell.is_empty()
+                && (!current_row.is_empty()
+                    || self.contains_math(current_cell)
+                    || !self.nodes_to_text(current_cell).trim().is_empty())
+            {
+                finish_cell(current_cell, current_row, 1, 1);
+            }
+            current_cell.clear();
+            if !current_row.is_empty() {
+                rows.push(std::mem::take(current_row));
+            }
+        };
+
         for n in nodelist {
             match &n.kind {
                 K::Macro { name, .. } => match name.as_str() {
-                    "\\" => {
-                        if !current_cell.is_empty() {
-                            finish_cell(&mut current_cell, &mut current_row, 1, 1);
-                        }
-                        if !current_row.is_empty() {
-                            rows.push(std::mem::take(&mut current_row));
-                        }
+                    // `\tabularnewline` ends a row like `\\` (docling#5560).
+                    "\\" | "tabularnewline" => {
+                        finish_row(&mut current_cell, &mut current_row, &mut rows);
                     }
                     "multicolumn" | "multirow" => {
                         // Upstream slices the environment's text with the
@@ -2892,12 +2907,7 @@ impl Converter {
                 _ => current_cell.push(n.clone()),
             }
         }
-        if !current_cell.is_empty() {
-            finish_cell(&mut current_cell, &mut current_row, 1, 1);
-        }
-        if !current_row.is_empty() {
-            rows.push(current_row);
-        }
+        finish_row(&mut current_cell, &mut current_row, &mut rows);
         if rows.is_empty() {
             return None;
         }
