@@ -1916,6 +1916,26 @@ thread_local! {
     /// [`assemble_page`] by [`TypographyScope`], so the text cleaners deep in
     /// it need no extra parameter.
     static KEEP_TYPOGRAPHY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the page being assembled is a text-layer page — one orphan
+    /// region per line, no layout model — set by
+    /// [`assemble_text_layer_page`]: its paragraph merge keeps the chain-head
+    /// comparison (see [`crate::reading_order::predict_merges`]).
+    static TEXT_LAYER_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`assemble_page`] for a text-layer page (no layout model: the regions
+/// are [`add_orphan_regions`]' lines).
+pub fn assemble_text_layer_page(
+    page: &PdfPage,
+    regions: Vec<Region>,
+    table_rows: &[Option<TableGrid>],
+    enrichments: &[Option<Enrichment>],
+    picture_scale: Option<f32>,
+) -> (Vec<Node>, Vec<(String, String)>) {
+    let prev = TEXT_LAYER_PAGE.with(|k| k.replace(true));
+    let out = assemble_page(page, regions, table_rows, enrichments, picture_scale);
+    TEXT_LAYER_PAGE.with(|k| k.set(prev));
+    out
 }
 
 /// Sets [`KEEP_TYPOGRAPHY`] for one page's assembly and restores it after.
@@ -4257,10 +4277,15 @@ pub fn assemble_page(
         }
     }
     let mut merge_suffix: Vec<String> = vec![String::new(); regions.len()];
-    for (head, children) in
-        crate::reading_order::predict_merges(&boxes, &region_texts, &is_text, &is_skip)
-            .into_iter()
-            .enumerate()
+    for (head, children) in crate::reading_order::predict_merges(
+        &boxes,
+        &region_texts,
+        &is_text,
+        &is_skip,
+        !TEXT_LAYER_PAGE.with(|k| k.get()),
+    )
+    .into_iter()
+    .enumerate()
     {
         for c in children {
             let t = region_texts[c].trim();

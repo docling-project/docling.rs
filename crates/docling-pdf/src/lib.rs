@@ -474,7 +474,7 @@ pub fn convert_text_layer_pages_opts(
         let table_rows = vec![None; regions.len()];
         let enrich_out = vec![None; regions.len()];
         let (mut nodes, links) =
-            assemble::assemble_page(&page, regions, &table_rows, &enrich_out, None);
+            assemble::assemble_text_layer_page(&page, regions, &table_rows, &enrich_out, None);
         assemble::float_running_head(&mut nodes, &page.cells);
         assemble::stamp_page_no(&mut nodes, i + 1);
         doc.nodes.extend(nodes);
@@ -1006,7 +1006,7 @@ fn text_only_page(
     let enrich_out = vec![None; regions.len()];
     let conf = quality::page_confidence(parse, &regions, &[]);
     let (nodes, links) = timing::timed("assemble_page", || {
-        assemble::assemble_page(page, regions, &table_rows, &enrich_out, images_scale)
+        assemble::assemble_text_layer_page(page, regions, &table_rows, &enrich_out, images_scale)
     });
     (nodes, links, conf)
 }

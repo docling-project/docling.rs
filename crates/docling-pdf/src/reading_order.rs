@@ -845,11 +845,20 @@ fn py_sort(v: &mut [usize], mut lt: impl FnMut(usize, usize) -> bool) {
 /// candidate starts with a letter. `boxes` are top-left; `strictly_left_of` is
 /// horizontal-only, so origin does not matter. The cross-page branch is omitted —
 /// this runs per page, where cross-page continuations are handled separately.
+///
+/// `by_tail` compares each candidate with the chain's tail (docling#5509,
+/// docling ≥ 2.155) — right for layout clusters, where the continuation at
+/// the top of the next column is a whole paragraph. The text-layer paths,
+/// whose regions are single lines, pass `false`: there the head rule is what
+/// stitches a column's lines onto the paragraph the previous column ends
+/// (`Apc 1" in` / `Galvão and Portugal, 1971` in elsevier-00), and the
+/// tail rule cut every such paragraph after its first continued line.
 pub fn predict_merges(
     boxes: &[(f32, f32, f32, f32)],
     texts: &[String],
     is_text: &[bool],
     is_skip: &[bool],
+    by_tail: bool,
 ) -> Vec<Vec<usize>> {
     let n = boxes.len();
     let mut merges = vec![Vec::new(); n];
@@ -870,7 +879,7 @@ pub fn predict_merges(
                 // paragraph continued at the top of the next column must
                 // not pull in the paragraphs stacked below the
                 // continuation, which are all right of the head too.
-                && strictly_left_of(boxes[check], boxes[p1])
+                && strictly_left_of(boxes[if by_tail { check } else { ind }], boxes[p1])
                 && ends_mergeable(&texts[check])
                 && starts_mergeable(&texts[p1])
             {
@@ -1624,7 +1633,10 @@ mod separator_tests {
         ]
         .map(String::from)
         .to_vec();
-        let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4]);
+        let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4], true);
         assert_eq!(merges, vec![vec![1], vec![], vec![], vec![]]);
+        // The text-layer paths keep the head rule (one region per line).
+        let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4], false);
+        assert_eq!(merges, vec![vec![1, 2, 3], vec![], vec![], vec![]]);
     }
 }
