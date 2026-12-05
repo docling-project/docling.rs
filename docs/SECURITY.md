@@ -125,7 +125,7 @@ secret or network variable is missing from this page.
 | `to=images` rasterization: 100 pages per request | **400** naming the variable (narrow with `pages=A-B`) | `DOCLING_RS_MAX_RASTER_PAGES` |
 | Memory admission control: the container's cgroup limit, else none; new conversions stop at 85 % of it | **503** + `Retry-After` while the process RSS is above the watermark; in-flight conversions keep running | `--max-memory-mb` / `DOCLING_RS_MAX_MEMORY_MB` (`0` disables), `DOCLING_RS_MEMORY_WATERMARK_PCT` |
 | Async jobs: 16 queued or unfetched at once, results kept 600 s | **429** | `--queue-size`, `--result-ttl` |
-| Idle unload (#842): off by default — the warm PDF/image pipeline (its ONNX sessions and, on a GPU, their device memory) is dropped after N seconds without a PDF/image conversion and reloaded by the next one; `/ready` reports `models: lazy` meanwhile | — (a lazy reload, ~1 s on a GPU) | `--idle-unload-secs N` / `DOCLING_RS_IDLE_UNLOAD_SECS` (`0` = never) |
+| Idle unload (#842): off by default — the warm PDF/image pipeline (its ONNX sessions and, on a GPU, their device memory) is dropped after N seconds without a PDF/image conversion and reloaded by the next one; `/ready` reports `models: lazy` meanwhile | — (a lazy reload, ~1 s on a GPU) | `--idle-unload-secs N` / `DOCLING_RS_IDLE_UNLOAD_SECS` (`0` = never; upstream's `DOCLING_SERVE_IDLE_UNLOAD_SECONDS` too) |
 
 What is **not** bounded: there is no global page-count or input-size cap like
 Python docling's `convert(max_num_pages=…, max_file_size=…)` (both default to
@@ -324,6 +324,10 @@ extracted to disk, so there is no zip-slip path.
   `DOCLING_RS_VLM_MODEL` on the server and let requests send only
   `pipeline=vlm` — the pinned endpoint is the operator's own choice, so it
   may be local (e.g. an Ollama on loopback) and needs no gate.
+  A deployment that wants no VLM traffic at all refuses the pipeline
+  outright: `--allowed-pipelines standard` /
+  `DOCLING_SERVE_ALLOWED_PIPELINES=standard` (#1304, docling-serve#715)
+  answers `pipeline=vlm` with a 422 before anything converts.
 - **Authentication is optional and off by default.** With
   `DOCLING_SERVE_API_KEY` / `--api-key` set (#615, docling-serve's own
   scheme), every `/v1` and `/v1alpha` route requires a matching `X-Api-Key`

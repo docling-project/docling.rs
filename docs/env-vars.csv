@@ -128,6 +128,9 @@ DOCLING_RS_CUDA_ARENA_SHRINK,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_CUDA_CONV_ALGO_SEARCH,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_CUDA_CONV_MAX_WORKSPACE,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_IDLE_UNLOAD_SECS,limit,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_IDLE_UNLOAD_SECONDS,limit,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_ALLOWED_PIPELINES,network,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_DEFAULT_PIPELINE,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_SERVE_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_PAGE_BITMAP,performance,crates/docling-pdf/src/lib.rs
