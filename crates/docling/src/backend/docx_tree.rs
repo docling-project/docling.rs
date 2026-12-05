@@ -414,10 +414,12 @@ fn paragraph_text(p: XmlNode, accepted: bool, policy: TrackChanges) -> String {
                 out.push_str(&paragraph_text(c, true, policy))
             }
             // A checkbox control's glyph (`w14:checkbox`, its `w:t` is ☐/☒)
-            // stays out as in python-docx: the state is already the cell's
-            // `checkbox_selected` child items, and upstream's cell `text`
-            // for the mirrored `docx_checkboxes` is matched exactly.
-            "sdt" if accepted && !c.descendants().any(|n| n.has_tag_name("checkbox")) => {
+            // is part of the cell's text since docling 2.156, whose
+            // `_get_cell_text` reads every content control's runs
+            // (`_iter_paragraph_content`; #1288: `docx_checkboxes`' rich
+            // cells read `☒ Orange juice`, not ` Orange juice`). The
+            // child items keep docling's checkbox-stripped text.
+            "sdt" if accepted => {
                 for content in c.children().filter(|n| n.has_tag_name("sdtContent")) {
                     out.push_str(&paragraph_text(content, true, policy));
                 }
