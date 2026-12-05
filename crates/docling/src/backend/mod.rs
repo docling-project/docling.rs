@@ -79,6 +79,7 @@ pub(crate) mod macwp;
 pub(crate) mod markdown;
 mod mc;
 mod md_tree;
+pub(crate) mod mediawiki;
 mod metafile;
 mod mhtml;
 pub(crate) mod msg;

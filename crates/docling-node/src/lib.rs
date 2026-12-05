@@ -49,6 +49,14 @@ pub struct ConverterOptions {
     /// `text/plain` results as code blocks after their cell, image outputs
     /// as pictures).
     pub ipynb_outputs: Option<String>,
+    /// MediaWiki (#1301): how `<ref>` citations render — `"omit"`
+    /// (default), `"inline"` or `"list"` (numbered markers and a
+    /// References list).
+    pub mediawiki_references: Option<String>,
+    /// MediaWiki (#1301): keep bold formatting (default `true`).
+    pub mediawiki_preserve_bold: Option<bool>,
+    /// MediaWiki (#1301): keep italic formatting (default `true`).
+    pub mediawiki_preserve_italic: Option<bool>,
     /// Document metadata (#679): `"none"` (default, nowhere), `"json"` (a
     /// `metadata` object in the docling JSON) or `"frontmatter"` (YAML
     /// front matter at the top of the Markdown as well).
@@ -466,6 +474,14 @@ pub struct ConvertOptions {
     /// `text/plain` results as code blocks after their cell, image outputs
     /// as pictures).
     pub ipynb_outputs: Option<String>,
+    /// MediaWiki (#1301): how `<ref>` citations render — `"omit"`
+    /// (default), `"inline"` or `"list"` (numbered markers and a
+    /// References list).
+    pub mediawiki_references: Option<String>,
+    /// MediaWiki (#1301): keep bold formatting (default `true`).
+    pub mediawiki_preserve_bold: Option<bool>,
+    /// MediaWiki (#1301): keep italic formatting (default `true`).
+    pub mediawiki_preserve_italic: Option<bool>,
     /// Document metadata (#679): `"none"` (default), `"json"` or
     /// `"frontmatter"`.
     pub metadata: Option<String>,
@@ -2874,6 +2890,7 @@ pub fn supported_formats() -> Vec<String> {
         "afp",
         "boxnote",
         "calendar",
+        "mediawiki",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -2976,6 +2993,7 @@ fn parse_format(s: &str) -> Result<InputFormat> {
         "audio" => InputFormat::Audio,
         "video" => InputFormat::Video,
         "text" | "plain" => InputFormat::Text,
+        "mediawiki" => InputFormat::MediaWiki,
         _ => {
             return Err(Error::new(
                 Status::InvalidArg,

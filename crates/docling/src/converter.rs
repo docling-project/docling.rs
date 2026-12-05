@@ -228,7 +228,10 @@ fn sniff_xml(bytes: &[u8]) -> InputFormat {
     // Case-insensitive: USPTO DOCTYPE/root casing varies in the wild (docling
     // PR #3801 — Grant Full Text v2.5 files were missed on casing).
     let lower = head.to_ascii_lowercase();
-    if lower.contains("us-patent")
+    if crate::backend::mediawiki::is_mediawiki_xml(&bytes[..bytes.len().min(8192)]) {
+        // A MediaWiki export (#1301), by its `<mediawiki>` root.
+        InputFormat::MediaWiki
+    } else if lower.contains("us-patent")
         || lower.contains("patent-application-publication")
         || lower.contains("patdoc")
         || lower.contains("<pap-v1")
@@ -283,6 +286,8 @@ pub struct DocumentConverter {
     list_attachments: bool,
     /// See [`Self::parse_calendar_invitations`].
     parse_calendar_invitations: bool,
+    /// See [`Self::mediawiki_options`] (#1301).
+    mediawiki: crate::MediaWikiOptions,
     /// Omit empty cells from sparse spreadsheet table grids (#271, XLSX/XLS
     /// family; opt-in docling.rs extension).
     skip_empty_cells: bool,
@@ -672,6 +677,7 @@ impl Default for DocumentConverter {
             image_limits: ImageLimitOverrides::default(),
             list_attachments: false,
             parse_calendar_invitations: true,
+            mediawiki: crate::MediaWikiOptions::from_env(),
             skip_empty_cells: false,
             compact_tables: false,
             picture_alt_text: false,
@@ -1604,6 +1610,39 @@ impl DocumentConverter {
     /// text, as before. The CLI's `--no-calendar-invitations`.
     pub fn parse_calendar_invitations(mut self, on: bool) -> Self {
         self.parse_calendar_invitations = on;
+        self
+    }
+
+    /// How MediaWiki input reads (#1301, docling's
+    /// `MediaWikiBackendOptions`): the reference mode, which emphasis to
+    /// keep and the input limits. Defaults: references omitted, bold and
+    /// italic kept, upstream's limits (overridable from the environment,
+    /// [`MediaWikiOptions::from_env`](crate::MediaWikiOptions::from_env)).
+    pub fn mediawiki_options(mut self, options: crate::MediaWikiOptions) -> Self {
+        self.mediawiki = options;
+        self
+    }
+
+    /// MediaWiki `<ref>` citations: omitted (default), inline, or a
+    /// numbered list (#1301, docling's `reference_mode`). The CLI's
+    /// `--mediawiki-references`.
+    pub fn mediawiki_reference_mode(mut self, mode: crate::MediaWikiReferenceMode) -> Self {
+        self.mediawiki.reference_mode = mode;
+        self
+    }
+
+    /// Keep MediaWiki bold formatting (#1301, docling's `preserve_bold`;
+    /// on by default) — the wiki's own and what the HTML walk infers (a
+    /// definition term). The CLI's `--mediawiki-no-bold`.
+    pub fn mediawiki_preserve_bold(mut self, on: bool) -> Self {
+        self.mediawiki.preserve_bold = on;
+        self
+    }
+
+    /// Keep MediaWiki italic formatting (#1301, docling's
+    /// `preserve_italic`; on by default). The CLI's `--mediawiki-no-italic`.
+    pub fn mediawiki_preserve_italic(mut self, on: bool) -> Self {
+        self.mediawiki.preserve_italic = on;
         self
     }
 
@@ -3176,6 +3215,10 @@ impl DocumentConverter {
                 // backends by content, mirroring docling's content-based detection.
                 InputFormat::Md if looks_like_xml(&source.text()?) => {
                     match sniff_xml(&source.bytes) {
+                        InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
+                            options: self.mediawiki.clone(),
+                        }
+                        .convert(source)?,
                         InputFormat::XmlUspto => UsptoBackend.convert(source)?,
                         InputFormat::XmlXbrl => crate::backend::xbrl::convert_xbrl(
                             source,
@@ -3317,6 +3360,11 @@ impl DocumentConverter {
                 }
                 .convert(source)?,
                 InputFormat::Calendar => CalendarBackend.convert(source)?,
+                // MediaWiki exports and wikitext (#1301, docling#5536).
+                InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
+                    options: self.mediawiki.clone(),
+                }
+                .convert(source)?,
                 InputFormat::Ebcdic => EbcdicBackend {
                     layout: self.ebcdic_layout.clone(),
                 }
@@ -3367,6 +3415,10 @@ impl DocumentConverter {
                 // JATS by its DOCTYPE or `<article>` root — else one xml code
                 // block with a warning, never an empty document.
                 InputFormat::Xml => match sniff_xml(&source.bytes) {
+                    InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
+                        options: self.mediawiki.clone(),
+                    }
+                    .convert(source)?,
                     InputFormat::XmlUspto => UsptoBackend.convert(source)?,
                     InputFormat::Feed => crate::backend::FeedBackend {
                         images: self.image_policy(),
@@ -3389,6 +3441,10 @@ impl DocumentConverter {
                 // right XML backend (docling distinguishes by DOCTYPE / root element).
                 InputFormat::XmlJats | InputFormat::XmlUspto | InputFormat::XmlXbrl => {
                     match sniff_xml(&source.bytes) {
+                        InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
+                            options: self.mediawiki.clone(),
+                        }
+                        .convert(source)?,
                         InputFormat::XmlUspto => UsptoBackend.convert(source)?,
                         InputFormat::XmlXbrl => crate::backend::xbrl::convert_xbrl(
                             source,

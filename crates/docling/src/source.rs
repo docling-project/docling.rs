@@ -93,12 +93,13 @@ impl SourceDocument {
                     },
                 })?,
         };
-        let format = refine_format(format, &bytes);
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("document")
             .to_string();
+        let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let format = refine_format(format, file_name, &bytes);
         Ok(Self {
             name,
             format,
@@ -157,7 +158,8 @@ impl SourceDocument {
             .filter(|s| !s.is_empty())
             .unwrap_or("document")
             .to_string();
-        let format = refine_format(format, &bytes);
+        let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or(name);
+        let format = refine_format(format, file_name, &bytes);
         let mut doc = Self::from_bytes(stem, format, bytes);
         doc.extension = ext.map(str::to_ascii_lowercase);
         doc.media_type = media_type.map(str::to_string);
@@ -839,12 +841,21 @@ mod decode_tests {
 /// `.html` / `.xhtml` (or a sniffed HTML page) whose root declares the
 /// inline XBRL namespace is an inline XBRL report (docling#4689's
 /// `is_ixbrl`) — XBRL, so a converter allowed HTML only skips it rather than
-/// reading the filing as a web page.
-pub(crate) fn refine_format(format: InputFormat, bytes: &[u8]) -> InputFormat {
-    if format == InputFormat::Html && crate::backend::is_ixbrl(bytes) {
-        InputFormat::XmlXbrl
-    } else {
-        format
+/// reading the filing as a web page. A MediaWiki export (#1301) is
+/// recognized by its `<mediawiki>` root from a `.xml` (or any XML the bytes
+/// are), and a gzip stream (`.gz`, else a METS/GBS package) holding an
+/// export or named `*.wiki.gz` / `*.wikitext.gz` is MediaWiki too — never a
+/// tar archive, which stays METS/GBS (docling's `probe_mediawiki_input`).
+/// `file_name` is the source's name with its extensions.
+pub(crate) fn refine_format(format: InputFormat, file_name: &str, bytes: &[u8]) -> InputFormat {
+    match format {
+        InputFormat::Html if crate::backend::is_ixbrl(bytes) => InputFormat::XmlXbrl,
+        InputFormat::Xml | InputFormat::MetsGbs
+            if crate::backend::mediawiki::probe(file_name, bytes) =>
+        {
+            InputFormat::MediaWiki
+        }
+        _ => format,
     }
 }
 

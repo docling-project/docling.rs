@@ -631,6 +631,12 @@ FORMAT OPTIONS
   --ipynb-outputs MODE    Jupyter notebooks: none (default, the notebook as
                           written) | text (stream/text outputs as code blocks,
                           image outputs as pictures)
+  --mediawiki-references MODE
+                          MediaWiki <ref> citations: omit (default) | inline
+                          (each citation in place) | list (numbered markers and
+                          a References list)
+  --mediawiki-no-bold     MediaWiki: drop bold formatting
+  --mediawiki-no-italic   MediaWiki: drop italic formatting
   --metadata MODE         document metadata (EPUB/Office/ODF properties, EXIF,
                           audio tags, PDF Info): none (default) | json (a
                           `metadata` object in the JSON) | frontmatter (YAML
@@ -1236,6 +1242,17 @@ fn main() -> ExitCode {
                     std::process::exit(2);
                 }
             },
+            // MediaWiki (#1301, docling's `MediaWikiBackendOptions`); the
+            // mode is validated with the other options.
+            "--mediawiki-references" => match args.next() {
+                Some(v) => opts.mediawiki_references = Some(v),
+                None => {
+                    eprintln!("error: --mediawiki-references needs omit, inline or list");
+                    std::process::exit(2);
+                }
+            },
+            "--mediawiki-no-bold" => opts.mediawiki_preserve_bold = Some(false),
+            "--mediawiki-no-italic" => opts.mediawiki_preserve_italic = Some(false),
             "--metadata" => match args.next() {
                 Some(v) => opts.metadata = Some(v),
                 None => {

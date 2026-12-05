@@ -1590,18 +1590,35 @@ impl<'a> Walker<'a> {
                         if let Some(dt) = current_dt {
                             self.set_parent(self.level + 1, Some(dt));
                         }
+                        // A `<dl>` inside the term nests under it (upstream's
+                        // `for nested in child.find_all("dl", recursive=False)`)
+                        // — a wiki's `;;` term of a term (#1301).
+                        let nested: Vec<ElementRef<'a>> = child
+                            .children()
+                            .filter_map(ElementRef::wrap)
+                            .filter(|c| c.value().name() == "dl")
+                            .collect();
+                        if !nested.is_empty() {
+                            self.with_list_item_context(current_dt, |w| {
+                                for dl in nested {
+                                    w.handle_list(dl);
+                                }
+                            });
+                        }
                     } else {
                         let has_nested_dl = child
                             .children()
                             .filter_map(ElementRef::wrap)
                             .any(|c| c.value().name() == "dl");
-                        if has_nested_dl {
+                        // Upstream's `has_nested_dl and current_dt_item`: a
+                        // nested list without a term before it is an
+                        // ordinary `<dd>` (an item holding the nested list),
+                        // never dropped — a wiki's `::` indentation (#1301).
+                        if let (true, Some(dt)) = (has_nested_dl, current_dt) {
                             dd_group = None;
-                            if let Some(dt) = current_dt {
-                                self.with_list_item_context(Some(dt), |w| {
-                                    w.process_list_item_nested_content(child)
-                                });
-                            }
+                            self.with_list_item_context(Some(dt), |w| {
+                                w.process_list_item_nested_content(child)
+                            });
                         } else {
                             if dd_group.is_none() {
                                 if let Some(dt) = current_dt {
