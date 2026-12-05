@@ -2,3 +2,5 @@ eml_simple.eml
 eml_with_attachment.eml
 msg_simple.msg
 msg_with_attachment.msg
+msg_8bit_nul_terminated.msg
+msg_exchange_sender.msg

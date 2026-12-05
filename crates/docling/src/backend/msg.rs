@@ -26,6 +26,12 @@ pub(crate) struct ProjectedMsg {
     /// them). The projection keeps the plain body for the shared parse;
     /// this is for the image-bearing body path (#646).
     pub(crate) html_body: Option<Vec<u8>>,
+    /// The sender as shown when the projected `From` header carries a
+    /// display name alone (docling#5420): an Exchange-internal sender with
+    /// no SMTP address, or a sender with no address at all. A bare name is
+    /// no mailbox, so the shared parse yields no sender for it; docling
+    /// shows this fallback instead (`_msg_sender_header`).
+    pub(crate) sender_fallback: Option<String>,
 }
 
 /// Project `.msg` bytes onto RFC 822. `None` when the container doesn't
@@ -49,14 +55,19 @@ const SUB_HEADER: usize = 8;
 /// `header` is the storage's fixed-property header size (`ROOT_HEADER` /
 /// `EMBEDDED_HEADER`).
 pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize) -> ProjectedMsg {
-    let prop = |id: &str| -> Option<String> { read_string(cfb, root, id) };
+    let enc = string8_encoding(cfb, root, header);
+    let prop = |id: &str| -> Option<String> { read_string(cfb, root, id, enc) };
 
     let subject = prop("0037");
     // Sender: PR_SENDER_* first, PR_SENT_REPRESENTING_* as the fallback
-    // (python-oxmsg's Message.sender resolution).
-    let from = address(
-        prop("0C1A").or_else(|| prop("0042")),
+    // (python-oxmsg's Message.sender resolution), then docling#5420's
+    // Exchange-sender handling ([`sender_header`]).
+    let sender_name = prop("0C1A");
+    let (from, sender_fallback) = sender_header(
+        sender_name.clone().or_else(|| prop("0042")),
         prop("0C1F").or_else(|| prop("0065")),
+        sender_name,
+        prop("5D01"),
     );
 
     // Recipients: each `__recip_version1.0_#N` storage carries a display name
@@ -70,8 +81,8 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
         }
         let kids = cfb.children_of(Some(idx));
         let addr = address(
-            read_string(cfb, &kids, "3001"),
-            read_string(cfb, &kids, "39FE").or_else(|| read_string(cfb, &kids, "3003")),
+            read_string(cfb, &kids, "3001", enc),
+            read_string(cfb, &kids, "39FE", enc).or_else(|| read_string(cfb, &kids, "3003", enc)),
         );
         let Some(addr) = addr else { continue };
         match fixed_u32(cfb, &kids, SUB_HEADER, 0x0C15).unwrap_or(1) {
@@ -90,20 +101,25 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
     // Plain-text body (1000). An RTF-only message (compressed 10090102, no
     // plain body) degrades to an empty body rather than failing — the
     // headers still convert. (LZFu decompression can come on demand.)
-    let body = read_string(cfb, root, "1000").unwrap_or_default();
+    // An 8-bit body is in the internet code page (PR_INTERNET_CPID, 3FDE)
+    // when the writer recorded one, else the message's (docling#5439).
+    let body_enc = fixed_u32(cfb, root, header, 0x3FDE)
+        .and_then(code_page_encoding)
+        .unwrap_or(enc);
+    let body = read_string(cfb, root, "1000", body_enc).unwrap_or_default();
     // PidTagHtml is binary (10130102); a string-typed spelling (1013001F /
     // 1013001E) is what a few writers produce.
     let html_body = read_binary(cfb, root, "10130102")
-        .or_else(|| read_string(cfb, root, "1013").map(String::into_bytes));
+        .or_else(|| read_string(cfb, root, "1013", body_enc).map(String::into_bytes));
 
     let mut labels: Vec<String> = Vec::new();
     for idx in attachment_storages(cfb, root) {
         let kids = cfb.children_of(Some(idx));
         // Long filename (3707) over the 8.3 one (3704); the MIME tag (370E)
         // parenthesizes when present — docling's attachment label format.
-        let name = attachment_name(cfb, &kids)
+        let name = attachment_name(cfb, &kids, enc)
             .unwrap_or_else(|| format!("attachment-{}", labels.len() + 1));
-        let label = match attachment_mime(cfb, &kids) {
+        let label = match attachment_mime(cfb, &kids, enc) {
             Some(mime) => format!("{name} ({mime})"),
             None => name,
         };
@@ -133,6 +149,7 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
         rfc822: out.into_bytes(),
         attachment_labels: labels,
         html_body,
+        sender_fallback,
     }
 }
 
@@ -148,17 +165,17 @@ fn attachment_storages(cfb: &CompoundFile, root: &[usize]) -> Vec<usize> {
 
 /// An attachment's file name: the long name (3707) over the 8.3 one (3704),
 /// then the display name (3001) an embedded message carries instead.
-fn attachment_name(cfb: &CompoundFile, kids: &[usize]) -> Option<String> {
+fn attachment_name(cfb: &CompoundFile, kids: &[usize], enc: Enc) -> Option<String> {
     ["3707", "3704", "3001"]
         .iter()
-        .find_map(|id| read_string(cfb, kids, id))
+        .find_map(|id| read_string(cfb, kids, id, enc))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
 /// PR_ATTACH_MIME_TAG (370E), trimmed; `None` when absent or blank.
-fn attachment_mime(cfb: &CompoundFile, kids: &[usize]) -> Option<String> {
-    read_string(cfb, kids, "370E")
+fn attachment_mime(cfb: &CompoundFile, kids: &[usize], enc: Enc) -> Option<String> {
+    read_string(cfb, kids, "370E", enc)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -189,6 +206,7 @@ pub(crate) struct MsgAttachment {
 pub(crate) fn attachments(data: &[u8]) -> Option<Vec<MsgAttachment>> {
     let cfb = CompoundFile::open(data)?;
     let root = cfb.children_of(None);
+    let enc = string8_encoding(&cfb, &root, ROOT_HEADER);
     let mut out = Vec::new();
     for idx in attachment_storages(&cfb, &root) {
         let kids = cfb.children_of(Some(idx));
@@ -208,7 +226,7 @@ pub(crate) fn attachments(data: &[u8]) -> Option<Vec<MsgAttachment>> {
                     projected.map(|p| p.rfc822),
                     Some("message/rfc822".to_string()),
                     // A display name is a subject, not a path (#564).
-                    attachment_name(&cfb, &kids)
+                    attachment_name(&cfb, &kids, enc)
                         .map(|n| format!("{}.eml", n.replace(['/', '\\'], "-"))),
                 )
             }
@@ -219,19 +237,19 @@ pub(crate) fn attachments(data: &[u8]) -> Option<Vec<MsgAttachment>> {
                     .and_then(|&k| cfb.stream_by_index(k));
                 (
                     data,
-                    attachment_mime(&cfb, &kids),
-                    attachment_name(&cfb, &kids),
+                    attachment_mime(&cfb, &kids, enc),
+                    attachment_name(&cfb, &kids, enc),
                 )
             }
             _ => (
                 None,
-                attachment_mime(&cfb, &kids),
-                attachment_name(&cfb, &kids),
+                attachment_mime(&cfb, &kids, enc),
+                attachment_name(&cfb, &kids, enc),
             ),
         };
         let hidden = fixed_u32(&cfb, &kids, SUB_HEADER, 0x7FFE).is_some_and(|v| v & 0xFF != 0);
         let mhtml_ref = fixed_u32(&cfb, &kids, SUB_HEADER, 0x3714).is_some_and(|f| f & 4 != 0);
-        let content_id = read_string(&cfb, &kids, "3712")
+        let content_id = read_string(&cfb, &kids, "3712", enc)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         out.push(MsgAttachment {
@@ -260,10 +278,104 @@ fn address(name: Option<String>, email: Option<String>) -> Option<String> {
     }
 }
 
+/// docling#5420's `_msg_sender_header` over the sender's display name and
+/// address: the `From` header value to project and the fallback shown when
+/// that header holds no mailbox. A sender inside an Exchange organisation
+/// has a legacy DN (`/O=ORG/OU=…/CN=…`) where the address goes — no
+/// addr-spec, so `Name </O=…>` lost the whole `From:` line (or leaked the
+/// DN). Such a sender takes its SMTP address from PR_SENDER_SMTP_ADDRESS
+/// (5D01) when one is recorded, else is the display name alone — the
+/// PR_SENDER_NAME property, so `Doe, Jonathan` stays one quoted name and a
+/// DN's `(FYDIBOHF23SPDLT)` group never reads as part of it.
+fn sender_header(
+    name: Option<String>,
+    email: Option<String>,
+    sender_name: Option<String>,
+    smtp: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let clean = |s: Option<String>| {
+        s.map(|s| super::email::header_safe(&s))
+            .filter(|s| !s.is_empty())
+    };
+    let (name, email, sender_name) = (clean(name), clean(email), clean(sender_name));
+    if email.as_deref().is_some_and(|e| e.contains('@')) {
+        // A real SMTP address: the sender as before.
+        return (address(name, email), None);
+    }
+    let name = match email {
+        // A DN: the sender name property over the name beside it.
+        Some(_) => sender_name.or(name),
+        None => name,
+    };
+    if let Some(smtp) = clean(smtp).filter(|s| s.contains('@')) {
+        let from = match name {
+            Some(n) => format!("{} <{smtp}>", super::email::quote_display_name(&n)),
+            None => smtp,
+        };
+        return (Some(from), None);
+    }
+    let quoted = name.map(|n| super::email::quote_display_name(&n));
+    (quoted.clone(), quoted)
+}
+
+/// The encoding of the storage's 8-bit (`001E`) string properties:
+/// PR_MESSAGE_CODEPAGE (3FFD) when it names one we know (docling#5439),
+/// else Windows-1252 — what a writer that omits it means, and what every
+/// version before read.
+fn string8_encoding(cfb: &CompoundFile, root: &[usize], header: usize) -> Enc {
+    fixed_u32(cfb, root, header, 0x3FFD)
+        .and_then(code_page_encoding)
+        .unwrap_or(encoding_rs::WINDOWS_1252)
+}
+
+/// A Windows code page id → its encoding (python-oxmsg's
+/// `encoding_from_codepage` over the pages encoding_rs knows). `None` for
+/// an unknown page, which then reads as the default.
+fn code_page_encoding(cp: u32) -> Option<Enc> {
+    use encoding_rs::*;
+    Some(match cp {
+        65001 => UTF_8,
+        932 => SHIFT_JIS,
+        936 => GBK,
+        54936 => GB18030,
+        949 => EUC_KR,
+        950 => BIG5,
+        51932 | 20932 => EUC_JP,
+        50220..=50222 => ISO_2022_JP,
+        866 => IBM866,
+        874 => WINDOWS_874,
+        1250 => WINDOWS_1250,
+        1251 => WINDOWS_1251,
+        1252 | 20127 | 28591 => WINDOWS_1252,
+        1253 => WINDOWS_1253,
+        1254 => WINDOWS_1254,
+        1255 => WINDOWS_1255,
+        1256 => WINDOWS_1256,
+        1257 => WINDOWS_1257,
+        1258 => WINDOWS_1258,
+        10000 => MACINTOSH,
+        20866 => KOI8_R,
+        21866 => KOI8_U,
+        28592 => ISO_8859_2,
+        28593 => ISO_8859_3,
+        28594 => ISO_8859_4,
+        28595 => ISO_8859_5,
+        28596 => ISO_8859_6,
+        28597 => ISO_8859_7,
+        28598 | 38598 => ISO_8859_8,
+        28603 => ISO_8859_13,
+        28605 => ISO_8859_15,
+        _ => return None,
+    })
+}
+
+type Enc = &'static encoding_rs::Encoding;
+
 /// A string property from `entries` (a storage's children): the UTF-16LE
-/// variant (`001F`) first, then the 8-bit one (`001E`, decoded as cp1252 like
-/// the rest of the legacy-format backends).
-fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str) -> Option<String> {
+/// variant (`001F`) first, then the 8-bit one (`001E`) in `enc` — the
+/// message's code page ([`string8_encoding`]), a Shift-JIS / GB2312 / Big5
+/// subject or body no longer mojibake (docling#5439).
+fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Option<String> {
     let find = |suffix: &str| -> Option<Vec<u8>> {
         let want = format!("__substg1.0_{id}{suffix}");
         entries
@@ -280,8 +392,11 @@ fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str) -> Option<String
         return Some(s.trim_end_matches('\0').to_string());
     }
     if let Some(b) = find("001E") {
-        let s: String = b.iter().map(|&x| super::doc::cp1252(x)).collect();
-        return Some(s.trim_end_matches('\0').to_string());
+        // Trailing NULs off: writers pad 8-bit strings with them
+        // (docling#5552's `msg_8bit_nul_terminated.msg`).
+        let end = b.iter().rposition(|&x| x != 0).map_or(0, |p| p + 1);
+        let s = enc.decode_without_bom_handling(&b[..end]).0;
+        return Some(s.into_owned());
     }
     None
 }
@@ -411,6 +526,113 @@ mod tests {
         assert_eq!(super::find_fixed(&stream, 32, 0x3705), None);
         assert_eq!(super::find_fixed(&stream, 8, 0x7FFE), Some([0; 8]));
         assert_eq!(super::find_fixed(&stream, 8, 0x0039), None);
+    }
+
+    /// A `.msg` of `streams` (`(name, bytes)` at the root) with the root
+    /// fixed properties `fixed` (`(type, id, u32 value)`).
+    fn build_msg(streams: &[(&str, Vec<u8>)], fixed: &[(u16, u16, u32)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut props = vec![0u8; 32];
+        for &(ptype, id, v) in fixed {
+            props.extend_from_slice(&ptype.to_le_bytes());
+            props.extend_from_slice(&id.to_le_bytes());
+            props.extend_from_slice(&6u32.to_le_bytes());
+            props.extend_from_slice(&v.to_le_bytes());
+            props.extend_from_slice(&[0; 4]);
+        }
+        let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        let mut put = |name: &str, bytes: &[u8]| {
+            file.create_stream(format!("/{name}"))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        put("__properties_version1.0", &props);
+        for (name, bytes) in streams {
+            put(name, bytes);
+        }
+        file.flush().unwrap();
+        file.into_inner().into_inner()
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn rfc822(msg: &[u8]) -> String {
+        String::from_utf8(super::project(msg).unwrap().rfc822).unwrap()
+    }
+
+    /// docling#5439: 8-bit (`001E`) strings are read in PR_MESSAGE_CODEPAGE
+    /// (3FFD), the body in PR_INTERNET_CPID (3FDE) when set — a Shift-JIS
+    /// subject and a GBK body are no longer cp1252 mojibake. Without a code
+    /// page the old cp1252 reading stands, trailing NUL padding dropped.
+    #[test]
+    fn eight_bit_strings_follow_the_message_code_page() {
+        let (subject, _, _) = encoding_rs::SHIFT_JIS.encode("会議の議事録");
+        let (body, _, _) = encoding_rs::GBK.encode("你好，世界。");
+        let msg = build_msg(
+            &[
+                ("__substg1.0_0037001E", subject.to_vec()),
+                ("__substg1.0_1000001E", body.to_vec()),
+            ],
+            &[(0x0003, 0x3FFD, 932), (0x0003, 0x3FDE, 936)],
+        );
+        let out = rfc822(&msg);
+        assert!(out.contains("Subject: 会議の議事録\r\n"), "{out}");
+        assert!(out.ends_with("\r\n\r\n你好，世界。"), "{out}");
+
+        let msg = build_msg(
+            &[("__substg1.0_0037001E", b"Caf\xe9 \x80\0\0\0".to_vec())],
+            &[],
+        );
+        assert!(rfc822(&msg).contains("Subject: Café €\r\n"));
+        // An unknown code page reads as the default.
+        assert!(super::code_page_encoding(12345).is_none());
+    }
+
+    /// docling#5420: an Exchange sender (a legacy DN where the address
+    /// goes) is its PR_SENDER_SMTP_ADDRESS when one is recorded, else its
+    /// display name alone — quoted, one name, shown through the fallback.
+    #[test]
+    fn exchange_senders_lose_their_legacy_dn() {
+        let dn =
+            "/O=EXAMPLE/OU=EXCHANGE ADMINISTRATIVE GROUP (FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=JDOE";
+        let streams = |smtp: Option<&str>| {
+            let mut s = vec![
+                ("__substg1.0_0C1A001F", utf16("Doe, Jonathan")),
+                ("__substg1.0_0C1F001F", utf16(dn)),
+                ("__substg1.0_1000001F", utf16("Hi.")),
+            ];
+            if let Some(smtp) = smtp {
+                s.push(("__substg1.0_5D01001F", utf16(smtp)));
+            }
+            s
+        };
+        let p = super::project(&build_msg(&streams(None), &[])).unwrap();
+        let out = String::from_utf8(p.rfc822).unwrap();
+        assert!(out.starts_with("From: \"Doe, Jonathan\"\r\n"), "{out}");
+        assert!(!out.contains("FYDIBOHF23SPDLT"), "{out}");
+        assert_eq!(p.sender_fallback.as_deref(), Some("\"Doe, Jonathan\""));
+
+        let p = super::project(&build_msg(&streams(Some("jdoe@example.com")), &[])).unwrap();
+        let out = String::from_utf8(p.rfc822).unwrap();
+        assert!(
+            out.starts_with("From: \"Doe, Jonathan\" <jdoe@example.com>\r\n"),
+            "{out}"
+        );
+        assert_eq!(p.sender_fallback, None);
+
+        // A real SMTP sender is untouched.
+        assert_eq!(
+            super::sender_header(
+                Some("Alice".into()),
+                Some("alice@example.com".into()),
+                None,
+                None
+            ),
+            (Some("Alice <alice@example.com>".into()), None)
+        );
     }
 
     #[test]
