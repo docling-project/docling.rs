@@ -108,9 +108,9 @@ Through Go 1.26, when \texttt{resp.Body.Close} is called, \texttt{net/http} sees
 
 This subtlety of HTTP/1 connection reuse can cause silent performance degradation in seemingly innocuous code.
 
-As in our opening example, a client might only care about an API response's status code. However, the API endpoint it is talking to might send bodies that provide more detailed but ultimately unused information, such as \texttt{{"success": true, "message": "update processed"}}. This will unfortunately cause connection reuse to fail.
+As in our opening example, a client might only care about an API response's status code. However, the API endpoint it is talking to might send bodies that provide more detailed but ultimately unused information, such as \texttt{\{"success": true, "message": "update processed"\}}. This will unfortunately cause connection reuse to fail.
 
-Even programs that do read the response body can run into this issue if they stop just short of the end of the body. For example, \texttt{encoding/json.Decoder} stops reading as soon as it sees the closing \texttt{}} of a JSON object. If a server sends a JSON response terminated with a newline, decoding the JSON object will leave the newline still unread. The connection cannot be reused for a new request until that newline is consumed. Thus, a healthy connection might end up being abandoned, even though it was only a single byte away from being reusable.
+Even programs that do read the response body can run into this issue if they stop just short of the end of the body. For example, \texttt{encoding/json.Decoder} stops reading as soon as it sees the closing \texttt{\}} of a JSON object. If a server sends a JSON response terminated with a newline, decoding the JSON object will leave the newline still unread. The connection cannot be reused for a new request until that newline is consumed. Thus, a healthy connection might end up being abandoned, even though it was only a single byte away from being reusable.
 
 \section{The manual solution}
 
@@ -229,8 +229,8 @@ The new APIs can be accessed by setting \texttt{GOEXPERIMENT=simd} when building
 For readers with prior knowledge of SIMD intrinsics in other languages, you might find that our \texttt{archsimd} API does not directly mirror the underlying hardware instructions:
 
 \begin{itemize}
-\item We give our APIs sensible names: e.g., instead of \texttt{_mm512_slli_epi64}, we just call it \texttt{ShiftAllLeft}.
-\item We leave some architecture details to compiler optimizations rather than exposing them in the API: e.g., instead of \texttt{_mm512_maskz_add_ps(m, x, y)}, we optimize \texttt{x.Add(y).Masked(m)} into the same instruction.
+\item We give our APIs sensible names: e.g., instead of \texttt{\_mm512\_slli\_epi64}, we just call it \texttt{ShiftAllLeft}.
+\item We leave some architecture details to compiler optimizations rather than exposing them in the API: e.g., instead of \texttt{\_mm512\_maskz\_add\_ps(m, x, y)}, we optimize \texttt{x.Add(y).Masked(m)} into the same instruction.
 \end{itemize}
 
 These design decisions make our APIs smaller and more accessible, and they also happily make the \texttt{simd} implementation much easier.
