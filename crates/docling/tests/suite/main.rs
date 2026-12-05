@@ -25,6 +25,7 @@ mod dclx_roundtrip;
 mod detect;
 mod djvu_prov;
 mod doclang_hyperlinks;
+mod doclang_page_breaks_rtl;
 mod doclang_reading;
 mod doclang_threads;
 mod doclang_track;

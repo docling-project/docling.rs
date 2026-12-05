@@ -47,6 +47,9 @@ struct Out {
     /// Page breaks from the page markers ([`PageBreaks`]); `None` for a
     /// stream that carries its own `Node::PageBreak`s.
     pages: Option<PageBreaks>,
+    /// How many `<page_break/>`s a transition writes, and the document's
+    /// leading and trailing ones ([`Paging`]).
+    paging: Paging,
     /// The `<track>`s written so far: a track's position, which names its
     /// recordings in the archive.
     tracks: usize,
@@ -55,9 +58,11 @@ struct Out {
 /// docling-core's document-level page breaks (`_iterate_items(…,
 /// add_page_breaks=True)`) for a node stream that marks its pages with
 /// [`Node::PageInfo`] alone — the PDF and image pipelines' (#1155
-/// follow-up): one `<page_break/>` before the first element of a page
-/// greater than the page of the element before it, however many pages lie
-/// between (an empty page writes none), never before the first element. A
+/// follow-up): `<page_break/>`s before the first element of a page greater
+/// than the page of the element before it — one per page from the one after
+/// it up to this one, so an empty page in between keeps its place
+/// ([`Paging`], docling-core#993) — and none before the first element but
+/// the document's leading ones. A
 /// stream with explicit [`Node::PageBreak`]s (the docling-JSON reader, the
 /// slides, sheets and DjVu pages) keeps writing exactly those. Pages count
 /// in markers, as [`Node::ProvContinuation`]'s `page_skip` does.
@@ -67,6 +72,121 @@ struct PageBreaks {
     page: usize,
     /// The page of the last element written, `None` before the first.
     written: Option<usize>,
+}
+
+/// docling-core#993's page arithmetic (`_align_page_breaks`): a transition
+/// from page `prev` to page `next` writes one `<page_break/>` per *declared*
+/// page in `(prev, next]` — at least one — so an empty page in between keeps
+/// its place; and the whole document also gets one leading break per
+/// declared page before the first content page and one trailing break per
+/// declared page after the last. The declared pages are the stream's page
+/// markers: a PDF/image stream's, one per page (numbered by their
+/// `page_no`, by their position while unnumbered), or a page-tied stream's
+/// with explicit breaks — every [`Node::PageBreak`] followed by the
+/// [`Node::PageInfo`] of the page it opens (the docling-JSON reader's, which
+/// also marks the pages no body item sits on). A stream whose breaks are not
+/// tied to page markers (slides, sheets, DOCX page breaks) keeps writing one
+/// per break, and no leading or trailing ones.
+#[derive(Default)]
+struct Paging {
+    /// The declared page numbers, ascending; empty = not page-tied.
+    declared: Vec<usize>,
+    /// The page number of each page marker of a [`PageBreaks`] stream, in
+    /// stream order; empty = the markers are numbered by position.
+    numbers: Vec<usize>,
+    /// The page of the last [`Node::PageInfo`] walked (explicit breaks).
+    current: Option<usize>,
+    /// The first content page: the page before the first break, or the first
+    /// page content was written on.
+    first: Option<usize>,
+    /// The last page a break led to (or content was written on).
+    last: Option<usize>,
+}
+
+impl Paging {
+    /// The pages of `nodes`' top-level markers when the stream is page-tied,
+    /// numbered as described on [`Paging`].
+    fn new(nodes: &[Node], markers_only: bool) -> Self {
+        let pages: Vec<usize> = nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::PageInfo { page_no, .. } => Some(*page_no),
+                _ => None,
+            })
+            .collect();
+        let mut sorted = pages.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let numbered = !pages.is_empty() && !pages.contains(&0) && sorted.len() == pages.len();
+        if markers_only {
+            if numbered {
+                return Self {
+                    declared: sorted,
+                    numbers: pages,
+                    ..Self::default()
+                };
+            }
+            return Self {
+                declared: (1..=pages.len()).collect(),
+                ..Self::default()
+            };
+        }
+        let tied = numbered
+            && nodes.iter().enumerate().all(|(k, n)| {
+                !matches!(n, Node::PageBreak)
+                    || matches!(nodes.get(k + 1), Some(Node::PageInfo { .. }))
+            });
+        Self {
+            declared: if tied { sorted } else { Vec::new() },
+            ..Self::default()
+        }
+    }
+
+    /// The page number of the `marker`-th page marker (1 = the first).
+    fn number(&self, marker: usize) -> usize {
+        self.numbers
+            .get(marker.wrapping_sub(1))
+            .copied()
+            .unwrap_or(marker)
+    }
+
+    /// Content written on `page`.
+    fn content_on(&mut self, page: usize) {
+        self.first.get_or_insert(page);
+        self.last = Some(self.last.map_or(page, |l| l.max(page)));
+    }
+
+    /// How many `<page_break/>`s the transition from `prev` to `next`
+    /// writes: the declared pages in `(prev, next]`, at least one.
+    fn breaks(&mut self, prev: Option<usize>, next: Option<usize>) -> usize {
+        let (Some(prev), Some(next)) = (prev, next) else {
+            return 1;
+        };
+        if self.declared.is_empty() {
+            return 1;
+        }
+        self.first.get_or_insert(prev);
+        self.last = Some(self.last.map_or(next, |l| l.max(next)));
+        let skipped = self
+            .declared
+            .iter()
+            .filter(|&&d| d > prev && d <= next)
+            .count();
+        skipped.max(1)
+    }
+
+    /// The document's leading and trailing breaks: one per declared page
+    /// before the first content page, one per declared page after the last.
+    fn edges(&self) -> (usize, usize) {
+        let Some(&lowest) = self.declared.first() else {
+            return (0, 0);
+        };
+        let first = self.first.unwrap_or(lowest);
+        let last = self.last.unwrap_or(first).max(first);
+        let leading = self.declared.iter().filter(|&&d| d < first).count();
+        let trailing = self.declared.iter().filter(|&&d| d > last).count();
+        (leading, trailing)
+    }
 }
 
 /// docling's `image_mode` for DocLang: where a picture's `<src>` points.
@@ -719,11 +839,17 @@ fn emit_text_node(out: &mut Out, depth: i32, text: &str) {
 /// docling-core's `serialize_rtl` — wrapped in `<rtl>` when right-to-left, so
 /// a reader knows the run's direction without re-running the bidi algorithm.
 fn plain_markup(text: &str) -> String {
-    let e = escape_text(text);
+    rtl_markup(escape_text(text), text)
+}
+
+/// `markup` — `text` escaped — in `<rtl>` when `text` reads right to left:
+/// docling-core's `serialize_rtl`, which since docling-core#1087 also runs on
+/// captions, footnotes and plain table cells.
+fn rtl_markup(markup: String, text: &str) -> String {
     if is_rtl(text) {
-        format!("<rtl>{e}</rtl>")
+        format!("<rtl>{markup}</rtl>")
     } else {
-        e
+        markup
     }
 }
 
@@ -913,7 +1039,8 @@ fn emit_table(out: &mut Out, depth: i32, table: &Table) {
         } else {
             // `caption` arrives already escaped (backend convention), so it
             // is emitted verbatim.
-            out.push(depth + 1, format!("<caption>{cap}</caption>"));
+            let rtl = rtl_markup(cap.to_string(), &unescape_stored(cap));
+            out.push(depth + 1, format!("<caption>{rtl}</caption>"));
         }
     }
     emit_table_rows(out, depth, table);
@@ -930,7 +1057,8 @@ fn emit_table(out: &mut Out, depth: i32, table: &Table) {
             .unwrap_or(0);
         out.lines.insert(at, (depth, "<group>".to_string()));
         for note in notes {
-            out.push(depth, format!("<footnote>{}</footnote>", escape_text(note)));
+            let body = rtl_markup(escape_text(note), note);
+            out.push(depth, format!("<footnote>{body}</footnote>"));
         }
         out.push(depth, "</group>".to_string());
     }
@@ -959,7 +1087,7 @@ fn emit_chart(
     if let Some(cap) = caption {
         out.push(
             depth + 1,
-            format!("<caption>{}</caption>", escape_text(cap)),
+            format!("<caption>{}</caption>", rtl_markup(escape_text(cap), cap)),
         );
     }
     out.push(depth + 1, "<tabular>".to_string());
@@ -1087,6 +1215,8 @@ pub(crate) fn render(nodes: &[Node], pictures: Pictures) -> (String, Vec<(String
     } else {
         crate::pixel_digest::Assets::empty()
     };
+    let markers_only = nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }))
+        && !nodes.iter().any(|n| matches!(n, Node::PageBreak));
     let mut out = Out {
         lines: Vec::new(),
         pic_index: 0,
@@ -1096,13 +1226,21 @@ pub(crate) fn render(nodes: &[Node], pictures: Pictures) -> (String, Vec<(String
         threads: 0,
         tracks: 0,
         broken_onto: Vec::new(),
-        pages: (nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }))
-            && !nodes.iter().any(|n| matches!(n, Node::PageBreak)))
-        .then(PageBreaks::default),
+        pages: markers_only.then(PageBreaks::default),
+        paging: Paging::new(nodes, markers_only),
     };
     out.push(0, "<doclang version=\"0.10\">".to_string());
     let mut i = 0usize;
     emit_nodes(&mut out, 1, nodes, &mut i, 0);
+    // docling-core#993: the declared pages before the first content page
+    // and after the last keep their places too.
+    let (leading, trailing) = out.paging.edges();
+    for _ in 0..leading {
+        out.lines.insert(1, (1, "<page_break/>".to_string()));
+    }
+    for _ in 0..trailing {
+        out.push(1, "<page_break/>".to_string());
+    }
     out.push(0, "</doclang>".to_string());
     let assets = out.assets.take().unwrap_or_default();
     (out.finish(), assets)
@@ -1117,8 +1255,9 @@ fn emit_nodes(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u
         if let (Node::PageInfo { .. }, Some(pages)) = (&nodes[*i], out.pages.as_mut()) {
             pages.page += 1;
             let page = pages.page;
+            let number = out.paging.number(page);
             // A threaded item's fragment already broke onto this page.
-            if let Some(k) = out.broken_onto.iter().position(|&b| b == page) {
+            if let Some(k) = out.broken_onto.iter().position(|&b| b == number) {
                 out.broken_onto.remove(k);
                 if let Some(pages) = out.pages.as_mut() {
                     pages.written = Some(page);
@@ -1133,12 +1272,19 @@ fn emit_nodes(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u
         }
         if out.lines.len() > start {
             if let Some(pages) = out.pages.as_mut() {
-                if pages.written.is_some_and(|w| pages.page > w) {
-                    out.lines
-                        .insert(start, (depth, "<page_break/>".to_string()));
-                }
+                let (page, written) = (pages.page, pages.written);
                 // A threaded item's last fragment may sit on a later page.
-                pages.written = Some(pages.written.map_or(pages.page, |w| w.max(pages.page)));
+                pages.written = Some(written.map_or(page, |w| w.max(page)));
+                if let Some(w) = written.filter(|&w| page > w) {
+                    let (prev, next) = (out.paging.number(w), out.paging.number(page));
+                    for _ in 0..out.paging.breaks(Some(prev), Some(next)) {
+                        out.lines
+                            .insert(start, (depth, "<page_break/>".to_string()));
+                    }
+                } else if page > 0 {
+                    let number = out.paging.number(page);
+                    out.paging.content_on(number);
+                }
             }
         }
     }
@@ -1399,13 +1545,27 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                     Some(k) => {
                         out.broken_onto.remove(k);
                     }
-                    None => out.push(depth, "<page_break/>".to_string()),
+                    None => {
+                        let prev = out.paging.current;
+                        for _ in 0..out.paging.breaks(prev, onto) {
+                            out.push(depth, "<page_break/>".to_string());
+                        }
+                    }
                 }
                 *i += 1;
             }
             // Page markers feed the JSON export only — DocLang stays unchanged
             // (its geometry travels in the <location> tokens).
-            Node::PageInfo { .. } | Node::ProvContinuation { .. } => {
+            Node::PageInfo { page_no, .. } => {
+                // A page-tied stream's page ([`Paging`]): the first one walked
+                // is the first content page.
+                if !out.paging.declared.is_empty() && out.pages.is_none() {
+                    out.paging.current = Some(*page_no);
+                    out.paging.first.get_or_insert(*page_no);
+                }
+                *i += 1;
+            }
+            Node::ProvContinuation { .. } => {
                 *i += 1;
             }
             // A link destination (#852) feeds the JSON export only.
@@ -1697,11 +1857,11 @@ fn emit_furniture(out: &mut Out, depth: i32, layer: ContentLayer, inner: &Node) 
                     Some((anchor, uri)) => {
                         out.push(depth + 2, format!("<href uri=\"{}\"/>", attr_escape(&uri)));
                         out.push(depth + 2, token);
-                        out.push(depth + 2, escape_text(&anchor));
+                        out.push(depth + 2, rtl_markup(escape_text(&anchor), &anchor));
                     }
                     None => {
                         out.push(depth + 2, token);
-                        out.push(depth + 2, escape_text(c));
+                        out.push(depth + 2, rtl_markup(escape_text(c), c));
                     }
                 }
                 out.push(depth + 1, "</caption>".to_string());
@@ -1894,7 +2054,10 @@ fn emit_track(out: &mut Out, depth: i32, location: Option<&[u16; 4]>, track: &No
         };
         let mut s = String::new();
         if let Some(c) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-            s.push_str(&format!("<caption>{}</caption>", escape_text(c)));
+            s.push_str(&format!(
+                "<caption>{}</caption>",
+                rtl_markup(escape_text(c), c)
+            ));
         }
         if let Some(d) = description {
             s.push_str(&format!(
@@ -1914,7 +2077,10 @@ fn emit_track(out: &mut Out, depth: i32, location: Option<&[u16; 4]>, track: &No
         }
     }
     if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
-        head.push_str(&format!("<caption>{}</caption>", escape_text(c)));
+        head.push_str(&format!(
+            "<caption>{}</caption>",
+            rtl_markup(escape_text(c), c)
+        ));
     }
     if let Some(src) = cover {
         head.push_str(&format!(
@@ -1935,7 +2101,7 @@ fn emit_caption(out: &mut Out, depth: i32, text: &str, href: Option<&str>) {
     if let Some(uri) = href {
         out.push(depth, "<caption>".to_string());
         out.push(depth + 1, format!("<href uri=\"{}\"/>", attr_escape(uri)));
-        out.push(depth + 1, escape_text(text));
+        out.push(depth + 1, rtl_markup(escape_text(text), text));
         out.push(depth, "</caption>".to_string());
         return;
     }
@@ -1943,7 +2109,7 @@ fn emit_caption(out: &mut Out, depth: i32, text: &str, href: Option<&str>) {
         if inline_runs(text).len() == 1 {
             out.push(depth, "<caption>".to_string());
             out.push(depth + 1, format!("<href uri=\"{}\"/>", attr_escape(&uri)));
-            out.push(depth + 1, escape_text(&anchor));
+            out.push(depth + 1, rtl_markup(escape_text(&anchor), &anchor));
             out.push(depth, "</caption>".to_string());
             return;
         }
@@ -1955,7 +2121,8 @@ fn emit_caption(out: &mut Out, depth: i32, text: &str, href: Option<&str>) {
         out.push(depth, "</caption>".to_string());
         return;
     }
-    out.push(depth, format!("<caption>{}</caption>", escape_text(text)));
+    let body = rtl_markup(escape_text(text), text);
+    out.push(depth, format!("<caption>{body}</caption>"));
 }
 
 /// A caption no picture or table hosts (an unpaired PDF caption, #1091; an
@@ -2057,7 +2224,12 @@ fn emit_threaded(out: &mut Out, depth: i32, nodes: &[Node], i: usize) -> Option<
     }
     let chars: Vec<char> = unescape_stored(text).chars().collect();
     let mut starts = vec![0usize];
-    let head_page = head_page.or_else(|| out.pages.as_ref().filter(|p| p.page > 0).map(|p| p.page));
+    let head_page = head_page.or_else(|| {
+        out.pages
+            .as_ref()
+            .filter(|p| p.page > 0)
+            .map(|p| out.paging.number(p.page))
+    });
     let mut boxes = vec![(*location, head_page)];
     for c in &conts {
         if let Node::ProvContinuation {
@@ -2076,7 +2248,7 @@ fn emit_threaded(out: &mut Out, depth: i32, nodes: &[Node], i: usize) -> Option<
                 out.pages
                     .as_ref()
                     .filter(|p| p.page > 0)
-                    .map(|p| p.page + *page_skip)
+                    .map(|p| out.paging.number(p.page + *page_skip))
             });
             boxes.push((*location, page));
         }
@@ -2087,7 +2259,9 @@ fn emit_threaded(out: &mut Out, depth: i32, nodes: &[Node], i: usize) -> Option<
         if k > 0 {
             if let (Some(prev), Some(page)) = (boxes[k - 1].1, page) {
                 if prev != page {
-                    out.push(depth, "<page_break/>".to_string());
+                    for _ in 0..out.paging.breaks(Some(prev), Some(page)) {
+                        out.push(depth, "<page_break/>".to_string());
+                    }
                     out.broken_onto.push(page);
                 }
             }
@@ -2538,9 +2712,9 @@ mod tests {
     }
 
     /// A stream that marks its pages only (the PDF pipeline's): docling-
-    /// core's `_iterate_items` page breaks — one before the first element of
-    /// a later page, however many pages lie between, none before the first
-    /// element or for an empty page.
+    /// core's page breaks (docling-core#993) — one per page from the one
+    /// after the last element's up to the next element's, so the empty page
+    /// 2 keeps its place, and a trailing one for the empty page 4.
     #[test]
     fn page_markers_write_docling_page_breaks() {
         let doclang = export_to_doclang(&[
@@ -2552,17 +2726,52 @@ mod tests {
             para("three"),
             page(4),
         ]);
-        assert_eq!(breaks(&doclang), 1, "got:\n{doclang}");
-        let at = |s: &str| doclang.find(s).unwrap();
-        assert!(at("still one") < at("<page_break/>") && at("<page_break/>") < at("three"));
+        let want = "<text>still one</text>\n  <page_break/>\n  <page_break/>\n  <text>three</text>\n  <page_break/>\n</doclang>";
+        assert!(doclang.ends_with(want), "got:\n{doclang}");
+        assert_eq!(breaks(&doclang), 3, "got:\n{doclang}");
     }
 
-    /// A stream with its own page breaks (the docling-JSON reader, slides,
-    /// sheets) writes exactly those, none more for its page markers.
+    /// docling-core#993's unit cases on the declared pages {1, 2, 3}: content
+    /// on page 2 alone is wrapped in a leading and a trailing break; a
+    /// document with no content writes one break per page after the first.
+    #[test]
+    fn declared_pages_write_leading_and_trailing_breaks() {
+        let doclang = export_to_doclang(&[page(1), page(2), para("two"), page(3)]);
+        let want = "<doclang version=\"0.10\">\n  <page_break/>\n  <text>two</text>\n  <page_break/>\n</doclang>";
+        assert_eq!(doclang, want);
+        let doclang = export_to_doclang(&[page(1), page(2), page(3)]);
+        assert_eq!(breaks(&doclang), 2, "got:\n{doclang}");
+        // A page-range window's markers are its declared pages: none before.
+        let doclang = export_to_doclang(&[page(3), para("three"), page(4), para("four")]);
+        assert_eq!(breaks(&doclang), 1, "got:\n{doclang}");
+    }
+
+    /// A stream with its own page breaks writes those, none more for its page
+    /// markers; when each break opens a marked page (the docling-JSON
+    /// reader's), a break across an empty declared page counts it, and the
+    /// pages no item sits on (marked after the body) give the edges.
     #[test]
     fn explicit_page_breaks_are_not_doubled() {
         let doclang =
             export_to_doclang(&[page(1), para("one"), Node::PageBreak, page(2), para("two")]);
+        assert_eq!(breaks(&doclang), 1, "got:\n{doclang}");
+        // Pages {1, 2, 3}, content on 1 and 3 → two breaks (docling-core#993).
+        let doclang = export_to_doclang(&[
+            page(1),
+            para("one"),
+            Node::PageBreak,
+            page(3),
+            para("three"),
+            page(2),
+        ]);
+        assert_eq!(breaks(&doclang), 2, "got:\n{doclang}");
+        // Content on page 2 only, pages 1 and 3 marked after it.
+        let doclang = export_to_doclang(&[page(2), para("two"), page(1), page(3)]);
+        let want = "<doclang version=\"0.10\">\n  <page_break/>\n  <text>two</text>\n  <page_break/>\n</doclang>";
+        assert_eq!(doclang, want);
+        // Breaks not tied to page markers (slides, sheets) stay one each.
+        let doclang =
+            export_to_doclang(&[page(1), para("one"), Node::PageBreak, para("two"), page(3)]);
         assert_eq!(breaks(&doclang), 1, "got:\n{doclang}");
     }
 

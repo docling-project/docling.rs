@@ -1,0 +1,21 @@
+<doclang version="0.10">
+  <group>
+    <table>
+      <caption><rtl>عنوان الجدول</rtl></caption>
+      <ched/>
+      <rtl>رأس</rtl>
+      <ched/>
+      Head
+      <nl/>
+      <fcel/>
+      <rtl>خلية</rtl>
+      <fcel/>
+      cell
+      <nl/>
+    </table>
+    <footnote><rtl>حاشية سفلية</rtl></footnote>
+  </group>
+  <picture>
+    <caption><rtl>صورة</rtl></caption>
+  </picture>
+</doclang>

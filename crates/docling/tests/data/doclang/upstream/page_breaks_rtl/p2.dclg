@@ -1,0 +1,11 @@
+<doclang version="0.10">
+  <page_break/>
+  <text>
+    <location value="5"/>
+    <location value="5"/>
+    <location value="26"/>
+    <location value="26"/>
+    two
+  </text>
+  <page_break/>
+</doclang>
