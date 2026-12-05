@@ -293,6 +293,7 @@ struct PyDocumentConverter {
     text_layer_auto: bool,
     skip_ocr: bool,
     no_table_former: bool,
+    geometric_tables: bool,
     no_text_panels: bool,
     heading_hierarchy: bool,
     script_positions: bool,
@@ -363,6 +364,10 @@ impl PyDocumentConverter {
     ///   `do_ocr=False`.
     /// * `do_table_structure` — recover table structure with TableFormer
     ///   (docling's `do_table_structure`).
+    /// * `geometric_tables` — reconstruct table regions from the geometric
+    ///   grid (rows and columns from the words' positions) without
+    ///   TableFormer (#1330): tables at `do_table_structure=False`'s cost,
+    ///   where that leaves the words as text.
     /// * `no_text_panels` — keep every detected picture as a picture: disable
     ///   the demotion of uncaptioned dense-text "picture" regions into
     ///   paragraphs (docling.rs-specific escape hatch for image-extraction
@@ -537,6 +542,7 @@ impl PyDocumentConverter {
         force_full_page_ocr = false,
         replace_broken_text_layer = false,
         do_table_structure = true,
+        geometric_tables = false,
         no_text_panels = false,
         heading_hierarchy = false,
         script_positions = false,
@@ -629,6 +635,7 @@ impl PyDocumentConverter {
         force_full_page_ocr: bool,
         replace_broken_text_layer: bool,
         do_table_structure: bool,
+        geometric_tables: bool,
         no_text_panels: bool,
         heading_hierarchy: bool,
         script_positions: bool,
@@ -762,6 +769,7 @@ impl PyDocumentConverter {
             force_full_page_ocr: Some(force_full_page_ocr),
             replace_broken_text_layer: Some(replace_broken_text_layer),
             no_table_former: Some(!do_table_structure),
+            geometric_tables: Some(geometric_tables),
             no_text_panels: Some(no_text_panels),
             heading_hierarchy: Some(heading_hierarchy),
             script_positions: Some(script_positions),
@@ -849,6 +857,7 @@ impl PyDocumentConverter {
             text_layer_auto: text_layer_only == Some(docling::TextLayerOnly::Auto),
             skip_ocr: !do_ocr,
             no_table_former: !do_table_structure,
+            geometric_tables,
             no_text_panels,
             heading_hierarchy,
             script_positions,
@@ -893,6 +902,7 @@ impl PyDocumentConverter {
         }
         let slot = std::sync::Arc::clone(&self.pdf_pipeline);
         let no_table_former = self.no_table_former;
+        let geometric_tables = self.geometric_tables;
         let no_ocr = self.no_ocr;
         let text_layer_auto = self.text_layer_auto;
         let skip_ocr = self.skip_ocr;
@@ -920,6 +930,7 @@ impl PyDocumentConverter {
                 let mut pipeline = docling::Pipeline::new()
                     .map_err(|e| ConversionError::new_err(e.to_string()))?
                     .no_table_former(no_table_former)
+                    .geometric_tables(geometric_tables)
                     .no_ocr(no_ocr)
                     .text_layer_auto(text_layer_auto)
                     .skip_ocr(skip_ocr)

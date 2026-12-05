@@ -213,6 +213,10 @@ pub struct ConvertOptions {
     /// Skip table structure (`do_table_structure=False`). docling 2.150
     /// emits an empty table; the words stay text, each with its own box.
     pub no_table_former: Option<bool>,
+    /// Table regions from the geometric grid, TableFormer never loaded
+    /// (#1330, a docling.rs extension): what `do_table_structure=False` gave
+    /// before #1142. Default `false`.
+    pub geometric_tables: Option<bool>,
     /// Disable the text-panel heuristic (#173).
     pub no_text_panels: Option<bool>,
     /// Infer heading levels after assembly (#302).
@@ -702,6 +706,7 @@ pub const OPTIONS: &[OptionInfo] = &[
         python: Some("do_table_structure"),
         ..row("no_table_former")
     },
+    row("geometric_tables"),
     row("no_text_panels"),
     row("heading_hierarchy"),
     row("script_positions"),
@@ -1519,6 +1524,9 @@ impl ConvertOptions {
         }
         if let Some(v) = self.no_table_former {
             c = c.no_table_former(v);
+        }
+        if let Some(v) = self.geometric_tables {
+            c = c.geometric_tables(v);
         }
         if let Some(v) = self.no_text_panels {
             c = c.no_text_panels(v);

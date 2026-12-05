@@ -37,6 +37,7 @@ mod docx_upstream;
 mod encrypted;
 mod feed;
 mod formatting_fallback;
+mod geometric_tables;
 mod heif;
 mod html_depth_cap;
 mod html_export;

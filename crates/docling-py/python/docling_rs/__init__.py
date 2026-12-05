@@ -305,6 +305,10 @@ class DocumentConverter:
       ``do_table_structure`` and ``accelerator_options.num_threads`` take effect.
     * ``do_ocr`` / ``do_table_structure`` — a shorthand for the same, used when no
       ``format_options`` is given.
+    * ``geometric_tables`` — PDF/image: reconstruct table regions from the
+      geometric grid (rows and columns from the words' positions) without
+      TableFormer (#1330): tables at ``do_table_structure=False``'s cost,
+      where that leaves the words as text.
     * ``no_text_panels`` — PDF/image: keep every detected picture as a picture
       (disable the demotion of uncaptioned dense-text "picture" regions into
       paragraphs — the image-extraction escape hatch, #174).
@@ -556,6 +560,7 @@ class DocumentConverter:
         allowed_formats: Optional[Iterable[InputFormat]] = None,
         do_ocr: bool = True,
         do_table_structure: bool = True,
+        geometric_tables: bool = False,
         force_full_page_ocr: bool = False,
         replace_broken_text_layer: bool = False,
         no_text_panels: bool = False,
@@ -866,6 +871,7 @@ class DocumentConverter:
             heading_hierarchy=heading_hierarchy,
             script_positions=script_positions,
             do_table_structure=do_table_structure,
+            geometric_tables=geometric_tables,
             use_web_browser=use_web_browser,
             do_picture_classification=do_picture_classification,
             do_code_enrichment=do_code_enrichment,

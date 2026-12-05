@@ -109,6 +109,11 @@ fn ml_sequence_matches_cold_conversions() {
         }),
         (
             "pdf/sources/multi_page.pdf",
+            "geometric tables (#1330)",
+            || DocumentConverter::new().geometric_tables(true),
+        ),
+        (
+            "pdf/sources/multi_page.pdf",
             "default again",
             DocumentConverter::new,
         ),

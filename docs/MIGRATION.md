@@ -3183,6 +3183,16 @@ These are deliberate or unavoidable divergences, not bugs.
     scanned page the table region stays through OCR, so the table-crop
     words exist before the region is dropped. Without the text detector,
     releasing the region first loses them.
+    The grid is also available on request: `geometric_tables`
+    (`--geometric-tables`, Python/serve `geometric_tables`, Node
+    `geometricTables`; #1330, a docling.rs extension) builds each table
+    region from its words' geometric grid and never loads TableFormer. It
+    wins over `no_table_former`. A CPU deployment gets usable table
+    structure this way at the cost of the text pipeline alone: TableFormer
+    takes 15–54 s a page there, against 6–9 s for the whole page with the
+    grid. The cells are only as good as the words' alignment. Spanning
+    headers and wrapped cells come out split, and TableFormer is still the
+    default.
 ---
 
 ## 5. Not migrated / out of scope

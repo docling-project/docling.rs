@@ -215,6 +215,11 @@ pub struct ConverterOptions {
     /// `do_table_structure=False`, #577). docling 2.150 emits an empty
     /// table; the words stay text, each with its own box. Default `false`.
     pub no_table_former: Option<bool>,
+    /// Reconstruct table regions from the geometric grid — rows and columns
+    /// from the words' positions — without TableFormer (#1330): tables at
+    /// `noTableFormer`'s cost, where `noTableFormer` leaves the words as
+    /// text. Default `false`.
+    pub geometric_tables: Option<bool>,
     /// OCR every PDF page even when it carries an embedded text layer
     /// (docling's `force_full_page_ocr`) — for text layers that exist but lie.
     /// Default `false`.
@@ -611,6 +616,11 @@ pub struct ConvertOptions {
     /// `do_table_structure=False`, #577). docling 2.150 emits an empty
     /// table; the words stay text, each with its own box. Default `false`.
     pub no_table_former: Option<bool>,
+    /// Reconstruct table regions from the geometric grid — rows and columns
+    /// from the words' positions — without TableFormer (#1330): tables at
+    /// `noTableFormer`'s cost, where `noTableFormer` leaves the words as
+    /// text. Default `false`.
+    pub geometric_tables: Option<bool>,
     /// OCR every PDF page even when it carries a text layer (docling's
     /// `force_full_page_ocr`). Default `false`.
     pub force_full_page_ocr: Option<bool>,
@@ -1810,6 +1820,7 @@ struct WarmPipelineConfig {
     /// The password of an encrypted PDF or Office document (#611, #625).
     password: Option<String>,
     no_table_former: bool,
+    geometric_tables: bool,
     force_full_page_ocr: bool,
     replace_broken_text_layer: bool,
     /// Read the text inside a text-layer PDF page's pictures (#1219).
@@ -1859,6 +1870,7 @@ fn warm_pipeline_config(o: &ConverterOptions) -> Result<WarmPipelineConfig> {
         text_layer_only: s.text_layer_only.unwrap_or_default(),
         password: s.password.clone(),
         no_table_former: s.no_table_former.unwrap_or(false),
+        geometric_tables: s.geometric_tables.unwrap_or(false),
         force_full_page_ocr: s.force_full_page_ocr.unwrap_or(false),
         replace_broken_text_layer: s.replace_broken_text_layer.unwrap_or(false),
         picture_ocr: s.do_picture_ocr.unwrap_or(false),
@@ -1933,6 +1945,7 @@ impl Pipeline {
             .no_ocr(warm.text_layer_only == docling::TextLayerOnly::On)
             .text_layer_auto(warm.text_layer_only == docling::TextLayerOnly::Auto)
             .no_table_former(warm.no_table_former)
+            .geometric_tables(warm.geometric_tables)
             .force_full_page_ocr(warm.force_full_page_ocr)
             .replace_broken_text_layer(warm.replace_broken_text_layer)
             .picture_ocr(warm.picture_ocr)
@@ -3310,6 +3323,7 @@ mod tests {
                 text_layer_only: docling::TextLayerOnly::Off,
                 password: None,
                 no_table_former: false,
+                geometric_tables: false,
                 force_full_page_ocr: false,
                 replace_broken_text_layer: false,
                 picture_ocr: false,
