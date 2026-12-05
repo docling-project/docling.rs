@@ -688,14 +688,15 @@ mod filing_tests {
             .collect()
     }
 
-    /// `test_ixbrl_report_matches_xbrl_instance_of_same_filing`: the inline
-    /// report and the instance of one filing give the same Markdown, the
-    /// same 23 tables and the same 319 facts. docling differs on three
-    /// `ixt-sec:numwordsen` facts arelle cannot read
+    /// `test_ixbrl_report_keeps_html_text_and_facts_of_xbrl_instance`
+    /// (docling#5403): the inline report converts as its HTML page — the
+    /// risk factors, which no fact tags, included — plus the 319 numeric
+    /// facts of the filing's instance, the same graph. docling differs on
+    /// three `ixt-sec:numwordsen` facts arelle cannot read
     /// (`(ixTransformValueError)`); we read them, so ours are equal
-    /// throughout — the whole document but its name.
+    /// throughout.
     #[test]
-    fn an_inline_report_matches_the_instance_of_its_filing() {
+    fn an_inline_report_keeps_its_html_text_and_the_facts_of_its_filing() {
         let taxonomy = data().join("sources/mlac-taxonomy");
         let convert = |path: PathBuf| {
             DocumentConverter::new()
@@ -707,14 +708,23 @@ mod filing_tests {
         };
         let inline = convert(data().join("ixbrl/mlac-20251231.htm"));
         let instance = convert(data().join("sources/mlac-20251231.xml"));
-        assert_eq!(inline.export_to_markdown(), instance.export_to_markdown());
+        assert!(inline
+            .export_to_markdown()
+            .contains("Item 1A. Risk Factors"));
+        assert!(!instance
+            .export_to_markdown()
+            .contains("Item 1A. Risk Factors"));
         let (ij, xj) = (
             inline.export_to_json_value(),
             instance.export_to_json_value(),
         );
-        assert_eq!(ij["tables"].as_array().unwrap().len(), 23);
-        assert_eq!(ij["tables"], xj["tables"]);
-        assert_eq!(ij["texts"], xj["texts"]);
+        // No `dei` title: the page's own text opens the document.
+        assert!(!ij["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "title" && t["text"] == xj["texts"][0]["text"]));
+        assert_eq!(ij["key_value_items"].as_array().unwrap().len(), 1);
         let (ir, xr) = (fact_rows(&ij), fact_rows(&xj));
         assert_eq!(ir.len(), 319);
         assert_eq!(ir, xr);
@@ -737,5 +747,21 @@ mod filing_tests {
             assert_eq!(row.2[0], "value: 1", "{concept}");
         }
         assert_eq!(ij["key_value_items"], xj["key_value_items"]);
+    }
+
+    /// A report whose page is not well-formed XML cannot have its facts read:
+    /// it converts as HTML alone, as docling's does when arelle fails.
+    #[test]
+    fn an_inline_report_that_is_not_xml_converts_as_html() {
+        let html = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body><p>Risk factors<br></p><p>Second</body></html>"#;
+        let src =
+            SourceDocument::from_bytes("r.htm", InputFormat::XmlXbrl, html.as_bytes().to_vec());
+        let doc = DocumentConverter::new().convert(src).unwrap().document;
+        let md = doc.export_to_markdown();
+        assert!(md.contains("Risk factors"), "{md}");
+        assert!(md.contains("Second"), "{md}");
+        assert!(doc.export_to_json_value()["key_value_items"]
+            .as_array()
+            .is_none_or(Vec::is_empty));
     }
 }

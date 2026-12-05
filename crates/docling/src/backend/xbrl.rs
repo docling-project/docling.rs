@@ -14,6 +14,11 @@
 //! see [`super::xbrl_dts`] for where the taxonomy comes from. The graph is
 //! JSON-only; the Markdown export writes docling's
 //! `<!-- missing-key-value-item -->` placeholder in its place.
+//!
+//! An inline report (iXBRL, docling#5403) is the exception to the title and
+//! text blocks: its document is the XHTML page converted by the HTML backend
+//! — the whole report, the untagged text included — followed by the same
+//! fact graph; a page whose XML cannot be read converts as HTML alone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,18 +52,31 @@ pub(crate) fn convert_xbrl(
     taxonomy: Option<&Path>,
 ) -> Result<DoclingDocument, ConversionError> {
     let xml = source.text()?;
-    super::xml_depth::check(&xml, "xbrl")?;
-    let opts = ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
+    // An inline XBRL report (docling#4689) is an XHTML page whose facts are
+    // tagged in place. Since docling#5403 its document is the page itself,
+    // converted by the HTML backend, plus the numeric facts — so a report
+    // whose XML cannot be read still converts, as HTML alone.
+    let sniffed_inline = super::xbrl_inline::is_ixbrl(&source.bytes);
+    let parsed = super::xml_depth::check(&xml, "xbrl").and_then(|()| {
+        let opts = ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        Document::parse_with_options(&xml, opts)
+            .map_err(|e| ConversionError::with_source("xbrl", e))
+    });
+    let dom = match parsed {
+        Ok(dom) => dom,
+        Err(e) if sniffed_inline => {
+            eprintln!(
+                "warning: {}: the iXBRL report is converted as HTML, without its XBRL facts: {e}",
+                source.name
+            );
+            return Ok(inline_report(source, None));
+        }
+        Err(e) => return Err(e),
     };
-    let dom = Document::parse_with_options(&xml, opts)
-        .map_err(|e| ConversionError::with_source("xbrl", e))?;
     let root = dom.root_element();
-    let mut doc = DoclingDocument::new(&source.name);
-    // Each text block's item tree, merged at the end the way docling's
-    // `concatenate` merges the block documents into the title document.
-    let mut blocks: Vec<Option<ItemTree>> = Vec::new();
 
     let taxonomy_dir: Option<PathBuf> = taxonomy.map(Path::to_path_buf).or_else(|| {
         source
@@ -67,19 +85,25 @@ pub(crate) fn convert_xbrl(
             .and_then(Path::parent)
             .map(Path::to_path_buf)
     });
-    // An inline XBRL report (docling#4689) is an XHTML page whose facts are
-    // tagged in place; the instance is read from its `ix:` elements. Both
-    // shapes come down to the same facts, contexts and units.
-    let filing = if is_inline_root(root) {
+    // Both shapes come down to the same facts, contexts and units; the inline
+    // report reads them from its `ix:` elements.
+    let inline = is_inline_root(root);
+    let filing = if inline {
         inline_filing(root)
     } else {
         instance_filing(root)
     };
     let schema_refs: Vec<&str> = filing.schema_refs.iter().map(String::as_str).collect();
     let taxonomy = Taxonomy::discover(taxonomy_dir.as_deref(), &schema_refs);
+    let graph = fact_graph(&filing, &taxonomy);
+    if inline {
+        return Ok(inline_report(source, graph));
+    }
     let facts = &filing.facts;
-    let contexts = &filing.contexts;
-    let units = &filing.units;
+    let mut doc = DoclingDocument::new(&source.name);
+    // Each text block's item tree, merged at the end the way docling's
+    // `concatenate` merges the block documents into the title document.
+    let mut blocks: Vec<Option<ItemTree>> = Vec::new();
 
     // The title: the last non-empty value of each dei fact, joined as written
     // (docling strips the ends only); the file name when there is none.
@@ -107,16 +131,14 @@ pub(crate) fn convert_xbrl(
         text: escape_text(&title),
     });
 
-    // Text blocks and the fact graph, in one pass over the facts.
-    let mut graph = Graph::default();
+    // The text blocks, in fact order.
     for fact in facts {
         let value = fact.value.as_str();
         if value.is_empty() {
             continue;
         }
-        let namespace = fact.namespace.as_str();
         let local = fact.local.as_str();
-        let concept = taxonomy.concept(namespace, local);
+        let concept = taxonomy.concept(&fact.namespace, local);
         let html = value.split_whitespace().collect::<Vec<_>>().join(" ");
         // A concept the taxonomy declares is a text block by type; one it does
         // not (its schema out of reach) by the shape docling's fixtures share:
@@ -130,6 +152,67 @@ pub(crate) fn convert_xbrl(
             doc.nodes.extend(block.nodes);
             blocks.push(block.tree);
         }
+    }
+
+    let graph = graph.inspect(|(cells, links)| {
+        doc.push(Node::KeyValueGraph {
+            cells: cells.clone(),
+            links: links.clone(),
+        });
+    });
+    // A block too deep for the DOM walk has no tree: then the JSON, like the
+    // other exports, comes from the flat nodes.
+    if blocks.iter().all(Option::is_some) {
+        let (tree, redirects) = assemble_tree(title, blocks.into_iter().flatten().collect(), graph);
+        redirect_cell_text(&mut doc.nodes, &redirects);
+        doc.tree = Some(tree);
+    }
+    Ok(doc)
+}
+
+/// An inline report's document (docling#5403): the page converted by the
+/// HTML backend with its default options — the whole report text, most of
+/// which no fact tags (risk factors, notes…) — then the numeric facts' graph.
+/// No `dei` title and no text blocks: their text is already in the page.
+fn inline_report(
+    source: &SourceDocument,
+    graph: Option<(Vec<GraphCell>, Vec<GraphLink>)>,
+) -> DoclingDocument {
+    let html = super::html::decode_html_bytes(&source.bytes);
+    let mut doc = super::html::convert_html(&source.name, &html, &NoFetch);
+    if let Some((cells, links)) = graph {
+        if let Some(tree) = doc.tree.as_mut() {
+            tree.add(
+                None,
+                None,
+                TreeKind::KeyValueGraph {
+                    cells: cells.clone(),
+                    links: links.clone(),
+                },
+            );
+        }
+        doc.push(Node::KeyValueGraph { cells, links });
+    }
+    doc
+}
+
+/// The numeric facts as docling's key-value graph: each fact a key cell over
+/// its value, period, unit and decimals, then the concept hierarchy of the
+/// presentation linkbase above each fact's concept and the weighted summation
+/// relationships of the calculation linkbase. `None` when there is nothing
+/// to link.
+fn fact_graph(filing: &Filing, taxonomy: &Taxonomy) -> Option<(Vec<GraphCell>, Vec<GraphLink>)> {
+    let facts = &filing.facts;
+    let contexts = &filing.contexts;
+    let units = &filing.units;
+    let mut graph = Graph::default();
+    for fact in facts {
+        let value = fact.value.as_str();
+        if value.is_empty() {
+            continue;
+        }
+        let local = fact.local.as_str();
+        let concept = taxonomy.concept(&fact.namespace, local);
         // Numeric facts are the ones carrying a unit (XBRL requires one of a
         // numeric item and forbids it on any other).
         if let Some(unit_ref) = fact.unit_ref.as_deref() {
@@ -207,21 +290,7 @@ pub(crate) fn convert_xbrl(
         graph.add_link("to_value", child_cell, weight_cell);
     }
 
-    let graph = (!graph.cells.is_empty() && !graph.links.is_empty()).then(|| {
-        doc.push(Node::KeyValueGraph {
-            cells: graph.cells.clone(),
-            links: graph.links.clone(),
-        });
-        (graph.cells, graph.links)
-    });
-    // A block too deep for the DOM walk has no tree: then the JSON, like the
-    // other exports, comes from the flat nodes.
-    if blocks.iter().all(Option::is_some) {
-        let (tree, redirects) = assemble_tree(title, blocks.into_iter().flatten().collect(), graph);
-        redirect_cell_text(&mut doc.nodes, &redirects);
-        doc.tree = Some(tree);
-    }
-    Ok(doc)
+    (!graph.cells.is_empty() && !graph.links.is_empty()).then_some((graph.cells, graph.links))
 }
 
 /// A rich table cell concatenate left pointing at another cell's group: the

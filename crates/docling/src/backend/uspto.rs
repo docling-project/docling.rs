@@ -16,8 +16,14 @@ use crate::backend::uspto_entities::NAMED_ENTITIES;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
-use docling_core::tree::{ItemTree, TreeKind};
-use docling_core::{DoclingDocument, Node, Table, TableCell, TableStructure};
+use docling_core::tree::{Formatting, ItemTree, TreeKind};
+use docling_core::{DoclingDocument, Node, Script, Table, TableCell, TableStructure};
+
+/// A table entry's text split into runs of one script (docling#5236).
+type ScriptRuns = Vec<(String, Script)>;
+
+/// A rich cell to add: its grid anchor (row, column) and its script runs.
+type RichCell = (usize, usize, ScriptRuns);
 
 /// Whether a plain-text file is a legacy APS (Automated Patent System) patent —
 /// its first non-blank line is the `PATN` record marker. docling routes such a
@@ -130,6 +136,12 @@ struct PatentTree {
     /// it found exactly as many as the handler recorded; otherwise every
     /// table stays an empty `TableData`.
     tables_broken: bool,
+    /// Each table's entries holding a sub- or superscript: the table item and,
+    /// per such cell, its grid anchor and script runs. docling fills the
+    /// tables once the whole document is parsed and only then turns these
+    /// cells rich (`XmlTable.add_rich_cells`), so their groups and runs come
+    /// after every other item.
+    rich_cells: Vec<(usize, Vec<RichCell>)>,
 }
 
 impl Default for PatentTree {
@@ -139,6 +151,7 @@ impl Default for PatentTree {
             level: 1,
             parents: [(1, None)].into_iter().collect(),
             tables_broken: false,
+            rich_cells: Vec::new(),
         }
     }
 }
@@ -221,14 +234,18 @@ impl PatentTree {
     /// The `</table>` placeholder under `parents[level]`, filled with the
     /// table's `XmlTable` data (or left empty, see `tables_broken`).
     fn add_table(&mut self, node: XmlNode) {
-        let (cells, num_rows, num_cols) = if self.tables_broken {
-            (Vec::new(), 0, 0)
+        let (cells, num_rows, num_cols, runs) = if self.tables_broken {
+            (Vec::new(), 0, 0, Vec::new())
         } else {
             xml_table_cells(node)
         };
+        let rich: Vec<RichCell> = runs
+            .into_iter()
+            .map(|(index, runs)| (cells[index].start_row, cells[index].start_col, runs))
+            .collect();
         let table = super::doclang_tree::table_from_cells(cells, num_rows, num_cols);
         let parent = self.parent();
-        self.tree.add(
+        let id = self.tree.add(
             parent,
             None,
             TreeKind::Table {
@@ -238,6 +255,50 @@ impl PatentTree {
                 captions: Vec::new(),
             },
         );
+        if !rich.is_empty() {
+            self.rich_cells.push((id, rich));
+        }
+    }
+
+    /// `XmlTable.add_rich_cells` (docling#5236), table by table once the
+    /// document is parsed: each cell holding a sub- or superscript becomes a
+    /// rich cell pointing at an inline group under its table, one text item
+    /// per run with the run's script. The cell keeps its plain text, which
+    /// the Markdown and the grid show.
+    fn add_rich_cells(&mut self) {
+        for (table, cells) in std::mem::take(&mut self.rich_cells) {
+            for (row, col, runs) in cells {
+                let group = self.tree.add(
+                    Some(table),
+                    None,
+                    TreeKind::Group {
+                        label: "inline".into(),
+                        name: "group".into(),
+                    },
+                );
+                for (text, script) in runs {
+                    self.tree.add(
+                        Some(group),
+                        None,
+                        TreeKind::Text {
+                            label: "text".into(),
+                            orig: Some(text.clone()),
+                            text,
+                            formatting: Some(Formatting {
+                                script,
+                                ..Formatting::default()
+                            }),
+                            hyperlink: None,
+                            level: None,
+                            list: None,
+                        },
+                    );
+                }
+                if let TreeKind::Table { rich_cells, .. } = &mut self.tree.items[table].kind {
+                    rich_cells.push((row, col, group));
+                }
+            }
+        }
     }
 
     /// `add_heading(value, level=L, parent=parents[L])` at the level docling
@@ -399,7 +460,10 @@ impl DeclarativeBackend for UsptoBackend {
         // docling's emptied tables are a loss its JSON carries (and ours,
         // the tree); the DocLang export keeps the nodes' parsed tables, as the
         // Markdown does.
+        tree.add_rich_cells();
         let mut item_tree = tree.tree;
+        // The rich cells' runs are the entry's strings as written.
+        item_tree.inline_whitespace = true;
         item_tree.doclang_nodes = tree.tables_broken;
         doc.tree = Some(item_tree);
         Ok(doc)
@@ -944,8 +1008,12 @@ fn regex_table_count(raw: &str) -> usize {
 /// carrying the whole span — rows padded to the widest tgroup with empty
 /// cells, empty rows dropped, and a row with an out-of-range span reduced to
 /// padding. Returns the cells and the `num_rows` × `num_cols` upstream reports
-/// (replicas past `num_cols` are still listed; the grid clips them).
-fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize) {
+/// (replicas past `num_cols` are still listed; the grid clips them), then the
+/// script runs of the entries holding a sub- or superscript, by cell index —
+/// the last replica's, the one the grid shows (a rich cell cannot share its
+/// group).
+#[allow(clippy::type_complexity)]
+fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize, Vec<(usize, ScriptRuns)>) {
     let tgroups: Vec<XmlNode> = table
         .children()
         .filter(|n| n.has_tag_name("tgroup"))
@@ -960,9 +1028,10 @@ fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize) {
         })
         .collect();
     let Some(tgs_range) = create_tg_range(&tgs_cw).filter(|r| !r.is_empty()) else {
-        return (Vec::new(), 0, 0);
+        return (Vec::new(), 0, 0, Vec::new());
     };
     let ncols_max = tgs_cw.iter().map(Vec::len).max().unwrap_or(0);
+    let mut cell_runs: Vec<(usize, ScriptRuns)> = Vec::new();
     let cell = |text: &str, row: usize, col: i64, span: i64, header: bool| TableCell {
         text: text.to_string(),
         bbox: None,
@@ -990,6 +1059,7 @@ fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize) {
                 .filter(|n| n.has_tag_name("entry") || n.has_tag_name("td"))
                 .collect();
             let mut local: Vec<TableCell> = Vec::new();
+            let mut local_runs: Vec<(usize, ScriptRuns)> = Vec::new();
             let mut ncols = 0usize;
             let mut is_row_empty = true;
             let mut wrong_nbr_cols = false;
@@ -1017,21 +1087,70 @@ fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize) {
                     ncols += 1;
                     local.push(cell(&text, i_row, r0, r1 - r0 + 1, is_header));
                 }
+                if let (Some(runs), Some(last)) = (script_runs(*entry), local.len().checked_sub(1))
+                {
+                    local_runs.push((last, runs));
+                }
             }
             if wrong_nbr_cols {
                 local.clear();
+                local_runs.clear();
                 ncols = 0;
             }
             for irep in ncols..ncols_max {
                 local.push(cell("", i_row, irep as i64, 1, is_header));
             }
             if !is_row_empty {
+                let base = cells.len();
+                cell_runs.extend(local_runs.into_iter().map(|(i, runs)| (base + i, runs)));
                 cells.extend(local);
                 i_row += 1;
             }
         }
     }
-    (cells, i_row, ncols_max)
+    (cells, i_row, ncols_max, cell_runs)
+}
+
+/// `XmlTable._get_script_runs` (docling#5236): a table entry's text as runs
+/// of one script — a string under `sup` / `superscript` / `SP` (ICE,
+/// application v1, grant v2.5) is a superscript, under `sub` / `subscript` /
+/// `SB` a subscript, the nearest such ancestor deciding — stripped at the ends
+/// as the cell text is. `None` when no run is a sub- or superscript.
+fn script_runs(entry: XmlNode) -> Option<ScriptRuns> {
+    let mut runs: ScriptRuns = Vec::new();
+    for node in entry.descendants().filter(|n| n.is_text()) {
+        let Some(text) = node.text() else { continue };
+        let script = node
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != entry)
+            .find_map(|a| match a.tag_name().name() {
+                "sup" | "superscript" | "SP" => Some(Script::Super),
+                "sub" | "subscript" | "SB" => Some(Script::Sub),
+                _ => None,
+            })
+            .unwrap_or(Script::Baseline);
+        match runs.last_mut() {
+            Some((run, s)) if *s == script => run.push_str(text),
+            _ => runs.push((text.to_string(), script)),
+        }
+    }
+    while runs.first().is_some_and(|(t, _)| t.trim().is_empty()) {
+        runs.remove(0);
+    }
+    while runs.last().is_some_and(|(t, _)| t.trim().is_empty()) {
+        runs.pop();
+    }
+    if runs.iter().all(|(_, s)| *s == Script::Baseline) {
+        return None;
+    }
+    if let Some((first, _)) = runs.first_mut() {
+        *first = first.trim_start().to_string();
+    }
+    if let Some((last, _)) = runs.last_mut() {
+        *last = last.trim_end().to_string();
+    }
+    Some(runs)
 }
 
 /// Parse a CALS `<colspec>` width (`"42pt"`, `"24.47mm"`) to a number.
@@ -2044,9 +2163,9 @@ mod tests {
     }
 
     #[test]
-    fn cals_table_drops_empty_rows_and_reads_scripts_as_plain() {
-        // An all-empty rule row is dropped; sup/sub in a cell stay plain text
-        // (docling uses get_text() for cells, no unicode script translation).
+    fn cals_table_drops_empty_rows_and_keeps_scripts_plain_in_the_text() {
+        // An all-empty rule row is dropped; a cell's text is its get_text(),
+        // no unicode script translation (the runs are the rich cell's).
         let xml = r#"<us-patent-application><description><p><tables><table>
             <tgroup cols="2">
               <colspec colname="1" colwidth="40pt"/>
@@ -2069,6 +2188,81 @@ mod tests {
             dclx.contains("m2"),
             "cell script converted (should be plain):\n{dclx}"
         );
+    }
+
+    /// docling#5236: an entry holding a sub- or superscript (ICE `sub`/`sup`,
+    /// application v1 `subscript`/`superscript`, grant v2.5 `SB`/`SP`) is a
+    /// rich cell pointing at an inline group under its table — one text per
+    /// run with its script, the runs as written — added after every other
+    /// item; on a spanning entry only the last replica is rich. An entry
+    /// without a script element stays plain, and the Markdown is unchanged.
+    #[test]
+    fn script_entries_become_rich_cells() {
+        for (sub, sup) in [("sub", "sup"), ("subscript", "superscript"), ("SB", "SP")] {
+            let xml = format!(
+                r#"<us-patent-application><description><p><tables>
+<table id="t1"><tgroup cols="3"><colspec colname="1" colwidth="40pt"/><colspec colname="2" colwidth="40pt"/><colspec colname="3" colwidth="40pt"/><tbody><row><entry namest="1" nameend="2">EC<{sub}>50 </{sub}>VALUES</entry><entry>plain</entry></row><row><entry>ZnSO<b><{sub}>4</{sub}></b></entry><entry>m<{sup}>2</{sup}></entry><entry>x</entry></row></tbody></tgroup></table></tables></p><p>After.</p></description></us-patent-application>"#
+            );
+            let src = SourceDocument::from_bytes("p", InputFormat::XmlUspto, xml.into_bytes());
+            let doc = UsptoBackend.convert(&src).unwrap();
+            let md = doc.export_to_markdown();
+            assert!(md.contains("EC50 VALUES") && md.contains("ZnSO4"), "{md}");
+            let json = doc.export_to_json_value();
+            let cells = json["tables"][0]["data"]["table_cells"].as_array().unwrap();
+            let refs: Vec<(usize, &str)> = cells
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| Some((i, c.get("ref")?["$ref"].as_str()?)))
+                .collect();
+            assert_eq!(
+                refs,
+                [(1, "#/groups/0"), (3, "#/groups/1"), (4, "#/groups/2")],
+                "{sub}"
+            );
+            let groups = json["groups"].as_array().unwrap();
+            assert_eq!(groups.len(), 3);
+            assert!(groups
+                .iter()
+                .all(|g| g["label"] == "inline" && g["parent"]["$ref"] == "#/tables/0"));
+            let runs: Vec<(&str, &str)> = json["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|t| {
+                    t["parent"]["$ref"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("#/groups/")
+                })
+                .map(|t| {
+                    (
+                        t["text"].as_str().unwrap(),
+                        t["formatting"]["script"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                runs,
+                [
+                    ("EC", "baseline"),
+                    ("50 ", "sub"),
+                    ("VALUES", "baseline"),
+                    ("ZnSO", "baseline"),
+                    ("4", "sub"),
+                    ("m", "baseline"),
+                    ("2", "super"),
+                ],
+                "{sub}"
+            );
+            // The runs come after the paragraph that follows the table.
+            let texts = json["texts"].as_array().unwrap();
+            let after = texts.iter().position(|t| t["text"] == "After.").unwrap();
+            let first_run = texts
+                .iter()
+                .position(|t| t["parent"]["$ref"] == "#/groups/0")
+                .unwrap();
+            assert!(after < first_run);
+        }
     }
 
     #[test]
