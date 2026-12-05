@@ -49,18 +49,22 @@
     <![CDATA[The term "word processor" first emerged in the 1960s and referred to any system designed to streamline written communication and document production. Early word processors were not software programs but rather standalone machines.]]>
   </text>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="258"/>
     <location value="443"/>
     <location value="290"/>
-    <![CDATA[∞ IBM MT/ST (Magnetic Tape/Selectric Typewriter): Introduced in 1964, this machine combined IBM's Selectric typewriter with magnetic tape storage. It allowed users to record, edit, and replay typed content-an early example of digital text storage.]]>
-    <ldiv/>
+    <![CDATA[IBM MT/ST (Magnetic Tape/Selectric Typewriter): Introduced in 1964, this machine combined IBM's Selectric typewriter with magnetic tape storage. It allowed users to record, edit, and replay typed content-an early example of digital text storage.]]>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="292"/>
     <location value="425"/>
     <location value="315"/>
-    ∞ Wang Laboratories: In the 1970s, Wang introduced dedicated word processing machines. These devices, like the Wang 1200, featured small screens and floppy disks, making them revolutionary for their time.
+    Wang Laboratories: In the 1970s, Wang introduced dedicated word processing machines. These devices, like the Wang 1200, featured small screens and floppy disks, making them revolutionary for their time.
   </list>
   <text>
     <location value="62"/>
@@ -84,18 +88,22 @@
     The advent of personal computers in the late 1970s and early 1980s transformed word processing from a niche tool to an essential technology for businesses and individuals alike.
   </text>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="411"/>
     <location value="447"/>
     <location value="434"/>
-    ∞ WordStar (1978): Developed for the CP/M operating system, WordStar was one of the first widely used word processing programs. It featured early examples of modern features like cut, copy, and paste.
-    <ldiv/>
+    WordStar (1978): Developed for the CP/M operating system, WordStar was one of the first widely used word processing programs. It featured early examples of modern features like cut, copy, and paste.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="436"/>
     <location value="449"/>
     <location value="459"/>
-    ∞ Microsoft Word (1983): Microsoft launched Word for MS-DOS in 1983, introducing a graphical user interface (GUI) and mouse support. Over the years, Microsoft Word became the industry standard for word processing.
+    Microsoft Word (1983): Microsoft launched Word for MS-DOS in 1983, introducing a graphical user interface (GUI) and mouse support. Over the years, Microsoft Word became the industry standard for word processing.
   </list>
   <page_break/>
   <text>
@@ -120,24 +128,30 @@
     By the 1990s, word processing software had become more sophisticated, with features like spell check, grammar check, templates, and collaborative tools.
   </text>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="140"/>
     <location value="420"/>
     <location value="154"/>
-    ∞ Microsoft Office Suite: Microsoft continued to dominate with its Office Suite, integrating Word with other productivity tools like Excel and PowerPoint.
-    <ldiv/>
+    Microsoft Office Suite: Microsoft continued to dominate with its Office Suite, integrating Word with other productivity tools like Excel and PowerPoint.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="156"/>
     <location value="443"/>
     <location value="171"/>
-    ∞ OpenOffice and LibreOffice: Open-source alternatives emerged in the early 2000s, offering free and flexible word processing options.
-    <ldiv/>
+    OpenOffice and LibreOffice: Open-source alternatives emerged in the early 2000s, offering free and flexible word processing options.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="173"/>
     <location value="449"/>
     <location value="196"/>
-    ∞ Google Docs (2006): The introduction of cloud-based word processing revolutionized collaboration. Google Docs enabled real-time editing and sharing, making it a staple for teams and remote work.
+    Google Docs (2006): The introduction of cloud-based word processing revolutionized collaboration. Google Docs enabled real-time editing and sharing, making it a staple for teams and remote work.
   </list>
   <heading level="2">
     <location value="62"/>
@@ -176,24 +190,30 @@
     <![CDATA[In addition to general-purpose word processors, specialized tools have emerged to cater to specific industries and needs. These tools incorporate unique features tailored to their users' workflows:]]>
   </text>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="97"/>
     <location value="444"/>
     <location value="137"/>
-    ∞ Academic and Technical Writing: Tools like LaTeX gained popularity among academics, scientists, and engineers. Unlike traditional word processors, LaTeX focuses on precise formatting, particularly for complex mathematical equations, scientific papers, and technical documents. It relies on a markup language to produce polished documents suitable for publishing.
-    <ldiv/>
+    Academic and Technical Writing: Tools like LaTeX gained popularity among academics, scientists, and engineers. Unlike traditional word processors, LaTeX focuses on precise formatting, particularly for complex mathematical equations, scientific papers, and technical documents. It relies on a markup language to produce polished documents suitable for publishing.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="139"/>
     <location value="431"/>
     <location value="170"/>
-    ∞ Screenwriting Software: For screenwriters, tools like Final Draft and Celtx are specialized to handle scripts for film and television. These programs automate the formatting of dialogue, scene descriptions, and other elements unique to screenwriting.
-    <ldiv/>
+    Screenwriting Software: For screenwriters, tools like Final Draft and Celtx are specialized to handle scripts for film and television. These programs automate the formatting of dialogue, scene descriptions, and other elements unique to screenwriting.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="173"/>
     <location value="449"/>
     <location value="204"/>
-    ∞ Legal Document Processors: Word processors tailored for legal professionals, like WordPerfect, offered features such as redlining (early version tracking) and document comparison. Even today, many law firms rely on these tools due to their robust formatting options for contracts and legal briefs.
+    Legal Document Processors: Word processors tailored for legal professionals, like WordPerfect, offered features such as redlining (early version tracking) and document comparison. Even today, many law firms rely on these tools due to their robust formatting options for contracts and legal briefs.
   </list>
   <heading level="2">
     <location value="62"/>
@@ -267,24 +287,30 @@
   </text>
   <page_break/>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="46"/>
     <location value="440"/>
     <location value="68"/>
-    ∞ Accessibility: Writers no longer needed expensive publishing equipment or training in typesetting to create polished work. This accessibility paved the way for selfpublishing, blogging, and even fan fiction communities.
-    <ldiv/>
+    Accessibility: Writers no longer needed expensive publishing equipment or training in typesetting to create polished work. This accessibility paved the way for selfpublishing, blogging, and even fan fiction communities.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="71"/>
     <location value="446"/>
     <location value="94"/>
-    ∞ Education: Word processors became a cornerstone of education, teaching students not only how to write essays but also how to use technology effectively. Features like bibliography generators and integrated research tools enhanced learning.
-    <ldiv/>
+    Education: Word processors became a cornerstone of education, teaching students not only how to write essays but also how to use technology effectively. Features like bibliography generators and integrated research tools enhanced learning.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="96"/>
     <location value="441"/>
     <location value="119"/>
-    ∞ Creative Writing: Writers gained powerful tools to organize their ideas. Programs like Scrivener allowed authors to manage large projects, from novels to screenplays, with features like chapter outlines and character notes.
+    Creative Writing: Writers gained powerful tools to organize their ideas. Programs like Scrivener allowed authors to manage large projects, from novels to screenplays, with features like chapter outlines and character notes.
   </list>
   <heading level="2">
     <location value="62"/>
@@ -357,24 +383,30 @@
     <![CDATA[The word processor's future lies in adaptability and intelligence. Some exciting possibilities include:]]>
   </text>
   <list>
-    <ldiv/>
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="401"/>
     <location value="443"/>
     <location value="416"/>
-    ∞ Fully AI-Assisted Writing: Imagine a word processor that understands your writing style, drafts emails, or creates entire essays based on minimal input.
-    <ldiv/>
+    Fully AI-Assisted Writing: Imagine a word processor that understands your writing style, drafts emails, or creates entire essays based on minimal input.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="418"/>
     <location value="449"/>
     <location value="441"/>
-    ∞ Immersive Interfaces: As augmented reality (AR) and virtual reality (VR) technology advance, users may be able to write and edit in 3D spaces, collaborating in virtual environments.
-    <ldiv/>
+    Immersive Interfaces: As augmented reality (AR) and virtual reality (VR) technology advance, users may be able to write and edit in 3D spaces, collaborating in virtual environments.
+    <ldiv>
+      <marker>·</marker>
+    </ldiv>
     <location value="77"/>
     <location value="443"/>
     <location value="444"/>
     <location value="458"/>
-    ∞ Hyper-Personalization: Word processors could offer dynamic suggestions based on industry-specific needs, user habits, or even regional language variations.
+    Hyper-Personalization: Word processors could offer dynamic suggestions based on industry-specific needs, user habits, or even regional language variations.
   </list>
   <page_break/>
   <text>
