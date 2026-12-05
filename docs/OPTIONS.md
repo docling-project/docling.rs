@@ -369,8 +369,18 @@ models load.
   unset: `unlimited*` → the model card's `<image>document parsing.` (any
   other phrasing returns an empty completion) plus the
   `skip_special_tokens=false` request flag its grounding markers need;
-  `chandra*` → docling's Chandra layout prompt; everything else the
-  DocLang-eliciting default.
+  `chandra*` → docling's Chandra layout prompt; `granite-docling-v2*`
+  (`granite_docling_v2*`; docling's default VLM preset since 2.155,
+  docling#5612/#5693) → `<doclang>`, with `skip_special_tokens=false`,
+  stop strings `</doclang>` / `<|end_of_text|>` and
+  `include_stop_str_in_output=true`; everything else the DocLang-eliciting
+  default. Our 600 s request timeout (`DOCLING_RS_VLM_TIMEOUT`) stays the
+  same for v2 — docling's 90 s / 180 s preset timeouts would cut off the
+  CPU-served endpoints #311 measured.
+- A DocTags page that carries text and `<loc_N>` coordinates but no
+  element tag — the server dropped the special tokens — is still read and
+  reported as a page error, so the result is a partial success
+  (docling#5473).
 - serve: a request-supplied `vlm_endpoint` is outbound traffic steered by
   the caller, so it needs `--allow-url-fetch` and passes the same SSRF
   resolution check as URL inputs (private/loopback endpoints refused;

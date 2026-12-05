@@ -414,7 +414,7 @@ the DocLang reader. No ONNX models load.
 ```bash
 docling-rs --pipeline vlm \
   --vlm-endpoint http://localhost:11434/v1 \
-  --vlm-model granite-docling \
+  --vlm-model ibm-granite/granite-docling-v2-500m \
   paper.pdf
 ```
 

@@ -61,6 +61,25 @@ pub struct VlmOptions {
 /// docling's page-conversion instruction for its DocLang-emitting VLMs.
 pub const DEFAULT_VLM_PROMPT: &str = "Convert this page to docling.";
 
+/// Granite Docling v2's full-page prompt (docling's `DOCLANG_PAGE_PROMPT`,
+/// docling#5612): the bare DocLang root opens the conversion.
+pub const DOCLANG_PAGE_PROMPT: &str = "<doclang>";
+
+/// Granite Docling v2's stop strings (docling#5612): the closing DocLang
+/// root and the end-of-text token.
+const GRANITE_DOCLING_V2_STOP: &[&str] = &["</doclang>", "<|end_of_text|>"];
+
+/// Whether `model` names a Granite Docling v2 checkpoint
+/// (`ibm-granite/granite-docling-v2-500m`, `granite_docling_v2_2b`, a local
+/// `granite-docling-v2` tag …) — docling's default VLM preset since
+/// docling#5693.
+fn is_granite_docling_v2(model: &str) -> bool {
+    model
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .contains("granite-docling-v2")
+}
+
 /// Unlimited-OCR's official model-card prompt (docling#4037), kept verbatim:
 /// the model answers other phrasings — generic "convert to markdown" included —
 /// with an empty completion and finish_reason "stop".
@@ -109,7 +128,9 @@ pub const CHANDRA_PROMPT: &str = concat!(
 /// default. `DOCLING_RS_VLM_PROMPT` / the `prompt` option override all of it.
 fn default_prompt_for(model: &str) -> &'static str {
     let lower = model.to_ascii_lowercase();
-    if lower.contains("unlimited") {
+    if is_granite_docling_v2(model) {
+        DOCLANG_PAGE_PROMPT
+    } else if lower.contains("unlimited") {
         UNLIMITED_OCR_PROMPT
     } else if lower.contains("chandra") {
         CHANDRA_PROMPT
@@ -247,6 +268,7 @@ impl PictureDescriptionOptions {
             prompt: self.prompt(),
             max_tokens: None,
             keep_special: false,
+            stop: &[],
         };
         // A cut-off description is still the model's best answer about the
         // picture; only the page pipeline reports `finish_reason`.
@@ -551,6 +573,9 @@ fn take_page(
                     format!("VLM output incomplete (stop_reason={reason})."),
                 ));
             }
+            if lost_special_tokens(&completion.text) {
+                errors.push(ErrorItem::vlm_page(page_no, STRIPPED_TAGS_ERROR));
+            }
             fragments.push(PageAnswer {
                 page_no,
                 width,
@@ -600,7 +625,14 @@ fn request_page(
     // Unlimited-OCR's grounding markers are special tokens: without this vLLM
     // extension flag the server strips them from the completion and the page
     // comes back as flat text (docling#3944's api_overrides).
-    let req = ImageRequest {
+    let req = page_request(opts);
+    request_image(agent, &req, "image/png", image).map_err(String::from)
+}
+
+/// The request for one page: the model's default prompt unless one is set,
+/// and the per-model request fields (#322, docling#5612).
+fn page_request(opts: &VlmOptions) -> ImageRequest<'_> {
+    ImageRequest {
         url: opts.url(),
         model: &opts.model,
         api_key: opts.api_key.as_deref(),
@@ -609,9 +641,16 @@ fn request_page(
             .as_deref()
             .unwrap_or(default_prompt_for(&opts.model)),
         max_tokens: Some(opts.max_tokens),
-        keep_special: opts.model.to_ascii_lowercase().contains("unlimited"),
-    };
-    request_image(agent, &req, "image/png", image).map_err(String::from)
+        // Granite Docling v2's DocLang tags are special tokens too
+        // (docling#5612's `skip_special_tokens: false`).
+        keep_special: opts.model.to_ascii_lowercase().contains("unlimited")
+            || is_granite_docling_v2(&opts.model),
+        stop: if is_granite_docling_v2(&opts.model) {
+            GRANITE_DOCLING_V2_STOP
+        } else {
+            &[]
+        },
+    }
 }
 
 /// A model's answer: `choices[0].message.content` and the choice's
@@ -645,23 +684,16 @@ struct ImageRequest<'a> {
     max_tokens: Option<usize>,
     /// vLLM's `skip_special_tokens: false`.
     keep_special: bool,
+    /// Stop strings, sent as `stop` with vLLM's
+    /// `include_stop_str_in_output: true` — servers drop a matched stop
+    /// string by default, and the DocLang reader wants the closing root
+    /// back (docling#5612). Empty: neither field is sent.
+    stop: &'a [&'a str],
 }
 
-/// POST `image` (a data URI of `mimetype`) with the request's prompt and
-/// return `choices[0]`'s content and finish reason. Transport errors, 408/429 and 5xx
-/// retry with exponential backoff (2s/4s/8s) and come back as
-/// [`RequestError::Unavailable`] once exhausted; other statuses and a
-/// malformed body are [`RequestError::Rejected`] at once.
-fn request_image(
-    agent: &ureq::Agent,
-    req: &ImageRequest<'_>,
-    mimetype: &str,
-    image: &[u8],
-) -> Result<Completion, RequestError> {
-    let data_uri = format!(
-        "data:{mimetype};base64,{}",
-        docling_core::base64::encode(image)
-    );
+/// The chat-completions body for one image (`data_uri`), before
+/// `DOCLING_RS_VLM_EXTRA_BODY` is merged in.
+fn request_body(req: &ImageRequest<'_>, data_uri: &str) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": req.model,
         // Deterministic-ish output: sampling noise only hurts a structured
@@ -681,6 +713,29 @@ fn request_image(
     if req.keep_special {
         body["skip_special_tokens"] = serde_json::Value::Bool(false);
     }
+    if !req.stop.is_empty() {
+        body["stop"] = serde_json::Value::from(req.stop.to_vec());
+        body["include_stop_str_in_output"] = serde_json::Value::Bool(true);
+    }
+    body
+}
+
+/// POST `image` (a data URI of `mimetype`) with the request's prompt and
+/// return `choices[0]`'s content and finish reason. Transport errors, 408/429 and 5xx
+/// retry with exponential backoff (2s/4s/8s) and come back as
+/// [`RequestError::Unavailable`] once exhausted; other statuses and a
+/// malformed body are [`RequestError::Rejected`] at once.
+fn request_image(
+    agent: &ureq::Agent,
+    req: &ImageRequest<'_>,
+    mimetype: &str,
+    image: &[u8],
+) -> Result<Completion, RequestError> {
+    let data_uri = format!(
+        "data:{mimetype};base64,{}",
+        docling_core::base64::encode(image)
+    );
+    let mut body = request_body(req, &data_uri);
     // DOCLING_RS_VLM_EXTRA_BODY: a JSON object merged into the request at the
     // top level — the escape hatch for server-specific knobs the OpenAI shape
     // doesn't cover. The motivating case: vLLM's "skip_special_tokens": false,
@@ -795,6 +850,46 @@ fn request_image(
     )))
 }
 
+/// docling#5473's page error for a DocTags answer without element tags.
+const STRIPPED_TAGS_ERROR: &str = "No DocTags element tags found in VLM response. \
+     The server may drop special tokens from its output (skip_special_tokens).";
+
+/// docling#5473: a DocTags answer with text and `<loc_N>` coordinates but no
+/// element tag (`</?(?!loc_)[a-z][a-z0-9_]*>`) — the server dropped the
+/// special tokens, so the page parses as bare text. It is still read, and
+/// reported as a page error, which makes the result a partial success
+/// instead of passing silently.
+fn lost_special_tokens(text: &str) -> bool {
+    text.contains("<loc_") && !text.trim().is_empty() && !has_element_tag(text)
+}
+
+/// Any tag `</?[a-z][a-z0-9_]*>` whose name does not start with `loc_`.
+fn has_element_tag(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while let Some(off) = text[i..].find('<') {
+        let mut j = i + off + 1;
+        if b.get(j) == Some(&b'/') {
+            j += 1;
+        }
+        let start = j;
+        if b.get(j).is_some_and(u8::is_ascii_lowercase) {
+            j += 1;
+            while b
+                .get(j)
+                .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+            {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'>') && !text[start..j].starts_with("loc_") {
+                return true;
+            }
+        }
+        i = start;
+    }
+    false
+}
+
 /// Is this fragment DocTags rather than DocLang? Granite-class models always
 /// carry `loc_` tokens; the OTSL/section-header vocabularies clinch it when a
 /// (hypothetical) model omits locations.
@@ -858,6 +953,9 @@ fn strip_wrappers(response: &str) -> String {
             .unwrap_or(rest)
             .trim();
     }
+    // A reply that ends at a stop string kept in the output (Granite
+    // Docling v2's `<|end_of_text|>`, docling#5612) ends there.
+    text = text.trim_end_matches("<|end_of_text|>").trim_end();
     // Unwrap a <doclang>/<doctag> root down to its children.
     for root in ["doclang", "doctag", "doctags"] {
         let open = format!("<{root}");
@@ -872,7 +970,12 @@ fn strip_wrappers(response: &str) -> String {
             }
         }
     }
-    text.to_string()
+    // The prompt opened the root (`<doclang>`, DOCLANG_PAGE_PROMPT) and the
+    // reply only closes it: drop the dangling close.
+    text.strip_suffix("</doclang>")
+        .unwrap_or(text)
+        .trim()
+        .to_string()
 }
 
 /// PNG-encode a rendered page (the wire format every OpenAI-compatible
@@ -887,7 +990,11 @@ fn encode_png(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_prompt_for, CHANDRA_PROMPT, DEFAULT_VLM_PROMPT, UNLIMITED_OCR_PROMPT};
+    use super::{
+        default_prompt_for, page_request, request_body, take_page, Completion, VlmOptions,
+        CHANDRA_PROMPT, DEFAULT_VLM_PROMPT, DOCLANG_PAGE_PROMPT, STRIPPED_TAGS_ERROR,
+        UNLIMITED_OCR_PROMPT,
+    };
     use super::{looks_like_doctags, parse_doclang_fragments, prose_fallback, strip_wrappers};
 
     /// A misbehaving model can emit malformed DocLang — here an unclosed
@@ -1004,7 +1111,103 @@ mod tests {
         );
         assert_eq!(default_prompt_for("chandra-ocr-2"), CHANDRA_PROMPT);
         assert_eq!(default_prompt_for("granite-docling"), DEFAULT_VLM_PROMPT);
+        // docling#5612: Granite Docling v2 takes the bare DocLang root.
+        for v2 in [
+            "ibm-granite/granite-docling-v2-500m",
+            "granite_docling_v2_2b",
+            "Granite-Docling-v2-2B",
+        ] {
+            assert_eq!(default_prompt_for(v2), DOCLANG_PAGE_PROMPT, "{v2}");
+        }
         assert!(CHANDRA_PROMPT.starts_with("OCR this image to HTML"));
         assert_eq!(UNLIMITED_OCR_PROMPT, "<image>document parsing.");
+    }
+
+    /// docling#5473: a DocTags answer whose element tags the server
+    /// stripped (only text and `<loc_N>` survive) is a page error; a tagged
+    /// one, DocLang, prose or an empty answer is not.
+    #[test]
+    fn doctags_without_element_tags_is_a_page_error() {
+        let run = |text: &str| {
+            let (mut fragments, mut errors, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+            let completion = Completion {
+                text: text.to_string(),
+                finish_reason: Some("stop".into()),
+            };
+            take_page(
+                3,
+                (1.0, 1.0),
+                Ok(completion),
+                &mut fragments,
+                &mut errors,
+                &mut failed,
+            );
+            assert_eq!(fragments.len(), 1, "the page is still read");
+            assert!(failed.is_empty());
+            errors
+        };
+        let errors = run(
+            "<loc_159><loc_59><loc_366><loc_65>Optimized Table Tokenization\n\
+             <loc_388><loc_59><loc_393><loc_64>9\n",
+        );
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].page_no, Some(3));
+        assert_eq!(errors[0].error_message, STRIPPED_TAGS_ERROR);
+        for ok in [
+            "<doctag><section_header_level_1><loc_159><loc_59><loc_366><loc_65>\
+             Optimized Table Tokenization</section_header_level_1></doctag>",
+            "<heading level=\"1\">T</heading>",
+            "Just prose.",
+            "",
+        ] {
+            assert!(run(ok).is_empty(), "{ok:?}");
+        }
+    }
+
+    /// docling#5612: Granite Docling v2's reply closes the root the prompt
+    /// opened and may end at `<|end_of_text|>`; both are stripped.
+    #[test]
+    fn granite_docling_v2_reply_wrappers() {
+        assert_eq!(
+            strip_wrappers("<text>hi</text></doclang>"),
+            "<text>hi</text>"
+        );
+        assert_eq!(
+            strip_wrappers("<doclang><text>hi</text></doclang><|end_of_text|>"),
+            "<text>hi</text>"
+        );
+    }
+
+    /// docling#5612: a Granite Docling v2 page request keeps the special
+    /// tokens, stops at the closing root or end of text and keeps the stop
+    /// string; other models send none of it.
+    #[test]
+    fn granite_docling_v2_request_fields() {
+        let opts = |model: &str| VlmOptions {
+            endpoint: "http://localhost:8000/v1".into(),
+            model: model.into(),
+            prompt: None,
+            api_key: None,
+            page_range: None,
+            max_tokens: 8192,
+        };
+        let v2 = opts("ibm-granite/granite-docling-v2-500m");
+        let body = request_body(&page_request(&v2), "data:,");
+        assert_eq!(body["messages"][0]["content"][0]["text"], "<doclang>");
+        assert_eq!(body["skip_special_tokens"], false);
+        assert_eq!(body["include_stop_str_in_output"], true);
+        assert_eq!(
+            body["stop"],
+            serde_json::json!(["</doclang>", "<|end_of_text|>"])
+        );
+        let v1 = opts("granite-docling");
+        let body = request_body(&page_request(&v1), "data:,");
+        assert_eq!(
+            body["messages"][0]["content"][0]["text"],
+            "Convert this page to docling."
+        );
+        for key in ["skip_special_tokens", "include_stop_str_in_output", "stop"] {
+            assert!(body.get(key).is_none(), "{key}");
+        }
     }
 }

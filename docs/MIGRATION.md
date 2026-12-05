@@ -3171,7 +3171,15 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   docling#4778; #762, #763): a failed request (`VLM inference failed: …`)
   or a cut-off answer (`VLM output incomplete (stop_reason=length|content_filter)`,
   text kept) is a `pipeline`/`VlmPipeline` error item with its `page_no`
-  and a `partial_success`; only a document with no page output fails.
+  and a `partial_success`; only a document with no page output fails. A
+  DocTags page with text and `<loc_N>` but no element tag (the server
+  dropped the special tokens) is read and reported the same way
+  (docling#5473). Granite Docling v2 (`granite-docling-v2*`, docling's
+  default preset since 2.155) gets docling#5612's request: prompt
+  `<doclang>`, `skip_special_tokens=false`, stop strings `</doclang>` /
+  `<|end_of_text|>` kept in the output; docling's 90 s / 180 s preset
+  timeouts are not adopted (our 600 s `DOCLING_RS_VLM_TIMEOUT` default
+  serves CPU endpoints, #311).
   `ErrorItem.page_no` is exposed on every surface (serve JSON `page_no`,
   Node `pageNo`, Python `ErrorItem.page_no`). Since #1146 (docling#4498)
   the output carries its pages and provenance as docling's does: each
