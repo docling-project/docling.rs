@@ -111,7 +111,7 @@ pub fn convert_video(
             let ts = frame.ts;
             let mut node = picture_node(frame);
             on_frame(&mut node);
-            frames.push((ts, node));
+            frames.push((ts, timed_frame(ts, node)));
             Ok(())
         });
         if let Err(e) = outcome {
@@ -126,18 +126,19 @@ pub fn convert_video(
     };
 
     let mut doc = DoclingDocument::new(name);
+    let mut nodes = Vec::new();
     let mut frames = frames.into_iter().peekable();
     for seg in &segments {
         // A frame sampled at (or before) the segment's start is what the
         // viewer sees as that speech begins — picture first.
         while frames.peek().is_some_and(|(ts, _)| *ts <= seg.start) {
-            doc.nodes.push(frames.next().unwrap().1);
+            nodes.push(frames.next().unwrap().1);
         }
-        doc.nodes.push(docling_asr::segment_node(seg));
+        nodes.push(docling_asr::segment_node(seg));
     }
-    for (_, node) in frames {
-        doc.nodes.push(node);
-    }
+    nodes.extend(frames.map(|(_, node)| node));
+    // docling#4752: the frames and the transcript go in one track.
+    doc.nodes.extend(docling_asr::track_nodes(nodes));
     Ok(doc)
 }
 
@@ -159,8 +160,28 @@ fn picture_node(frame: VideoFrame) -> Node {
         }),
         classification: None,
         description: None,
-        caption_parent: Default::default(),
+        // The caption (ours: docling's frames have none) is the picture's
+        // child, so it stays in the track with its frame rather than
+        // trailing the whole transcript as a body item.
+        caption_parent: docling_core::CaptionParent::Item,
         caption_location: None,
+    }
+}
+
+/// A frame's picture with its `TrackSource`: an instant at its timestamp
+/// (`end_time == start_time`, docling-core#940 — docling#4752's video
+/// pipeline stopped giving a frame 1 ms), which the JSON writes as the
+/// picture's `source`.
+fn timed_frame(ts: f64, picture: Node) -> Node {
+    Node::Track {
+        track: docling_core::tree::TreeTrack {
+            start_time: ts,
+            end_time: ts,
+            identifier: None,
+            voice: None,
+        },
+        cue: String::new(),
+        inner: Box::new(picture),
     }
 }
 
@@ -1018,38 +1039,46 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
+        // docling#4752: frames and transcript are one track's children.
+        let [Node::TrackItem { children }] = doc.nodes.as_slice() else {
+            panic!("expected one track, got {:?}", doc.nodes);
+        };
         let mut pictures = 0;
         let mut paragraphs = 0;
-        for node in &doc.nodes {
+        for node in children {
             match node {
-                Node::Picture { caption, image, .. } => {
-                    pictures += 1;
-                    assert!(caption.as_deref().unwrap_or("").starts_with("[time: "));
-                    let img = image.as_ref().expect("frame is embedded");
-                    assert_eq!(img.mimetype, "image/png");
-                    assert_eq!((img.width, img.height), (64, 64));
-                }
                 Node::Paragraph { text } => {
                     paragraphs += 1;
                     assert!(text.starts_with("[time: "));
                 }
-                // Transcript segments are timed items (#681): the cue's
-                // span on the track, the `[time: …]` paragraph inside.
-                Node::Track { track, inner, .. } => {
-                    paragraphs += 1;
-                    assert!(track.end_time > track.start_time, "{track:?}");
-                    assert!(
-                        matches!(inner.as_ref(), Node::Paragraph { text } if text.starts_with("[time: ")),
-                        "{inner:?}"
-                    );
-                }
+                // A frame is an instant on the track; a transcript segment
+                // a span (#681), its `[time: …]` paragraph inside.
+                Node::Track { track, inner, .. } => match inner.as_ref() {
+                    Node::Picture { caption, image, .. } => {
+                        pictures += 1;
+                        assert_eq!(track.end_time, track.start_time, "{track:?}");
+                        assert!(caption.as_deref().unwrap_or("").starts_with("[time: "));
+                        let img = image.as_ref().expect("frame is embedded");
+                        assert_eq!(img.mimetype, "image/png");
+                        assert_eq!((img.width, img.height), (64, 64));
+                    }
+                    Node::Paragraph { text } => {
+                        paragraphs += 1;
+                        assert!(track.end_time > track.start_time, "{track:?}");
+                        assert!(text.starts_with("[time: "), "{text}");
+                    }
+                    other => panic!("unexpected timed node {other:?}"),
+                },
                 other => panic!("unexpected node {other:?}"),
             }
         }
         assert!(pictures >= 2, "expected sampled frames, got {pictures}");
         assert!(paragraphs >= 1, "expected transcript paragraphs");
         // The frame at t=0 precedes the first transcript segment.
-        assert!(matches!(doc.nodes.first(), Some(Node::Picture { .. })));
+        assert!(matches!(
+            children.first(),
+            Some(Node::Track { inner, .. }) if matches!(inner.as_ref(), Node::Picture { .. })
+        ));
     }
 
     /// A video with no audio track still converts — to its frames alone.
@@ -1082,7 +1111,13 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        assert!(!doc.nodes.is_empty());
-        assert!(doc.nodes.iter().all(|n| matches!(n, Node::Picture { .. })));
+        let [Node::TrackItem { children }] = doc.nodes.as_slice() else {
+            panic!("expected one track, got {:?}", doc.nodes);
+        };
+        assert!(!children.is_empty());
+        assert!(children.iter().all(|n| matches!(
+            n,
+            Node::Track { inner, .. } if matches!(inner.as_ref(), Node::Picture { .. })
+        )));
     }
 }

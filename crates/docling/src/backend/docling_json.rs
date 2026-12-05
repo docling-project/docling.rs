@@ -274,6 +274,17 @@ fn add_transcript_item(
                 name: item["name"].as_str().unwrap_or("group").into(),
             },
         )
+    } else if r.starts_with("#/tracks/") {
+        // The track the cues sit in (schema 1.12); its captions are among
+        // its children, read like the rest.
+        tree.add(
+            parent,
+            layer,
+            TreeKind::Track {
+                captions: Vec::new(),
+                image: picture_image(item),
+            },
+        )
     } else if r.starts_with("#/texts/") {
         let label = item["label"].as_str().unwrap_or("text");
         if label == "code" || label == "formula" {
@@ -764,6 +775,16 @@ fn walk_inner(
         with_prov(item, doc, g, |doc, _| table_item(item, root, doc));
     } else if kind.starts_with("#/pictures/") {
         with_prov(item, doc, g, |doc, _| picture_item(item, root, doc));
+    } else if kind.starts_with("#/tracks/") {
+        // A `TrackItem` (schema 1.12, docling-core#940): its cues, read as
+        // the body items they were before it, kept under one track node so
+        // the JSON export writes the track back.
+        let start = doc.nodes.len();
+        for c in item["children"].as_array().into_iter().flatten() {
+            walk(c, root, level, doc, g);
+        }
+        let children = doc.nodes.split_off(start);
+        doc.push(Node::TrackItem { children });
     }
 }
 

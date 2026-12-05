@@ -1,6 +1,6 @@
 {
   "schema_name": "DoclingDocument",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "name": "webvtt_example_07",
   "origin": {
     "mimetype": "text/plain",
@@ -18,22 +18,7 @@
     "self_ref": "#/body",
     "children": [
       {
-        "$ref": "#/texts/0"
-      },
-      {
-        "$ref": "#/texts/1"
-      },
-      {
-        "$ref": "#/texts/2"
-      },
-      {
-        "$ref": "#/texts/3"
-      },
-      {
-        "$ref": "#/texts/4"
-      },
-      {
-        "$ref": "#/texts/5"
+        "$ref": "#/tracks/0"
       }
     ],
     "content_layer": "body",
@@ -45,7 +30,7 @@
     {
       "self_ref": "#/texts/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -64,7 +49,7 @@
     {
       "self_ref": "#/texts/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -83,7 +68,7 @@
     {
       "self_ref": "#/texts/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -102,7 +87,7 @@
     {
       "self_ref": "#/texts/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -121,7 +106,7 @@
     {
       "self_ref": "#/texts/4",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -140,7 +125,7 @@
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tracks/0"
       },
       "children": [],
       "content_layer": "body",
@@ -161,5 +146,39 @@
   "tables": [],
   "key_value_items": [],
   "form_items": [],
+  "tracks": [
+    {
+      "self_ref": "#/tracks/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/0"
+        },
+        {
+          "$ref": "#/texts/1"
+        },
+        {
+          "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/3"
+        },
+        {
+          "$ref": "#/texts/4"
+        },
+        {
+          "$ref": "#/texts/5"
+        }
+      ],
+      "content_layer": "body",
+      "label": "track",
+      "prov": [],
+      "captions": [],
+      "references": [],
+      "footnotes": []
+    }
+  ],
   "pages": {}
 }

@@ -649,6 +649,14 @@ fn render_one(node: &Node, list_level: usize, inline: bool, parts: &mut Vec<Stri
         // A group on a non-body content layer (a hidden spreadsheet sheet) is
         // not rendered, like every other non-body item.
         Node::Group { layer: Some(_), .. } => {}
+        // docling-core#940's fallback writes a track as its captions and
+        // cues, joined like a group's parts.
+        Node::TrackItem { children } => {
+            push(
+                parts,
+                render_nodes(children, list_level, inline).join("\n\n"),
+            );
+        }
         Node::Group {
             label, children, ..
         } => {

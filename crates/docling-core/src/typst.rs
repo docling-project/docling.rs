@@ -538,6 +538,9 @@ fn render_one(ctx: &mut Ctx, node: &Node, indent: usize, parts: &mut Vec<String>
             push(parts, render_table(ctx, table));
         }
         Node::Group { layer: Some(_), .. } => {}
+        Node::TrackItem { children } => {
+            push(parts, render_nodes(ctx, children, indent).join("\n\n"));
+        }
         Node::Group {
             label, children, ..
         } => {

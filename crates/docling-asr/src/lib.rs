@@ -130,10 +130,21 @@ pub fn convert_audio_with_options(
 ) -> Result<DoclingDocument, AsrError> {
     let segments = transcribe_with_options(bytes, name, model, lang)?;
     let mut doc = DoclingDocument::new(name);
-    for seg in &segments {
-        doc.nodes.push(segment_node(seg));
-    }
+    doc.nodes
+        .extend(track_nodes(segments.iter().map(segment_node).collect()));
     Ok(doc)
+}
+
+/// A transcript's nodes under one [`Node::TrackItem`] — docling#4752: the
+/// ASR and video pipelines add every timed item to one `TrackItem`, made
+/// with the first of them (docling-core#940, schema 1.12). Without a timed
+/// item (a silent file) there is no track, and the nodes stay as they are.
+pub fn track_nodes(nodes: Vec<Node>) -> Vec<Node> {
+    if nodes.iter().any(|n| matches!(n, Node::Track { .. })) {
+        vec![Node::TrackItem { children: nodes }]
+    } else {
+        nodes
+    }
 }
 
 /// docling's `ZERO_DURATION_SEGMENT_EPS`: a segment whose end is not after

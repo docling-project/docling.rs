@@ -121,8 +121,10 @@ impl DeclarativeBackend for WebVttBackend {
 
 /// Append the cues of a WebVTT body (everything after the header line) to
 /// `doc` and `tree`: one paragraph per cue line, each tree item carrying the
-/// cue's `TrackSource`. Shared with the YouTube transcript (#681), which
-/// puts the video's title and description ahead of the cues.
+/// cue's `TrackSource`, all of them under one track (docling#4752's
+/// `add_track()`, docling-core#940 — made when the file has a cue block,
+/// even one that gives no item). Shared with the YouTube transcript (#681),
+/// which puts the video's title and description ahead of the cues.
 pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: &str) {
     let body = strip_note_blocks(skip_header(body));
     let mut cues: Vec<Cue> = blank_line_blocks(&body)
@@ -132,6 +134,18 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
     // docling-core#1066: cues out of start time order are stably sorted by
     // start time (the file used to be rejected); equal starts keep file order.
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if cues.is_empty() {
+        return;
+    }
+    let track_item = tree.add(
+        None,
+        None,
+        TreeKind::Track {
+            captions: Vec::new(),
+            image: None,
+        },
+    );
+    let mut cue_nodes = Vec::new();
     for cue in &cues {
         let mut paras: Vec<Vec<Run>> = vec![Vec::new()];
         extract_components(&cue.payload, &mut Vec::new(), &mut paras);
@@ -148,7 +162,7 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             let text = para.iter().map(serialize_run).collect::<String>();
             let text = text.trim().to_string();
             if !text.is_empty() {
-                doc.push(Node::Paragraph { text });
+                cue_nodes.push(Node::Paragraph { text });
             }
             let track = |run: &Run| TreeTrack {
                 start_time: cue.start,
@@ -158,14 +172,14 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             };
             if let [run] = para.as_slice() {
                 let id = tree.add(
-                    None,
+                    Some(track_item),
                     None,
                     text_kind("text", &run.text, run.meta.formatting),
                 );
                 tree.items[id].source = Some(track(run));
             } else {
                 let group = tree.add(
-                    None,
+                    Some(track_item),
                     None,
                     TreeKind::Group {
                         label: "inline".into(),
@@ -183,6 +197,9 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             }
         }
     }
+    doc.push(Node::TrackItem {
+        children: cue_nodes,
+    });
 }
 
 fn text_kind(label: &str, text: &str, formatting: Option<Formatting>) -> TreeKind {
@@ -976,9 +993,10 @@ mod tests {
         assert_eq!(out.trim(), "a *b* *c* d");
     }
 
-    /// The JSON tree: a `title`, a `text` per single-run line with the cue's
-    /// `TrackSource` (seconds, identifier, voice) and inherited formatting,
-    /// and an inline `WebVTT cue span` group for a multi-run line.
+    /// The JSON tree: a `title`, then one track (docling#4752) holding a
+    /// `text` per single-run line with the cue's `TrackSource` (seconds,
+    /// identifier, voice) and inherited formatting, and an inline `WebVTT
+    /// cue span` group for a multi-run line.
     #[test]
     fn tree_carries_track_source_and_formatting() {
         let doc = convert(
@@ -1013,9 +1031,18 @@ mod tests {
         // break after `</v>` ending the paragraph (docling-core#1029), is an
         // item of its own.
         assert_eq!(texts[3]["text"], "Bye");
-        assert_eq!(texts[3]["parent"]["$ref"], "#/body");
+        assert_eq!(texts[3]["parent"]["$ref"], "#/tracks/0");
         assert!(texts[3]["source"][0].get("voice").is_none());
-        assert_eq!(v["body"]["children"].as_array().unwrap().len(), 3);
+        // The title, then the track; the cues are the track's children.
+        assert_eq!(
+            v["body"]["children"],
+            serde_json::json!([{ "$ref": "#/texts/0" }, { "$ref": "#/tracks/0" }])
+        );
+        assert_eq!(v["groups"][0]["parent"]["$ref"], "#/tracks/0");
+        assert_eq!(
+            v["tracks"][0]["children"],
+            serde_json::json!([{ "$ref": "#/groups/0" }, { "$ref": "#/texts/3" }])
+        );
     }
 
     /// docling-core#875 (2.102): a span still open at the end of the cue is

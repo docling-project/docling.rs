@@ -1751,6 +1751,7 @@ mod tests {
             TreeKind::Picture { .. } => "picture".into(),
             TreeKind::FieldRegion { .. } => "field_region".into(),
             TreeKind::KeyValueGraph { .. } => "key_value_region".into(),
+            TreeKind::Track { .. } => "track".into(),
         }
     }
 

@@ -472,6 +472,7 @@ impl<'a> Serializer<'a> {
         let mut footnotes = std::collections::HashSet::new();
         for bucket in [
             "pictures",
+            "tracks",
             "tables",
             "key_value_items",
             "form_items",
@@ -695,6 +696,8 @@ impl<'a> Serializer<'a> {
             }
         } else if sref.starts_with("#/tables/") {
             self.table(item)
+        } else if sref.starts_with("#/tracks/") {
+            self.track(item, inline)
         } else if sref.starts_with("#/pictures/") {
             self.picture(item)
         } else if sref.starts_with("#/key_value_items/") {
@@ -1178,20 +1181,8 @@ impl<'a> Serializer<'a> {
                 .filter(|_| self.alt_text_meta)
                 .map(|t| format!(" alt=\"{}\"", escape(t, true)))
                 .unwrap_or_default();
-            match (self.image_mode, uri) {
-                (ImageMode::Embedded, Some(uri)) if uri.starts_with("data:") => {
-                    // `html.escape(str(uri))` since docling-core#894: a
-                    // quote in the URI cannot leave the attribute.
-                    res_parts.push(format!("<img src=\"{}\"{alt}>", escape(uri, true)));
-                }
-                (ImageMode::Referenced, Some(uri)) => {
-                    if let Some(path) = self.reference_image(uri) {
-                        res_parts.push(format!("<img src=\"{}\"{alt}>", img_src(&path)));
-                    } else if !uri.starts_with("data:") {
-                        res_parts.push(format!("<img src=\"{}\"{alt}>", img_src(uri)));
-                    }
-                }
-                _ => {}
+            if let Some(img) = self.image_tag(uri, &alt) {
+                res_parts.push(img);
             }
         }
         let meta = self.meta(item);
@@ -1208,6 +1199,55 @@ impl<'a> Serializer<'a> {
             String::new()
         } else {
             format!("<figure>{text}</figure>")
+        }
+    }
+
+    /// The `<img>` of an item's image `uri` by the image mode (docling-core's
+    /// `_image_html`: a picture's image or a track's cover), `None` when the
+    /// mode writes none.
+    fn image_tag(&mut self, uri: Option<&str>, alt: &str) -> Option<String> {
+        match (self.image_mode, uri) {
+            // `html.escape(str(uri))` since docling-core#894: a quote in the
+            // URI cannot leave the attribute.
+            (ImageMode::Embedded, Some(uri)) if uri.starts_with("data:") => {
+                Some(format!("<img src=\"{}\"{alt}>", escape(uri, true)))
+            }
+            (ImageMode::Referenced, Some(uri)) => {
+                if let Some(path) = self.reference_image(uri) {
+                    Some(format!("<img src=\"{}\"{alt}>", img_src(&path)))
+                } else if !uri.starts_with("data:") {
+                    Some(format!("<img src=\"{}\"{alt}>", img_src(uri)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// docling-core#940's `HTMLFallbackSerializer` on a `TrackItem`: its
+    /// cues joined like a group's parts; with captions or a cover, those
+    /// first and the whole in a `<figure>` (a `<figcaption>` needs one).
+    fn track(&mut self, item: &'a Value, inline: bool) -> String {
+        let body = self.parts(item, inline).join("\n");
+        let mut head = Vec::new();
+        let cap = self.captions(item, "figcaption");
+        if !cap.is_empty() {
+            head.push(cap);
+        }
+        if !self.excluded(item) {
+            let uri = item
+                .get("image")
+                .and_then(|i| i.get("uri"))
+                .and_then(Value::as_str);
+            if let Some(img) = self.image_tag(uri, "") {
+                head.push(img);
+            }
+        }
+        if head.is_empty() {
+            body
+        } else {
+            format!("<figure>\n{}\n{body}\n</figure>", head.join("\n"))
         }
     }
 

@@ -1117,6 +1117,9 @@ impl Walker<'_> {
                 self.alloc.group();
                 self.walk(children);
             }
+            // A track (schema 1.12) is a container in `tracks`, not a
+            // group: its cues are chunked like the body items they were.
+            Node::TrackItem { children } => self.walk(children),
             // A key-value graph holds no text items, so no chunk comes of it.
             Node::KeyValueGraph { .. } => {}
             Node::FieldRegion { items } => {
@@ -1785,7 +1788,7 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
         | Node::ScriptText { inner, .. }
         | Node::Commented { inner, .. } => block_chunk_text(inner, tables),
         Node::Group { layer: Some(_), .. } => String::new(),
-        Node::Group { children, .. } => children
+        Node::Group { children, .. } | Node::TrackItem { children } => children
             .iter()
             .map(|n| block_chunk_text(n, tables))
             .filter(|s| !s.is_empty())
