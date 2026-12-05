@@ -2339,18 +2339,16 @@ fn add_footnote_group(out: &mut Out, parent: Option<usize>, node: XmlNode, hleve
         text: escape_text(&title),
     });
     // Tree (docling's `_add_footnote_group`): the heading, a `footnotes`
-    // list group under it, and per note an empty list item holding its runs
-    // — one `footnote` item, or an inline group of them (formulas stay
-    // `formula` items).
+    // list group under it, and per note an empty list item holding an inline
+    // group of its runs — even a single one (`always_group`, docling#5643,
+    // docling 2.156), so docling-core's serializer reads the group as the
+    // item's text rather than a continuation block under an empty item
+    // (formulas stay `formula` items).
     let heading = Some(out.heading(parent, &title, hlevel + 1));
     let group = Some(out.group(heading, "list", "footnotes"));
     for segs in footnotes {
         let li = Some(out.list_item(group, ""));
-        let container = if segs.len() > 1 {
-            Some(out.group(li, "inline", "group"))
-        } else {
-            li
-        };
+        let container = Some(out.group(li, "inline", "group"));
         for seg in &segs {
             let label = if seg.formula { "formula" } else { "footnote" };
             out.text(
@@ -2905,20 +2903,22 @@ a=b
         assert_eq!(texts[10]["text"], "Fig 1 Cap.");
         assert_eq!(v["pictures"][0]["parent"]["$ref"], "#/texts/4");
         assert_eq!(v["pictures"][0]["captions"][0]["$ref"], "#/texts/10");
-        // Footnotes: heading → `footnotes` list → empty item → its one
-        // `footnote` run directly (docling#4361's `_emit_inline`: an inline
-        // group only for several runs).
+        // Footnotes: heading → `footnotes` list → empty item → an inline
+        // group even around its one `footnote` run (docling#5643's
+        // `always_group`).
         assert_eq!(by(11), ("section_header", "#/texts/0"));
         assert_eq!(texts[11]["text"], "Footnotes");
         assert_eq!(v["groups"][2]["name"], "footnotes");
         assert_eq!(by(12), ("list_item", "#/groups/2"));
         assert_eq!(texts[12]["text"], "");
-        assert_eq!(by(13), ("footnote", "#/texts/12"));
+        assert_eq!(v["groups"][3]["label"], "inline");
+        assert_eq!(v["groups"][3]["parent"]["$ref"], "#/texts/12");
+        assert_eq!(by(13), ("footnote", "#/groups/3"));
         // References: heading → `list` group → citation list item.
         assert_eq!(by(14), ("section_header", "#/texts/0"));
-        assert_eq!(v["groups"][3]["label"], "list");
-        assert_eq!(v["groups"][3]["parent"]["$ref"], "#/texts/14");
-        assert_eq!(by(15), ("list_item", "#/groups/3"));
+        assert_eq!(v["groups"][4]["label"], "list");
+        assert_eq!(v["groups"][4]["parent"]["$ref"], "#/texts/14");
+        assert_eq!(by(15), ("list_item", "#/groups/4"));
     }
 
     /// docling's `_walk_linear` sets `new_parent` once per element, so the

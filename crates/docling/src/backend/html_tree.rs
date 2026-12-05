@@ -1697,6 +1697,28 @@ impl<'a> Walker<'a> {
             .take_while(|n| n.value().as_element().is_none_or(|e| e.name() != "li"))
             .count();
         added.extend(self.walk_nodes(tag, children[..n_leading].iter().copied()));
+        // An invisible wrapper list (docling#5643): its items' sub-lists are
+        // handled in its place, under its parent; upstream returns without
+        // their refs.
+        if !is_ordered && super::html::is_invisible_wrapper_list(tag) {
+            for li in children[n_leading..]
+                .iter()
+                .filter_map(|c| ElementRef::wrap(*c))
+            {
+                if li.value().name() != "li" {
+                    continue;
+                }
+                let subs: Vec<ElementRef<'a>> = li
+                    .children()
+                    .filter_map(ElementRef::wrap)
+                    .filter(|c| matches!(c.value().name(), "ul" | "ol" | "dl"))
+                    .collect();
+                for sub in subs {
+                    self.handle_block(sub);
+                }
+            }
+            return added;
+        }
 
         let mut list_group = Some(self.open_list_group(is_ordered, start, &mut added));
         let mut counter = 0usize;

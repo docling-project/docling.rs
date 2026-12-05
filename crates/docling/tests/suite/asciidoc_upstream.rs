@@ -28,6 +28,11 @@
 //! and those two JSON references are 2.142.1's. `edge_comments_in_blocks_and_lists`
 //! is docling `main`'s at 90234a7: its `/////` comment block closes only on
 //! an identical line since docling#4394, so it runs to the end.
+//! Every `.expected.md` was re-serialized from its reference JSON by
+//! docling-core 2.109.0 (`DoclingDocument.export_to_markdown()`, docling
+//! 2.156's serializer, #1288): only `edge_unterminated_list` moved — its code
+//! block is the list item's child, now at the item's content column
+//! (docling-core#830).
 //!
 //! The documents whose output the inline whitespace contract moves (#997:
 //! `**bold**,` with no invented space, `**st**rong`) are docling 2.148.0's.

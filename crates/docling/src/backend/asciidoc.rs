@@ -919,19 +919,17 @@ impl Parser<'_> {
     /// Attach an already-rendered Markdown block to the open list item, the way
     /// the HTML backend folds an `<li>`'s images into the item text: our node
     /// list is flat, so docling's *children of a list item* are carried in the
-    /// item's own text, which the Markdown serializer prints unwrapped after
-    /// the item line. Each child block is indented to the item's own depth,
-    /// matching docling-core's list serializer (which prefixes the nesting
-    /// indent to the first line of every part).
+    /// item's own text, which the Markdown serializer prints as the item's
+    /// block children — after a blank line, at the item's content column
+    /// (docling-core#830) — so the block goes in unindented.
     fn fold_child(&mut self, doc: &mut DoclingDocument, block: &str) -> bool {
         let Some(idx) = self.last_item else {
             return false;
         };
-        let Some(Node::ListItem { text, level, .. }) = doc.nodes.get_mut(idx) else {
+        let Some(Node::ListItem { text, .. }) = doc.nodes.get_mut(idx) else {
             return false;
         };
         text.push('\n');
-        text.push_str(&"    ".repeat(*level as usize));
         text.push_str(block);
         true
     }
@@ -2177,11 +2175,12 @@ mod tests {
 
     #[test]
     fn plus_keeps_a_literal_block_and_an_image_inside_the_item() {
-        // docling nests both under the open list item, so they render between
-        // the item lines with no blank line and the numbering runs on.
+        // docling nests both under the open list item, so they render as the
+        // item's blocks — at its content column, blank-line separated
+        // (docling-core#830) — and the numbering runs on.
         assert_eq!(
             md(". one\n+\n....\ncode\n....\n. two\n+\nimage::a.png[]\n. three\n"),
-            "1. one\n```\ncode\n```\n2. two\n<!-- image -->\n3. three\n"
+            "1. one\n\n   ```\n   code\n   ```\n\n2. two\n\n   <!-- image -->\n\n3. three\n"
         );
         // Without the `+` the block closes the list instead.
         assert_eq!(
@@ -2191,12 +2190,13 @@ mod tests {
     }
 
     #[test]
-    fn a_child_block_is_indented_to_its_item_depth() {
-        // docling-core prefixes the list indent to the first line of every part
-        // it emits, the child blocks included.
+    fn a_child_block_is_indented_to_its_item_content_column() {
+        // docling-core#830: a list item's block children follow a blank line
+        // at the item's content column, every line of them, and the item is
+        // blank-line separated from the next one of its list.
         assert_eq!(
             md(". outer\n.. inner\n+\n....\ndeep\n....\n.. inner two\n+\nimage::a.png[]\n"),
-            "1. outer\n    1. inner\n    ```\ndeep\n```\n    2. inner two\n    <!-- image -->\n"
+            "1. outer\n    1. inner\n\n       ```\n       deep\n       ```\n\n    2. inner two\n\n       <!-- image -->\n"
         );
     }
 
