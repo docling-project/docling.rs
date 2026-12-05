@@ -82,8 +82,16 @@ impl DeclarativeBackend for EmailBackend {
         // `Cc:` after `To:` (docling#4505): the copied recipients are part of
         // who the message was addressed to. A `.msg` gets the line from its
         // projection, which writes the MAPI Cc recipients as a `Cc` header.
+        let sender_fallback = projected
+            .as_ref()
+            .and_then(|p| p.sender_fallback.as_deref());
         for (label, addrs) in [("From", msg.from()), ("To", msg.to()), ("Cc", msg.cc())] {
-            let text = format_addresses(addrs);
+            let mut text = format_addresses(addrs);
+            // A `.msg` sender projected as a display name alone holds no
+            // mailbox, so the parse finds none (docling#5420).
+            if label == "From" && text.is_empty() {
+                text = sender_fallback.unwrap_or_default().to_string();
+            }
             if !text.is_empty() {
                 doc.push(Node::Paragraph {
                     text: escape_text(&format!("{label}: {text}")),
@@ -309,7 +317,7 @@ fn eml_attachment_labels(msg: &Message) -> Vec<String> {
 /// covers every line terminator `str.splitlines()` knows and unfolds a
 /// folded header to one space — so a decoded RFC 2047 encoded-word cannot
 /// stand up a forged header line in the rendered document.
-fn header_safe(value: &str) -> String {
+pub(super) fn header_safe(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -318,7 +326,7 @@ fn header_safe(value: &str) -> String {
 /// is common in real names) is quoted, with `\` and `"` escaped, so
 /// `Name <email>` parses back as itself; a non-ASCII name stays readable
 /// text (where `formataddr` would RFC 2047-encode it).
-fn quote_display_name(name: &str) -> String {
+pub(super) fn quote_display_name(name: &str) -> String {
     if name.chars().any(|c| {
         matches!(
             c,
@@ -440,7 +448,9 @@ const MAILPARSER_BODY_DELIMITER: &str = "\n--- mail_boundary ---\n";
 /// keeps apart (docling#5228) — never saw it.
 #[derive(Default)]
 struct TextParts {
-    plain: Vec<String>,
+    /// Each `text/plain` body with its RFC 3676 flow: `None` for fixed
+    /// text, else whether the part has `delsp=yes` ([`unflow`]).
+    plain: Vec<(String, Option<bool>)>,
     html: Vec<String>,
     other: Vec<String>,
 }
@@ -464,15 +474,86 @@ fn disposition(part: &mail_parser::MessagePart) -> Option<String> {
 /// it is body text, which mail-parser's own attachment list counts.
 fn is_attachment(part: &mail_parser::MessagePart) -> bool {
     let subtype = subtype(part);
-    part.attachment_name().is_some()
+    attachment_name(part).is_some()
         || (part.content_id().is_some() && !matches!(subtype.as_str(), "plain" | "html"))
         || subtype == "rtf"
         || disposition(part).as_deref() == Some("attachment")
 }
 
+/// A lower-cased content-type parameter (`format`, `delsp`), RFC 2231
+/// forms included — docling's `_get_param`.
+fn content_param(part: &mail_parser::MessagePart, name: &str) -> String {
+    let Some(ct) = part.content_type() else {
+        return String::new();
+    };
+    let value = ct
+        .attribute(name)
+        .map(str::to_string)
+        .or_else(|| rfc2231_param(ct, name));
+    value.unwrap_or_default().trim().to_ascii_lowercase()
+}
+
+/// An RFC 2231 `name*=charset'lang'value` parameter, which mail-parser
+/// may leave under its starred name; the value percent-decoded.
+fn rfc2231_param(ct: &mail_parser::ContentType, name: &str) -> Option<String> {
+    let raw = ct.attribute(&format!("{name}*"))?;
+    let value = raw.splitn(3, '\'').nth(2).unwrap_or(raw);
+    let mut out = Vec::new();
+    let mut bytes = value.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex: Vec<u8> = bytes.by_ref().take(2).collect();
+            match std::str::from_utf8(&hex)
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                Some(v) => out.push(v),
+                None => out.extend(std::iter::once(b'%').chain(hex)),
+            }
+        } else {
+            out.push(b);
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The parts that sit inside an attachment container (docling#5557's
+/// `_get_plain_text_flows`): every descendant of a multipart whose
+/// disposition is neither absent nor `inline`, or that is named without
+/// being `inline`. A named part in there is no body even when `inline`.
+fn inside_attachment_parts(msg: &Message) -> Vec<bool> {
+    let mut inside = vec![false; msg.parts.len()];
+    // mail-parser lists the parts parent first, so one pass marks the tree.
+    for (i, part) in msg.parts.iter().enumerate() {
+        let PartType::Multipart(children) = &part.body else {
+            continue;
+        };
+        let disposition = disposition(part);
+        let named = attachment_name(part).is_some();
+        if inside[i]
+            || !matches!(disposition.as_deref(), None | Some("inline"))
+            || (disposition.as_deref() != Some("inline") && named)
+        {
+            for &c in children {
+                if let Some(slot) = inside.get_mut(c as usize) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    inside
+}
+
+/// A part's file name, `None` when absent or empty (Python's falsy
+/// `get_filename()`).
+fn attachment_name<'a>(part: &'a mail_parser::MessagePart<'a>) -> Option<&'a str> {
+    part.attachment_name().filter(|n| !n.is_empty())
+}
+
 fn text_parts(msg: &Message) -> TextParts {
     let mut out = TextParts::default();
-    for part in &msg.parts {
+    let inside = inside_attachment_parts(msg);
+    for (i, part) in msg.parts.iter().enumerate() {
         let payload = match &part.body {
             PartType::Text(t) | PartType::Html(t) => t.to_string(),
             PartType::Binary(b) | PartType::InlineBinary(b) => {
@@ -485,17 +566,77 @@ fn text_parts(msg: &Message) -> TextParts {
             .content_type()
             .is_none_or(|c| c.ctype().eq_ignore_ascii_case("text"))
             && matches!(subtype.as_str(), "plain" | "html");
-        let inline_body = body_type && disposition(part).as_deref() == Some("inline");
+        let inline_body = body_type
+            && disposition(part).as_deref() == Some("inline")
+            && !(inside[i] && attachment_name(part).is_some());
         if (is_attachment(part) && !inline_body) || payload.is_empty() {
             continue;
         }
         match subtype.as_str() {
             "html" => out.html.push(payload),
-            "plain" => out.plain.push(payload),
+            "plain" => {
+                // RFC 3676 (docling#5500/#5557): a `format=flowed` part's
+                // soft line breaks are joined before the paragraph split.
+                let flow = (content_param(part, "format") == "flowed")
+                    .then(|| content_param(part, "delsp") == "yes");
+                out.plain.push((payload, flow));
+            }
             _ => out.other.push(payload),
         }
     }
     out
+}
+
+/// docling's `_unflow` (RFC 3676 4.2, docling#5500/#5557): a line ending
+/// in a space continues on the next line at the same quote depth; a blank
+/// line, a quote-depth change and the signature separator `-- ` end the
+/// flowed paragraph (`Thanks \n-- \nAlice` keeps its lines). One
+/// space-stuffing space is dropped and quote marks normalized to `>` plus
+/// one space; under `delsp=yes` the space before a soft break goes too
+/// (CJK text wraps without one).
+fn unflow(text: &str, delsp: bool) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    let mut has_pending = false;
+    let mut pending_depth = 0;
+    for line in text.split('\n') {
+        let stripped = line.trim_start_matches('>');
+        let depth = line.len() - stripped.len();
+        let stripped = stripped.strip_prefix(' ').unwrap_or(stripped);
+        let joins =
+            has_pending && depth == pending_depth && !stripped.is_empty() && stripped != "-- ";
+        // The flag is set again below, whichever way this line goes.
+        if has_pending && !joins {
+            lines.push(std::mem::take(&mut pending));
+        }
+        let piece = if joins {
+            stripped.to_string()
+        } else {
+            format!(
+                "{}{}{stripped}",
+                ">".repeat(depth),
+                if depth > 0 { " " } else { "" }
+            )
+        };
+        if stripped.ends_with(' ') && stripped != "-- " {
+            pending.push_str(if delsp {
+                &piece[..piece.len() - 1]
+            } else {
+                &piece
+            });
+            has_pending = true;
+            pending_depth = depth;
+        } else {
+            pending.push_str(&piece);
+            lines.push(std::mem::take(&mut pending));
+            has_pending = false;
+        }
+    }
+    if has_pending {
+        lines.push(pending);
+    }
+    lines.join("\n")
 }
 
 /// docling's `_split_paragraphs`: CRLF and a lone CR normalised to `\n`
@@ -527,8 +668,11 @@ fn body_paragraphs(
     shown_calendars: &[Vec<super::calendar::Component>],
 ) -> Vec<BodyParagraph> {
     let mut plain = Vec::new();
-    for text in &parts.plain {
-        split_paragraphs(text, &mut plain);
+    for (text, flow) in &parts.plain {
+        match flow {
+            Some(delsp) => split_paragraphs(&unflow(text, *delsp), &mut plain),
+            None => split_paragraphs(text, &mut plain),
+        }
     }
     if !plain.is_empty() {
         return plain.into_iter().map(|p| (p, false)).collect();
@@ -571,6 +715,7 @@ fn body_paragraphs(
     let body: Vec<&str> = parts
         .plain
         .iter()
+        .map(|(t, _)| t)
         .chain(&parts.html)
         .chain(
             parts
