@@ -126,6 +126,12 @@ pub struct SeriesSpec {
     pub val_cache: Vec<String>,
     /// Cached series name (the `c:tx` reference's `strCache`).
     pub name_cache: Option<String>,
+    /// A multi-level category axis (`c:cat/c:multiLvlStrRef/
+    /// c:multiLvlStrCache/c:lvl`, docling#5683): each level's cached points
+    /// by index, inner level first, as the part stores them; `None` when the
+    /// categories are not multi-level (or carry no cache). Laid out with
+    /// [`build_category_levels`].
+    pub cat_levels: Option<Vec<HashMap<usize, String>>>,
     /// The title of the axis that holds the series' plot's categories (the
     /// plot's x axis; none for a pie or doughnut) — the top-left cell of an
     /// XLSX chart's data table (docling#4812).
@@ -227,6 +233,7 @@ pub fn parse_chart(xml: &str) -> Option<ChartSpec> {
             let name_cache = child("tx")
                 .map(|n| cache_points(n, 1, false))
                 .and_then(|v| v.into_iter().next());
+            let cat_levels = child("cat").and_then(read_chart_category_levels);
             series.push(SeriesSpec {
                 name_ref,
                 name_lit,
@@ -235,6 +242,7 @@ pub fn parse_chart(xml: &str) -> Option<ChartSpec> {
                 cat_cache,
                 val_cache,
                 name_cache,
+                cat_levels,
                 axis_title: axis_title.clone(),
             });
         }
@@ -299,8 +307,9 @@ fn title_text(title: XmlNode) -> Option<String> {
 /// shifting the values after a gap). The list is sized by the points
 /// present — a crafted `c:ptCount` is not read (docling#5482, #1166) — and
 /// holds at most `max_rows` ([`chart_points_to_list`]). A repeated index
-/// keeps its last value, as a dict does. Numbers render openpyxl-style (no
-/// trailing `.0`) — DOCX charts carry their data only in these caches.
+/// keeps its last value, as a dict does. Numeric caches render
+/// openpyxl-style (no trailing `.0`), string caches as written — DOCX charts
+/// carry their data only in these caches.
 fn cache_points(node: XmlNode, max_rows: usize, warn: bool) -> Vec<String> {
     let Some(cache) = ["numCache", "strCache", "numLit", "strLit"]
         .iter()
@@ -308,6 +317,10 @@ fn cache_points(node: XmlNode, max_rows: usize, warn: bool) -> Vec<String> {
     else {
         return Vec::new();
     };
+    // Only numeric caches are normalized (docling#5559): a `strCache` /
+    // `strLit` label, literal series name or cell-linked title keeps its
+    // spelling — `1.10`, `007`, `2025.10` used to read `1.1`, `7`, `2025.1`.
+    let numeric = matches!(cache.tag_name().name(), "numCache" | "numLit");
     let mut points: HashMap<usize, String> = HashMap::new();
     for pt in cache.children().filter(|c| c.has_tag_name("pt")) {
         let Some(idx) = pt.attribute("idx").unwrap_or("0").parse::<usize>().ok() else {
@@ -317,7 +330,13 @@ fn cache_points(node: XmlNode, max_rows: usize, warn: bool) -> Vec<String> {
             .children()
             .find(|c| c.has_tag_name("v"))
             .and_then(|v| v.text())
-            .map(format_cached_value)
+            .map(|v| {
+                if numeric {
+                    format_cached_value(v)
+                } else {
+                    v.to_string()
+                }
+            })
             .unwrap_or_default();
         points.insert(idx, v);
     }
@@ -360,6 +379,118 @@ pub fn chart_points_to_list(
         out[i] = v;
     }
     out
+}
+
+/// docling's `MAX_CHART_CATEGORY_LEVELS` (`backend/utils/charts.py`,
+/// docling#5683): the most category levels a chart table keeps — each kept
+/// level is a column of up to `max_chart_data_rows` labels, and a part can
+/// declare any number of them.
+pub const MAX_CHART_CATEGORY_LEVELS: usize = 16;
+
+/// docling's `read_chart_category_levels` (docling#5683), before the
+/// layout: the `c:lvl` points of a `c:cat`'s
+/// `c:multiLvlStrRef/c:multiLvlStrCache`, inner level first, each keyed by
+/// `@idx` (a later point of an index wins, as a dict does; a non-integer
+/// index is skipped). `None` without such a cache.
+pub fn read_chart_category_levels(cat: XmlNode) -> Option<Vec<HashMap<usize, String>>> {
+    let cache = cat
+        .children()
+        .find(|c| c.has_tag_name("multiLvlStrRef"))?
+        .children()
+        .find(|c| c.has_tag_name("multiLvlStrCache"))?;
+    Some(
+        cache
+            .children()
+            .filter(|l| l.has_tag_name("lvl"))
+            .map(|level| {
+                let mut points = HashMap::new();
+                for pt in level.children().filter(|c| c.has_tag_name("pt")) {
+                    let Ok(idx) = pt.attribute("idx").unwrap_or("0").parse::<usize>() else {
+                        continue;
+                    };
+                    let v = pt
+                        .children()
+                        .find(|c| c.has_tag_name("v"))
+                        .and_then(|v| v.text())
+                        .unwrap_or("")
+                        .to_string();
+                    points.insert(idx, v);
+                }
+                points
+            })
+            .collect(),
+    )
+}
+
+/// docling's `build_category_levels` (docling#5683): a multi-level axis's
+/// labels, one list per level, outer level first, the sparse parent labels
+/// filled down ([`fill_parent_labels`]). The levels come inner level first;
+/// only the [`MAX_CHART_CATEGORY_LEVELS`] innermost are kept, each list sized
+/// by its points and cut at `max_rows` ([`chart_points_to_list`]).
+pub fn build_category_levels(
+    mut levels: Vec<HashMap<usize, String>>,
+    max_rows: usize,
+) -> Vec<Vec<String>> {
+    if levels.len() > MAX_CHART_CATEGORY_LEVELS {
+        eprintln!(
+            "docling: dropping {} chart category levels beyond the first {MAX_CHART_CATEGORY_LEVELS}",
+            levels.len() - MAX_CHART_CATEGORY_LEVELS
+        );
+        levels.truncate(MAX_CHART_CATEGORY_LEVELS);
+    }
+    fill_parent_labels(
+        levels
+            .into_iter()
+            .rev()
+            .map(|points| chart_points_to_list(points, max_rows, true))
+            .collect(),
+    )
+}
+
+/// docling's `fill_parent_labels` (`backend/utils/charts.py`): a row whose
+/// outer cells are empty takes the parent labels of the row above, up to its
+/// first label — Excel's sparse hierarchy, where an empty cell means "the
+/// parent above". An empty cell after the first label stays empty: the row
+/// stops at a higher level. Shared by the classic (`c:multiLvlStrCache`) and
+/// the extended (`cx:lvl`, [`super::pptx_chartex`]) chart readers.
+pub fn fill_parent_labels(levels: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let num_rows = levels.iter().map(Vec::len).max().unwrap_or(0);
+    let mut filled: Vec<Vec<String>> = levels
+        .into_iter()
+        .map(|mut l| {
+            l.resize(num_rows, String::new());
+            l
+        })
+        .collect();
+    for row in 1..num_rows {
+        let first = filled.iter().position(|l| !l[row].is_empty()).unwrap_or(0);
+        for level in filled.iter_mut().take(first) {
+            level[row] = level[row - 1].clone();
+        }
+    }
+    filled
+}
+
+/// The category columns of a multi-level chart table: one per level, the
+/// axis title (`corner`) heading the first.
+pub fn category_level_columns(
+    levels: Vec<Vec<String>>,
+    corner: &str,
+) -> Vec<(String, Vec<String>)> {
+    levels
+        .into_iter()
+        .enumerate()
+        .map(|(i, level)| {
+            (
+                if i == 0 {
+                    corner.to_string()
+                } else {
+                    String::new()
+                },
+                level,
+            )
+        })
+        .collect()
 }
 
 /// A cached value, numbers normalized like openpyxl's `str(value)` (an
@@ -559,12 +690,23 @@ pub fn chart_table_from_caches(spec: &ChartSpec) -> Option<docling_core::Table> 
     if spec.series.is_empty() {
         return None;
     }
-    let categories = spec
-        .series
-        .iter()
-        .map(|s| s.cat_cache.clone())
-        .find(|c| !c.is_empty())
-        .unwrap_or_default();
+    // docling's DOCX `_chart_to_table_data`: the first series with
+    // multi-level categories (docling#5683) or a non-empty category cache.
+    let max_rows = max_chart_data_rows(1 + spec.series.len());
+    let mut levels: Vec<Vec<String>> = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    for s in &spec.series {
+        if let Some(raw) = &s.cat_levels {
+            levels = build_category_levels(raw.clone(), max_rows);
+            if !levels.is_empty() {
+                break;
+            }
+        }
+        if !s.cat_cache.is_empty() {
+            categories = s.cat_cache.clone();
+            break;
+        }
+    }
     let columns: Vec<(String, Vec<String>)> = spec
         .series
         .iter()
@@ -577,6 +719,9 @@ pub fn chart_table_from_caches(spec: &ChartSpec) -> Option<docling_core::Table> 
             (name, s.val_cache.clone())
         })
         .collect();
+    if !levels.is_empty() {
+        return build_chart_grid(category_level_columns(levels, ""), columns);
+    }
     build_chart_table(categories, columns, String::new())
 }
 
@@ -988,6 +1133,44 @@ mod tests {
     /// The cache reader stays linear in its points: 200,000 of them, past
     /// the row cap, read in well under a second (a per-point scan for a
     /// repeated index made it quadratic).
+    /// #1296 (docling#5559, docling#5683): string caches keep their
+    /// spelling, numeric ones are normalized; a DOCX chart with multi-level
+    /// categories gets one column per level, outer first, parents filled
+    /// down, at most 16 levels (the innermost).
+    #[test]
+    fn string_caches_keep_spelling_and_levels_become_columns() {
+        let xml = r#"<c:chartSpace xmlns:c="c"><c:chart><c:plotArea><c:barChart><c:ser>
+            <c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>007</c:v></c:pt></c:strCache></c:strRef></c:tx>
+            <c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="3"/>
+              <c:lvl><c:pt idx="0"><c:v>1.10</c:v></c:pt><c:pt idx="1"><c:v>1.20</c:v></c:pt><c:pt idx="2"><c:v>1.10</c:v></c:pt></c:lvl>
+              <c:lvl><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="2"><c:v>B</c:v></c:pt></c:lvl>
+            </c:multiLvlStrCache></c:multiLvlStrRef></c:cat>
+            <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>1.0</c:v></c:pt><c:pt idx="1"><c:v>2.50</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val>
+            </c:ser><c:axId val="1"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let spec = parse_chart(xml).expect("chart");
+        assert_eq!(spec.series[0].name_cache.as_deref(), Some("007"));
+        assert_eq!(spec.series[0].val_cache, vec!["1", "2.5", "3"]);
+        let rows = chart_table_from_caches(&spec).expect("table").rows;
+        let row = |a: &str, b: &str, c: &str| vec![a.to_string(), b.to_string(), c.to_string()];
+        assert_eq!(
+            rows,
+            vec![
+                row("", "", "007"),
+                row("A", "1.10", "1"),
+                row("A", "1.20", "2.5"),
+                row("B", "1.10", "3"),
+            ]
+        );
+        // A crafted part's 20 levels keep the 16 innermost.
+        let levels: Vec<HashMap<usize, String>> = (0..20)
+            .map(|i| HashMap::from([(0, format!("L{i}"))]))
+            .collect();
+        let built = build_category_levels(levels, 10);
+        assert_eq!(built.len(), MAX_CHART_CATEGORY_LEVELS);
+        assert_eq!(built[0], vec!["L15"]);
+        assert_eq!(built[15], vec!["L0"]);
+    }
+
     #[test]
     fn cache_points_are_read_in_linear_time() {
         let pts: String = (0..200_000)

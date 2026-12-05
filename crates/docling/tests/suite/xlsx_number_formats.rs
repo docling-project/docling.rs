@@ -143,7 +143,7 @@ fn order_and_review_sheets_match_the_pr() {
             ("Zero dash", "-"),
             ("Zero empty", ""),
             ("Suffix", "12.50$"),
-            ("Duration", "1 day, 2:07:00"),
+            ("Duration", "26:07:00"),
             ("Locale date raw", "2025-02-01 00:00:00"),
             ("Conditional raw", "0.125"),
             ("Optional decimals raw", "12.5"),

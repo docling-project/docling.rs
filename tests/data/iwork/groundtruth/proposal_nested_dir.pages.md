@@ -36,13 +36,13 @@ Ut vehicula nunc mattis pede
 
 Curabitur labore. Ac augue donec, sed a dolor luctus, congue arcu id diam praesent, pretium ac, ullamcorper non hac in quisque hac. Magna amet libero maecenas justo.
 
-| Description   | Quantity   | Unit Price   | Cost   |
+| Description   |   Quantity |   Unit Price |   Cost |
 |---------------|------------|--------------|--------|
-| Item 1        |            |              |        |
-| Item 2        |            |              |        |
-| Item 3        |            |              |        |
-|               |            |              |        |
-| Total         |            |              |        |
+| Item 1        |         55 |          100 |   5500 |
+| Item 2        |         13 |           90 |   1170 |
+| Item 3        |         25 |           50 |   1250 |
+|               |            |            0 |      0 |
+| Total         |            |            0 |   7920 |
 
 <!-- image -->
 
