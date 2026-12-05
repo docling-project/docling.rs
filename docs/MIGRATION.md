@@ -3093,12 +3093,14 @@ These are deliberate or unavoidable divergences, not bugs.
     purpose, for shifts of 0.5 pt and more). A word processor exports a heading with a shadow effect as the
     same run drawn twice — the shadow, then the text over it, shifted by a
     fraction of a point (0.5–0.8 pt up and left, black under the coloured
-    text, in the equipment manuals that showed it). docling-parse 7.26
-    drops a copy within 0.5 pt of its original (docling-parse#367, ported
-    by #1151 — `dp_lines::remove_duplicate_cells` / `overlapping_copies`:
-    exact copies anywhere on the page, near copies on their line within
-    `min(0.5, 0.5 × width)`, a word or line drawn again within `min(0.5,
-    0.1 × its size)`); a shadow shifted further it keeps, so docling with its default backend reads `## Safety
+    text, in the equipment manuals that showed it). docling-parse 7.28
+    drops a copy within 0.5 pt of its original when its paint explains it
+    (docling-parse#490, ported by #1291 — `dp_lines::remove_overprinted_runs`
+    / `remove_embedded_overprints` / `overlapping_copies`: a line repainted
+    at its place or right after itself, a stroke over its fill, a band of a
+    line repainted through a clip, a show repeated under one translation,
+    faux bold at the corners of a small square, a word or line drawn again
+    within `min(0.5, 0.1 × its size)`); a shadow shifted further it keeps, so docling with its default backend reads `## Safety
     instructions Safety instructions`; with its pypdfium2 backend it reads
     `## Safety instructions`, because pdfium's text page drops the second
     copy, and that is what the page shows. `textparse::drop_shadow_runs`
@@ -3114,7 +3116,8 @@ These are deliberate or unavoidable divergences, not bugs.
     the per-glyph re-stamp the sanitizer already folds is untouched; nor
     does a copy start on a glyph that continues the one before it on its
     line (`PAT` drawn 0.3 pt off `BAT` repeats its `AT` at one shift and
-    lost both letters before #1151; docling-parse keeps the word) — the
+    lost both letters before #1151; docling-parse keeps the word, and since
+    7.28 — #1291 — also at no offset, where 7.26's rule read `P`) — the
     original itself may continue its line (#1279: faux bold stamps `).`
     again right after `kann).`, whose `)` continues the `n`, and read twice
     while only run starts could be originals). Faux bold of a lone mark

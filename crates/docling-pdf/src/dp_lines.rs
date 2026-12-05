@@ -69,6 +69,10 @@ struct Cell {
     clip: Option<[f64; 4]>,
     /// The first glyph's full-precision quad hash ([`Glyph::exact`]).
     exact: u64,
+    /// The show that drew it ([`Glyph::show`]), 0 when unknown.
+    show: u32,
+    /// Its text rendering mode ([`Glyph::render`]), -1 when unknown.
+    render: i8,
 }
 
 impl Cell {
@@ -458,14 +462,15 @@ fn build_cells(glyphs: &[Glyph], euclidean: bool) -> Vec<Cell> {
             spaced: g.spaced,
             clip: g.clip.map(|c| c.map(f64::from)),
             exact: g.exact,
+            show: g.show,
+            render: g.render,
         });
     }
-    remove_duplicate_cells(&mut cells);
     cells
 }
 
-/// docling-parse's overprint tolerance, in points (`remove_duplicate_cells`
-/// and `remove_overlapping_text_cells` are both called with 0.5).
+/// docling-parse's overprint tolerance, in points (the overprint passes'
+/// `eps` / `distance_limit`, and `remove_overlapping_text_cells(…, 0.5)`).
 const DUP_EPS: f64 = 0.5;
 
 /// Clip boxes whose edges differ by less than this are one clip
@@ -554,66 +559,594 @@ fn clip_boundary(lhs: &Cell, rhs: &Cell) -> bool {
     }
 }
 
-/// docling-parse 7.26's `remove_duplicate_cells` over the char cells, before
-/// any contraction (docling-parse#367, `do_remove_duplicate_cells`, #1151).
-/// A producer paints text twice — a heading over its own shadow at the same
-/// place, a block re-stamped for weight (`1 Tr` then `0 Tr`), a whole page
-/// drawn again — and every copy read twice (`ALPHA BETA GAMMA ALPHA BETA
-/// GAMMA`). Two passes:
-/// - a char equal to an earlier one in text, font and all four corners is
-///   dropped wherever it falls on the page (copies interleaved with other
-///   lines included) — equal at full precision ([`Glyph::exact`]): a
-///   column `newspaper-00` draws again 1e-5 pt off reads twice there, as
-///   in docling-parse, though its `f32` boxes are the same;
-/// - a later char on the same line (the scan stops at the first cell more
-///   than 0.5 pt off the baseline) with the same text and font is dropped
-///   when each corner is within `min(0.5, 0.5 × the earlier char's width)`
-///   of the earlier one's — the half width keeps tiny text's doubled
-///   letters.
+/// How many earlier candidates one grid bucket offers a lookup in the
+/// overprint passes (docling-parse 7.28's `max_candidates` /
+/// `candidate_limit`): dense overprinting stays linear.
+const MAX_CANDIDATES: usize = 8;
+
+/// A multiply-rotate hasher (rustc's `FxHasher`) for the overprint passes'
+/// grid indexes: they hash every glyph and probe nine buckets per glyph,
+/// and SipHash made those lookups a fifth of a text-layer parse.
+#[derive(Default)]
+struct GridHasher(u64);
+
+impl std::hash::Hasher for GridHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.write_u64(u64::from_le_bytes(c.try_into().expect("eight bytes")));
+        }
+        for &b in chunks.remainder() {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A [`HashMap`] under [`GridHasher`].
+type GridMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<GridHasher>>;
+
+/// The largest corner distance of two cells' quads (`corner_distance`).
+/// docling-parse compares doubles; our quads come from `f32` boxes, so two
+/// cells whose boxes round alike but whose full-precision quads differ
+/// ([`Glyph::exact`]) are a hair apart, not coincident — `newspaper-00`
+/// draws a column again 1e-5 pt off, and that is no exact copy there.
+fn corner_distance(a: &Cell, b: &Cell) -> f64 {
+    let d = (a.rx0 - b.rx0)
+        .hypot(a.ry0 - b.ry0)
+        .max((a.rx1 - b.rx1).hypot(a.ry1 - b.ry1))
+        .max((a.rx2 - b.rx2).hypot(a.ry2 - b.ry2))
+        .max((a.rx3 - b.rx3).hypot(a.ry3 - b.ry3));
+    if d == 0.0 && a.exact != 0 && b.exact != 0 && a.exact != b.exact {
+        1e-6
+    } else {
+        d
+    }
+}
+
+/// `stroke_and_fill`: one cell stroked (`Tr` 1), the other filled (`Tr` 0,
+/// or unknown) — the outline and the fill of one glyph painted apart.
+fn stroke_and_fill(a: &Cell, b: &Cell) -> bool {
+    let fills = |m: i8| m == -1 || m == 0;
+    (a.render == 1 && fills(b.render)) || (b.render == 1 && fills(a.render))
+}
+
+/// The two cells overlap: their corners are closer than half the smaller
+/// advance, and than [`DUP_EPS`] (the `overlapping` of docling-parse 7.28's
+/// embedded pass).
+fn overprints(a: &Cell, b: &Cell, offset: f64) -> bool {
+    offset < DUP_EPS.min(0.5 * a.length().min(b.length()))
+}
+
+/// The glyph's clip, not cutting it along its writing axis, hides part of
+/// it across that axis — a band of a line repainted through a strip clip
+/// (`clipped_across_writing_axis`).
+fn clipped_across_writing_axis(c: &Cell) -> bool {
+    let Some(bx) = c.clip else {
+        return false;
+    };
+    if clip_hides(c) {
+        return false;
+    }
+    let (dx, dy) = (c.rx1 - c.rx0, c.ry1 - c.ry0);
+    let norm = dx.hypot(dy);
+    if norm <= 1e-9 {
+        return false;
+    }
+    let (ux, uy) = (dx / norm, dy / norm);
+    let across = |pts: [(f64, f64); 4]| {
+        pts.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(x, y)| {
+                let v = -uy * x + ux * y;
+                (lo.min(v), hi.max(v))
+            })
+    };
+    let clip = across([
+        (bx[0], bx[1]),
+        (bx[0], bx[3]),
+        (bx[2], bx[1]),
+        (bx[2], bx[3]),
+    ]);
+    let extent = across([
+        (c.rx0, c.ry0),
+        (c.rx1, c.ry1),
+        (c.rx2, c.ry2),
+        (c.rx3, c.ry3),
+    ]);
+    let height = extent.1 - extent.0;
+    let visible = clip.1.min(extent.1) - clip.0.max(extent.0);
+    height > 1e-9 && visible > 0.0 && visible < 0.9 * height
+}
+
+/// A cell's overprint grid bucket — text, font and the [`DUP_EPS`] cell of
+/// its first corner, shifted by `(dx, dy)` — or `None` without a finite
+/// corner.
+fn overprint_bucket(c: &Cell, dx: i64, dy: i64) -> Option<(&str, u64, i64, i64)> {
+    let (x, y) = ((c.rx0 / DUP_EPS).floor(), (c.ry0 / DUP_EPS).floor());
+    (x.is_finite() && y.is_finite())
+        .then(|| (c.text.as_str(), c.font, x as i64 + dx, y as i64 + dy))
+}
+
+/// docling-parse 7.28's `remove_overprinted_runs` over the char cells,
+/// before any contraction (docling-parse#490, #1291) — what replaced 7.26's
+/// `remove_duplicate_cells` (#1151), which dropped any equal glyph within
+/// half a point of an earlier one on its line and so read `ALPHA` with
+/// `PHI` drawn over its `PH` as `ALPHAI`, and a sentence repainted through
+/// a strip clip as `S ifi th t th … pecifies that the … sabled`.
 ///
-/// A copy shifted further than that, or off its line, is left to the word
-/// and line pass ([`overlapping_copies`]).
-fn remove_duplicate_cells(cells: &mut Vec<Cell>) {
-    let quad = |c: &Cell| [c.rx0, c.ry0, c.rx1, c.ry1, c.rx2, c.ry2, c.rx3, c.ry3];
-    let mut keep = vec![true; cells.len()];
-    // Exact as docling-parse's doubles are: the full-precision quad hash
-    // too, which the `f32` boxes alone would round away.
-    let mut painted: std::collections::HashSet<(&str, u64, u64, [u64; 8])> =
-        std::collections::HashSet::new();
-    for (i, c) in cells.iter().enumerate() {
-        if !painted.insert((c.text.as_str(), c.font, c.exact, quad(c).map(f64::to_bits))) {
-            keep[i] = false;
-        }
-    }
-    for i in 0..cells.len() {
-        if !keep[i] {
-            continue;
-        }
-        let a = &cells[i];
-        let tol = DUP_EPS.min(0.5 * a.length());
-        let close = |d: f64| d < tol || d == 0.0;
-        let (qa, mut dropped) = (quad(a), Vec::new());
-        for (j, b) in cells.iter().enumerate().skip(i + 1) {
-            if (a.ry0 - b.ry0).abs() > DUP_EPS {
-                break;
-            }
-            if !keep[j] || a.font != b.font || a.text != b.text {
-                continue;
-            }
-            let qb = quad(b);
-            if (0..4).all(|k| close((qa[2 * k] - qb[2 * k]).hypot(qa[2 * k + 1] - qb[2 * k + 1]))) {
-                dropped.push(j);
-            }
-        }
-        for j in dropped {
-            keep[j] = false;
-        }
-    }
-    if keep.iter().all(|&k| k) {
+/// The cells are read into provisional lines first ([`collect_runs`] with
+/// `split_overprints`), longest first, and a line is dropped as a copy of
+/// a line kept before it only with evidence:
+/// - a whole line with the same text whose glyphs repeat the kept line's
+///   one for one, each within `min(0.5, half its advance)`, and either
+///   painted again in a way that explains it (a stroke + fill pair, or a
+///   clip that hides a band of the glyph across the line), or exactly at
+///   the same place, or right after it in the stream;
+/// - a shorter fragment whose glyphs match the kept line's in order, and
+///   painted again that way — a clipped band of a line is that line once.
+///
+/// Anything else stays: a copy a point away, the same line elsewhere, a
+/// different word over this one (`BAT` / `PAT`). Then
+/// [`remove_embedded_overprints`] reads the copies inside lines.
+fn remove_overprinted_runs(cells: &mut Vec<Cell>, zero_advance_run: bool) {
+    if cells.len() < 2 {
         return;
     }
-    let mut it = keep.into_iter();
-    cells.retain(|_| it.next().unwrap_or(true));
+    let dead = {
+        let (runs, sources) = collect_runs(cells, zero_advance_run, true);
+        // A run of spaces alone is no line.
+        let lines: Vec<usize> = (0..runs.len())
+            .filter(|&r| runs[r].iter().any(|c| !c.space))
+            .collect();
+        if lines.len() < 2 {
+            Vec::new()
+        } else {
+            // A line's text is only asked of a whole-line candidate, and
+            // assembling every line's words is a second contraction of the
+            // page: read it on demand, once.
+            let spaces = std::cell::OnceCell::new();
+            let texts: Vec<std::cell::OnceCell<String>> =
+                runs.iter().map(|_| std::cell::OnceCell::new()).collect();
+            let text = |r: usize| -> &str {
+                texts[r].get_or_init(|| {
+                    let spaces = spaces.get_or_init(|| page_spaces(&runs));
+                    assemble_run(&runs[r], WordGap::Adaptive, spaces)
+                        .map(|(_, line)| line.text)
+                        .unwrap_or_default()
+                })
+            };
+            let ranges: Vec<(usize, usize)> = lines.iter().map(|&r| sources[r]).collect();
+            overprinted_lines(cells, &ranges, |a, b| text(lines[a]) == text(lines[b]))
+        }
+    };
+    for (b, e) in dead {
+        cells[b..e].iter_mut().for_each(|c| c.active = false);
+    }
+    remove_embedded_overprints(cells, zero_advance_run);
+    cells.retain(|c| c.active);
+}
+
+/// The source ranges of the provisional lines (`lines`, their source
+/// ranges in order) that copy a line kept before them (see
+/// [`remove_overprinted_runs`]); `same_text` compares two lines' texts.
+fn overprinted_lines(
+    cells: &[Cell],
+    lines: &[(usize, usize)],
+    same_text: impl Fn(usize, usize) -> bool,
+) -> Vec<(usize, usize)> {
+    // Each line's visible glyphs, longest line first, source order kept
+    // among equals.
+    let mut runs: Vec<(usize, Vec<usize>)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(line, &(b, e))| {
+            let glyphs: Vec<usize> = (b..e)
+                .filter(|&i| cells[i].active && !cells[i].text.is_empty() && !cells[i].blank)
+                .collect();
+            (!glyphs.is_empty()).then_some((line, glyphs))
+        })
+        .collect();
+    runs.sort_by_key(|r| std::cmp::Reverse(r.1.len()));
+
+    // The glyphs of the kept lines by bucket, as (rank, offset) in
+    // ascending order.
+    type Postings = Vec<(usize, usize)>;
+    let mut index: GridMap<(&str, u64, i64, i64), Postings> = GridMap::default();
+    fn visit(
+        index: &GridMap<(&str, u64, i64, i64), Postings>,
+        c: &Cell,
+        mut f: impl FnMut(&Postings) -> bool,
+    ) -> bool {
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let hit = overprint_bucket(c, dx, dy).and_then(|k| index.get(&k));
+                if hit.is_some_and(&mut f) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    // Whether `lhs` repaints `rhs`, updating whether every pair so far is
+    // exact and whether any is explained by its paint.
+    let paint_matches = |lhs: &Cell, rhs: &Cell, exact: &mut bool, repeated: &mut bool| {
+        if lhs.ltr != rhs.ltr {
+            return false;
+        }
+        let width = lhs.length().min(rhs.length());
+        let d = corner_distance(lhs, rhs);
+        if d != 0.0 && d >= DUP_EPS.min(0.5 * width) {
+            return false;
+        }
+        let paired = stroke_and_fill(lhs, rhs);
+        let different_clips = clips_differ(lhs.clip, rhs.clip);
+        let clipped = different_clips
+            && (clipped_across_writing_axis(lhs) || clipped_across_writing_axis(rhs));
+        if different_clips && !(paired || clipped) {
+            return false;
+        }
+        *exact = *exact && d == 0.0;
+        *repeated = *repeated || paired || clipped;
+        true
+    };
+
+    let mut dead = Vec::new();
+    for rank in 0..runs.len() {
+        let (line, ref glyphs) = runs[rank];
+        let matches = |&(kept, at): &(usize, usize)| {
+            let (kept_line, ref retained) = runs[kept];
+            let whole = glyphs.len() == retained.len();
+            if whole && (at != 0 || !same_text(line, kept_line)) {
+                return false;
+            }
+            if retained.len() - at < glyphs.len() {
+                return false;
+            }
+            let (mut exact, mut repeated) = (true, false);
+            if !paint_matches(
+                &cells[glyphs[0]],
+                &cells[retained[at]],
+                &mut exact,
+                &mut repeated,
+            ) {
+                return false;
+            }
+            let mut next = at + 1;
+            for &g in &glyphs[1..] {
+                let glyph = &cells[g];
+                if whole {
+                    let other = &cells[retained[next]];
+                    next += 1;
+                    if glyph.text != other.text
+                        || glyph.font != other.font
+                        || !paint_matches(glyph, other, &mut exact, &mut repeated)
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                // The next glyph of the kept line this one repaints; the
+                // postings are sorted, so a bisection finds where to look.
+                let mut matched = (retained.len(), exact, repeated);
+                visit(&index, glyph, |cands| {
+                    let begin = cands.partition_point(|&p| p < (kept, next));
+                    for &(r, o) in cands[begin..].iter().take(MAX_CANDIDATES) {
+                        if r != kept || o >= matched.0 {
+                            break;
+                        }
+                        let (mut e, mut p) = (exact, repeated);
+                        if paint_matches(glyph, &cells[retained[o]], &mut e, &mut p) {
+                            matched = (o, e, p);
+                            break;
+                        }
+                    }
+                    false
+                });
+                if matched.0 == retained.len() {
+                    return false;
+                }
+                (exact, repeated, next) = (matched.1, matched.2, matched.0 + 1);
+            }
+            // A whole copy elsewhere in the stream, shifted a little, is
+            // left to the word and line pass unless its paint or its place
+            // right after the kept line says it is a repeat.
+            repeated || (whole && (exact || line.abs_diff(kept_line) == 1))
+        };
+        let duplicate = visit(&index, &cells[glyphs[0]], |cands| {
+            cands.iter().take(MAX_CANDIDATES).any(&matches)
+        });
+        if duplicate {
+            dead.push(lines[line]);
+            continue;
+        }
+        for (offset, &g) in glyphs.iter().enumerate() {
+            if let Some(k) = overprint_bucket(&cells[g], 0, 0) {
+                index.entry(k).or_default().push((rank, offset));
+            }
+        }
+    }
+    dead
+}
+
+/// docling-parse 7.28's `remove_embedded_overprints` (docling-parse#490,
+/// #1291): the copies inside the lines the line pass kept. A glyph goes
+/// only in favour of an earlier one with the same text and font that it
+/// overlaps (corners within `min(0.5, half the smaller advance)`), when
+/// - its whole show repeats an earlier show of the same length glyph for
+///   glyph under one translation (0.07 pt of slack), the shows adjacent,
+///   on one line, or a stroke + fill pair;
+/// - it is the stroke to the other's fill (or back), both lone glyphs or
+///   neighbours on a line;
+/// - it sits exactly on the other, in the same show, both lone, or right
+///   after it on its line;
+/// - it follows it in the same show on its line — `[(A) 650 (ABC)] TJ`
+///   reads `ABC` — or, right-to-left, continues a chain of the same glyph
+///   across a show boundary (a kashida drawn in pieces);
+/// - it is one corner of a faux-bold square: the glyph is painted at the
+///   four corners of a small rectangle (both axial offsets at least
+///   0.08 pt, and their sum, among the neighbours).
+///
+/// A different clip keeps a glyph unless a stroke + fill pair explains it.
+fn remove_embedded_overprints(cells: &mut [Cell], zero_advance_run: bool) {
+    struct At {
+        source: usize,
+        span: usize,
+        run: usize,
+    }
+    let mut glyphs: Vec<At> = Vec::new();
+    // Each show's glyphs as a range of `glyphs`.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut run = 0;
+    let mut prev_raw: Option<usize> = None;
+    let mut prev_active: Option<RunCell> = None;
+    for (i, c) in cells.iter().enumerate() {
+        if c.text.is_empty() || c.blank {
+            continue;
+        }
+        let new_span = prev_raw.is_none_or(|p| {
+            let p = &cells[p];
+            c.pen.is_none() || p.pen.is_none() || c.show == 0 || p.show != c.show
+        });
+        if new_span {
+            spans.push((glyphs.len(), glyphs.len()));
+        }
+        if c.active {
+            let rc = RunCell::new(c);
+            if prev_active.as_ref().is_some_and(|p| {
+                clip_boundary(p.cell, c) || !continues_line(p, &rc, zero_advance_run)
+            }) {
+                run += 1;
+            }
+            prev_active = Some(rc);
+        }
+        glyphs.push(At {
+            source: i,
+            span: spans.len() - 1,
+            run,
+        });
+        spans.last_mut().expect("a span is open").1 += 1;
+        prev_raw = Some(i);
+    }
+    if glyphs.len() < 2 {
+        return;
+    }
+    let mut alive: Vec<bool> = glyphs.iter().map(|g| cells[g.source].active).collect();
+    {
+        let cell = |k: usize| &cells[glyphs[k].source];
+        let mut index: GridMap<(&str, u64, i64, i64), Vec<usize>> = GridMap::default();
+        for k in 0..glyphs.len() {
+            if let Some(key) = overprint_bucket(cell(k), 0, 0) {
+                index.entry(key).or_default().push(k);
+            }
+        }
+        let visit = |c: &Cell, f: &mut dyn FnMut(usize) -> bool| {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let Some(hit) = overprint_bucket(c, dx, dy).and_then(|k| index.get(&k)) else {
+                        continue;
+                    };
+                    if hit.iter().take(MAX_CANDIDATES).any(|&j| f(j)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        // Whole shows repeated under one translation.
+        const TRANSLATION_SLACK: f64 = 0.07;
+        for &(b, e) in &spans {
+            let len = e - b;
+            if len < 2 || !alive[b] {
+                continue;
+            }
+            let first = cell(b);
+            let duplicate = visit(first, &mut |j| {
+                if j >= b {
+                    return false;
+                }
+                let other = spans[glyphs[j].span];
+                if j != other.0 || len != other.1 - other.0 || !alive[j] {
+                    return false;
+                }
+                let (dx, dy) = (first.rx0 - cell(j).rx0, first.ry0 - cell(j).ry0);
+                if dx.hypot(dy) > 0.0
+                    && glyphs[b].span - glyphs[j].span > 1
+                    && glyphs[b].run != glyphs[j].run
+                    && !stroke_and_fill(first, cell(j))
+                {
+                    return false;
+                }
+                (0..len).all(|k| {
+                    let (l, r) = (cell(b + k), cell(j + k));
+                    let offset = corner_distance(l, r);
+                    alive[j + k]
+                        && l.text == r.text
+                        && l.font == r.font
+                        && l.ltr == r.ltr
+                        && !clips_differ(l.clip, r.clip)
+                        && (offset == 0.0 || overprints(l, r, offset))
+                        && (l.rx0 - r.rx0 - dx).hypot(l.ry0 - r.ry0 - dy) <= TRANSLATION_SLACK
+                })
+            });
+            if duplicate {
+                alive[b..e].iter_mut().for_each(|a| *a = false);
+            }
+        }
+
+        // A producer moves back over the glyphs it just drew on a line,
+        // paints them again and goes on with new text — LaTeX around a
+        // cross-reference: `[(\(Exercise)-396.4(32)]TJ 18.684 0 TD
+        // [(32\)) …]TJ` (docling-parse#499, after 7.28; #1291 P2). The
+        // repaint goes when it repeats every glyph from the earlier copy up
+        // to itself, in order, under one translation, and that stretch lies
+        // on one line, so a copy of earlier lines keeps its glyphs.
+        for i in 1..glyphs.len() {
+            if !alive[i] {
+                continue;
+            }
+            let mut repainted = 0;
+            visit(cell(i), &mut |j| {
+                if j >= i || i + (i - j) > glyphs.len() || glyphs[j].run != glyphs[i - 1].run {
+                    return false;
+                }
+                let length = i - j;
+                let (dx, dy) = (cell(i).rx0 - cell(j).rx0, cell(i).ry0 - cell(j).ry0);
+                let repeats = (0..length).all(|k| {
+                    let (l, r) = (cell(i + k), cell(j + k));
+                    let offset = corner_distance(l, r);
+                    alive[i + k]
+                        && alive[j + k]
+                        && l.text == r.text
+                        && l.font == r.font
+                        && l.render == r.render
+                        && l.ltr == r.ltr
+                        && !clips_differ(l.clip, r.clip)
+                        && (offset == 0.0 || overprints(l, r, offset))
+                        && (l.rx0 - r.rx0 - dx).hypot(l.ry0 - r.ry0 - dy) <= TRANSLATION_SLACK
+                });
+                if repeats {
+                    repainted = length;
+                }
+                repeats
+            });
+            alive[i..i + repainted].iter_mut().for_each(|a| *a = false);
+        }
+
+        // Faux bold at the corners of a small rectangle: `second` is one of
+        // the corners around `first` when both axial offsets (at least
+        // 0.08 pt) and their sum are among `first`'s overlapping neighbours.
+        let offset_pattern = |first: &Cell, second: &Cell| {
+            const SLACK: f64 = 0.025;
+            const MINIMUM: f64 = 0.08;
+            let mut offsets: Vec<(f64, f64)> = Vec::with_capacity(MAX_CANDIDATES);
+            visit(first, &mut |j| {
+                let other = cell(j);
+                if first.ltr == other.ltr
+                    && !clips_differ(first.clip, other.clip)
+                    && overprints(first, other, corner_distance(first, other))
+                {
+                    offsets.push((other.rx0 - first.rx0, other.ry0 - first.ry0));
+                }
+                offsets.len() == MAX_CANDIDATES
+            });
+            let (dx, dy) = (second.rx0 - first.rx0, second.ry0 - first.ry0);
+            let has = |x: f64, y: f64| {
+                offsets
+                    .iter()
+                    .any(|p| (p.0 - x).abs() <= SLACK && (p.1 - y).abs() <= SLACK)
+            };
+            offsets.iter().any(|&(vx, ox)| {
+                vx.abs() >= MINIMUM
+                    && ox.abs() <= SLACK
+                    && offsets.iter().any(|&(oy, vy)| {
+                        vy.abs() >= MINIMUM
+                            && oy.abs() <= SLACK
+                            && (dx.abs() <= SLACK || (dx - vx).abs() <= SLACK)
+                            && (dy.abs() <= SLACK || (dy - vy).abs() <= SLACK)
+                            && has(vx, vy)
+                    })
+            })
+        };
+
+        // Lone glyphs painted again.
+        for i in 0..glyphs.len() {
+            if !alive[i] {
+                continue;
+            }
+            let c = cell(i);
+            let duplicate = visit(c, &mut |j| {
+                if j >= i || !alive[j] {
+                    return false;
+                }
+                let earlier = cell(j);
+                let offset = corner_distance(c, earlier);
+                if offset != 0.0 && !overprints(c, earlier, offset) {
+                    return false;
+                }
+                let same_span = glyphs[i].span == glyphs[j].span;
+                let same_run = glyphs[i].run == glyphs[j].run;
+                let (span, prior) = (spans[glyphs[i].span], spans[glyphs[j].span]);
+                let singleton_pair = span.1 - span.0 == 1 && prior.1 - prior.0 == 1;
+                let adjacent = i == j + 1;
+                let different_clips = clips_differ(c.clip, earlier.clip);
+                if c.ltr != earlier.ltr {
+                    return false;
+                }
+                if stroke_and_fill(c, earlier)
+                    && (singleton_pair || (same_run && adjacent))
+                    && (!different_clips
+                        || (offset == 0.0 && !clip_hides(c) && !clip_hides(earlier)))
+                {
+                    return true;
+                }
+                if different_clips {
+                    return false;
+                }
+                if offset == 0.0 && (same_span || singleton_pair || (same_run && adjacent)) {
+                    return true;
+                }
+                if adjacent && same_run {
+                    if same_span {
+                        return true;
+                    }
+                    // A right-to-left producer may change shows in the
+                    // middle of an elongation: the step from the glyph
+                    // before the earlier one gives the chain's scale.
+                    if !c.ltr && j > 0 && glyphs[j - 1].run == glyphs[j].run {
+                        let neighbour = cell(j - 1);
+                        if neighbour.text == earlier.text
+                            && neighbour.font == earlier.font
+                            && corner_distance(earlier, neighbour) >= 2.0 * offset
+                        {
+                            return true;
+                        }
+                    }
+                }
+                offset != 0.0 && offset_pattern(earlier, c)
+            });
+            if duplicate {
+                alive[i] = false;
+            }
+        }
+    }
+    for (g, a) in glyphs.iter().zip(alive) {
+        cells[g.source].active = a;
+    }
 }
 
 /// A cell as [`overlapping_copies`] compares it: text, font, left-to-right,
@@ -744,7 +1277,8 @@ fn line_and_word_cells_cut(
     gap: WordGap,
     zero_advance_run: bool,
 ) -> (Vec<TextCell>, Vec<TextCell>) {
-    let built = build_cells(glyphs, euclidean);
+    let mut built = build_cells(glyphs, euclidean);
+    remove_overprinted_runs(&mut built, zero_advance_run);
     if gap != WordGap::Legacy {
         return contract_runs(&built, gap, page_h, zero_advance_run);
     }
@@ -1671,6 +2205,226 @@ fn spaces_drawn_apart(run: &[RunCell], spaces: &[(f64, &Cell)]) -> bool {
     })
 }
 
+/// The line runs of `cells` in source order (`collect_line_runs`), and
+/// for each the range of `cells` it was read from. Explicit spaces belong
+/// to the open run as boundary markers and take no part in the geometry
+/// test; inactive and empty cells are skipped.
+///
+/// `split_overprints` is docling-parse 7.28's provisional reading for
+/// [`remove_overprinted_runs`] (docling-parse#490, #1291): a glyph that a
+/// new show paints again where the previous glyph stands starts a run of
+/// its own — the copy — and a space the same show drew just before it
+/// moves to the copy's range.
+fn collect_runs(
+    cells: &[Cell],
+    zero_advance_run: bool,
+    split_overprints: bool,
+) -> (Vec<Vec<RunCell<'_>>>, Vec<(usize, usize)>) {
+    let mut runs: Vec<Vec<RunCell>> = Vec::new();
+    let mut sources: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in cells.iter().enumerate() {
+        if !c.active || c.text.is_empty() {
+            continue;
+        }
+        let rc = RunCell::new(c);
+        if rc.space {
+            match runs.last_mut() {
+                Some(run) => run.push(rc),
+                None => {
+                    runs.push(vec![rc]);
+                    sources.push((i, i));
+                }
+            }
+            sources.last_mut().expect("a run is open").1 = i + 1;
+            continue;
+        }
+        // A clip border that cuts a glyph separates the lines (#1150,
+        // docling-parse#443's `continues_line`); with the runs cut there,
+        // no two glyphs of one run straddle one, and the word and gap tests
+        // below need no clip test of their own.
+        let starts = match runs.last().and_then(|r| r.iter().rev().find(|c| !c.space)) {
+            Some(prev) => {
+                clip_boundary(prev.cell, rc.cell)
+                    || !continues_line(prev, &rc, zero_advance_run)
+                    || (split_overprints && restarts_at_same_glyph(prev.cell, c))
+            }
+            None => runs.is_empty(),
+        };
+        if starts {
+            let mut begin = i;
+            if let (true, Some(open)) = (split_overprints, sources.last_mut()) {
+                while begin > open.0
+                    && cells[begin - 1].show == c.show
+                    && cells[begin - 1].blank
+                    && !cells[begin - 1].text.is_empty()
+                {
+                    begin -= 1;
+                }
+                open.1 = begin;
+            }
+            runs.push(Vec::new());
+            sources.push((begin, i));
+        }
+        runs.last_mut().expect("a run is open").push(rc);
+        sources.last_mut().expect("a run is open").1 = i + 1;
+    }
+    (runs, sources)
+}
+
+/// `restarts_at_same_glyph`: `rhs`, from another show, repeats `lhs` — the
+/// same text and font, its pen within `min(0.5, half the smaller advance)`
+/// of `lhs`'s.
+fn restarts_at_same_glyph(lhs: &Cell, rhs: &Cell) -> bool {
+    let (Some(a), Some(b)) = (lhs.pen, rhs.pen) else {
+        return false;
+    };
+    if lhs.show == rhs.show || lhs.text != rhs.text || lhs.font != rhs.font {
+        return false;
+    }
+    let advance = lhs.length().min(rhs.length());
+    (a[0] - b[0]).hypot(a[1] - b[1]) < DUP_EPS.min(0.5 * advance)
+}
+
+/// The page's space cells by the middle of their height when the page
+/// draws its word spaces as glyphs ([`page_draws_spaces`]), else `None`.
+fn page_spaces<'a>(runs: &[Vec<RunCell<'a>>]) -> Option<Vec<(f64, &'a Cell)>> {
+    if !page_draws_spaces(runs) {
+        return None;
+    }
+    let mut spaces: Vec<(f64, &Cell)> = runs
+        .iter()
+        .flatten()
+        .filter(|c| c.space)
+        .map(|c| (0.5 * (c.cell.b_b + c.cell.b_t), c.cell))
+        .collect();
+    spaces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(spaces)
+}
+
+/// One line run's words and its line (the words joined by single spaces);
+/// `None` for a run of spaces alone. `spaces` is [`page_spaces`].
+fn assemble_run(
+    run: &[RunCell],
+    gap: WordGap,
+    spaces: &Option<Vec<(f64, &Cell)>>,
+) -> Option<(Vec<Agg>, Agg)> {
+    let page_spaced = spaces.is_some();
+    let spaces = spaces.as_deref().unwrap_or(&[]);
+    // A line on a page whose producer draws its word spaces as glyphs is
+    // judged like a line that draws them (below), even when it has none
+    // of its own: a lone word in a table cell or a heading carries no
+    // space glyph, and its only open gap is kerning — EUR-Lex's
+    // `Offenlegungspf|lichten` at 0.22–0.25, cut by the line-local
+    // threshold of 0.18 (docling-parse 7 cuts it too; #921). Not a line
+    // whose spaces were drawn apart from its letters: it is no lone word,
+    // and like docling-parse we infer its gap — under the cap its word
+    // gaps of a third of an advance stayed glued (`علىشراء`).
+    let has_spaces =
+        run.iter().any(|c| c.space) || (page_spaced && !spaces_drawn_apart(run, spaces));
+    let tracked = tracked_gaps(run);
+    // A line that draws its word spaces as glyphs marks its boundaries
+    // itself; docling-parse 7 splits an unmarked gap there only above
+    // 0.35 (`min(0.35, 1.0)`). A fixed factor keeps that floor: its job
+    // is the space-less lines (#921), and below it a spaced line's
+    // loosely kerned pairs fall apart — EUR-Lex's `f|l` at 0.24 read
+    // `Verpf lichtungen` under 0.2.
+    let threshold = match gap {
+        WordGap::Factor(f) if has_spaces => f.max(0.35),
+        WordGap::Factor(f) => f,
+        _ => (if has_spaces {
+            1.0
+        } else {
+            infer_word_gap(run, &tracked)
+        })
+        .min(0.35),
+    };
+    let mut words: Vec<Agg> = Vec::new();
+    let mut prev: Option<&RunCell> = None;
+    let mut boundary = false;
+    for (i, c) in run.iter().enumerate() {
+        if c.space {
+            boundary = true;
+            continue;
+        }
+        let mut starts = words.is_empty() || boundary;
+        let mut glued = false;
+        // A TOC leader may omit the boundary before its first dot while
+        // spacing every later one: keep that dot with the leader.
+        if !starts
+            && c.cell.text == "."
+            && i + 4 < run.len()
+            && run[i + 1].space
+            && run[i + 2].cell.text == "."
+            && run[i + 3].space
+            && run[i + 4].cell.text == "."
+            && prev.is_some_and(|p| p.cell.text != ".")
+        {
+            starts = true;
+        }
+        if let (false, Some(p)) = (starts, prev) {
+            let shifted = !baselines_compatible(p, c);
+            let gapped = !tracked[i] && normalized_gap(p, c) > threshold;
+            starts = shifted || gapped;
+            // A baseline shift with the glyphs touching, inside a
+            // bracket: docling-parse starts a word
+            // (`word_baselines_compatible`) and its line text then reads
+            // `Richtlinie 2003/71/EG ( 1 )` for a raised footnote marker
+            // where the page shows `(1)` and pdftotext / pdfium read it
+            // so (#992). The word stays its own cell; the line text
+            // joins it as the page does. Only after an opening bracket
+            // or before a closing one: elsewhere docling's space is the
+            // more useful reading — `SynthTabNet 1 .`, `1 https://…`,
+            // `상해 1) 나`, the `1 /4` fraction — and joining them cost
+            // five groundtruth files when this rule had no bracket test.
+            let opens = |s: &str| matches!(s.chars().last(), Some('(' | '[' | '{'));
+            let closes = |s: &str| matches!(s.chars().next(), Some(')' | ']' | '}'));
+            glued = shifted
+                && !gapped
+                && (words.last().is_some_and(|w| opens(&w.text)) || closes(&c.cell.text));
+        }
+        if starts {
+            // Resolve the closed word's right-to-left pieces, as
+            // docling-parse's `finish_text` does at each word start.
+            if let Some(w) = words.last_mut() {
+                w.finish();
+            }
+            words.push(Agg::of(c.cell, glued));
+        } else {
+            let q = [
+                c.cell.rx0, c.cell.ry0, c.cell.rx1, c.cell.ry1, c.cell.rx2, c.cell.ry2, c.cell.rx3,
+                c.cell.ry3,
+            ];
+            words.last_mut().expect("a word is open").append(
+                &c.cell.text,
+                c.cell.ltr,
+                &q,
+                false,
+                c.cell.clip,
+            );
+        }
+        prev = Some(c);
+        boundary = false;
+    }
+    if let Some(w) = words.last_mut() {
+        w.finish();
+    }
+    let first = words.first()?;
+    let mut line = Agg {
+        text: first.text.clone(),
+        ltr: first.ltr,
+        q: first.q,
+        glued: false,
+        font: first.font,
+        clip: first.clip,
+        prefixes: Vec::new(),
+    };
+    for w in &words[1..] {
+        line.append(&w.text, w.ltr, &w.q, !w.glued, w.clip);
+    }
+    line.finish();
+    Some((words, line))
+}
+
 /// docling-parse ≥ 7's contraction (`cells.h::contract`) over our char
 /// cells, with the word threshold `gap` picks: the line runs, their words,
 /// and the lines as the words joined by single spaces.
@@ -1680,165 +2434,14 @@ fn contract_runs(
     page_h: f32,
     zero_advance_run: bool,
 ) -> (Vec<TextCell>, Vec<TextCell>) {
-    // Line runs, in source order. Explicit spaces belong to the open run as
-    // boundary markers and take no part in the geometry test.
-    let mut runs: Vec<Vec<RunCell>> = Vec::new();
-    for c in cells.iter().filter(|c| !c.text.is_empty()) {
-        let rc = RunCell::new(c);
-        if rc.space {
-            match runs.last_mut() {
-                Some(run) => run.push(rc),
-                None => runs.push(vec![rc]),
-            }
-            continue;
-        }
-        // A clip border that cuts a glyph separates the lines (#1150,
-        // docling-parse#443's `continues_line`); with the runs cut there,
-        // no two glyphs of one run straddle one, and the word and gap tests
-        // below need no clip test of their own.
-        let starts = match runs.last().and_then(|r| r.iter().rev().find(|c| !c.space)) {
-            Some(prev) => {
-                clip_boundary(prev.cell, rc.cell) || !continues_line(prev, &rc, zero_advance_run)
-            }
-            None => runs.is_empty(),
-        };
-        if starts {
-            runs.push(Vec::new());
-        }
-        runs.last_mut().expect("a run is open").push(rc);
-    }
-
+    let (runs, _) = collect_runs(cells, zero_advance_run, false);
+    let spaces = page_spaces(&runs);
     let (mut words_out, mut lines_out) = (Vec::new(), Vec::new());
-    let page_spaced = page_draws_spaces(&runs);
-    let mut spaces: Vec<(f64, &Cell)> = Vec::new();
-    if page_spaced {
-        spaces.extend(
-            runs.iter()
-                .flatten()
-                .filter(|c| c.space)
-                .map(|c| (0.5 * (c.cell.b_b + c.cell.b_t), c.cell)),
-        );
-        spaces.sort_by(|a, b| a.0.total_cmp(&b.0));
-    }
     for run in &runs {
-        // A line on a page whose producer draws its word spaces as glyphs is
-        // judged like a line that draws them (below), even when it has none
-        // of its own: a lone word in a table cell or a heading carries no
-        // space glyph, and its only open gap is kerning — EUR-Lex's
-        // `Offenlegungspf|lichten` at 0.22–0.25, cut by the line-local
-        // threshold of 0.18 (docling-parse 7 cuts it too; #921). Not a line
-        // whose spaces were drawn apart from its letters: it is no lone word,
-        // and like docling-parse we infer its gap — under the cap its word
-        // gaps of a third of an advance stayed glued (`علىشراء`).
-        let has_spaces =
-            run.iter().any(|c| c.space) || (page_spaced && !spaces_drawn_apart(run, &spaces));
-        let tracked = tracked_gaps(run);
-        // A line that draws its word spaces as glyphs marks its boundaries
-        // itself; docling-parse 7 splits an unmarked gap there only above
-        // 0.35 (`min(0.35, 1.0)`). A fixed factor keeps that floor: its job
-        // is the space-less lines (#921), and below it a spaced line's
-        // loosely kerned pairs fall apart — EUR-Lex's `f|l` at 0.24 read
-        // `Verpf lichtungen` under 0.2.
-        let threshold = match gap {
-            WordGap::Factor(f) if has_spaces => f.max(0.35),
-            WordGap::Factor(f) => f,
-            _ => (if has_spaces {
-                1.0
-            } else {
-                infer_word_gap(run, &tracked)
-            })
-            .min(0.35),
-        };
-        let mut words: Vec<Agg> = Vec::new();
-        let mut prev: Option<&RunCell> = None;
-        let mut boundary = false;
-        for (i, c) in run.iter().enumerate() {
-            if c.space {
-                boundary = true;
-                continue;
-            }
-            let mut starts = words.is_empty() || boundary;
-            let mut glued = false;
-            // A TOC leader may omit the boundary before its first dot while
-            // spacing every later one: keep that dot with the leader.
-            if !starts
-                && c.cell.text == "."
-                && i + 4 < run.len()
-                && run[i + 1].space
-                && run[i + 2].cell.text == "."
-                && run[i + 3].space
-                && run[i + 4].cell.text == "."
-                && prev.is_some_and(|p| p.cell.text != ".")
-            {
-                starts = true;
-            }
-            if let (false, Some(p)) = (starts, prev) {
-                let shifted = !baselines_compatible(p, c);
-                let gapped = !tracked[i] && normalized_gap(p, c) > threshold;
-                starts = shifted || gapped;
-                // A baseline shift with the glyphs touching, inside a
-                // bracket: docling-parse starts a word
-                // (`word_baselines_compatible`) and its line text then reads
-                // `Richtlinie 2003/71/EG ( 1 )` for a raised footnote marker
-                // where the page shows `(1)` and pdftotext / pdfium read it
-                // so (#992). The word stays its own cell; the line text
-                // joins it as the page does. Only after an opening bracket
-                // or before a closing one: elsewhere docling's space is the
-                // more useful reading — `SynthTabNet 1 .`, `1 https://…`,
-                // `상해 1) 나`, the `1 /4` fraction — and joining them cost
-                // five groundtruth files when this rule had no bracket test.
-                let opens = |s: &str| matches!(s.chars().last(), Some('(' | '[' | '{'));
-                let closes = |s: &str| matches!(s.chars().next(), Some(')' | ']' | '}'));
-                glued = shifted
-                    && !gapped
-                    && (words.last().is_some_and(|w| opens(&w.text)) || closes(&c.cell.text));
-            }
-            if starts {
-                // Resolve the closed word's right-to-left pieces, as
-                // docling-parse's `finish_text` does at each word start.
-                if let Some(w) = words.last_mut() {
-                    w.finish();
-                }
-                words.push(Agg::of(c.cell, glued));
-            } else {
-                let q = [
-                    c.cell.rx0, c.cell.ry0, c.cell.rx1, c.cell.ry1, c.cell.rx2, c.cell.ry2,
-                    c.cell.rx3, c.cell.ry3,
-                ];
-                words.last_mut().expect("a word is open").append(
-                    &c.cell.text,
-                    c.cell.ltr,
-                    &q,
-                    false,
-                    c.cell.clip,
-                );
-            }
-            prev = Some(c);
-            boundary = false;
+        if let Some((words, line)) = assemble_run(run, gap, &spaces) {
+            words_out.extend(words);
+            lines_out.push(line);
         }
-        if let Some(w) = words.last_mut() {
-            w.finish();
-        }
-        let mut it = words.into_iter();
-        let Some(first) = it.next() else {
-            continue;
-        };
-        let mut line = Agg {
-            text: first.text.clone(),
-            ltr: first.ltr,
-            q: first.q,
-            glued: false,
-            font: first.font,
-            clip: first.clip,
-            prefixes: Vec::new(),
-        };
-        words_out.push(first);
-        for w in it {
-            line.append(&w.text, w.ltr, &w.q, !w.glued, w.clip);
-            words_out.push(w);
-        }
-        line.finish();
-        lines_out.push(line);
     }
     let cells = |aggs: Vec<Agg>| {
         let keys: Vec<_> = aggs
@@ -1878,6 +2481,8 @@ mod tests {
             clip: None,
             exact: 0,
             cont: false,
+            show: 0,
+            render: -1,
         }
     }
 
@@ -1910,7 +2515,7 @@ mod tests {
         assert_eq!(texts(&other_font), ["22"]);
     }
 
-    /// The exact-overprint pass compares quads at full precision (#1151):
+    /// The overprint passes compare quads at full precision (#1151, #1291):
     /// two glyphs whose `f32` boxes are equal but whose `f64` quads differ
     /// (`newspaper-00`'s column drawn again 1e-5 pt off, other lines
     /// between the copies) are two glyphs, as in docling-parse; a
@@ -1926,13 +2531,12 @@ mod tests {
             ..glyph(ch, 100.0, 106.0)
         };
         let n = |e: u64| {
-            build_cells(
+            let mut cells = build_cells(
                 &[at('e', 100.0, 1), at('x', 80.0, 9), at('e', 100.0, e)],
                 true,
-            )
-            .iter()
-            .filter(|c| c.text == "e")
-            .count()
+            );
+            remove_overprinted_runs(&mut cells, false);
+            cells.iter().filter(|c| c.text == "e").count()
         };
         assert_eq!(n(2), 2);
         assert_eq!(n(1), 1);
@@ -2035,6 +2639,8 @@ mod tests {
             clip: None,
             exact: 0,
             cont: false,
+            show: 0,
+            render: -1,
         };
         let mut g = Vec::new();
         let mut run = |text: &str, edges: &[f32], font: u64| {
