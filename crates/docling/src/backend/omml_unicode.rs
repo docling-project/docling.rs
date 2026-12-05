@@ -2,8 +2,7 @@
 //! `scripts/dev/gen_omml_unicode.py`, do not edit by hand.
 //!
 //! Source: docling's `oMath2Latex.process_unicode` on pylatexenc 2.11,
-//! with the `\ensuremath{…}` wrapper dropped without the braces of the
-//! macro inside it, `{` and `}` left to `escape_latex`, `√` as `\surd`
+//! with `{` and `}` left to `escape_latex`, `√` as `\surd`
 //! and docling's text-mode commands math renderers reject as math-mode
 //! ones or the character (see the script). Characters that map to
 //! themselves are left out.

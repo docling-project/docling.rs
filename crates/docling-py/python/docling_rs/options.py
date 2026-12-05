@@ -247,6 +247,8 @@ class PictureDescriptionApiOptions:
     key, ``prompt`` and ``concurrency`` theirs; ``timeout``, ``scale``,
     ``batch_size`` and ``provenance`` are accepted for compatibility
     (``DOCLING_RS_VLM_TIMEOUT`` caps a request; ``created_by`` is the model).
+    ``params`` other than ``model`` — which docling merges into the request's
+    JSON body (``temperature``, ``max_tokens``, …) — are not sent.
     """
 
     kind: str = "api"
