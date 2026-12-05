@@ -280,6 +280,19 @@ pub struct ConverterOptions {
     /// enrichment pass (#645): slim JSON/DCLX, placeholder-only Markdown, the
     /// OCR text kept. Default `true`.
     pub keep_picture_images: Option<bool>,
+    /// Transcribe the video and audio a PPTX / ODP slide plays into its
+    /// track (#1286, docling's `do_media_conversion`): the ASR pipeline for
+    /// audio, the video pipeline for video (`asrModel` / `asrLang` apply);
+    /// a file that cannot be loaded or converted makes the result
+    /// `partial_success`. Default `false`.
+    pub convert_media: Option<bool>,
+    /// Hold the recording each track references — an audio or video input,
+    /// a slide's media file — so a DocLang archive (`dclx`) stores it as
+    /// `audio/N.*` / `video/N.*` (#1286). Default `false`.
+    pub keep_media: Option<bool>,
+    /// Store the input itself in a DocLang archive, as `source.<ext>`
+    /// (#1286). Default `false`.
+    pub keep_source: Option<bool>,
     /// Describe every picture — the embedded pictures of DOCX/PPTX/XLSX/
     /// HTML, a PDF's figures, video frames, an image input as a whole —
     /// through an OpenAI-compatible vision endpoint (#670); the answer is the
@@ -624,6 +637,11 @@ pub struct ConvertOptions {
     pub picture_ocr_min_side: Option<u32>,
     pub picture_ocr_scale: Option<f64>,
     pub keep_picture_images: Option<bool>,
+    /// Slide media (#1286): transcribe it, hold it, keep the input in a
+    /// DocLang archive. See [`ConverterOptions`]. Defaults `false`.
+    pub convert_media: Option<bool>,
+    pub keep_media: Option<bool>,
+    pub keep_source: Option<bool>,
     /// Describe every picture — the embedded pictures of DOCX/PPTX/XLSX/
     /// HTML, a PDF's figures, video frames, an image input as a whole —
     /// through an OpenAI-compatible vision endpoint (#670); the answer is the

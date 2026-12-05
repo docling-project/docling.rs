@@ -119,10 +119,14 @@ pub enum TreeKind {
     /// time-aligned media transcript whose children are the cues — the text
     /// items (or inline groups of runs) carrying a [`TreeItem::source`].
     /// `captions` are caption text items, `image` the cover (a video's
-    /// poster frame); WebVTT gives neither.
+    /// poster frame, `dpi` as [`TreeKind::Picture`]'s), `audio` / `video` the
+    /// recording (docling#4752's slide media); WebVTT gives none of them.
     Track {
         captions: Vec<usize>,
         image: Option<PictureImage>,
+        dpi: Option<u32>,
+        audio: Option<crate::MediaRef>,
+        video: Option<crate::MediaRef>,
     },
     /// A form key-value region (`field_regions` / `field_items`).
     FieldRegion { items: Vec<FieldItem> },

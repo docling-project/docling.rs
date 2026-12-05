@@ -451,6 +451,12 @@ class DocumentConverter:
     * ``asr_lang`` — transcription language for audio/video: a Whisper code
       (``"en"``, ``"de"``, …) or ``"auto"`` (default) to detect it from the
       first 30 seconds (docling 2.116 parity).
+    * ``do_media_conversion`` — transcribe the video and audio a PPTX / ODP
+      slide plays into its track (docling's option, #1286); a file that
+      cannot be loaded or converted makes the result ``partial_success``.
+      ``keep_media`` holds each track's recording (an audio or video input,
+      a slide's media file) so a DocLang archive stores it;
+      ``keep_source`` keeps the input itself in the archive.
     * ``encoding`` — character encoding of text inputs (Markdown, CSV,
       AsciiDoc, WebVTT, XML, …): docling's ``TextBackendOptions.encoding``
       (``MarkdownBackendOptions(encoding="shift_jis")``), a WHATWG label or
@@ -563,6 +569,9 @@ class DocumentConverter:
         picture_ocr_min_side: Optional[int] = None,
         picture_ocr_scale: Optional[float] = None,
         keep_picture_images: bool = True,
+        do_media_conversion: bool = False,
+        keep_media: bool = False,
+        keep_source: bool = False,
         do_picture_description: bool = False,
         picture_description_endpoint: Optional[str] = None,
         picture_description_model: Optional[str] = None,
@@ -866,6 +875,9 @@ class DocumentConverter:
             picture_ocr_min_side=picture_ocr_min_side,
             picture_ocr_scale=picture_ocr_scale,
             keep_picture_images=keep_picture_images,
+            do_media_conversion=do_media_conversion,
+            keep_media=keep_media,
+            keep_source=keep_source,
             do_picture_description=do_picture_description,
             picture_description_endpoint=picture_description_endpoint,
             picture_description_model=picture_description_model,

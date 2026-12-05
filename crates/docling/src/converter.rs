@@ -406,6 +406,14 @@ pub struct DocumentConverter {
     /// Keep the embedded image bytes on every picture (the default). See
     /// [`Self::keep_picture_images`].
     keep_picture_images: bool,
+    /// Transcribe a slide's video and audio into its track (#1286). See
+    /// [`Self::convert_media`].
+    convert_media: bool,
+    /// Hold the media a track references (#1286). See [`Self::keep_media`].
+    keep_media: bool,
+    /// Keep the input for a DocLang archive (#1286). See
+    /// [`Self::keep_source`].
+    keep_source: bool,
     /// Describe the pictures through a vision endpoint (#670); `None` = off.
     /// See [`Self::picture_description`].
     #[cfg(feature = "vlm")]
@@ -720,6 +728,9 @@ impl Default for DocumentConverter {
             picture_ocr_min_side: None,
             picture_ocr_scale: None,
             keep_picture_images: true,
+            convert_media: false,
+            keep_media: false,
+            keep_source: false,
             #[cfg(feature = "vlm")]
             picture_description: None,
             redact: None,
@@ -2769,6 +2780,41 @@ impl DocumentConverter {
         self
     }
 
+    /// Transcribe the video and audio a document plays (#1286, docling's
+    /// `do_media_conversion` / `--convert-media`, off by default): each
+    /// PPTX or ODP media object's file — a part of the package, or a link
+    /// [`image_sources`](Self::image_sources) allows fetching — goes
+    /// through the ASR pipeline (audio) or the video pipeline (video, its
+    /// frames too), with [`asr_model`](Self::asr_model) /
+    /// [`asr_lang`](Self::asr_lang), and its transcript fills the track.
+    /// A file that cannot be loaded or converted keeps its track and makes
+    /// the result a partial success (docling#5566); a video container the
+    /// video pipeline cannot read is skipped with a warning.
+    pub fn convert_media(mut self, convert: bool) -> Self {
+        self.convert_media = convert;
+        self
+    }
+
+    /// Hold the recording a track references (#1286, docling's
+    /// `keep_media` / `--keep-media`, off by default), so a DocLang archive
+    /// (`--to dclx`) stores it as `audio/N.*` / `video/N.*`: an audio or
+    /// video input is its own track's recording; a slide's media file is
+    /// loaded like [`convert_media`](Self::convert_media) loads it. The JSON
+    /// keeps the reference only.
+    pub fn keep_media(mut self, keep: bool) -> Self {
+        self.keep_media = keep;
+        self
+    }
+
+    /// Keep the input itself for a DocLang archive (#1286, docling's
+    /// `--keep-source`, off by default): `--to dclx` stores it unchanged
+    /// as `source.<ext>`, with its file name and media type — once, when it
+    /// is also a track's kept recording.
+    pub fn keep_source(mut self, keep: bool) -> Self {
+        self.keep_source = keep;
+        self
+    }
+
     /// Redact personal data from every converted document (#621): after
     /// the backend builds the [`DoclingDocument`](docling_core::DoclingDocument)
     /// and before any export, chunker or stream reads it, every detected
@@ -3644,6 +3690,19 @@ impl DocumentConverter {
                 }
             }
         };
+        if self.convert_media || self.keep_media || self.keep_source {
+            let opts = crate::slide_media::MediaOptions {
+                convert: self.convert_media,
+                keep_media: self.keep_media,
+                keep_source: self.keep_source,
+                images: self.image_policy(),
+                asr_model: self.asr_model.as_deref(),
+                asr_lang: self.asr_lang.as_deref(),
+                #[cfg(feature = "asr")]
+                frames: self.frame_options(),
+            };
+            crate::slide_media::process(&mut document, source, &opts, &mut errors);
+        }
         self.enrich_pictures(&mut document, source, reporter);
         // The file's own metadata (#679) — headers only, cheap — read for
         // every conversion since the Pandoc export writes it as `meta`

@@ -35,6 +35,7 @@ use rayon::prelude::*;
 use roxmltree::{Document, Node as XmlNode};
 
 use crate::backend::docx::format_enum_counter;
+use crate::backend::media::{media_ref, MediaKind};
 use crate::backend::ooxml::{
     content_type, image_dpi, is_metafile, picture_image, resolve, Package,
 };
@@ -162,6 +163,10 @@ struct SlideCtx<'a> {
     /// Every relationship target of the slide part by id, as written — what
     /// a shape's `a:hlinkClick` resolves through (#767).
     targets: &'a HashMap<String, String>,
+    /// Every relationship's location by id: the part's path inside the
+    /// package (`ppt/media/media1.mp4`), or the link target of an external
+    /// one — where a slide's video or audio file is (docling#4752).
+    locations: &'a HashMap<String, String>,
     slide_size: (i64, i64),
     phmap: &'a PhMap,
     /// 1-based slide number — docling's `page_no`.
@@ -259,6 +264,17 @@ fn convert_slide(
         .iter()
         .map(|r| (r.id.clone(), r.target.clone()))
         .collect();
+    let locations: HashMap<String, String> = rels
+        .iter()
+        .map(|r| {
+            let at = if r.external {
+                r.target.clone()
+            } else {
+                resolve(&dir, &r.target).trim_start_matches('/').to_string()
+            };
+            (r.id.clone(), at)
+        })
+        .collect();
     for r in rels {
         let p = resolve(&dir, &r.target);
         if r.rel_type.ends_with("/chart") {
@@ -323,6 +339,7 @@ fn convert_slide(
         metafiles: &metafiles,
         charts: &charts,
         targets: &targets,
+        locations: &locations,
         slide_size,
         phmap: &phmap,
         page_no,
@@ -869,6 +886,39 @@ fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, o
     let alt = descendant(shape, "cNvPr")
         .and_then(crate::backend::ooxml::alt_text_of)
         .map(PictureDescription::alt_text);
+    // docling#4752: a video or audio object — a picture shape that plays a
+    // file — is a track, its picture (the poster frame, the speaker icon)
+    // the cover. Its image must decode, as any picture's.
+    if let (Some(img), Some((kind, media))) = (image, media_of(shape, ctx)) {
+        let (audio, video) = match kind {
+            MediaKind::Audio => (Some(media), None),
+            MediaKind::Video => (None, Some(media)),
+        };
+        out.tree.add_with_prov(
+            Some(out.slide),
+            None,
+            TreeKind::Track {
+                captions: Vec::new(),
+                image: Some(img.clone()),
+                dpi: Some(pptx_dpi(&img.data)),
+                audio,
+                video,
+            },
+            shape_prov(shape, ctx, 0),
+        );
+        push_located(
+            &mut out.doc,
+            location,
+            Node::TrackItem {
+                caption: None,
+                cover: Some(img.clone()),
+                audio: None,
+                video: None,
+                children: Vec::new(),
+            },
+        );
+        return;
+    }
     // docling: PIL decodes it → a picture with the image (at the
     // file's dpi); a metafile PIL cannot → a payload-less picture;
     // anything else undecodable → no picture at all.
@@ -902,6 +952,48 @@ fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, o
             caption_location: None,
         },
     );
+}
+
+/// docling#4752's `_media_of`: the video or audio file a picture shape
+/// plays — PowerPoint draws a video or audio object as a picture (its
+/// poster frame, a speaker icon) with `a:videoFile` / `a:quickTimeFile` /
+/// `a:audioFile` / `a:wavAudioFile` in its `p:nvPr` (`a:audioCd` names CD
+/// tracks, not a file). The file is the first relationship, the `p14:media`
+/// extension's then the media element's, `r:embed` before `r:link`, that
+/// resolves; `None` for a container a track cannot reference
+/// ([`media_ref`]).
+fn media_of(shape: XmlNode, ctx: &SlideCtx) -> Option<(MediaKind, docling_core::MediaRef)> {
+    const DRAWINGML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let nv_pr = shape
+        .children()
+        .find(|n| n.has_tag_name("nvPicPr"))?
+        .children()
+        .find(|n| n.has_tag_name("nvPr"))?;
+    let (file, kind) = nv_pr.children().find_map(|n| {
+        if n.tag_name().namespace() != Some(DRAWINGML) {
+            return None;
+        }
+        let kind = match n.tag_name().name() {
+            "videoFile" | "quickTimeFile" => MediaKind::Video,
+            "audioFile" | "wavAudioFile" => MediaKind::Audio,
+            _ => return None,
+        };
+        Some((n, kind))
+    })?;
+    let p14 = shape
+        .descendants()
+        .filter(|n| n.tag_name().namespace() == Some(P14) && n.tag_name().name() == "media");
+    let location = p14
+        .chain(std::iter::once(file))
+        .flat_map(|el| {
+            ["embed", "link"]
+                .into_iter()
+                .filter_map(move |a| el.attribute((RELS, a)))
+        })
+        .find_map(|rid| ctx.locations.get(rid))?;
+    Some((kind, media_ref(kind, location)?))
 }
 
 /// docling's `_generate_prov`: the shape's box in EMU — `shape.left/top/

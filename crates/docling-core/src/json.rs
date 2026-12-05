@@ -2250,7 +2250,13 @@ impl Builder {
                     }
                     r
                 }
-                TreeKind::Track { captions, image } => {
+                TreeKind::Track {
+                    captions,
+                    image,
+                    dpi,
+                    audio,
+                    video,
+                } => {
                     let r = format!("#/tracks/{}", self.tracks.len());
                     let prov = self.take_prov(0);
                     self.tracks.push(Self::track_value(
@@ -2259,6 +2265,8 @@ impl Builder {
                         captions.iter().map(|&c| ref_of(c)).collect(),
                         children,
                         image.as_ref(),
+                        *dpi,
+                        [audio.as_ref(), video.as_ref()],
                         layer,
                         parent,
                     ));
@@ -2526,7 +2534,13 @@ impl Builder {
                 layer,
                 children,
             } => Some(self.add_group(label, name.as_deref(), *layer, children, parent)),
-            Node::TrackItem { caption, children } => {
+            Node::TrackItem {
+                caption,
+                cover,
+                audio,
+                video,
+                children,
+            } => {
                 // A caption is a body-side `caption` item created ahead of
                 // the track and listed in its `captions`, as docling-core's
                 // DocLang reader adds a track's.
@@ -2552,8 +2566,17 @@ impl Builder {
                     self.pending_siblings.push(ref_value(cap_ref.as_str()));
                     captions.push(ref_value(cap_ref));
                 }
-                self.tracks[idx] =
-                    Self::track_value(&self_ref, prov, captions, kids, None, "body", parent);
+                self.tracks[idx] = Self::track_value(
+                    &self_ref,
+                    prov,
+                    captions,
+                    kids,
+                    cover.as_ref(),
+                    None,
+                    [audio.as_ref(), video.as_ref()],
+                    "body",
+                    parent,
+                );
                 Some(self_ref)
             }
             Node::FieldRegion { items } => Some(self.add_field_region(items, parent)),
@@ -3388,7 +3411,8 @@ impl Builder {
     /// docling's `TrackItem` (docling-core#940) at `self_ref`: a floating
     /// item — `prov`, `captions`, `references`, `footnotes`, the cover as its
     /// `image` — whose children are the cues. `audio` / `video` (a
-    /// `MediaRef`) are left out, as docling-core leaves out a `None`.
+    /// `MediaRef`) follow, each only when set, as docling-core leaves out a
+    /// `None`.
     #[allow(clippy::too_many_arguments)]
     fn track_value(
         self_ref: &str,
@@ -3396,6 +3420,8 @@ impl Builder {
         captions: Vec<Value>,
         children: Vec<Value>,
         image: Option<&crate::PictureImage>,
+        dpi: Option<u32>,
+        media: [Option<&crate::MediaRef>; 2],
         layer: &str,
         parent: &str,
     ) -> Value {
@@ -3411,7 +3437,18 @@ impl Builder {
             "footnotes": [],
         });
         if let Some(img) = image {
-            item["image"] = image_ref_json(img);
+            let mut image = image_ref_json(img);
+            // The image's dpi is the file's when the backend read it, as a
+            // picture's (python-pptx's).
+            if let Some(dpi) = dpi {
+                image["dpi"] = json!(dpi);
+            }
+            item["image"] = image;
+        }
+        for (key, media) in ["audio", "video"].into_iter().zip(media) {
+            if let Some(m) = media {
+                item[key] = json!({ "mimetype": m.mimetype, "uri": m.uri });
+            }
         }
         item
     }
@@ -4822,6 +4859,9 @@ mod tests {
         let mut doc = DoclingDocument::new("talk");
         doc.push(Node::TrackItem {
             caption: None,
+            cover: None,
+            audio: None,
+            video: None,
             children: vec![
                 cue(
                     0.0,
