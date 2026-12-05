@@ -37,8 +37,15 @@ headline below.
 
 ## Current state
 
-**10 / 21 strict** against upstream's groundtruth — **422 diff lines**
-(re-measured 2026-11-24: #1233's container de-overlap, docling's order —
+**10 / 21 strict** against upstream's groundtruth — **358 diff lines**
+(re-measured 2026-12-05 on the docling-parse 7.27 mirror, #1290: docling#5456
+regenerated 28 groundtruth files at docling `4c0a96d` with what live docling
+2.151.1 already read, and the counts fell to the live column below —
+`multi_page` 32 → exact, `2203.01017v2` 24 → 6, `2206.01062` 24 → 12,
+`newspaper-00` 26 → 24, `redp5110_sampled` 28 → 26, `elsevier-00` 236 → 234 —
+while `2305.03393v1` exact → 4: the regenerated file cuts the author block
+after `Christoph Auer[…] ,` as live docling does, and we keep it whole.
+Before it, 422 — re-measured 2026-11-24: #1233's container de-overlap, docling's order —
 the form bucket's survivor elected before a container coinciding with a
 table is dropped — took `table_misidentified_as_form` 28 → exact, the
 other 20 unmoved; before it, 9 / 21 and 450 on 2026-11-21 on the `f93ee6bc` mirror, after the PDF part of the
@@ -87,20 +94,20 @@ when docling regenerates it.
 | amt_handbook_sample | **exact** | **exact** | — |
 | code_and_formula | **exact** | **exact** | — |
 | right_to_left_03 | **exact** | **exact** | — |
-| 2305.03393v1 | **exact** | 4 | — (the figure file names' underscores: outline boxes, a cell assigned once); live 2.151.1 cuts two author/affiliation blocks after a comma, which its groundtruth does not |
+| 2305.03393v1 | 4 | 4 | — (the figure file names' underscores: outline boxes, a cell assigned once); live 2.151.1 and the docling-parse 7.27 groundtruth (#1290) cut the author block after a comma (`… Christoph Auer[…] ,` / `and Peter Staar[…]`), we keep it whole |
 | table_misidentified_as_form | **exact** | 2 | live docling 2.151.1 differs from the groundtruth on this file; until #1233 (28 / 28) the container de-overlap kept the field form nested in the whole one, and the form's table, pictures and heading fell outside it |
 | base14_fonts_rot90 / _rot180 / _rot270 | **exact** | **exact** | — (`/Rotate` display-frame normalization, docling#4008; our fixtures, groundtruth = the unrotated upstream file) |
 | right_to_left_01 | 2 | 2 | docling-parse cuts `أيضًا` before its tanween (`أيض ً`); we keep the word. `DOCLING_RS_PDF_ZERO_ADVANCE_RUN=1` cuts it as docling-parse does, and the file is then exact |
 | right_to_left_02 | 2 | 2 | one word's place at a line start (`ووف`), the same cut: exact under `DOCLING_RS_PDF_ZERO_ADVANCE_RUN=1` |
 | normal_4pages | 8 | 8 | docling folds the page-number glyph into the heading (`## 들어가며 1`), we emit it as its own item; one paragraph docling breaks before its last line |
-| 2203.01017v2 | 24 | 6 | line-end hyphens docling fuses (`im-`/`balance`, `appear-`/`ances`; `column- and` is our #920 divergence), `\|T \|`; the groundtruth's glued author names (`KhurramAzeemHashmi`) and its `3`/`7` for the table's check marks (docling-parse 7.24), which live docling reads like us — `Khurram Azeem Hashmi`, `✓`/`✗` (#1113) |
-| 2206.01062 | 24 | 12 | `tildelow10%` (docling-parse's glyph-name mapping; we read `~10%`), the author block and one paragraph in another place; the groundtruth's glued words (`RELATEDWORK`, `mAP@`) and live's `mAP @ 0.5` vs our `mAP @0.5` |
+| 2203.01017v2 | 6 | 6 | line-end hyphens docling fuses (`im-`/`balance`, `appear-`/`ances`; `column- and` is our #920 divergence), `\|T \|`; the groundtruth's glued author names (`KhurramAzeemHashmi`) and its `3`/`7` for the table's check marks (docling-parse 7.24), which live docling reads like us — `Khurram Azeem Hashmi`, `✓`/`✗` (#1113) |
+| 2206.01062 | 12 | 12 | `tildelow10%` (docling-parse's glyph-name mapping; we read `~10%`), the author block and one paragraph in another place; the groundtruth's glued words (`RELATEDWORK`, `mAP@`) and live's `mAP @ 0.5` vs our `mAP @0.5` |
 | acroform_sample | 16 | 16 | AcroForm widgets: docling's `extract_form_fields` turns the field value (`Ada Lovelace`) and the check boxes (`- [x]` / `- [ ]`) into form items and links the last line; not ported — we read the drawn labels as one paragraph |
-| newspaper-00 | 26 | 24 | line-end hyphens docling fuses (`Subventionier-`/`te`); the groundtruth glues words before a capital (`ChefredaktorinDésiréePomper`), live splits them like us — but where live splits a lowercase word from a following `W` (`unseren Werbekunden`, `im Wettbewerb`) we still glue it (docling-parse#437's em-based gap, not ported yet); `Co-Geschäftsleiterin Hug AG` one block there, two here, and a paragraph docling breaks before its last line |
-| multi_page | 32 | **exact** | only the groundtruth's `∞` list bullets (`- ∞ IBM MT/ST …`), docling-parse ≤ 7.25's reading of the MacRoman `SymbolMT` bullet; docling-parse 7.26 (docling-parse#370, #1152) reads `•` and docling drops it as the marker, as we do |
-| redp5110_sampled | 28 | 26 | monospace code docling-parse spaces around punctuation (`EMPLOYEES .`, `( SESSION_USER , 'MGR' )`); a list bullet docling-parse reads as its CID (`r`), we as `�`; the groundtruth's private-use arrows (`\uF0AE HR\_SCHEMA`), which live docling reads like us — `→ HR\_SCHEMA→` (#1113) |
+| newspaper-00 | 24 | 24 | line-end hyphens docling fuses (`Subventionier-`/`te`); the groundtruth glues words before a capital (`ChefredaktorinDésiréePomper`), live splits them like us — but where live splits a lowercase word from a following `W` (`unseren Werbekunden`, `im Wettbewerb`) we still glue it (docling-parse#437's em-based gap, not ported yet); `Co-Geschäftsleiterin Hug AG` one block there, two here, and a paragraph docling breaks before its last line |
+| multi_page | **exact** | **exact** | only the groundtruth's `∞` list bullets (`- ∞ IBM MT/ST …`), docling-parse ≤ 7.25's reading of the MacRoman `SymbolMT` bullet; docling-parse 7.26 (docling-parse#370, #1152) reads `•` and docling drops it as the marker, as we do |
+| redp5110_sampled | 26 | 26 | monospace code docling-parse spaces around punctuation (`EMPLOYEES .`, `( SESSION_USER , 'MGR' )`); a list bullet docling-parse reads as its CID (`r`), we as `�`; the groundtruth's private-use arrows (`\uF0AE HR\_SCHEMA`), which live docling reads like us — `→ HR\_SCHEMA→` (#1113) |
 | table_mislabeled_as_picture | 24 | 24 | the survey over-detected as tables; blank cells docling keeps |
-| elsevier-00 | 236 | 234 | roughly a third: soft hyphens — docling keeps a line-final U+00AD and a space (`excep­ tionally`, 57 paragraphs), we join the word; a fifth: hyperlinks — docling's `_match_hyperlink` now links every text label, not footnotes only (the journal homepage, ~50 reference entries); the rest: the two-column body's paragraph order (adjacent `Geological importance` / `Educational potential` paragraphs swapped, affiliations one item off), letter-spaced headings (`A B S T R A C T`, which we join), one table's columns |
+| elsevier-00 | 234 | 234 | roughly a third: soft hyphens — docling keeps a line-final U+00AD and a space (`excep­ tionally`, 57 paragraphs), we join the word; a fifth: hyperlinks — docling's `_match_hyperlink` now links every text label, not footnotes only (the journal homepage, ~50 reference entries); the rest: the two-column body's paragraph order (adjacent `Geological importance` / `Educational potential` paragraphs swapped, affiliations one item off), letter-spaced headings (`A B S T R A C T`, which we join), one table's columns |
 
 The two Korean pages `skipped_1page` / `skipped_2pages` carry no Markdown
 groundtruth and are not scored: docling keeps them out of its end-to-end
@@ -258,11 +265,12 @@ baselines are pinned to and the test gates a regression (worst < 10,
 mean < 2), not identity. What that gap does to the models, scored against
 the docling-parse-rendered baselines with the two conformance scripts
 (2026-11-17; re-measured 2026-12-02 on the v7.28.0 baselines: the same
-numbers):
+numbers; the groundtruth column predates the docling-parse 7.27 mirror,
+#1290):
 
 | model inputs rendered by | snapshots exact (101) | groundtruth (21 files) |
 |---|---|---|
-| docling-parse shim (`DOCLING_RS_RENDERER=docling-parse`, the reference) | 101 | 422 diff lines, 10 strict (450, 9 before #1233) |
+| docling-parse shim (`DOCLING_RS_RENDERER=docling-parse`, the reference) | 101 | 422 diff lines, 10 strict (450, 9 before #1233); 358 on the docling-parse 7.27 mirror (#1290) |
 | **Rust renderer** (the default) | 77 | 597 diff lines, 7 strict |
 
 The groundtruth gap is in six files: `2203.01017v2` 24 → 66 and
