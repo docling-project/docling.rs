@@ -40,9 +40,9 @@ use super::docx::{
     attr, build_enum_marker, caption_numbering_marker, chart_rels, child_elements,
     clean_checkbox_symbols, detect_code_language, get_list_counter, grid_span, header_footer_parts,
     heading_labels, hyperlink_target, in_textbox, is_code_by_font, is_code_style, is_title_style,
-    numbered_heading_text, on_off, paragraph_anchors, part_rels, revision_of, row_cells,
-    row_grid_offsets, row_kept, run_child_text, style_chain_bold, style_numbering,
-    sync_heading_counter, t_text, visit_notes, Ctx, MAX_TABLE_DEPTH,
+    numbered_heading_marker, numbered_heading_text, on_off, paragraph_anchors, part_rels,
+    revision_of, row_cells, row_grid_offsets, row_kept, run_child_text, style_chain_bold,
+    style_numbering, sync_heading_counter, t_text, visit_notes, Ctx, MAX_TABLE_DEPTH,
 };
 use super::html_tree::docling_href;
 use super::ooxml::Package;
@@ -134,6 +134,8 @@ struct Walker {
     /// The last list item's effective left indentation in twips.
     last_list_left_indent: i64,
     numbered_headers: HashMap<u8, u64>,
+    /// docling#5555's `heading_counters` ([`numbered_heading_marker`]).
+    heading_counters: HashMap<(String, i64), i64>,
     list_counters: HashMap<(String, i64), i64>,
     started_numids: HashSet<String>,
     last_numid: Option<String>,
@@ -555,6 +557,7 @@ impl Walker {
             nested_lists: Vec::new(),
             last_list_left_indent: 0,
             numbered_headers: HashMap::new(),
+            heading_counters: HashMap::new(),
             list_counters: HashMap::new(),
             started_numids: HashSet::new(),
             last_numid: None,
@@ -1319,10 +1322,21 @@ impl Walker {
                     added.extend(self.handle_textbox_content(&textboxes, ctx));
                 }
             }
+            // docling#5461 (`_has_paragraph_text`): a `w:sym` or an
+            // `m:oMath` is paragraph text too, so an image does not hide a
+            // paragraph whose text uses no `w:t` — but only one of this
+            // paragraph's own, not of a text box's paragraph inside it.
             let has_text = || {
-                element
-                    .descendants()
-                    .any(|n| n.has_tag_name("t") && !is_math(n))
+                element.descendants().any(|n| {
+                    (n.has_tag_name("t") && !is_math(n))
+                        || ((n.has_tag_name("sym") && !is_math(n))
+                            || (n.has_tag_name("oMath") && is_math(n)))
+                            && n.ancestors()
+                                .skip(1)
+                                .find(|a| a.has_tag_name("p"))
+                                .map(|a| a.id())
+                                == Some(element.id())
+                })
             };
             if tag == "tbl" {
                 added.extend(self.handle_tables(element, ctx));
@@ -1979,6 +1993,11 @@ impl Walker {
         let level0 = self.get_level();
         self.prev_sibling_is_code = self.is_code(self.last_child(self.parent_at(level0 - 1)));
         let (p_style_id, p_level) = self.label_and_level(p, ctx);
+        // docling#5522: an empty heading-style paragraph creates no item,
+        // advances no numbering and leaves an open list open.
+        if text.is_empty() && p_style_id.contains("Heading") {
+            return refs;
+        }
         let (mut numid, mut ilevel) = self.num_id_and_ilvl(p, ctx);
         if numid.as_deref() == Some("0") {
             numid = None;
@@ -2274,19 +2293,32 @@ impl Walker {
             None => (self.level, self.level - 1, 1),
         };
         let authored_len = text.len();
+        let authored = text;
         let text = if is_numbered {
-            let text = numbered_heading_text(&mut self.numbered_headers, add_level as u8, text);
+            let mut text = numbered_heading_text(&mut self.numbered_headers, add_level as u8, text);
             if let Some(numid) = numid {
+                let counter = self.numbered_headers[&(add_level as u8)] as i64;
+                let heading_ilevel = ilevel.unwrap_or(0);
                 sync_heading_counter(
                     &mut self.list_counters,
                     ctx.num_levels,
-                    self.numbered_headers[&(add_level as u8)] as i64,
+                    counter,
                     numid,
-                    ilevel.unwrap_or(0),
+                    heading_ilevel,
                 );
                 // The seeded counter must survive the first list item of
                 // this `numId`, which would otherwise restart it.
                 self.started_numids.insert(numid.to_string());
+                // docling#5555: the number the level's `w:lvlText` gives.
+                if let Some(marker) = numbered_heading_marker(
+                    &mut self.heading_counters,
+                    ctx.num_levels,
+                    counter,
+                    numid,
+                    heading_ilevel,
+                ) {
+                    text = format!("{marker} {authored}").trim().to_string();
+                }
             }
             text
         } else {

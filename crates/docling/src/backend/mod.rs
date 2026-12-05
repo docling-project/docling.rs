@@ -45,6 +45,8 @@ mod docx_chain_parity;
 mod docx_drawingml;
 mod docx_hidden;
 #[cfg(test)]
+mod docx_sync_1295_tests;
+#[cfg(test)]
 mod docx_sync_tests;
 mod docx_tree;
 #[cfg(test)]
