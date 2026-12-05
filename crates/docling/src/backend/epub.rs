@@ -39,11 +39,7 @@ impl DeclarativeBackend for EpubBackend {
         let container = pkg
             .read("META-INF/container.xml")
             .ok_or_else(|| ConversionError::Parse("epub: no container.xml".into()))?;
-        let opf_path = rootfile_path(&container)
-            .ok_or_else(|| ConversionError::Parse("epub: no rootfile".into()))?;
-        let opf = pkg
-            .read(&opf_path)
-            .ok_or_else(|| ConversionError::Parse(format!("epub: missing {opf_path}")))?;
+        let (opf_path, opf) = read_package_document(&mut pkg, &container)?;
         let opf_dir = opf_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
 
         let spine =
@@ -236,17 +232,44 @@ fn extract_images(
         .into_owned()
 }
 
+/// The OPF package named by `container.xml`, with the archive path it was
+/// read from: the literal `full-path` first, its percent-decoded spelling
+/// only when no member has the literal name (docling#5442 — an archive
+/// whose package really is `my%20book.opf` was unreadable since #5168's
+/// decoding).
+pub(crate) fn read_package_document<B: AsRef<[u8]>>(
+    pkg: &mut Package<B>,
+    container: &str,
+) -> Result<(String, String), ConversionError> {
+    let raw = rootfile_raw(container)
+        .ok_or_else(|| ConversionError::Parse("epub: no rootfile".into()))?;
+    if let Some(opf) = pkg.read(&raw) {
+        return Ok((raw, opf));
+    }
+    let decoded = percent_decode(&raw);
+    match pkg.read(&decoded) {
+        Some(opf) => Ok((decoded, opf)),
+        None => Err(ConversionError::Parse(format!("epub: missing {decoded}"))),
+    }
+}
+
+/// The `full-path` of the first `rootfile`, as written.
+fn rootfile_raw(container: &str) -> Option<String> {
+    let dom = Document::parse(container).ok()?;
+    dom.descendants()
+        .find(|n| n.has_tag_name("rootfile"))
+        .and_then(|n| n.attribute("full-path"))
+        .map(str::to_string)
+}
+
 /// `full-path` of the OPF package from `META-INF/container.xml`. It is a
 /// URL (a relative IRI reference inside the container) while the archive
 /// stores the literal file name, so its percent-escapes are decoded like the
 /// manifest hrefs' (docling#5168): `OEBPS/my%20book.opf` names
 /// `OEBPS/my book.opf`.
-pub(crate) fn rootfile_path(container: &str) -> Option<String> {
-    let dom = Document::parse(container).ok()?;
-    dom.descendants()
-        .find(|n| n.has_tag_name("rootfile"))
-        .and_then(|n| n.attribute("full-path"))
-        .map(percent_decode)
+#[cfg(test)]
+fn rootfile_path(container: &str) -> Option<String> {
+    rootfile_raw(container).as_deref().map(percent_decode)
 }
 
 /// Spine reading order resolved to archive paths (`opf_dir/href`).
@@ -771,5 +794,19 @@ mod tests {
             .as_deref(),
             Some("OEBPS/my book.opf")
         );
+    }
+
+    /// docling#5442 (#1303): a package whose member name literally holds
+    /// `%20` is read by that name — the literal `full-path` is tried
+    /// before its percent-decoded spelling.
+    #[test]
+    fn literal_package_path_is_tried_first() {
+        let bytes = build_epub(
+            "OEBPS/my%20book.opf",
+            "OEBPS/my%20book.opf",
+            &[("chapter-0.xhtml", "<p>Literal body.</p>")],
+        );
+        let md = convert_epub(bytes).unwrap().export_to_markdown();
+        assert!(md.contains("Literal body."), "{md}");
     }
 }

@@ -18,20 +18,24 @@ impl DeclarativeBackend for CsvBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let text = source.text()?;
         let text: &str = &text;
+        // A `sep=` hint is not limited to the sniffed candidates
+        // (docling#5285). The `csv` crate splits on a byte, so a non-ASCII
+        // separator stands in as the unit separator U+001F — a control
+        // character, never a valid hint itself — when the text holds none.
+        let swapped: String;
         let (text, delimiter) = match excel_sep_line(text) {
-            Some((sep, rest)) => {
-                // docling raises on a delimiter outside its candidates, a
-                // named one included.
-                let delimiter = u8::try_from(sep)
-                    .ok()
-                    .filter(|b| DELIMITERS.contains(b))
-                    .ok_or_else(|| {
-                        ConversionError::Parse(format!(
-                            "csv: cannot convert csv with unknown delimiter {sep}"
-                        ))
-                    })?;
-                (rest, delimiter)
-            }
+            Some((sep, rest)) => match u8::try_from(sep) {
+                Ok(b) if sep.is_ascii() => (rest, b),
+                _ if !rest.contains('\u{1f}') => {
+                    swapped = rest.replace(sep, "\u{1f}");
+                    (swapped.as_str(), 0x1f)
+                }
+                _ => {
+                    return Err(ConversionError::Parse(format!(
+                        "csv: cannot convert csv with delimiter {sep}"
+                    )))
+                }
+            },
             None => (text, detect_delimiter(text)),
         };
         // docling reads with `csv.reader(strict=True)` and, since 2.129
@@ -157,8 +161,10 @@ fn check_strict_quoting(text: &str, delimiter: u8) -> Result<(), String> {
 const DELIMITERS: [u8; 5] = *b",;\t|:";
 
 /// Excel's `sep=<char>` line (docling#5200): when the first non-blank line
-/// is exactly `sep=` (in any letter case) plus one character, that character is the delimiter
-/// and the line is no row — Excel writes it for files whose values hold the
+/// is `sep=` (in any letter case) plus one character — then only spaces or
+/// tabs (docling#5285's `sep=(.)[ \t]*`) — that character is the delimiter
+/// and the line is no row. A letter, a digit, the quote or a control
+/// character other than the tab names no separator: the line is a row — Excel writes it for files whose values hold the
 /// delimiter the sniffer would pick (decimal commas in a `;` file). Returns
 /// the delimiter and the text after the line, from which the strict-quoting
 /// check and the reader start.
@@ -181,7 +187,16 @@ fn excel_sep_line(text: &str) -> Option<(char, &str)> {
             .map(|_| &body[4..])?
             .chars();
         let sep = chars.next()?;
-        return chars.next().is_none().then_some((sep, &rest[end..]));
+        if !chars.all(|c| matches!(c, ' ' | '\t')) {
+            return None;
+        }
+        // Python's `isalnum()` / `isprintable()` (a separator is a visible
+        // character or a space, or the tab).
+        let printable = sep == '\t' || sep == ' ' || !(sep.is_control() || sep.is_whitespace());
+        if sep.is_alphanumeric() || sep == '"' || !printable {
+            return None;
+        }
+        return Some((sep, &rest[end..]));
     }
 }
 
@@ -544,8 +559,10 @@ mod tests {
     }
 
     /// The quoting check starts after the `sep=` line, and a `sep=` that is
-    /// not exactly one character is an ordinary row; an unknown named
-    /// delimiter is docling's load error.
+    /// not exactly one character is an ordinary row. docling#5285 (#1303):
+    /// any non-alphanumeric printable character (or tab) is a hint, with
+    /// trailing blanks allowed, a non-ASCII one included; a letter, a digit,
+    /// the quote or a control character makes the line a data row.
     #[test]
     fn excel_sep_line_edges() {
         let doc = convert(b"sep=;\n\"a;b\";c\n1;2\n");
@@ -558,8 +575,20 @@ mod tests {
             panic!()
         };
         assert_eq!(t.rows[0], ["sep=", "", ""]);
-        let src = SourceDocument::from_bytes("data", InputFormat::Csv, b"sep=#\na#b\n".to_vec());
-        assert!(CsvBackend.convert(&src).is_err());
+        let rows = |csv: &str| -> Vec<Vec<String>> {
+            let doc = convert(csv.as_bytes());
+            let Node::Table(t) = &doc.nodes[0] else {
+                panic!("{csv:?}")
+            };
+            t.rows.clone()
+        };
+        assert_eq!(rows("sep=#\na#b\n"), [["a", "b"]]);
+        assert_eq!(rows("sep=; \t\r\na;b\r\n"), [["a", "b"]]);
+        assert_eq!(rows("sep=§\nä§b\n1§2\n"), [["ä", "b"], ["1", "2"]]);
+        // Not hints: a letter, a digit, the quote — the line is a row.
+        assert_eq!(rows("sep=x\na,b\n")[0][0], "sep=x");
+        assert_eq!(rows("sep=1\na,b\n")[1], ["a", "b"]);
+        assert_eq!(rows("sep=\"\na,b\n").len(), 2);
     }
 
     #[test]

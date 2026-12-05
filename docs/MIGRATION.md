@@ -374,7 +374,8 @@ converted once more as that format with a warning.
 - `.tsv` routes here too (#208 — the delimiter sniffing already covers tabs; a docling.rs extension, upstream accepts only `.csv`)
 - #319: a quoted field spanning lines no longer defeats delimiter sniffing (4 KiB fallback sample, docling#3985) and an Excel-style leading BOM stays out of the first header cell (docling#4098)
 - docling#4896 (docling `main` after 2.142.1): a header holding two candidate delimiters — a comma inside a semicolon file's `Weight (kg, net)`, the colons of a comma file's `Time (hh:mm:ss)` — is sniffed from its occurrences outside brackets; docling re-sniffs the following rows with `csv.Sniffer` instead, and this count-based sniff reaches the same split on all fifteen of its test cases
-- docling#5200 (#1026, docling `main`): Excel's `sep=<char>` first line (after blank lines, behind a BOM, in any letter case since #1186 / docling#5261) names the delimiter and is not a row — `sep=;` over decimal commas no longer reads as a `sep=` row; the strict-quoting check starts after it, and a named delimiter outside `, ; \t | :` is docling's load error
+- docling#5200 (#1026, docling `main`): Excel's `sep=<char>` first line (after blank lines, behind a BOM, in any letter case since #1186 / docling#5261) names the delimiter and is not a row — `sep=;` over decimal commas no longer reads as a `sep=` row; the strict-quoting check starts after it
+  - #1303 (docling#5285): the hint is any single non-alphanumeric printable character or the tab other than `"`, trailing spaces/tabs allowed (`sep=#`, `sep=§`; a non-ASCII separator is read through U+001F); a letter, digit, quote or control character makes the line a data row — no more load error for an unlisted named delimiter
 
 #### HTML
 
@@ -392,6 +393,7 @@ converted once more as that format with a warning.
 - a `<li>` without text that holds a table or an image is an empty list item holding it, so it and the numbering stay (docling#4617; `wiki_duck`'s two footer badges)
 - **Divergence (Markdown):** a table inside a `<li>` is a table after the item, blank-line separated; docling prints its grid right below the item line. The Markdown path used to flatten the table into the item's text (`1. Lead text A B`), losing the grid in every format the flat nodes feed (DocLang, LaTeX, chunks); the item line and the grid are the same, only the blank lines differ
 - `code_language` is docling's `detect_code_language`, one port (`code_language.rs`) for HTML, Markdown, DOCX and AsciiDoc: a hint (`language-*` class, fence token, `[source,lang]`) with its aliases (`py`, `js`, `yml`, …), else the content markers — shebang, PHP, HTML, Dockerfile, C/C++, Go, Rust, Python, Java, C#, SQL, TypeScript, JavaScript, JSON (`html_code_snippets`' `from … import` block is `Python`). The HTML and DOCX backends each had a partial port; DOCX now also counts a detected language as a code signal, as upstream does
+  - #1303 (docling#5506): only a dotted namespace (`namespace Acme.Billing {`) means C#; a bare `namespace App {` (PHP, TypeScript) no longer does
 - #371: non-UTF-8 input decodes in BeautifulSoup's `UnicodeDammit` order — BOM, then the declared XML/`<meta charset>`/`http-equiv` encoding (bs4's search windows, WHATWG labels via `encoding_rs`, so `iso-8859-1` reads as windows-1252 like a browser), then strict UTF-8, then windows-1252 — instead of failing the UTF-8 check
 - #1179 (docling#5274's tests): a UTF-32 byte-order mark is read (`encoding_rs` has no UTF-32), and a page without a mark whose markup is ASCII in UTF-16 or UTF-32 — valid UTF-8 full of NULs — is recognized by the NUL pattern around its first character rather than read as UTF-8. That pattern stands in for bs4's statistical detector (chardet / charset_normalizer), which is otherwise not reproduced: an undeclared legacy page that is not UTF-8 falls back to windows-1252, where the detector might guess another code page
 - bs4's optional chardet/charset_normalizer guess between declaration and fallback is the one step not reproduced
@@ -917,6 +919,7 @@ converted once more as that format with a warning.
   - docling#5394: a blank rule part is skipped, so a rule ending with `;` (`FREQ=YEARLY;BYMONTH=11;BYDAY=1SU;`) is described instead of kept raw
   - docling#5391: an entry with a DTEND and no DTSTART (a VFREEBUSY, a sloppy VEVENT) keeps its `End:` line
   - no fixture uses such a rule or entry, so the 4/4 stands
+- #1303: an entry whose `DTSTART` cannot be read keeps its `DTEND`, and an all-day event's `DTEND` in a form this does not read is kept as written (docling#5553 — `End: 2026-11-15 12:00 UTC`, `End: 2026-11-16 00:00:00`); `BYMONTHDAY` limits a weekday in a monthly/yearly rule (docling#5550 — `FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13` is `Monthly on Friday on the 13th`, not `on every Friday`)
 
 #### EPUB
 
@@ -931,6 +934,7 @@ converted once more as that format with a warning.
 - #1027 (docling#5170): a single-quoted cross-document link (`href='ch2.xhtml#n2'`) becomes an anchor too, keeping its quote; a single-quoted absolute URL keeps its host
 - #1181 (docling#4636, docling#5227, docling#4602): an image `src` is resolved as a URL relative to its content document — in either quote style, its query and fragment dropped, percent-decoded once (`cover%20art.png`, `map%231.png` → `map#1.png`); one with a scheme (`cid:`, `data:`), a `//host` or no path (`#top`) is left as is — and both rewrites, links and image sources, apply inside start tags only, so a listing that shows `<a href="chapter2.xhtml#note2">` or `<img src="../Images/logo.png"/>` keeps the text the book prints
 - #1027 (docling#5168): `container.xml`'s rootfile `full-path` is percent-decoded like the manifest hrefs, so `OEBPS/my%20book.opf` reads `OEBPS/my book.opf` instead of failing the conversion
+- #1303 (docling#5442): the package `full-path` is tried literally first, its percent-decoded spelling only when no member has that name (an archive whose package really is `my%20book.opf` reads again); conversion and metadata alike
 
 #### ODF (odt/ods/odp)
 
@@ -1055,6 +1059,7 @@ converted once more as that format with a warning.
 - the item text joins its `<p>` children only, so loose text beside them is dropped as in docling
 - Verified against docling 2.138.0 on 19 constructed cases (Markdown, JSON, DocLang); the corpus has bullet lists only and is unchanged
 - One cosmetic difference: a `*` or `+` label, which docling-core keeps as the bullet, prints as `- text` here, since the shared serializer always bullets with `-`
+- #1303 (docling#4381): `xref/@rid` is IDREFS — `rid="aff1 aff2"` links an author to both affiliations (it was looked up as one key and lost every affiliation)
 
 #### USPTO
 
@@ -1242,6 +1247,7 @@ converted once more as that format with a warning.
   - Markdown and DocLang leave out the Python repr docling-core prints for a TikZ picture's `meta.code` (`confidence=None created_by=None text='…' language=…`; DocLang's `<custom><code>…</code></custom>`); the JSON keeps the code
   - line endings are translated for byte input too (upstream reads a path in text mode, a stream raw)
 - docling#4325 (2.130.0-33): `tabular*`, `tabularx` and `longtable` are tables (longtable with docling's own `[{` spec; `\endhead` & co. no cell content)
+- #1303 (docling#5504 + docling#5560): a tabular ending in `\\` (then whitespace, `\hline`, `\bottomrule` or nothing) no longer gets an extra empty row — the five LaTeX regression fixtures with tables lose theirs; `\tabularnewline` (its `*` and `[len]` consumed) ends a row like `\\`. upstream's refreshed groundtruth of the five (`.dclg`, `.itxt`, `.json`, `.latex`, `.md`) is mirrored, and the DocLang conformance stays exact
 
 #### MHTML (.mhtml/.mht)
 
