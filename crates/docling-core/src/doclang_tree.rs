@@ -523,7 +523,9 @@ impl<'t> Ser<'t> {
             };
             let mut s = self.head(c, None, self.hyperlink(c), "", false);
             if !text.is_empty() {
-                s.push_str(&escape(text));
+                // docling-core#1087: the satellite's text goes through
+                // `post_process` — `<rtl>` when right-to-left.
+                s.push_str(&rtl(escape(text), text));
             }
             for &child in &tree.items[c].children {
                 s.push_str(&self.serialize(child, false));
@@ -732,10 +734,7 @@ impl<'t> Ser<'t> {
                 crate::Script::Baseline => {}
             }
         }
-        if is_rtl(text) {
-            res = wrap(&res, "rtl");
-        }
-        res
+        rtl(res, text)
     }
 
     /// `DocLangTableSerializer` for a table without provenance: the caption
@@ -793,7 +792,10 @@ impl<'t> Ser<'t> {
                     if !content.is_empty() && token != "ecel" {
                         otsl.push_str(&match rich_group {
                             Some(_) => content,
-                            None => escape(&content),
+                            // docling-core#1087: a plain cell's text goes
+                            // through `post_process` — `<rtl>` when
+                            // right-to-left; a rich cell's items carry theirs.
+                            None => rtl(escape(&content), &content),
                         });
                     }
                 }
@@ -1169,6 +1171,17 @@ fn pre_order(tree: &ItemTree, id: usize, out: &mut Vec<usize>) {
             continue;
         }
         pre_order(tree, c, out);
+    }
+}
+
+/// docling-core's `serialize_rtl` hook of `post_process`: `markup` (the
+/// escaped, formatted `text`) wrapped in `<rtl>` when `text` reads right to
+/// left.
+fn rtl(markup: String, text: &str) -> String {
+    if is_rtl(text) {
+        wrap(&markup, "rtl")
+    } else {
+        markup
     }
 }
 
