@@ -108,28 +108,35 @@ pub fn runtime_library() -> Result<&'static Path, String> {
                 PathBuf::from(RUNTIME_SONAME)
             }
         };
-        match ort::init_from(&candidate) {
-            Ok(env) => {
-                // The library is loaded by `init_from`; the environment
-                // itself is built once by [`environment`].
-                drop(env);
-                docling_core::debug_log!(
-                    "docling-onnx: ONNX Runtime loaded from {}",
-                    candidate.display()
-                );
-                Ok(candidate)
-            }
-            // `ort`'s error already names the path it tried.
-            Err(e) => Err(format!(
-                "ONNX Runtime library unavailable ({e}) — set ORT_DYLIB_PATH to a libonnxruntime \
-                 (1.17 or newer) built for this platform, or place it under .models/onnxruntime/; \
-                 the ML stages (PDF layout/tables/OCR, ASR, the embedder) need it, every other \
-                 format converts without"
-            )),
-        }
+        load_runtime(candidate)
     })
     .as_deref()
     .map_err(Clone::clone)
+}
+
+/// Load the ONNX Runtime library at `candidate` — [`runtime_library`]'s
+/// work, without its process-wide cache.
+#[cfg(feature = "load-dynamic")]
+fn load_runtime(candidate: PathBuf) -> Result<PathBuf, String> {
+    match ort::init_from(&candidate) {
+        Ok(env) => {
+            // The library is loaded by `init_from`; the environment
+            // itself is built once by [`environment`].
+            drop(env);
+            docling_core::debug_log!(
+                "docling-onnx: ONNX Runtime loaded from {}",
+                candidate.display()
+            );
+            Ok(candidate)
+        }
+        // `ort`'s error already names the path it tried.
+        Err(e) => Err(format!(
+            "ONNX Runtime library unavailable ({e}) — set ORT_DYLIB_PATH to a libonnxruntime \
+             (1.17 or newer) built for this platform, or place it under .models/onnxruntime/; \
+             the ML stages (PDF layout/tables/OCR, ASR, the embedder) need it, every other \
+             format converts without"
+        )),
+    }
 }
 
 /// A fresh [`SessionBuilder`] — the one entry point every session in the
@@ -1923,28 +1930,30 @@ mod cache_guard_tests {
         }
     }
 
-    /// `load-dynamic` with no library on the machine: a plain error naming
+    /// `load-dynamic` with no library at the path: a plain error naming
     /// the lookup, never `ort`'s panic — what every ML stage degrades on
-    /// (#504). The first call pins the process-wide result, so this is the
-    /// only test that touches `runtime_library`.
+    /// (#504). The loader is called directly: `runtime_library` pins its
+    /// first result for the whole process, and the probe-model tests reach
+    /// it through `session_builder` in parallel with this one — setting
+    /// `ORT_DYLIB_PATH` here raced them (the s390x job saw the default
+    /// `libonnxruntime.so` lookup's error instead).
     #[cfg(feature = "load-dynamic")]
     #[test]
     fn missing_runtime_library_is_an_error_not_a_panic() {
-        std::env::set_var(
-            "ORT_DYLIB_PATH",
-            "/nonexistent/docling-rs/libonnxruntime.so",
-        );
-        let err = super::runtime_library().expect_err("no library at that path");
+        let path = "/nonexistent/docling-rs/libonnxruntime.so";
+        let err = super::load_runtime(std::path::PathBuf::from(path))
+            .expect_err("no library at that path");
         assert!(err.contains("ONNX Runtime library unavailable"), "{err}");
-        assert!(
-            err.contains("/nonexistent/docling-rs/libonnxruntime.so"),
-            "{err}"
-        );
+        assert!(err.contains(path), "{err}");
         assert!(err.contains("ORT_DYLIB_PATH"), "{err}");
-        let err2 = super::session_builder()
-            .err()
-            .expect("builder goes through the loader");
-        assert_eq!(err, err2);
+        // Whatever the process pinned, a failed lookup reaches the builder
+        // as the same plain error.
+        if let Err(pinned) = super::runtime_library() {
+            let err2 = super::session_builder()
+                .err()
+                .expect("builder goes through the loader");
+            assert_eq!(pinned, err2);
+        }
     }
 }
 
