@@ -42,7 +42,7 @@ bulk of the porting under review).
 > (a pure-Rust PDF text/metadata parser and page renderer — no native PDF library; the docling-parse renderer plugin is a development oracle — + ONNX
 > layout/TableFormer/OCR + a port of docling-parse's line sanitizer) and is also
 > measured byte-for-byte against upstream's groundtruth and live docling (2.151.1, docling-parse 7.27.0) —
-> **10 / 21 PDF fixtures exact, 422 diff lines** against the groundtruth, 6 / 18 and 360 against live docling (see `PDF_CONFORMANCE.md`), with a snapshot baseline
+> **10 / 21 PDF fixtures exact, 358 diff lines** against the groundtruth, 6 / 18 and 360 against live docling (see `PDF_CONFORMANCE.md`), with a snapshot baseline
 > guarding against regressions. `cargo test` is green (unit tests + a 159-source
 > output-regression suite).
 
@@ -272,7 +272,7 @@ with the inline whitespace contract (#997, § JSON); this one with the
 | ODF | 7 | **7** | **7** | — (`text_document_03`: the string cell ` Column A` reads `Column A` in the Markdown as in the JSON, docling#5232, #1171; its picture's alt text, also a `description` annotation here, is the #676 extension the comparison leaves out) |
 | EPUB | 1 | **1** | **1** | — |
 | Email (`.eml`) | 2 | **2** | **2** | — (`.msg` is a docling.rs extension; the synthetic HTML-body, calendar-invitation and Cc messages of the sync match docling 2.151.1 too, § Email) |
-| XBRL | 3 | 2 | 0 | live, with arelle (was out of the sweep): `mlac-20251231` (the instance and its inline report) Markdown exact; the JSON differs in text-block runs' trailing boundary space (`'- '` here `'-  '`, 9 runs; 1 in `grve_10q_htm`) and, for the inline report, the three `ixt-sec:numwordsen` facts we read and arelle cannot (§ XBRL); `grve_10q_htm`'s Markdown in one table (10 lines) where live docling and the committed groundtruth, which we match, misplace the same two header cells differently through `concatenate`'s rich-cell references (the source has December before March in both text blocks). Against the committed groundtruth: 2/2 Markdown exact, the graphs identical |
+| XBRL | 3 | 2 | 0 | live, with arelle (was out of the sweep): `mlac-20251231` (the instance and its inline report) Markdown exact — the inline report as measured before docling#5403, which made it its HTML page plus the facts (#1302; not re-measured since); the JSON differs in text-block runs' trailing boundary space (`'- '` here `'-  '`, 9 runs; 1 in `grve_10q_htm`) and, for the inline report, the three `ixt-sec:numwordsen` facts we read and arelle cannot (§ XBRL); `grve_10q_htm`'s Markdown in one table (10 lines) where live docling and the committed groundtruth, which we match, misplace the same two header cells differently through `concatenate`'s rich-cell references (the source has December before March in both text blocks). Against the committed groundtruth: 2/2 Markdown exact, the graphs identical |
 | MediaWiki (`.xml` exports, `.wiki`, `.wikitext`, `.gz`) | — | — | — | upstream keeps no fixtures (docling#5536 builds its inputs inline); its `test_backend_mediawiki.py` cases are ported as `crates/docling/tests/suite/mediawiki.rs` + the renderer/tokenizer unit tests (#1301), all passing except the `<math>` formulas (§ MediaWiki) |
 | iCalendar (`.ics`) | 4 | **4** | **4** | — (#1032, docling#4880; against upstream's committed groundtruth, `crates/docling/tests/suite/calendar.rs`) |
 | iWork Pages | 3 | **3** | **3** | — (the password-protected and nested-dir fixtures fail in upstream) |
@@ -306,7 +306,7 @@ converted once more as that format with a warning.
 | Diagrams | Visio `.vsdx` `.vsdm` · SVG `.svg` · CGM `.cgm` | Visio: pages as sections, shape text in reading order, connectors as a relations table; SVG rasterized into the image pipeline, or its `<text>` as paragraphs without ML; CGM (ISO 8632, binary and clear text) its text elements as paragraphs |
 | Spreadsheets | XLSX `.xlsx` `.xlsm` `.xltx` `.xltm` · XLSB `.xlsb` · Excel 97–2004 `.xls` `.xlt` · OpenDocument `.ods` `.ots` `.fods` · OpenOffice 1.x `.sxc` `.stc` · CSV `.csv` `.tsv` · dBase `.dbf` · DIF `.dif` · SYLK `.slk` `.sylk` · Lotus 1-2-3 / Symphony `.wk1` `.wk2` `.wk3` `.wk4` `.wks` `.wrk` `.123` · Quattro Pro `.wq1` `.wq2` `.wb1` `.wb2` `.wb3` `.qpw` · MS Works `.xlr` · Kingsoft `.et` `.ett` `.eth` | cells print what Excel displays — `$12.50`, `10%`, `Feb-25`; merged cells keep their spans; chart sheets expose their chart |
 | Apple iWork | Pages `.pages` · Numbers `.numbers` · Keynote `.key` | both container generations (`Index/*.iwa` and iWork '09 XML); all three mirror docling's readers, charts as classified pictures with their data table; Numbers sheets as pages of typed table grids |
-| XML dialects | JATS / USPTO / XBRL / RIS (`.xml` `.nxml`, content-sniffed) · inline XBRL (`.htm` `.html` `.xhtml` whose root declares the iXBRL namespace) · DocLang `.dclg` | XBRL converts without arelle (inline reports too, docling#4689): `dei` title, text blocks, numeric facts as docling's key-value graph, the taxonomy read offline from `xbrl_taxonomy`; RIS (#902, a docling.rs extension) is Austria's federal legal XML (`risdok`) — sections, headings, paragraphs with their formatting, lists, tables, running headers/footers as furniture |
+| XML dialects | JATS / USPTO / XBRL / RIS (`.xml` `.nxml`, content-sniffed) · inline XBRL (`.htm` `.html` `.xhtml` whose root declares the iXBRL namespace) · DocLang `.dclg` | XBRL converts without arelle: `dei` title, text blocks, numeric facts as docling's key-value graph; an inline report (docling#4689/#5403) is its HTML page plus the numeric facts, the taxonomy read offline from `xbrl_taxonomy`; RIS (#902, a docling.rs extension) is Austria's federal legal XML (`risdok`) — sections, headings, paragraphs with their formatting, lists, tables, running headers/footers as furniture |
 | PDF & images | `.pdf` · `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` `.gif` · HEIC/HEIF `.heic` `.heif` · METS/GBS scan packages `.tar.gz` · DjVu `.djvu` `.djv` | pure-Rust text layer, page renderer and scan raster, ONNX layout + TableFormer + OCR (`docling-pdf`; no native PDF library in the default build, `pdfium` is an opt-in feature — [`docs/PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md)); JPEG 2000 and JBIG2 decode in Rust (#598, #811 — `/JBIG2Globals` included; an image no decoder can read draws a mid-gray placeholder, a stencil too); DjVu reads its hidden text layer without models and falls back to OCR with them |
 | Wikis | MediaWiki XML exports (`.xml`, by their `<mediawiki>` root) · wikitext `.wiki` `.wikitext` · either gzip-compressed (`.xml.gz` `.wiki.gz`) | docling's `MediaWikiDocumentBackend` (#1301, docling#5536): the latest wikitext revision of each page under an `<h1>` of its title; templates are not expanded (infoboxes, `lang`, `convert`, dates and citations render, the rest vanish); `mediawiki_references` omit / inline / list |
 | docling native | docling JSON `.json` · DocTags `.doctags` `.dt` · DCLX `.dclx` | DocTags — the token markup docling's VLMs emit — read through docling-core's tolerant parser, the one the VLM pipeline uses |
@@ -356,6 +356,8 @@ converted once more as that format with a warning.
   - a soft one with a space
   - two runs of the same formatting merge into one item across the break (`**Bold A**` ⏎ `**Bold B**` → `**Bold A Bold B**`)
   - differently formatted ones stay separate items with the `\n` on the second
+- the 2026-12 upstream sync (#1300, docling#5275): an inline `<br>` — `<br/>`, `<BR>`, `<br class="x">` — is a hard break in a paragraph, heading or list item, both walks; consecutive ones count (`- First<br><br>second` → one item `First\n\nsecond`), an escaped (`\<br>`) or code `<br>` stays literal, a trailing one does not reach the next paragraph; a heading whose runs are joined only by breaks gets them as its own text, no empty heading + inline group (`_only_plain_line_breaks`). Was: the tag dropped, `First<br>Second` → `FirstSecond`
+- #1300 (docling#5462's `parse_hyperlink`): a link target that is empty (`[B]()`) or has a scheme pydantic's `AnyUrl` rejects — a bad port (`https://api.example.com:{port}/v1`), a host the WHATWG IPv4 parser rejects (`http://1.2.3.256/x`, five parts) — is no link, its text kept, in Markdown, HTML (`<a href>`, both walks: the anchor's text is unlinked, not given the enclosing link), AsciiDoc and JATS `ext-link` alike, through the one `odf::hyperlink_from_href` (which PPTX / ODF / Pages already used, now with the IPv4 rule); a one-letter scheme is a Windows drive path (`C:\docs\page.html`), kept
 - docling#4313/#4371: a `\|` and every character-reference spelling of `|` (`&#x7C;`, `&verbar;`) is cell content — carried as `&#124;` until the row is split, so it neither opens a table nor adds a column, and in prose stays a literal pipe (`escaped_pipes.md` is our own fixture)
 - a list item's blocks after its text — another paragraph, a code block, a quote, a table, raw HTML — follow the item in the flat Markdown as the blocks they are (they were dropped); the JSON already held them as the item's children. **Divergence (whitespace only):** they are blank-line separated from the item and the next one, where docling prints them on the very next line — `1. one⏎extra para` reads back as one item `one extra para` in any CommonMark renderer, so the blank lines keep the paragraph a paragraph; the list numbering goes on after them
 - docling#4318 (2.130.0-33): a table cell's text is its plain text stripped as a whole, so `**C** Cadre` keeps its space.
@@ -376,7 +378,8 @@ converted once more as that format with a warning.
 - `.tsv` routes here too (#208 — the delimiter sniffing already covers tabs; a docling.rs extension, upstream accepts only `.csv`)
 - #319: a quoted field spanning lines no longer defeats delimiter sniffing (4 KiB fallback sample, docling#3985) and an Excel-style leading BOM stays out of the first header cell (docling#4098)
 - docling#4896 (docling `main` after 2.142.1): a header holding two candidate delimiters — a comma inside a semicolon file's `Weight (kg, net)`, the colons of a comma file's `Time (hh:mm:ss)` — is sniffed from its occurrences outside brackets; docling re-sniffs the following rows with `csv.Sniffer` instead, and this count-based sniff reaches the same split on all fifteen of its test cases
-- docling#5200 (#1026, docling `main`): Excel's `sep=<char>` first line (after blank lines, behind a BOM, in any letter case since #1186 / docling#5261) names the delimiter and is not a row — `sep=;` over decimal commas no longer reads as a `sep=` row; the strict-quoting check starts after it, and a named delimiter outside `, ; \t | :` is docling's load error
+- docling#5200 (#1026, docling `main`): Excel's `sep=<char>` first line (after blank lines, behind a BOM, in any letter case since #1186 / docling#5261) names the delimiter and is not a row — `sep=;` over decimal commas no longer reads as a `sep=` row; the strict-quoting check starts after it
+  - #1303 (docling#5285): the hint is any single non-alphanumeric printable character or the tab other than `"`, trailing spaces/tabs allowed (`sep=#`, `sep=§`; a non-ASCII separator is read through U+001F); a letter, digit, quote or control character makes the line a data row — no more load error for an unlisted named delimiter
 
 #### HTML
 
@@ -394,6 +397,8 @@ converted once more as that format with a warning.
 - a `<li>` without text that holds a table or an image is an empty list item holding it, so it and the numbering stay (docling#4617; `wiki_duck`'s two footer badges)
 - **Divergence (Markdown):** a table inside a `<li>` is a table after the item, blank-line separated; docling prints its grid right below the item line. The Markdown path used to flatten the table into the item's text (`1. Lead text A B`), losing the grid in every format the flat nodes feed (DocLang, LaTeX, chunks); the item line and the grid are the same, only the blank lines differ
 - `code_language` is docling's `detect_code_language`, one port (`code_language.rs`) for HTML, Markdown, DOCX and AsciiDoc: a hint (`language-*` class, fence token, `[source,lang]`) with its aliases (`py`, `js`, `yml`, …), else the content markers — shebang, PHP, HTML, Dockerfile, C/C++, Go, Rust, Python, Java, C#, SQL, TypeScript, JavaScript, JSON (`html_code_snippets`' `from … import` block is `Python`). The HTML and DOCX backends each had a partial port; DOCX now also counts a detected language as a code signal, as upstream does
+- #1288 (K6, docling-core#1039 / 2.109): the label reaches the output — a Markdown fence carries it lowercased (```` ```python ````, `c++`, `c#`; nothing for `unknown`) and the HTML export writes `<pre><code class="language-python">`; inline code is unchanged. Every exporter that reads docling's Markdown or HTML (all backends, not only these four) follows. The mirrored groundtruth that moves with it (`docx_code_blocks`, `html_code_snippets`, `md/blocks`, upstream's chunker outputs) is docling 2.156's, which also carries K5's list changes, so it is refreshed with K5
+- #1303 (docling#5506): only a dotted namespace (`namespace Acme.Billing {`) means C#; a bare `namespace App {` (PHP, TypeScript) no longer does
 - #371: non-UTF-8 input decodes in BeautifulSoup's `UnicodeDammit` order — BOM, then the declared XML/`<meta charset>`/`http-equiv` encoding (bs4's search windows, WHATWG labels via `encoding_rs`, so `iso-8859-1` reads as windows-1252 like a browser), then strict UTF-8, then windows-1252 — instead of failing the UTF-8 check
 - #1179 (docling#5274's tests): a UTF-32 byte-order mark is read (`encoding_rs` has no UTF-32), and a page without a mark whose markup is ASCII in UTF-16 or UTF-32 — valid UTF-8 full of NULs — is recognized by the NUL pattern around its first character rather than read as UTF-8. That pattern stands in for bs4's statistical detector (chardet / charset_normalizer), which is otherwise not reproduced: an undeclared legacy page that is not UTF-8 falls back to windows-1252, where the detector might guess another code page
 - bs4's optional chardet/charset_normalizer guess between declaration and fallback is the one step not reproduced
@@ -431,6 +436,8 @@ converted once more as that format with a warning.
   - an item's inline CSS string `list-style-type` (`<li style="list-style-type: '3. ';">`, how docling's HTML export writes an original marker) is its marker (docling#4669), so a marker survives the Markdown backend's HTML detour
   - `<ol start>` is read by the HTML integer rules — ` 3`, `+3`, `3.5` start at 3, `-5`, `²` or a value above 2³¹−1 at 1 (docling#4713, #771)
   - `--use-web-browser` keeps the text of a page that declares a non-UTF-8 charset (docling#4468, #772)
+
+- #1300 (docling#5545): a `<details>` inside a table cell stays in the cell in the JSON — its `details` section group is returned to the table walk, so the cell is a rich cell holding it (it was parented outside the table, the cell plain `Show exampleRun it twice`); the Markdown was already right. Still open from the same sync: `<span data-math-tex>` as an inline formula, a list item's `<figure><img><figcaption>` caption kept on the picture, a `<dl>` nested in a `<dt>` (docling#5536's HTML side)
 
 #### AsciiDoc
 
@@ -501,7 +508,7 @@ converted once more as that format with a warning.
 **Backend:** `xlsx.rs` (calamine)\
 **Status:** vs docling 2.142.1 (the mirrored corpus is 2.142.1's): **13/14 exact** Markdown, **JSON structurally identical for 13/14** — `xlsx_02_sample_sales_data` was the 20 date cells PR #4628's number formats print (below); that PR has since merged upstream (`25cdd57`) and the mirrored groundtruth's cells are now the ones our port prints (#1020; the count was measured against 2.142.1 and is not re-run here)
 
-- docling#4812 (2.142): a chart's data table holds the series of **every plot** of a combination chart (a column + line chart kept only its columns), the top-left cell is the title of its category axis (`col-1`, `Year` in `xlsx_01`/`_03`/`_04`), a date is ISO 8601 (`2012-01-01`, with a time `2012-01-01T12:30:00`) and every cell its value, not its displayed text; a cell-linked chart or axis title reads its cached text, a whole-column range (`$B:$B`) reads the used rows (it lost the chart), each range stops at its sheet's last used row and the table is trimmed and capped at 100,000 cells as the PPTX one is (one `build_chart_table` for both). The cached points of a DOCX/PPTX chart land at their index with the gaps empty — they were packed, shifting every value after a gap into the wrong row — and inline `numLit`/`strLit` data is read too. **Limit:** a combination chart's `classification` is its back-most plot's label alone, where docling lists one prediction per plot type (no fixture has one)
+- docling#4812 (2.142): a chart's data table holds the series of **every plot** of a combination chart (a column + line chart kept only its columns), the top-left cell is the title of its category axis (`col-1`, `Year` in `xlsx_01`/`_03`/`_04`), a date is ISO 8601 (`2012-01-01`, with a time `2012-01-01T12:30:00`) and every cell its value, not its displayed text; a cell-linked chart or axis title reads its cached text, a whole-column range (`$B:$B`) reads the used rows (it lost the chart), each range stops at its sheet's last used row and the table is trimmed and capped at 100,000 cells as the PPTX one is (one `build_chart_table` for both). The cached points of a DOCX/PPTX chart land at their index with the gaps empty — they were packed, shifting every value after a gap into the wrong row — and inline `numLit`/`strLit` data is read too. #1296: only numeric caches (`numCache`/`numLit`) are normalized — a `strCache`/`strLit` category, series name or linked title keeps its spelling (`1.10`, `007`, `2025.10`; docling#5559); a PPTX series name stored as literal text (`c:tx/c:v`, docling#5570) and a PPTX chart title linked to a cell (`c:title/c:tx/c:strRef`, docling#5622) are read; a multi-level category axis (`c:multiLvlStrRef`, DOCX/XLSX/PPTX, docling#5683) gives one category column per level, outer first, parent labels filled down, at most 16 levels, the axis title over the first. **Limit:** a combination chart's `classification` is its back-most plot's label alone, where docling lists one prediction per plot type (no fixture has one)
 - a threaded comment's `comment_section` group is one child of the body however many messages it holds (it was listed once per message, `xlsx_comments`)
 - #1019, docling#5015: an image placed **in a cell** (Excel 365's "Place in Cell" — a rich value: `c/@vm` → `xl/metadata.xml` → `xl/richData/*` → the media part; the cell's `#VALUE!` is only the fallback for older readers) is a picture under the table that the cell refers to — a `RichTableCell` with empty text and a `ref` — with the cell's box as its provenance and Excel's alt text as docling's own `meta.description` (`text` only: unlike a drawing's opt-in alt text, #676, upstream writes this one, so Markdown prints it after the placeholder — `<!-- image -->  A red square` — and HTML in the figure's meta). Only `_localImage` rich values are images (a linked data type keeps its error text); an image cell counts as content for the section-label split, as upstream's. **Not ported:** docling's `treat_singleton_as_text` option (a lone image cell as a bare picture) — the backend has no such option, so a one-cell sheet stays a one-cell table, upstream's default
 - #1169 (docling#5271): an image from the `IMAGE()` function is read too — a rich value of structure `_webimage` whose `WebImageIdentifier` indexes `xl/richData/rdRichValueWebImage.xml`, the stored copy Excel downloaded (`webImageSrd/blip`, through that part's relationships); a web image without a `blip` keeps its `#VALUE!` without shifting the images after it, the URL is not kept, and the workbook needs only one of the two image parts. A cell image is decoded in full before it counts as having data (a truncated image, or one past the `image` crate's allocation limit, stays a picture without its payload while the others keep theirs), as docling loads it through Pillow
@@ -537,7 +544,9 @@ converted once more as that format with a warning.
   - a `$`/`%` section (`"$"#,##0.00`, `0%`, `[$$-409]…`, negative and zero sections) with Excel's half-up rounding (`0.125` at `0%` → `13%`)
   - a date format token by token (`mmm-yy` → `Feb-25`, `"Due "mmm d`, `h:mm AM/PM`, `mm` next to `h`/`ss` as minutes, `h`/`d`/`m` unpadded)
   - the built-in `mm-dd-yy` (14) / `m/d/yy h:mm` (22) as ISO
-  - everything the PR does not interpret — `"EUR"` and other currency words, plain `#,##0`, `00000`, `[h]:mm:ss`, conditions, other locale markers, `#` optional decimals, scientific — stays `str(value)` as before, so no cell reads worse.
+  - #1296 (docling#5534): any Unicode currency sign, not only `$` (`"€"#,##0.00`, `[$€-407] #,##0.00` → `€ 1,234.50`, `[$₹-4009]`); Accounting layouts — `_x` padding dropped, a `*x` fill one space, a literal-only section printing its text (`_("$"* #,##0.00_);…` on -1234.5 → `$ (1,234.50)`, on 0 → `$ -`), openpyxl's separator-less built-in 44 mapped back to Excel's code
+  - #1296 (docling#5647): elapsed time — the bracketed unit holds the whole duration, the following `m`/`s` the remainder, the letter count the zero-padding, rounded to whole seconds (26 h 30 min under `[h]:mm:ss` → `26:30:00`, `[mm]:ss` → `02:05`); negative durations, fractional seconds, several sections, colours or units out of order keep the timedelta `str()`; `mmmmm` (the month's initial) and a lower-case `am/pm` (`1:30 pm`) as docling 2.156 renders them
+  - everything the PRs do not interpret — `"EUR"` and other currency words, plain `#,##0`, `00000`, conditions, other locale markers, `#` optional decimals, scientific — stays `str(value)` as before, so no cell reads worse.
 - The codes come from `xl/styles.xml` + each sheet's `c/@s` (calamine exposes none of this); `.xls` reads the BIFF `FORMAT`/`XF` records and the cells' `ixfe`; `.xlsb` keeps printing raw.
 - docling#4628 merged upstream (`25cdd57`): the 20 date cells of `xlsx_02_sample_sales_data` in its refreshed groundtruth (`2024-01-01 0:00:00`, …) are what our port prints, cell for cell (#1020).
 - #1020: an error cell reads as Excel shows it — `#N/A`, `#VALUE!`, `#DIV/0!` (calamine's `Display`, openpyxl's text) — not as calamine's enum variant (`NA`, `Value`, `Div0`).
@@ -717,6 +726,8 @@ converted once more as that format with a warning.
   - a text box in a table cell is emitted once, inside its cell (docling#4757, #757)
   - a list resumed after blank paragraphs in a cell stays one list (docling#4674, #764)
   - a level an `abstractNum` lacks is taken through its `w:numStyleLink` numbering style, a caption numbered through a heading-relative template (`Tabell %1.%7`) carries `Tabell 1.2` in its text instead of becoming a list item, and a numbered heading seeds its `numId`'s counter (docling#4727, #765)
+  - a numbered heading's number comes from its level's `w:lvlText` (docling#5555, #1295): each `%N` is level N-1's last heading counter in that level's `numFmt` (its start value when no heading of that level came under the current parent), other template text is kept (`1.1.%2` → `1.1.3`, `Chapter %1:`), `none`/`bullet` levels show nothing, no or an empty `lvlText` shows no number, a template without `%N` (`Annex`) is the number as is, and a template that only joins decimal counters (`%1.%2.`) keeps the dotted `1.2`
+  - an empty heading-style paragraph makes no item, advances no numbering and leaves an open list open (docling#5522, #1295); a `w:sym` or `m:oMath` in a paragraph that also holds an image is kept in the JSON too (docling#5461, #1295)
 - Paragraph-level bold (`_get_format_from_run`'s paragraph-mark `w:pPr/w:rPr/w:b` and paragraph-style `basedOn`-chain steps) reaches the Markdown of body paragraphs, list items, checkbox items and rich-cell paragraphs as it reaches the JSON — Word's bold Caption style prints `**Tabell 1.1 …**` — hyperlink text included (docling 2.140 builds a link's runs against the paragraph, so the JSON walk now applies the mark to them too)
   - a heading or title prints its plain text in both, as upstream's `paragraph.text`, so neither a bold heading style nor a bold run puts `**` in it
   - a plain (non-rich) cell stays unformatted (`style_bold` probe, `word95_structures`; the Word 6/95 `.doc` reader applies its stylesheet's bold the same way, as docling reads a `.doc` through its `.docx` conversion)
@@ -850,12 +861,18 @@ converted once more as that format with a warning.
 - #366: karaoke cue timestamps (`<00:00:00.389>`) are stripped without splitting the span (docling-core#744)
   - text after a multi-line voice span stays in reading order (docling#4105)
   - bare CR / CRLF line terminators parse (docling-core#749, docling#4157)
-- a span still open at the end of a cue is closed there and keeps its text, a stray end tag is ignored, a misnested cue is still dropped (docling-core#875, 2.102; #761 — `unclosed_spans.vtt`) — pinned by unit tests
+- a span still open at the end of a cue is closed there and keeps its text, a stray end tag is ignored (docling-core#875, 2.102; #761 — `unclosed_spans.vtt`) — pinned by unit tests
 - the 2026-11 upstream sync (#1198) ports docling-core 2.107's reader fixes:
   - docling-core#926: every HTML character reference in cue text and annotations resolves as Python's `html.unescape` does — the HTML5 named table (html5ever's, with the legacy semicolon-less names: `&copy`), decimal and hex (the C1 range as windows-1252) — `It&#39;s`, `Caf&eacute;`, `<v Ren&eacute;>`; an unknown one stays literal (`R&foo;d &`); a cue whose reference resolves to a line terminator (`&#10;`) is dropped. We decoded none (`It&amp;#39;s`), and an annotation holding `&` lost its voice
   - docling-core#975: blocks split at empty lines only; a whitespace-only line is cue text — the `" "` line every YouTube caption cue opens with, whose first cue we lost — unless the next cue's timings follow within two lines. The YouTube backend reads through the same code
   - docling-core#935: `<ruby>` and `<rt>` are spans, so a ruby base and each annotation are runs of their own (`漢字`, `かんじ`, ` is the Japanese word for kanji.` in an inline group); an `<rt>` counts only directly inside a `<ruby>`, `</ruby>` closes an open `<rt>`, a mismatched end tag still drops the cue. They were unknown tags whose text ran together
   - checked against docling 2.151.1 on upstream's test cues and docling-core's `webvtt_example_05.vtt` (`crates/docling/tests/data/webvtt/sources/`): Markdown and JSON identical; the four mirrored fixtures unchanged
+- the 2026-12 upstream sync (#1287, K9) ports docling-core 2.109's and docling 2.153+'s reader fixes:
+  - docling-core#1066: cues out of start time order are stably sorted by start time (the file was rejected upstream; we read it in file order)
+  - docling-core#1029: a line break right after a span end tag ends the paragraph — `<i>a</i>\nb` and `<v Ann>Hello</v>\n<v Bob>Hi</v>` are two items each (the second line used to join the span's paragraph); one right after a start tag belongs to the span (`webvtt_example_06.vtt`)
+  - docling-core#1031: the lines after `WEBVTT` — yt-dlp's `Kind: captions` / `Language: en` — are a header up to the first empty line or timings line (`Kind…` was read as the first cue's identifier when no blank line followed); a NOTE / STYLE / REGION block also ends at a timings line; the cue text is kept as written, a run keeping its leading spaces (`webvtt_example_07.vtt`). **Deliberate divergence:** upstream also yields a `" "` text item for the whitespace-only line a YouTube cue opens with; a line of whitespace alone carries no text, so it gets no item here
+  - docling-core#1079: an end tag that does not close the innermost open span is ignored — `<b><i>both</b></i>` is bold and italic `both` (the cue was dropped)
+  - docling#5476: ruby text (`<rt>`) is left out — `<ruby>東京<rt>とうきょう</rt></ruby>` reads `東京`, not `東京とうきょう`
 
 #### EBCDIC (.ebc)
 
@@ -898,6 +915,10 @@ converted once more as that format with a warning.
 - the bindings carry the detected format into `convert` (py `as_stream().format`, Node `format: att.format`), default their limits from `DOCLING_RS_ZIP_MAX_*` like the converter, and Node gets `emailAttachments*Async`
 - the 2026-11 upstream sync (#1193, docling#5228): the body parts are filed as docling's mailparser files them — every non-attachment leaf part, `text/plain` / `text/html` / any other subtype — instead of through mail-parser's own body lists, which listed an HTML-only alternative among the text bodies as its own html-to-text conversion, so the HTML backend never saw it (`HeadPara bold.  \nonetwoAB12` for a heading, bold, a list and a table; `eml_inline_images.eml` read `ReportFirst the red box:  \n…" alt="blue box"&gt;Regards, Alice` at the default tier). Now a non-empty plain body still wins; otherwise each `text/html` part goes through the HTML backend (`add_title=False, infer_furniture=False`), its body then its furniture exported as unescaped Markdown and split into paragraphs — a `<footer>` is a furniture-layer text item, in the JSON and `--layers all`, out of the default Markdown — and the escaping happens once (a blank plain part beside the HTML used to double-escape it, `&amp;lt;`, and drop the footer). Failing both, mailparser's whole body (every text part, joined) is split. The HTML, footer-only, plain-preferred, multipart and rich messages and `eml_inline_images.eml` match docling 2.151.1, whose expectations are regenerated; the four upstream fixtures are unchanged
 - the 2026-11 upstream sync (#1194, docling#5357 + docling#5455): the events of a message's calendar invitations are a `### Calendar` section after the body — every non-multipart part that is `text/calendar` or `application/ics` or named `*.ics|ical|icalendar|ifb`, inline or attached, read from its bytes as sent (transfer encoding undone) with its charset, so a fold that splits a UTF-8 character joins before decoding (an undecodable part is skipped with a warning); entries de-duplicated by `(UID, RECURRENCE-ID, SEQUENCE)` (Gmail sends the inline part and an `invite.ics`), a calendar without entries kept only for its name or description; rendered by the iCalendar backend's writer with entries at `####` and attendees / reminders / attachments at `#####`, a calendar name as a `Calendar name:` line, the text escaped like the rest of the message (`&lt;alice@example.com&gt;`); an event `DESCRIPTION` the body already holds (whitespace-collapsed, Outlook copies the whole body) left out. A calendar part shown in the section leaves the fallback body; one with nothing to show (a lone VTIMEZONE) stays text. The attachment list follows mailparser's rule too, so the inline `text/calendar` alternative is no longer listed as `attachment-1 (text/calendar)`. `parse_calendar_invitations` (default on) is on every surface — lib `parse_calendar_invitations(false)`, CLI `--no-calendar-invitations`, serve / FFI / wasm `parse_calendar_invitations`, py kwarg, Node `parseCalendarInvitations`; off, a calendar body is kept as text. The inline, inline + attached, repeated-description, attachment-bytes, calendar-only, entry-less, VTIMEZONE-only and undecodable messages match docling 2.151.1 byte for byte. An Outlook `.msg` meeting request carries its event as MAPI properties, not an ICS part, so it gets no section (docling's python-oxmsg projection has none either)
+- the 2026-12 upstream sync (#1299):
+  - docling#5500 + docling#5557: a `format=flowed` `text/plain` body is unflowed (RFC 3676) before the paragraph split — a line ending in a space joins the next at the same quote depth, `delsp=yes` drops that space (CJK wraps), one space-stuffing space goes, quote marks normalize to `> `, and a blank line, a quote-depth change or the `-- ` signature separator ends the flowed paragraph; `format` / `delsp` are read in their RFC 2231 forms too. A named part inside an attachment container is no body even when `inline`, and an empty `filename=""` names nothing (upstream's body rule)
+  - docling#5439: a `.msg`'s 8-bit (`001E`) strings decode in its PR_MESSAGE_CODEPAGE (3FFD), the plain body in PR_INTERNET_CPID (3FDE) when set — Shift-JIS / GBK / Big5 / EUC-KR / the Windows and ISO pages; an unknown or missing page reads as windows-1252 as before. Trailing NUL padding is dropped (`msg_8bit_nul_terminated.msg`, docling#5552's fixture, now in the regression set)
+  - docling#5420: an Exchange sender (a legacy `/O=…/CN=…` DN where the address goes) takes its PR_SENDER_SMTP_ADDRESS (5D01) when recorded, else is its PR_SENDER_NAME alone — quoted, so `"Doe, Jonathan"` stays one name and no DN or `(FYDIBOHF23SPDLT)` leaks into `From:` (`msg_exchange_sender.msg`)
 
 #### MediaWiki
 
@@ -927,6 +948,7 @@ converted once more as that format with a warning.
   - docling#5394: a blank rule part is skipped, so a rule ending with `;` (`FREQ=YEARLY;BYMONTH=11;BYDAY=1SU;`) is described instead of kept raw
   - docling#5391: an entry with a DTEND and no DTSTART (a VFREEBUSY, a sloppy VEVENT) keeps its `End:` line
   - no fixture uses such a rule or entry, so the 4/4 stands
+- #1303: an entry whose `DTSTART` cannot be read keeps its `DTEND`, and an all-day event's `DTEND` in a form this does not read is kept as written (docling#5553 — `End: 2026-11-15 12:00 UTC`, `End: 2026-11-16 00:00:00`); `BYMONTHDAY` limits a weekday in a monthly/yearly rule (docling#5550 — `FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13` is `Monthly on Friday on the 13th`, not `on every Friday`)
 
 #### EPUB
 
@@ -941,6 +963,7 @@ converted once more as that format with a warning.
 - #1027 (docling#5170): a single-quoted cross-document link (`href='ch2.xhtml#n2'`) becomes an anchor too, keeping its quote; a single-quoted absolute URL keeps its host
 - #1181 (docling#4636, docling#5227, docling#4602): an image `src` is resolved as a URL relative to its content document — in either quote style, its query and fragment dropped, percent-decoded once (`cover%20art.png`, `map%231.png` → `map#1.png`); one with a scheme (`cid:`, `data:`), a `//host` or no path (`#top`) is left as is — and both rewrites, links and image sources, apply inside start tags only, so a listing that shows `<a href="chapter2.xhtml#note2">` or `<img src="../Images/logo.png"/>` keeps the text the book prints
 - #1027 (docling#5168): `container.xml`'s rootfile `full-path` is percent-decoded like the manifest hrefs, so `OEBPS/my%20book.opf` reads `OEBPS/my book.opf` instead of failing the conversion
+- #1303 (docling#5442): the package `full-path` is tried literally first, its percent-decoded spelling only when no member has that name (an archive whose package really is `my%20book.opf` reads again); conversion and metadata alike
 
 #### ODF (odt/ods/odp)
 
@@ -970,6 +993,7 @@ converted once more as that format with a warning.
 - #466 (docling#4375, ODT): a `text:note` no longer splices its citation and body into the citing sentence — the body is a furniture-layer `footnote` item after the body walk (its descendant text concatenated, as odfpy's `text_content`), out of the Markdown like headers/footers (own `footnotes.odt` fixture)
 - Ported from docling 2.138–2.140 and checked document by document against it (`tests/data/odf/upstream`, `odf_upstream`):
   - a hidden section (`text:display="none"`), hidden slide (`presentation:visibility="hidden"`) or hidden sheet is kept on the invisible layer, in Markdown too (docling#4767, docling#4860, #753)
+  - #1298 (docling#5497): text with Writer's Hidden font effect (`text:display="none"` in a paragraph or character style, the first style up the parent chain that sets it decides) — a hidden paragraph or heading goes to the invisible layer; a hidden span or link, and a hidden paragraph inside a list item, table cell or note, is dropped (cut from `content.xml` before both walks, as upstream deletes it from its DOM). Not ported: the same pass over `styles.xml` headers and footers
   - a picture in an ODS cell is added once, in its rich cell, and the pictures anchored to the sheet (`table:shapes`) are kept (docling#4678, #758)
   - #1172 (docling#5485): `table:number-rows-repeated` / `number-columns-repeated` add at most 100,000 cells to a workbook beyond those written in the file (`DOCLING_RS_ODS_MAX_REPEATED_CELLS`, docling's `max_repeated_cells`), shared by the sheets in order; trailing empty rows and cells cost nothing (odfdo's `rstrip`), a repetition over the budget keeps the copies that fit and then one, with a warning, and what follows it stays beside the kept copies — a cell repeated ten million times and then `end` is one table of 101 copies and `end` at a budget of 100. Each repeat was capped at 1024 copies while the index still advanced by the full count (`end` became a table of its own, ten million rows on), and an 833-byte ODS of 16 rows × 1024 × 1024 repeats aborted. Beyond docling: a text document's or slide's table has its own budget, its trailing empty repeats are dropped (an ODT repeating one empty cell 10^9 times sized a 24 GB grid), and its dense grid stays within `DOCLING_RS_MAX_TABLE_CELLS`, the columns past it cut. The trailing empty cells are stripped per row here, table-wide in odfdo; a row shorter than the table thus spends a little less of the budget
   - a blank merged range none of whose rows holds a value is a separator: it no longer joins the tables above and below it into one (docling#4992, docling `main` after 2.142.1); every other merge keeps continuing its table
@@ -1065,6 +1089,7 @@ converted once more as that format with a warning.
 - the item text joins its `<p>` children only, so loose text beside them is dropped as in docling
 - Verified against docling 2.138.0 on 19 constructed cases (Markdown, JSON, DocLang); the corpus has bullet lists only and is unchanged
 - One cosmetic difference: a `*` or `+` label, which docling-core keeps as the bullet, prints as `- text` here, since the shared serializer always bullets with `-`
+- #1303 (docling#4381): `xref/@rid` is IDREFS — `rid="aff1 aff2"` links an author to both affiliations (it was looked up as one key and lost every affiliation)
 
 #### USPTO
 
@@ -1078,6 +1103,7 @@ converted once more as that format with a warning.
   - a `<table>` is a placeholder recorded at `</table>` under the current parent and filled by index from a regex re-parse of the raw text (all tables stay empty when the counts differ, as upstream)
   - each spanning `<entry>` listed once per covered column with the whole span on every replica
   - rows padded to the widest tgroup
+  - docling#5236 (#1302): an entry holding a sub- or superscript (ICE `sub`/`sup`, application v1 `subscript`/`superscript`, grant v2.5 `SB`/`SP`) is a rich cell pointing at an inline group under its table — one `text` item per run with its `script` formatting, the runs as written (`1.445 ppm ZnSO` + subscript `4`); the groups and runs follow every other item, as `add_rich_cells` adds them once the document is parsed, and of a spanning entry's replicas only the last is rich. The Markdown is unchanged (the cell keeps its plain text); `ipa20180000016` and `pa20010031492` JSON match the refreshed groundtruth
 - docling#5202 (#1028): ISO 8879's `&sgr;` is the small sigma σ and `&sfgr;` the final ς (`&sgr;` read as ς, and `&sfgr;`, unknown, dropped its letter); no corpus patent uses either
 - the legacy APS plain-text patent (`pftaps*.txt`) goes through a port of docling's `PatentUsptoGrantAps` (title, `ABSTRACT`, `PAC` caption headings, paragraphs, `CLAIMS`; Markdown, JSON item tree and `.dclx` all exact)
 - the last three XML differences were docling's table and claim mechanics, now ported:
@@ -1102,7 +1128,8 @@ converted once more as that format with a warning.
 - #1192 (cf. docling#5406, which confines arelle's web cache): a local taxonomy reference reads only a file inside the taxonomy directory, on every platform — `\` is a separator, a root, drive or UNC prefix and any `..` are refused, and the canonical path must lie under the canonical directory (the check was lexical and `/`-only, so on Windows `C:/…` replaced the directory and `..\..\…` climbed out of it). There is no web cache to confine: remote references resolve only through the directory's taxonomy packages
 - docling#4483 (2.149, ported in the 2026-11 sync, #1208): a period prints its dates as the context declares them (`period: 2025-06-30`, `2025-01-01 - 2025-12-31`) — docling used to print arelle's datetime reading, which takes a date-only instant or end date as the start of the next day, and we copied it (`2025-07-01`, `… - 2026-01-01`); the mirrored groundtruth had moved with it, so every period cell of our JSON differed
 - docling#4568 (2.149, ported in the 2026-11 sync): a divide unit prints its numerator and denominator (`currency: USD / shares`, arelle's `ModelUnit.measures`), where a per-share fact read as plain `USD`; with this and docling#4483 both fixtures' graphs equal upstream's groundtruth cell for cell — the status line claimed "2/2 JSON identical" while every period cell and the per-share units differed
-- docling#4689 (#1191): **inline XBRL** reports convert — an `.htm` / `.html` / `.xhtml` (or a nameless page sniffed as HTML) whose **root** `html`/`xhtml` element declares the inline XBRL namespace (2008 or 2013, either quote style; docling's `is_ixbrl` over the first 8 KiB, comments / PIs / doctype skipped) is typed XBRL, so a converter allowed HTML only skips it; a page that merely mentions the namespace, or declares it in a comment or on a nested element, stays HTML. `xbrl_inline.rs` reads the filing the way arelle does: `ix:references` → the taxonomy entry points, `ix:resources` → contexts and units, every `ix:nonFraction` / `ix:nonNumeric` in document order (the hidden ones included) → the facts; a numeric value through its `ixt` / `ixt-sec` transformation, `canonicalNumber`, `× 10 ** Decimal(scale)` and `sign`, written as arelle's `ModelInlineFact.value` (`0.80` at scale -2, `10` for `10.00`); a text block (`escape="true"`) as its markup re-serialized as HTML, `continuedAt` chains followed and `ix:exclude` dropped. Everything downstream is the instance path. `mlac-20251231.htm` (mirrored at `tests/data/xbrl/ixbrl/`, as upstream keeps it) gives the Markdown, the 23 tables, the texts and the 319 value-bearing facts of `sources/mlac-20251231.xml` — the whole document bar its name
+- docling#5403 (#1302): an **inline XBRL** report's document is its XHTML page converted by the HTML backend (its default options — the risk factors and every other untagged text included) plus the numeric facts' key-value graph; no `dei` title and no text blocks, whose text is already in the page. A page whose XML cannot be read (not well-formed, too deep) converts as HTML alone with a warning, as docling does when arelle fails. The instance path is unchanged
+- docling#4689 (#1191): **inline XBRL** reports convert — an `.htm` / `.html` / `.xhtml` (or a nameless page sniffed as HTML) whose **root** `html`/`xhtml` element declares the inline XBRL namespace (2008 or 2013, either quote style; docling's `is_ixbrl` over the first 8 KiB, comments / PIs / doctype skipped) is typed XBRL, so a converter allowed HTML only skips it; a page that merely mentions the namespace, or declares it in a comment or on a nested element, stays HTML. `xbrl_inline.rs` reads the filing the way arelle does: `ix:references` → the taxonomy entry points, `ix:resources` → contexts and units, every `ix:nonFraction` / `ix:nonNumeric` in document order (the hidden ones included) → the facts; a numeric value through its `ixt` / `ixt-sec` transformation, `canonicalNumber`, `× 10 ** Decimal(scale)` and `sign`, written as arelle's `ModelInlineFact.value` (`0.80` at scale -2, `10` for `10.00`); a text block (`escape="true"`) as its markup re-serialized as HTML, `continuedAt` chains followed and `ix:exclude` dropped. The facts feed the instance path's graph: `mlac-20251231.htm` (mirrored at `tests/data/xbrl/ixbrl/`, as upstream keeps it) gives the 319 value-bearing facts and the very graph of `sources/mlac-20251231.xml`
   - **Divergence:** the three `ixt-sec:numwordsen` facts (`one`) read as `1`, as the SEC's own instance of the filing has them; arelle implements no `numwordsen` and docling prints `value: (ixTransformValueError)` for them (we keep that text for a transformation we do not know either)
   - **Divergence:** offline only — docling's opt-in `XBRLBackendOptions.source_uri` + `enable_remote_fetch` (resolve taxonomy references a package lacks against the report's http(s) origin) is not ported; references resolve through `xbrl_taxonomy` and its taxonomy packages, as for an instance. Without the extension taxonomy docling finds no concepts (`480 of 480 facts could not be linked`, no tables); we fall back to the text-block naming/markup shape as for an instance, so the blocks still convert
 
@@ -1208,6 +1235,7 @@ converted once more as that format with a warning.
   - an OTSL cell's text is its parts' reading concatenated; a cell holding an element is rich — an `inline` group of its runs when they are virtual text, else an `unspecified` group of its blocks
   - a styled hyperlink keeps its formatting (`***italic and bold hyperlink***`), as docling-core 2.106 does
 - hyperlinks (docling-core#1019, #1200; docling-core 2.107): an `<href>` head applies to all content of its element, so a text, code, formula, caption, list item or run takes the nearest one on itself or an enclosing element — an outer `<text>`'s link is inherited by its runs, an inner one overrides it (`_extract_hyperlink`); a target with a scheme is read as pydantic's `AnyUrl` (`https://example.com` → `…com/`), anything else as a `Path`, an empty `uri` as no link. A heading whose body holds linked runs is an empty heading over an inline group of them (its own link inherited by the others); a bare `<href>` in a list item's virtual text links nothing, as upstream reads it. The Markdown carries the links on the runs that have them (`[before](u) [**linked**](u) [after](u)`; a caption's own link is left out, as docling's Markdown does). Upstream's `hyperlink_02` and `unit_test_formatting` archives now read like docling 2.151.1's (`## [Home](/home.html)`), which makes the corpus **14/15 Markdown exact, 15/15 JSON** against it. Not ported: a code block's own link (docling's Markdown turns the block into a linked inline code span)
+- #1287 (K8): an unthreaded `<heading>` without content — only `<location>`s or whitespace — is kept as an empty title / section header with its prov (docling-core#1092; it was dropped), an empty fragment of a threaded heading stays a fragment; a rich cell after `<ched/>`, `<rhed/>`, `<srow/>` or `<corn/>` keeps its column_header / row_header / row_section flag in the JSON (docling-core#1116; we cleared it). The Markdown (the flat reader) writes no empty heading, as before
 - threads (#1207): a later fragment of a `<thread thread_id>` — a text, caption, footnote, page header/footer, heading, code or formula — continues the item its first fragment started (`_merge_threaded_text_item`): its text appended, each of its boxes one more `prov` entry spanning that text (`TreeItem::more_prov`), on its page; a fragment without text still adds its boxes. The Markdown prints the joined text once. Upstream's `multi_prov_thread` / `cross_page_paragraph` read back as its `deserialized.json`, text and `prov` (`crates/docling/tests/suite/doclang_threads.rs`); a threaded table or list is read fragment by fragment, not merged
 - a list item's body is virtual text when it holds raw text or a text-level element anywhere (`_is_virtual_text`, docling-core#693), not only when it starts with one, so `<ldiv/><text>…</text><content> tail</content>` is one item over an inline group
 
@@ -1249,6 +1277,7 @@ converted once more as that format with a warning.
   - Markdown and DocLang leave out the Python repr docling-core prints for a TikZ picture's `meta.code` (`confidence=None created_by=None text='…' language=…`; DocLang's `<custom><code>…</code></custom>`); the JSON keeps the code
   - line endings are translated for byte input too (upstream reads a path in text mode, a stream raw)
 - docling#4325 (2.130.0-33): `tabular*`, `tabularx` and `longtable` are tables (longtable with docling's own `[{` spec; `\endhead` & co. no cell content)
+- #1303 (docling#5504 + docling#5560): a tabular ending in `\\` (then whitespace, `\hline`, `\bottomrule` or nothing) no longer gets an extra empty row — the five LaTeX regression fixtures with tables lose theirs; `\tabularnewline` (its `*` and `[len]` consumed) ends a row like `\\`. upstream's refreshed groundtruth of the five (`.dclg`, `.itxt`, `.json`, `.latex`, `.md`) is mirrored, and the DocLang conformance stays exact
 
 #### MHTML (.mhtml/.mht)
 
@@ -1580,7 +1609,7 @@ converted once more as that format with a warning.
   - **inline images** (`TSD.ImageArchive` → `Data/` member, `sf:media`)
   - **headers/footers/footnotes** on the furniture layer
   - **reviewer comments** on the notes layer with `[author]: text` and `comments` back-refs on the annotated item (docling-core's bare `add_comment` shape — no `comment_section` group)
-  - Pages 5.2+ table cell storage (v4/v5 cell layouts, rich-text cells through `TST_TEXT_REF`)
+  - Pages 5.2+ table cell storage (v4/v5 cell layouts, rich-text cells through `TST_TEXT_REF`); since #1296 (docling#5215) Pages and Keynote tables render typed cells as Numbers does — number, currency, date, duration and checkbox (IWA), `sf:n`, `sf:cb`/`sf:b`, `sf:d`, a pop-up's chosen value and a formula's cached result ('09 XML; a pop-up never follows a pop-up, so a self-selecting menu cannot recurse)
 - Run tables follow upstream exactly: a paragraph-style entry without a reference clears the style, so a template paragraph whose style Pages left unreferenced is body text, and an anonymous (unnamed) paragraph style is body text
 - iWork '09 `index.xml(.gz)`:
   - `sf:p` runs walked node by node (`sf:span` character styles, `sf:link`)
@@ -1640,8 +1669,8 @@ content-type resolution, and image extraction — reused by DOCX/PPTX/XLSX/EPUB.
 
 These run docling's *discriminative* PDF pipeline ported to ONNX. They are now
 measured **byte-for-byte against docling** (the committed PDF groundtruth mirrors
-upstream's, at docling `f93ee6bc`; live docling 2.151.1 differs from it on seven files): **10 / 21
-exact, 422 diff lines** against the groundtruth, 6 / 18 and 360 against live docling 2.151.1, the rest close — see `PDF_CONFORMANCE.md`. A deterministic snapshot baseline
+upstream's, at docling `4c0a96d` — docling-parse 7.27, #1290 — which reads what live docling 2.151.1 reads): **10 / 21
+exact, 358 diff lines** against the groundtruth, 6 / 18 and 360 against live docling 2.151.1, the rest close — see `PDF_CONFORMANCE.md`. A deterministic snapshot baseline
 (`scripts/conformance/pdf_conformance.sh`) still guards against regressions.
 
 #### PDF
@@ -1878,6 +1907,17 @@ context, docling-core 2.106's `test_rich_heading_chunk_metadata`
 (docling-core#924): it is no longer a chunk of its own under an empty
 heading. `inline_and_formatting.md`'s groundtruth is docling-core 2.106's
 chunkers over the fixture's current upstream conversion (its `.yaml`).
+Since docling-core 2.109 (#1289) a rich heading's inline group need only be
+its *first* child — the section body may follow it (docling-core#933; the
+Markdown, HTML and chunk headings of a docling-JSON input); a header cell
+spanning several header rows names its triplet column once (`Caption, Count
+= 22524`, not `Count.Count`, docling-core#1050); and the hybrid chunker's
+default budget is the model's 256 less its special tokens — **254** for
+MiniLM — while an explicit `max_tokens` / `DOCLING_CHUNK_MAX_TOKENS` is
+used as given (docling-core#1084). The HTML export writes a multi-line
+plain table cell's breaks as `<br>` (docling-core#1063) and renders each
+key-value graph cell once, a shared cell under its first parent only
+(docling-core#923).
 
 The port reproduces docling's semantics end-to-end: heading-path metadata with
 level shadowing, triplet table serialization over `export_to_dataframe`
@@ -2346,8 +2386,11 @@ These are deliberate or unavoidable divergences, not bugs.
    ~9% of JSON→Markdown round-trips differ (URLs/`&`/`_` re-escaped by docling).
 
 3. **`strict` Markdown mode is Rust-only.** Default output reproduces docling's
-   legacy quirks (dropped code-fence languages, `\_` and
-   entity re-escaping); `strict` produces cleaner Markdown. docling has no such
+   legacy quirks (`\_` and entity re-escaping); `strict` produces cleaner
+   Markdown. Code fences name the language in both modes since #1288
+   (docling-core#1039): the default writes docling's label lowercased
+   (```` ```python ````, `c++`; nothing for `unknown`), strict the backend's
+   own tag. docling has no such
    switch. All conformance numbers are measured in **legacy** mode.
 
 4. **Tables use docling-core's padded GitHub format.** All backends emit the
@@ -2471,7 +2514,7 @@ These are deliberate or unavoidable divergences, not bugs.
      dropped (Form-XObject text and glyph-name-only fonts were the two classes it
      surfaced and fixed).
    - Output is measured **byte-for-byte against docling** (PDF_CONFORMANCE.md):
-     **10 / 21 exact, 422 diff lines** against upstream's groundtruth, the rest close. The remaining gaps are
+     **10 / 21 exact, 358 diff lines** against upstream's groundtruth, the rest close. The remaining gaps are
      model-level (TableFormer structure on complex tables, layout
      classification, title-page reading order) plus docling-parse 7's own
      glyph mappings (`tildelow` for `~`; the groundtruth's `∞` list bullet is docling-parse ≤ 7.25's, see #1152). The full per-fixture breakdown and the
@@ -2794,6 +2837,27 @@ These are deliberate or unavoidable divergences, not bugs.
     `image` (#1258), as upstream's does. `doctags_content` is `null`, because there is no DocTags writer.
     `timings` is `{}`. A failed document answers a `200` envelope with
     `status: "failure"`, as upstream does for a conversion error.
+    The docling-serve 1.39–1.41 sync (#1304): a zip of one document is
+    `<stem>.zip`, of several `converted_docs.zip` (docling-serve#732,
+    jobkit's sanitized stem), and every download name — those zips, the
+    `/v1/convert` zip target and `to=dclx` — goes out as an RFC 6266 header
+    (`filename="…"` ASCII with `"` / `\` / controls replaced, plus
+    `filename*=UTF-8''…` for anything else), so a client's or a remote
+    host's name can no longer add header parameters; `to_formats=dclx` is a
+    `<stem>.dclx` zip entry (docling-serve#815). `--allowed-pipelines` /
+    `DOCLING_SERVE_ALLOWED_PIPELINES` and `--default-pipeline` /
+    `DOCLING_SERVE_DEFAULT_PIPELINE` are upstream's pipeline policy
+    (docling-serve#715): a request naming a pipeline outside the list gets
+    upstream's 422, an unnamed one the default, and a default that is not
+    allowed stops the server from starting — on both APIs. A non-empty
+    `callbacks` answers upstream's `Callbacks are disabled by server
+    policy.` 422 (docling-serve#780): this server sends none, and dropping
+    the field left a client waiting for a webhook.
+    `DOCLING_SERVE_IDLE_UNLOAD_SECONDS` (docling-serve#741, fractional) is
+    read after `--idle-unload-secs` / `DOCLING_RS_IDLE_UNLOAD_SECS`. The
+    playground page takes the API key (sent as `X-Api-Key`, kept in
+    `sessionStorage`), so it works on a server that requires one.
+    `/v1/capabilities` is not served.
     Targets are `inbody` and `zip`; any other `target_type` / `target.kind`
     — `presigned_url`, which docling's `DoclingServiceClient` (and so
     `docling-mcp`) asks for first — is a 422 before anything is fetched or
@@ -3127,7 +3191,15 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   docling#4778; #762, #763): a failed request (`VLM inference failed: …`)
   or a cut-off answer (`VLM output incomplete (stop_reason=length|content_filter)`,
   text kept) is a `pipeline`/`VlmPipeline` error item with its `page_no`
-  and a `partial_success`; only a document with no page output fails.
+  and a `partial_success`; only a document with no page output fails. A
+  DocTags page with text and `<loc_N>` but no element tag (the server
+  dropped the special tokens) is read and reported the same way
+  (docling#5473). Granite Docling v2 (`granite-docling-v2*`, docling's
+  default preset since 2.155) gets docling#5612's request: prompt
+  `<doclang>`, `skip_special_tokens=false`, stop strings `</doclang>` /
+  `<|end_of_text|>` kept in the output; docling's 90 s / 180 s preset
+  timeouts are not adopted (our 600 s `DOCLING_RS_VLM_TIMEOUT` default
+  serves CPU endpoints, #311).
   `ErrorItem.page_no` is exposed on every surface (serve JSON `page_no`,
   Node `pageNo`, Python `ErrorItem.page_no`). Since #1146 (docling#4498)
   the output carries its pages and provenance as docling's does: each

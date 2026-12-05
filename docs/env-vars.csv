@@ -11,6 +11,8 @@ DOCLING_RS_OOXML_MAX_MEMBERS,limit,crates/docling/src/backend/ooxml.rs
 DOCLING_RS_MAX_RASTER_PAGES,limit,crates/docling-serve/src/lib.rs
 DOCLING_RS_MAX_RENDER_PIXELS,limit,crates/docling-pdf/src/pdfium_backend.rs
 DOCLING_RS_MAX_XML_DEPTH,limit,crates/docling/src/backend/xml_depth.rs
+DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS,limit,crates/docling/src/backend/latex.rs
+DOCLING_RS_LATEX_MAX_MACRO_EXPANSION_CHARS,limit,crates/docling/src/backend/latex.rs
 DOCLING_RS_MEMORY_WATERMARK_PCT,limit,crates/docling-serve/src/lib.rs
 DOCLING_RS_MEDIAWIKI_MAX_FILE_BYTES,limit,crates/docling/src/backend/mediawiki/mod.rs
 DOCLING_RS_MEDIAWIKI_MAX_INLINE_REFERENCE_BYTES,limit,crates/docling/src/backend/mediawiki/mod.rs
@@ -80,6 +82,7 @@ DOCLING_RS_OCR_TEXT_SCORE,operational,crates/docling-pdf/src/ocr_prep.rs
 DOCLING_RS_RENDERER,operational,crates/docling-pdf/src/render/mod.rs
 DOCLING_RS_SCAN_RASTER,operational,crates/docling-pdf/src/raster/mod.rs
 DOCLING_RS_TESSERACT_PSM,operational,crates/docling-pdf/src/tesseract.rs
+DOCLING_RS_TESSERACT_DPI,operational,crates/docling-pdf/src/tesseract.rs
 DOCLING_RS_TF_SIMPLE_MATCH,operational,crates/docling-pdf/src/tf_core.rs
 DOCLING_RS_VLM_EXTRA_BODY,operational,crates/docling/src/vlm.rs
 DOCLING_RS_VLM_PROMPT,operational,crates/docling/src/vlm.rs
@@ -133,6 +136,9 @@ DOCLING_RS_CUDA_ARENA_SHRINK,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_CUDA_CONV_ALGO_SEARCH,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_CUDA_CONV_MAX_WORKSPACE,performance,crates/docling-onnx/src/lib.rs
 DOCLING_RS_IDLE_UNLOAD_SECS,limit,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_IDLE_UNLOAD_SECONDS,limit,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_ALLOWED_PIPELINES,network,crates/docling-serve/src/lib.rs
+DOCLING_SERVE_DEFAULT_PIPELINE,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_SERVE_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_PAGE_BITMAP,performance,crates/docling-pdf/src/lib.rs

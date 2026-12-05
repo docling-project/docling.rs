@@ -228,11 +228,23 @@ impl Flavor {
 
 // --- IWA container ----------------------------------------------------------
 
+/// docling's `_MAX_STREAM_BYTES` (docling#5604): the most one `.iwa` stream
+/// decompresses to. Raw Snappy expands up to ~21×, and a chunk's 3-byte
+/// length allows 16.7 MB, so one chunk alone could declare ~358 MB.
+pub(crate) const MAX_IWA_STREAM_BYTES: usize = 256 * 1024 * 1024;
+
 /// Un-frame and decompress one `.iwa` member: a sequence of
 /// `[type: u8 = 0][length: u24 LE][raw Snappy block]` chunks (Apple frames
 /// Snappy itself — this is not the standard Snappy stream format).
-pub(crate) fn decode_iwa(bytes: &[u8]) -> Result<Vec<u8>, ConversionError> {
-    let mut out = Vec::with_capacity(bytes.len() * 3);
+///
+/// docling#5604: each chunk's declared size is checked before it is
+/// decoded — against `budget`, the bytes the document's `.iwa` streams
+/// together may still decompress to (a typed `LimitExceeded`, raised by
+/// `DOCLING_RS_OOXML_MAX_TOTAL_MB`), and against [`MAX_IWA_STREAM_BYTES`]
+/// for the stream. The Snappy decoder refuses a block whose output differs
+/// from its declared size, so the declared size is a true bound.
+pub(crate) fn decode_iwa(bytes: &[u8], budget: usize) -> Result<Vec<u8>, ConversionError> {
+    let mut out = Vec::with_capacity((bytes.len() * 3).min(budget).min(MAX_IWA_STREAM_BYTES));
     let mut pos = 0usize;
     let mut snappy = snap::raw::Decoder::new();
     while pos + 4 <= bytes.len() {
@@ -243,6 +255,28 @@ pub(crate) fn decode_iwa(bytes: &[u8]) -> Result<Vec<u8>, ConversionError> {
             return Err(ConversionError::Parse("iwork: truncated IWA chunk".into()));
         };
         pos += len;
+        let declared = match ty {
+            0 => snap::raw::decompress_len(block)
+                .map_err(|e| ConversionError::Parse(format!("iwork: snappy: {e}")))?,
+            _ => block.len(),
+        };
+        let after = out.len().saturating_add(declared);
+        if after > budget {
+            return Err(ConversionError::with_source(
+                "iwork",
+                docling_core::LimitExceeded {
+                    variable: super::ooxml::OOXML_MAX_TOTAL_MB_VAR,
+                    limit: budget,
+                    actual: after,
+                    what: "the document's IWA streams together (decompressed)".into(),
+                },
+            ));
+        }
+        if after > MAX_IWA_STREAM_BYTES {
+            return Err(ConversionError::Parse(format!(
+                "iwork: IWA stream decompresses past {MAX_IWA_STREAM_BYTES} bytes"
+            )));
+        }
         match ty {
             0 => out.extend_from_slice(
                 &snappy
@@ -468,6 +502,48 @@ pub(crate) fn gunzip_capped(
 
 #[cfg(test)]
 mod tests {
+
+    /// #1297 (docling#5604): a chunk's declared size is refused before it
+    /// is decoded — past the document's shared budget with the typed
+    /// `LimitExceeded`, past the per-stream ceiling with a parse error.
+    #[test]
+    fn iwa_chunks_are_refused_past_the_budget() {
+        // A raw Snappy block: the uncompressed-length varint, then one
+        // literal of 5 bytes.
+        let chunk = |declared: u64, body: &[u8]| -> Vec<u8> {
+            let mut block = Vec::new();
+            let mut v = declared;
+            loop {
+                let b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v == 0 {
+                    block.push(b);
+                    break;
+                }
+                block.push(b | 0x80);
+            }
+            block.extend_from_slice(body);
+            let len = block.len() as u32;
+            let mut out = vec![0u8, len as u8, (len >> 8) as u8, (len >> 16) as u8];
+            out.extend(block);
+            out
+        };
+        let hello = chunk(5, &[4 << 2, b'h', b'e', b'l', b'l', b'o']);
+        assert_eq!(decode_iwa(&hello, 100).unwrap(), b"hello");
+        let two = [hello.clone(), hello.clone()].concat();
+        let err = decode_iwa(&two, 8).unwrap_err();
+        let limit = err.limit().expect("typed LimitExceeded");
+        assert_eq!(limit.limit, 8);
+        assert_eq!(limit.actual, 10);
+        // A block declaring 300 MB is refused without allocating it.
+        let huge = chunk(300 << 20, &[]);
+        let err = decode_iwa(&huge, usize::MAX).unwrap_err();
+        assert!(
+            err.limit().is_none() && err.to_string().contains("decompresses past"),
+            "{err}"
+        );
+    }
+
     use super::*;
 
     #[test]

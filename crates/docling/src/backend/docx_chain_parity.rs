@@ -444,6 +444,28 @@ fn payloads() -> Vec<(&'static str, String)> {
                 run("before break")
             )),
         ),
+        // docling#5522 (#1295): an empty heading between two list items
+        // makes nothing and splits nothing.
+        (
+            "empty-heading-in-list",
+            format!(
+                r#"{}<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>{}"#,
+                para(&format!(
+                    r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{}"#,
+                    run("first item uniform")
+                )),
+                para(&format!(
+                    r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{}"#,
+                    run("second item victor")
+                )),
+            ),
+        ),
+        // docling#5461 (#1295): an image paragraph whose text is only an
+        // equation keeps it.
+        (
+            "image-and-equation",
+            r#"<w:p xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rId1"/></v:shape></w:pict></w:r><m:oMath><m:r><m:t>whiskey</m:t></m:r></m:oMath></w:p>"#.to_string(),
+        ),
     ]
 }
 

@@ -32,7 +32,7 @@
 | Zero dash             | -                          | "$"0;("$"0);"-"               |
 | Zero empty            |                            | "$"0;("$"0);                  |
 | Suffix                | 12.50$                     | 0.00"$"                       |
-| Duration              | 1 day, 2:07:00             | [h]:mm:ss                     |
+| Duration              | 26:07:00                   | [h]:mm:ss                     |
 | Locale date raw       | 2025-02-01 00:00:00        | [$-409]mmmm d, yyyy           |
 | Conditional raw       | 0.125                      | [>=1]0%;0.0%                  |
 | Optional decimals raw | 12.5                       | "$"0.##                       |

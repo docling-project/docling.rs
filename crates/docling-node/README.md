@@ -343,7 +343,7 @@ const res = await convertFileAsync('paper.pdf', {
   to: 'markdown',
   pipeline: 'vlm',
   vlmEndpoint: 'http://localhost:11434/v1', // or the full …/chat/completions URL
-  vlmModel: 'granite-docling',
+  vlmModel: 'ibm-granite/granite-docling-v2-500m',
   vlmApiKey: process.env.VLM_API_KEY,       // local servers need none
 })
 ```

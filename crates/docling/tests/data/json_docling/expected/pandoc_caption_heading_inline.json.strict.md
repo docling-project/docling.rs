@@ -4,6 +4,6 @@
 |----------|
 | Value    |
 
-**1.1** Formatted Section Header
+## **1.1** Formatted Section Header
 
 Body paragraph under section header.

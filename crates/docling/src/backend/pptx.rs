@@ -80,6 +80,11 @@ impl DeclarativeBackend for PptxBackend {
             .enumerate()
             .filter_map(|(ix, rid)| rid_to_part.get(&rid).map(|p| (ix, p.clone())))
             .collect();
+        // docling#5602: a slide listed several times in `sldIdLst` is walked
+        // once per listing, so it counts once per listing.
+        let slide_parts: Vec<String> = slides.iter().map(|(_, p)| p.clone()).collect();
+        pkg.check_reference_total(&slide_parts, &super::ooxml::PackageLimits::from_env())
+            .map_err(|e| ConversionError::with_source("pptx", e))?;
         let frags: Vec<Option<SlideFrag>> = slides
             .par_iter()
             .map(|(ix, part)| {
@@ -934,20 +939,55 @@ fn pptx_dpi(data: &[u8]) -> u32 {
     }
 }
 
+/// docling's `MAX_ROWSPAN` / `MAX_COLSPAN` (docling#5603): the largest
+/// spans a PPTX table cell keeps.
+const MAX_ROW_SPAN: usize = 65_534;
+const MAX_COL_SPAN: usize = 1_000;
+
+/// docling's `_declared_span`: a `rowSpan` / `gridSpan` value clamped to
+/// `[1, limit]`; missing, signed, zero or non-integer → 1.
+fn declared_span(value: Option<&str>, limit: usize) -> usize {
+    let Some(digits) = value.map(str::trim) else {
+        return 1;
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return 1;
+    }
+    let limit = limit.max(1);
+    // Too many digits to parse means far above any limit.
+    digits.parse::<usize>().map_or(limit, |v| v.clamp(1, limit))
+}
+
 /// The `TableCell`s docling's `_handle_tables` records for a table: one per
 /// `<a:tc>` (merge continuations included — python-pptx's `row.cells`) whose
 /// stripped text is non-empty, spanning its `rowSpan` × `gridSpan`, every
 /// first-row cell a column header.
 fn tree_table_cells(tbl: XmlNode) -> Vec<TableCell> {
     let mut cells = Vec::new();
-    for (ri, row) in tbl.children().filter(|n| n.has_tag_name("tr")).enumerate() {
+    let rows: Vec<XmlNode> = tbl.children().filter(|n| n.has_tag_name("tr")).collect();
+    let num_rows = rows.len();
+    let num_cols = rows
+        .iter()
+        .map(|r| r.children().filter(|n| n.has_tag_name("tc")).count())
+        .max()
+        .unwrap_or(0);
+    for (ri, row) in rows.iter().enumerate() {
         for (ci, tc) in row.children().filter(|n| n.has_tag_name("tc")).enumerate() {
             let text = cell_text(tc);
             if text.is_empty() {
                 continue;
             }
+            // docling#5603: a span is clamped to what fits from the cell's
+            // place — `rowSpan` to `min(65534, rows − r)`, `gridSpan` to
+            // `min(1000, cols − c)` — and a malformed one is 1; a raw
+            // `gridSpan="1000000000"` went into the JSON as is.
             let span = |name: &str| -> usize {
-                tc.attribute(name).and_then(|s| s.parse().ok()).unwrap_or(1)
+                let limit = if name == "rowSpan" {
+                    MAX_ROW_SPAN.min(num_rows - ri)
+                } else {
+                    MAX_COL_SPAN.min(num_cols - ci)
+                };
+                declared_span(tc.attribute(name), limit)
             };
             cells.push(TableCell {
                 text,
@@ -2097,5 +2137,29 @@ mod math_tests {
             .filter_map(|sp| descendant(sp, "cNvPr").and_then(|c| c.attribute("name")))
             .collect();
         assert_eq!(names, vec!["eq"]);
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    /// #1297 (docling#5603): a table cell's spans are clamped to what fits
+    /// from its place; malformed, zero, signed or missing values are 1.
+    #[test]
+    fn spans_are_clamped_to_the_table() {
+        assert_eq!(declared_span(Some("1000000000"), 3), 3);
+        assert_eq!(declared_span(Some("99999999999999999999999999"), 3), 3);
+        assert_eq!(declared_span(Some("0"), 3), 1);
+        assert_eq!(declared_span(Some("-2"), 3), 1);
+        assert_eq!(declared_span(Some("2.5"), 3), 1);
+        assert_eq!(declared_span(Some(" 2 "), 3), 2);
+        assert_eq!(declared_span(None, 3), 1);
+        assert_eq!(declared_span(Some("5"), 0), 1);
+        let xml = r#"<a:tbl xmlns:a="a"><a:tr><a:tc gridSpan="1000000000" rowSpan="0"><a:txBody><a:p><a:r><a:t>A</a:t></a:r></a:p></a:txBody></a:tc><a:tc hMerge="1"><a:txBody><a:p><a:r><a:t>B</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc rowSpan="70000"><a:txBody><a:p><a:r><a:t>C</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>"#;
+        let dom = roxmltree::Document::parse(xml).unwrap();
+        let cells = tree_table_cells(dom.root_element());
+        let spans: Vec<(usize, usize)> = cells.iter().map(|c| (c.row_span, c.col_span)).collect();
+        assert_eq!(spans, vec![(1, 2), (1, 1), (1, 1)]);
     }
 }

@@ -28,6 +28,9 @@
       },
       {
         "$ref": "#/groups/1"
+      },
+      {
+        "$ref": "#/groups/2"
       }
     ],
     "content_layer": "body",
@@ -63,6 +66,23 @@
         },
         {
           "$ref": "#/texts/5"
+        }
+      ],
+      "content_layer": "body",
+      "name": "WebVTT cue span",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/6"
+        },
+        {
+          "$ref": "#/texts/7"
         }
       ],
       "content_layer": "body",
@@ -203,6 +223,58 @@
       "formatting": {
         "bold": true,
         "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/6",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 4.0,
+          "end_time": 5.0
+        }
+      ],
+      "orig": "a ",
+      "text": "a ",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/7",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 4.0,
+          "end_time": 5.0
+        }
+      ],
+      "orig": "b",
+      "text": "b",
+      "formatting": {
+        "bold": true,
+        "italic": true,
         "underline": false,
         "strikethrough": false,
         "script": "baseline"

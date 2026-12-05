@@ -65,6 +65,8 @@ impl DeclarativeBackend for LatexBackend {
                 .map(Path::to_path_buf),
             custom_macros: Vec::new(),
             custom_macro_num_args: HashMap::new(),
+            budget: MacroBudget::from_env(),
+            fragment_depth: std::cell::Cell::new(0),
             masked_macro_spans: Vec::new(),
             suppress_image_path_caption: false,
             input_stack: HashSet::new(),
@@ -1319,6 +1321,85 @@ fn collapse_layout_whitespace(text: &str) -> String {
     out
 }
 
+/// How deep custom-macro fragments may nest before the rest is kept as
+/// written ([`Converter::parse_latex_fragment_to_text`]).
+const MAX_FRAGMENT_DEPTH: usize = 64;
+
+/// docling#5610's `MacroExpansionBudget`: each expansion of a `\def` /
+/// `\newcommand` macro spends one expansion and the length of its result
+/// (in characters); past either limit — `DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS`
+/// (docling's `max_macro_expansions`, 50 000) or
+/// `DOCLING_RS_LATEX_MAX_MACRO_EXPANSION_CHARS` (`max_macro_expansion_chars`,
+/// 2 000 000) — no more macros expand in the document, with one warning, and
+/// the remaining ones stay as written.
+struct MacroBudget {
+    max_expansions: usize,
+    max_chars: usize,
+    expansions: std::cell::Cell<usize>,
+    chars: std::cell::Cell<usize>,
+    exceeded: std::cell::Cell<bool>,
+}
+
+impl MacroBudget {
+    const DEFAULT_MAX_EXPANSIONS: usize = 50_000;
+    const DEFAULT_MAX_CHARS: usize = 2_000_000;
+
+    fn from_env() -> Self {
+        Self::new(
+            docling_core::env::parse("DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS")
+                .unwrap_or(Self::DEFAULT_MAX_EXPANSIONS),
+            docling_core::env::parse("DOCLING_RS_LATEX_MAX_MACRO_EXPANSION_CHARS")
+                .unwrap_or(Self::DEFAULT_MAX_CHARS),
+        )
+    }
+
+    fn new(max_expansions: usize, max_chars: usize) -> Self {
+        Self {
+            max_expansions,
+            max_chars,
+            expansions: Default::default(),
+            chars: Default::default(),
+            exceeded: Default::default(),
+        }
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.exceeded.get()
+    }
+
+    fn remaining_chars(&self) -> usize {
+        self.max_chars.saturating_sub(self.chars.get())
+    }
+
+    /// Stop all further expansion, with one warning for the document.
+    fn exceed(&self) {
+        if self.exceeded.replace(true) {
+            return;
+        }
+        eprintln!(
+            "warning: LaTeX macro expansion limit reached (max_macro_expansions={}, \
+             max_macro_expansion_chars={}); the remaining macros are kept unexpanded",
+            self.max_expansions, self.max_chars
+        );
+    }
+
+    /// Record one expansion of `chars` characters, if the budget allows it.
+    fn spend(&self, chars: usize) -> bool {
+        if self.is_exhausted() {
+            return false;
+        }
+        if self.expansions.get() + 1 > self.max_expansions
+            || self.chars.get().saturating_add(chars) > self.max_chars
+        {
+            self.exceed();
+            return false;
+        }
+        self.expansions.set(self.expansions.get() + 1);
+        self.chars.set(self.chars.get() + chars);
+        true
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The converter (`LatexDocumentBackend` + mixins)
 
@@ -1328,6 +1409,11 @@ struct Converter {
     /// dict order), name → body.
     custom_macros: Vec<(String, String)>,
     custom_macro_num_args: HashMap<String, usize>,
+    /// The document's macro-expansion budget (docling#5610).
+    budget: MacroBudget,
+    /// How deep [`Converter::parse_latex_fragment_to_text`] is nested: a
+    /// macro whose expansion invokes itself re-enters it once per level.
+    fragment_depth: std::cell::Cell<usize>,
     /// The masked definitions, as char ranges of the source.
     masked_macro_spans: Vec<(usize, usize)>,
     /// Inside a `figure`: `\includegraphics` adds no `Image: <path>` caption.
@@ -2505,16 +2591,23 @@ impl Converter {
 
     /// `_expand_macros`: argument-less custom macros replaced by their
     /// bodies (`\\name(?![a-zA-Z])`, in registration order), repeated until
-    /// nothing changes (ten rounds at most) so chains resolve.
+    /// nothing changes (ten rounds at most) so chains resolve. Every
+    /// replacement spends the document's [`MacroBudget`]; past it the
+    /// remaining calls stay as written (docling#5610 — `\def\a{\a\a…}`
+    /// used to grow to 10¹⁰ copies in ten rounds).
     fn expand_macros(&self, latex: &str) -> String {
         let mut s = latex.to_string();
         for _ in 0..10 {
+            if self.budget.is_exhausted() {
+                break;
+            }
             let previous = s.clone();
             for (name, def) in &self.custom_macros {
                 if self.num_args(name) > 0 || !s.contains(&format!("\\{name}")) {
                     continue;
                 }
-                s = replace_macro_calls(&s, name, def);
+                let def_chars = def.chars().count();
+                s = replace_macro_calls(&s, name, def, || self.budget.spend(def_chars));
             }
             if s == previous {
                 break;
@@ -2523,19 +2616,19 @@ impl Converter {
         s
     }
 
+    /// `_expand_custom_macro_invocation`: a custom macro's expansion and the
+    /// argument groups it consumes. Past the [`MacroBudget`] the macro is
+    /// returned as written and its arguments stay in the following nodes.
     fn expand_custom_macro_invocation(&self, node: &N, following: &[N]) -> (String, usize) {
         let Some(name) = node.macro_name() else {
             return (String::new(), 0);
         };
         let def = self.custom_macro(name).unwrap_or("").to_string();
         let expected = self.num_args(name);
-        if expected == 0 {
-            return (def, 0);
-        }
         let mut values: Vec<String> = Vec::new();
         let mut consumed = 0;
         for next in following {
-            if values.len() >= expected {
+            if expected == 0 || values.len() >= expected {
                 break;
             }
             match &next.kind {
@@ -2547,18 +2640,49 @@ impl Converter {
                 _ => break,
             }
         }
-        if values.len() < expected {
+        if expected == 0 || values.len() < expected {
+            if !self.budget.spend(def.chars().count()) {
+                return (node.verbatim().to_string(), 0);
+            }
             return (def, 0);
         }
+        // `_render_custom_macro_expansion`: each substitution's length is
+        // computed before the string is built, so `#1#1#1…` over a long
+        // argument cannot allocate past the budget.
+        let max_length = self.budget.remaining_chars();
         let mut expansion = def;
         for idx in (1..=values.len()).rev() {
-            expansion = expansion.replace(&format!("#{idx}"), &values[idx - 1]);
+            let placeholder = format!("#{idx}");
+            let value = &values[idx - 1];
+            let uses = expansion.matches(&placeholder).count();
+            let length = (expansion.chars().count() + uses * value.chars().count())
+                .saturating_sub(uses * placeholder.chars().count());
+            if length > max_length {
+                self.budget.exceed();
+                return (node.verbatim().to_string(), 0);
+            }
+            expansion = expansion.replace(&placeholder, value);
+        }
+        if !self.budget.spend(expansion.chars().count()) {
+            return (node.verbatim().to_string(), 0);
         }
         (expansion, consumed)
     }
 
+    /// `_parse_latex_fragment_to_text`. Past the budget the fragment is kept
+    /// as written: parsing it again would expand its macros again. A
+    /// divergence for safety: past [`MAX_FRAGMENT_DEPTH`] nested fragments
+    /// (`\newcommand\a[1]{\a{#1}}` re-enters here once per expansion) the
+    /// fragment is kept as written too — Python stops such a chain at its
+    /// recursion limit, a native stack would overflow first.
     fn parse_latex_fragment_to_text(&self, fragment: &str) -> String {
-        self.nodes_to_text(&parse(fragment))
+        if self.budget.is_exhausted() || self.fragment_depth.get() >= MAX_FRAGMENT_DEPTH {
+            return fragment.to_string();
+        }
+        self.fragment_depth.set(self.fragment_depth.get() + 1);
+        let text = self.nodes_to_text(&parse(fragment));
+        self.fragment_depth.set(self.fragment_depth.get() - 1);
+        text
     }
 
     // -- text extraction (`utils/text.py`) -----------------------------------------
@@ -2829,16 +2953,31 @@ impl Converter {
             }
         };
 
+        // docling#5504: what follows a row's `\\` — whitespace, `\hline`,
+        // `\bottomrule` after the last one — is no row of one empty cell; a
+        // trailing cell is kept when the row has cells or it has content.
+        let finish_row = |current_cell: &mut Vec<N>,
+                          current_row: &mut Vec<Option<PendingCell>>,
+                          rows: &mut Vec<Vec<Option<PendingCell>>>| {
+            if !current_cell.is_empty()
+                && (!current_row.is_empty()
+                    || self.contains_math(current_cell)
+                    || !self.nodes_to_text(current_cell).trim().is_empty())
+            {
+                finish_cell(current_cell, current_row, 1, 1);
+            }
+            current_cell.clear();
+            if !current_row.is_empty() {
+                rows.push(std::mem::take(current_row));
+            }
+        };
+
         for n in nodelist {
             match &n.kind {
                 K::Macro { name, .. } => match name.as_str() {
-                    "\\" => {
-                        if !current_cell.is_empty() {
-                            finish_cell(&mut current_cell, &mut current_row, 1, 1);
-                        }
-                        if !current_row.is_empty() {
-                            rows.push(std::mem::take(&mut current_row));
-                        }
+                    // `\tabularnewline` ends a row like `\\` (docling#5560).
+                    "\\" | "tabularnewline" => {
+                        finish_row(&mut current_cell, &mut current_row, &mut rows);
                     }
                     "multicolumn" | "multirow" => {
                         // Upstream slices the environment's text with the
@@ -2892,12 +3031,7 @@ impl Converter {
                 _ => current_cell.push(n.clone()),
             }
         }
-        if !current_cell.is_empty() {
-            finish_cell(&mut current_cell, &mut current_row, 1, 1);
-        }
-        if !current_row.is_empty() {
-            rows.push(current_row);
-        }
+        finish_row(&mut current_cell, &mut current_row, &mut rows);
         if rows.is_empty() {
             return None;
         }
@@ -3639,15 +3773,16 @@ fn replace_shortcuts(segment: &str, shortcuts: &[(String, String)]) -> String {
     fuzz_re().replace_all(&s, "").into_owned()
 }
 
-/// Every `\name` not followed by an ASCII letter, replaced by `def`.
-fn replace_macro_calls(s: &str, name: &str, def: &str) -> String {
+/// Every `\name` not followed by an ASCII letter, replaced by `def` while
+/// `allow()` grants it (the [`MacroBudget`]); the rest stay as written.
+fn replace_macro_calls(s: &str, name: &str, def: &str, mut allow: impl FnMut() -> bool) -> String {
     let pattern = format!("\\{name}");
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find(&pattern) {
         let after = &rest[i + pattern.len()..];
         out.push_str(&rest[..i]);
-        if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        if after.starts_with(|c: char| c.is_ascii_alphabetic()) || !allow() {
             out.push_str(&pattern);
         } else {
             out.push_str(def);

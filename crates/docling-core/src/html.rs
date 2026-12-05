@@ -767,8 +767,13 @@ impl<'a> Serializer<'a> {
         let mut post_processed = false;
 
         // A text item that is only a wrapper around one inline group renders
-        // as that group.
-        let inline_child = if Self::text(item).is_empty() && children.len() == 1 {
+        // as that group — `get_inline_content_group`. A title or section
+        // header only needs the group first: its section body may follow
+        // (docling-core 2.109, docling-core#933).
+        let heading = matches!(label, "title" | "section_header");
+        let inline_child = if Self::text(item).is_empty()
+            && (children.len() == 1 || (heading && !children.is_empty()))
+        {
             self.resolve(children[0])
                 .filter(|c| Self::is_group(c) && Self::label(c) == "inline")
         } else {
@@ -823,10 +828,20 @@ impl<'a> Serializer<'a> {
         } else if is_formula {
             text = Self::formula(&text, inline, has_inline_repr);
         } else if is_code {
-            text = if inline {
-                format!("<code>{text}</code>")
-            } else {
-                format!("<pre><code>{text}</code></pre>")
+            // docling-core#1039 (2.109): a code block names its language
+            // label lowercased in `class="language-…"`, none for `unknown`.
+            let lang = item
+                .get("code_language")
+                .and_then(Value::as_str)
+                .filter(|l| !l.is_empty() && *l != "unknown")
+                .map(str::to_ascii_lowercase);
+            text = match lang {
+                _ if inline => format!("<code>{text}</code>"),
+                Some(lang) => format!(
+                    "<pre><code class=\"language-{}\">{text}</code></pre>",
+                    escape(&lang, true)
+                ),
+                None => format!("<pre><code>{text}</code></pre>"),
             };
         } else if label == "list_item" {
             let mut text_parts: Vec<String> = Vec::new();
@@ -868,7 +883,9 @@ impl<'a> Serializer<'a> {
             text = Self::post_process(text, fmt, hyperlink);
         }
 
-        if !has_inline_repr && label != "list_item" && !children.is_empty() {
+        // The leading inline group is already visited; a heading's body
+        // children follow it.
+        if label != "list_item" && (!has_inline_repr || children.len() > 1) {
             let nested = self.parts(item, inline).join("\n");
             if !nested.is_empty() {
                 text = if text.is_empty() {
@@ -1104,7 +1121,9 @@ impl<'a> Serializer<'a> {
                         }
                         None => String::new(),
                     },
-                    None => escape(cell.text.trim(), true),
+                    // docling-core 2.109 (docling-core#1063): a multi-line
+                    // plain cell keeps its line breaks as `<br>`.
+                    None => escape(cell.text.trim(), true).replace('\n', "<br>"),
                 };
                 let tag = if cell.column_header || cell.row_header || cell.row_section {
                     "th"
@@ -1482,13 +1501,12 @@ impl<'a> Serializer<'a> {
             .copied()
             .filter(|id| !parents.contains(id))
             .collect();
-        // `to_child` links form a tree (or a DAG, whose shared cells upstream
-        // renders once per parent) in a well-formed graph, but an XBRL
-        // instance's key-value graph can close a cycle — a cell that is its
-        // grandchild's child — and upstream's recursion then never returns.
-        // The cells on the current descent are tracked; a link back onto one
-        // of them contributes nothing.
-        let mut path: HashSet<u64> = HashSet::new();
+        // docling-core 2.109 (docling-core#923): each cell is rendered once
+        // per graph — a cell shared by several parents (a DAG) only under the
+        // first parent that reaches it, which also ends a cycle (an XBRL
+        // instance's key-value graph can close one). A cell whose children
+        // were all rendered elsewhere keeps its own `<li>`.
+        let mut rendered: HashSet<u64> = HashSet::new();
         let mut parts = vec![format!("<div class=\"{class}\">")];
         if !roots.is_empty() {
             parts.push(format!("<ul class=\"{class}\">"));
@@ -1498,11 +1516,9 @@ impl<'a> Serializer<'a> {
                 child_links: &HashMap<u64, Vec<u64>>,
                 value_links: &BTreeMap<u64, Vec<u64>>,
                 cells: &HashMap<u64, &Value>,
-                path: &mut HashSet<u64>,
+                rendered: &mut HashSet<u64>,
             ) -> String {
-                if !path.insert(id) {
-                    return String::new();
-                }
+                rendered.insert(id);
                 let mut text = cell_text(id);
                 if let Some(values) = value_links.get(&id) {
                     let vals: Vec<String> = values
@@ -1512,20 +1528,36 @@ impl<'a> Serializer<'a> {
                         .collect();
                     text = format!("<strong>{text}</strong>: {}", vals.join(", "));
                 }
-                let out = match child_links.get(&id) {
-                    Some(children) if !children.is_empty() => {
-                        let mut out = vec![format!("<li>{text}</li>"), "<ul>".to_string()];
-                        for &c in children {
-                            out.push(render(c, cell_text, child_links, value_links, cells, path));
+                let children: Vec<u64> = child_links
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| !rendered.contains(c))
+                    .collect();
+                if !children.is_empty() {
+                    let mut out = vec![format!("<li>{text}</li>"), "<ul>".to_string()];
+                    for c in children {
+                        // An earlier sibling's subtree may have rendered it.
+                        if rendered.contains(&c) {
+                            continue;
                         }
-                        out.push("</ul>".to_string());
-                        out.join("\n")
+                        out.push(render(
+                            c,
+                            cell_text,
+                            child_links,
+                            value_links,
+                            cells,
+                            rendered,
+                        ));
                     }
-                    _ if value_links.contains_key(&id) => format!("<li>{text}</li>"),
-                    _ => String::new(),
-                };
-                path.remove(&id);
-                out
+                    out.push("</ul>".to_string());
+                    out.join("\n")
+                } else if value_links.contains_key(&id) || child_links.contains_key(&id) {
+                    format!("<li>{text}</li>")
+                } else {
+                    String::new()
+                }
             }
             for root in roots {
                 parts.push(render(
@@ -1534,7 +1566,7 @@ impl<'a> Serializer<'a> {
                     &child_links,
                     &value_links,
                     &cells,
-                    &mut path,
+                    &mut rendered,
                 ));
             }
             parts.push("</ul>".to_string());
@@ -1556,6 +1588,76 @@ impl<'a> Serializer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn body_html(json: &str) -> String {
+        let json: Value = serde_json::from_str(json).unwrap();
+        let options = HtmlExportOptions::default();
+        Serializer::new(&json, &options).serialize_body()
+    }
+
+    /// #1289 K10 (docling-core#1063, 2.109): a multi-line plain table cell
+    /// keeps its line breaks as `<br>`.
+    #[test]
+    fn multi_line_table_cell_breaks() {
+        let body = body_html(
+            r##"{"name":"t","body":{"self_ref":"#/body","children":[{"$ref":"#/tables/0"}],"content_layer":"body","label":"unspecified"},
+            "groups":[],"texts":[],"pictures":[],
+            "tables":[{"self_ref":"#/tables/0","parent":{"$ref":"#/body"},"children":[],"content_layer":"body","label":"table",
+               "captions":[],"footnotes":[],
+               "data":{"num_rows":1,"num_cols":1,"table_cells":[{"text":"Expedited\nOvernight","start_row_offset_idx":0,"end_row_offset_idx":1,"start_col_offset_idx":0,"end_col_offset_idx":1,"row_span":1,"col_span":1,"column_header":false,"row_header":false,"row_section":false}]}}]}"##,
+        );
+        assert_eq!(
+            body,
+            "<table><tbody><tr><td>Expedited<br>Overnight</td></tr></tbody></table>"
+        );
+    }
+
+    /// #1289 K10 (docling-core#923, 2.109): each key-value graph cell is
+    /// rendered once — a cell shared by two parents only under the first,
+    /// and a parent whose only child was rendered elsewhere keeps its own
+    /// `<li>`; a cycle ends.
+    #[test]
+    fn graph_cells_render_once() {
+        let cell =
+            |id: u64, text: &str| serde_json::json!({"cell_id": id, "text": text, "label": "key"});
+        let link = |s: u64, t: u64, label: &str| serde_json::json!({"source_cell_id": s, "target_cell_id": t, "label": label});
+        // 0 → {1, 2}; 1 → 3; 2 → 3 (shared); 3 → 4 → 3 (cycle).
+        let graph = serde_json::json!({
+            "cells": [cell(0, "Root"), cell(1, "A"), cell(2, "B"), cell(3, "Shared"), cell(4, "Leaf")],
+            "links": [link(0, 1, "to_child"), link(0, 2, "to_child"), link(1, 3, "to_child"),
+                      link(2, 3, "to_child"), link(3, 4, "to_child"), link(4, 3, "to_child"),
+                      link(4, 3, "to_value")],
+        });
+        assert_eq!(
+            Serializer::graph(&graph, "key-value-region"),
+            "<div class=\"key-value-region\">\n<ul class=\"key-value-region\">\n\
+             <li>Root</li>\n<ul>\n<li>A</li>\n<ul>\n<li>Shared</li>\n<ul>\n\
+             <li><strong>Leaf</strong>: Shared</li>\n</ul>\n</ul>\n\
+             <li>B</li>\n</ul>\n</ul>\n</div>"
+        );
+    }
+
+    /// #1289 K11 (docling-core#933, 2.109): a section header with no text
+    /// whose first child is an inline group is a rich heading even when its
+    /// section body follows the group.
+    #[test]
+    fn rich_heading_with_section_children() {
+        let body = body_html(
+            r##"{"name":"t","body":{"self_ref":"#/body","children":[{"$ref":"#/texts/0"}],"content_layer":"body","label":"unspecified"},
+            "groups":[{"self_ref":"#/groups/0","parent":{"$ref":"#/texts/0"},"children":[{"$ref":"#/texts/1"},{"$ref":"#/texts/2"}],"content_layer":"body","label":"inline","name":"group"}],
+            "texts":[
+              {"self_ref":"#/texts/0","parent":{"$ref":"#/body"},"children":[{"$ref":"#/groups/0"},{"$ref":"#/texts/3"}],"content_layer":"body","label":"section_header","level":1,"text":"","orig":""},
+              {"self_ref":"#/texts/1","parent":{"$ref":"#/groups/0"},"children":[],"content_layer":"body","label":"text","text":"Rich","orig":"Rich","formatting":{"bold":true,"italic":false,"underline":false,"strikethrough":false,"script":"baseline"}},
+              {"self_ref":"#/texts/2","parent":{"$ref":"#/groups/0"},"children":[],"content_layer":"body","label":"text","text":"heading","orig":"heading"},
+              {"self_ref":"#/texts/3","parent":{"$ref":"#/texts/0"},"children":[],"content_layer":"body","label":"text","text":"Body.","orig":"Body."}],
+            "pictures":[],"tables":[]}"##,
+        );
+        // docling-core 2.109's `HTMLDocSerializer` output of the same document.
+        assert_eq!(
+            body,
+            "<h2><span class='inline-group'><strong>Rich</strong>heading</span></h2>\n<p>Body.</p>"
+        );
+    }
 
     /// #1009 (docling-core#675): a picture's footnotes close its `<figure>`;
     /// a code item with a caption or footnote is wrapped in a `<figure>`
@@ -1755,6 +1857,16 @@ mod tests {
             location: None,
         };
 
+        // docling-core#1039: a code block's language label, lowercased.
+        assert_eq!(
+            body(vec![Node::Code {
+                language: Some("Python".into()),
+                text: "x = 1".into(),
+                orig: None,
+                pretty: None,
+            }]),
+            "<pre><code class=\"language-python\">x = 1</code></pre>"
+        );
         assert_eq!(
             body(vec![code("conda create -n <CONDA_NAME>\nDict<str> x = \"<div>\";")]),
             "<pre><code>conda create -n &lt;CONDA_NAME&gt;\nDict&lt;str&gt; x = \"&lt;div&gt;\";</code></pre>"

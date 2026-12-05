@@ -1046,6 +1046,14 @@ impl<'s> Walker<'s> {
     /// `_add_odf_child`.
     fn add_child(&mut self, el: XmlNode, parent: Option<usize>, layer: Option<ContentLayer>) {
         let first_new = self.tree.items.len();
+        // docling#5497: a hidden paragraph or heading goes to the invisible
+        // layer (hidden spans and the hidden paragraphs of list items, cells
+        // and notes were cut from the part before the walk).
+        let layer = if super::odf::hides_text(self.styles, el) {
+            Some(ContentLayer::Invisible)
+        } else {
+            layer
+        };
         match el.tag_name().name() {
             "h" => {
                 self.add_heading(el, parent, layer);

@@ -110,7 +110,7 @@ own output options next to the shared ones.
 | `redact_deny_terms` | comma-separated terms | unset | `--redact-deny-terms` | `redact_deny_terms` (str or list) | `redactDenyTerms` | With `redact_pii`: always redacted, as `[REDACTED]` (whole words, case-insensitive) — a project code name, a client the NER misses. |
 | `redact_allow_patterns` | regexes, one per line | unset | `--redact-allow-pattern` (repeatable) | `redact_allow_patterns` (str or list) | `redactAllowPatterns` | With `redact_pii` (#694): a flagged span that matches one of these in full is never redacted, whichever detector flagged it — the document's own part numbers (`[A-Z]{2}\d{6}`), record IDs, ticket formats. An invalid regex is rejected by name. |
 | `redact_ner_min_score` | 0.0–1.0 | 0.85 | `--redact-ner-min-score` | `redact_ner_min_score` | `redactNerMinScore` | With `redact_pii`: the NER detector's minimum confidence for a name, organization or location. |
-| `pipeline` | `standard` \| `vlm` | `standard` | `--pipeline` | `pipeline` | `pipeline` | The remote vision-model pipeline instead of the local ML stack (#77); the `vlm_*` options are inert under `standard`. |
+| `pipeline` | `standard` \| `vlm` | `standard` | `--pipeline` | `pipeline` | `pipeline` | The remote vision-model pipeline instead of the local ML stack (#77); the `vlm_*` options are inert under `standard`. On serve the operator's policy applies (#1304): `--allowed-pipelines` / `DOCLING_SERVE_ALLOWED_PIPELINES` refuses another one with a 422, and `--default-pipeline` / `DOCLING_SERVE_DEFAULT_PIPELINE` is what an unnamed request gets. |
 | `vlm_endpoint` | URL | `DOCLING_RS_VLM_ENDPOINT` | `--vlm-endpoint` | `vlm_endpoint` | `vlmEndpoint` | OpenAI-compatible endpoint for `pipeline=vlm`. serve: a request-supplied endpoint needs `--allow-url-fetch`. |
 | `vlm_model` | string | `DOCLING_RS_VLM_MODEL` | `--vlm-model` | `vlm_model` | `vlmModel` | Model name for `pipeline=vlm`. |
 | `vlm_api_key` | string | `DOCLING_RS_VLM_API_KEY` | `--vlm-api-key` | `vlm_api_key` | `vlmApiKey` | Bearer token for the endpoint. |
@@ -233,7 +233,9 @@ codec or copybook when the conversion runs.
   serve's `/v1/config` lists them as `tesseract_languages`).
   `DOCLING_TESSERACT` names the binary, `DOCLING_RS_TESSERACT_PSM` a page
   segmentation mode (unset = Tesseract's automatic 3; 6 = one uniform block,
-  11 = sparse text),
+  11 = sparse text), `DOCLING_RS_TESSERACT_DPI=0` drops the `--dpi`
+  render-resolution hint so Tesseract estimates it (docling's
+  `embed_render_dpi=False`, docling#5564; on by default),
   `DOCLING_RS_TESSDATA_DIR` the data directory (`TESSDATA_PREFIX` is honoured
   by Tesseract itself). A missing binary or traineddata warns and degrades
   to no OCR, like a missing model; under `force_full_page_ocr` it is an
@@ -372,8 +374,18 @@ models load.
   unset: `unlimited*` → the model card's `<image>document parsing.` (any
   other phrasing returns an empty completion) plus the
   `skip_special_tokens=false` request flag its grounding markers need;
-  `chandra*` → docling's Chandra layout prompt; everything else the
-  DocLang-eliciting default.
+  `chandra*` → docling's Chandra layout prompt; `granite-docling-v2*`
+  (`granite_docling_v2*`; docling's default VLM preset since 2.155,
+  docling#5612/#5693) → `<doclang>`, with `skip_special_tokens=false`,
+  stop strings `</doclang>` / `<|end_of_text|>` and
+  `include_stop_str_in_output=true`; everything else the DocLang-eliciting
+  default. Our 600 s request timeout (`DOCLING_RS_VLM_TIMEOUT`) stays the
+  same for v2 — docling's 90 s / 180 s preset timeouts would cut off the
+  CPU-served endpoints #311 measured.
+- A DocTags page that carries text and `<loc_N>` coordinates but no
+  element tag — the server dropped the special tokens — is still read and
+  reported as a page error, so the result is a partial success
+  (docling#5473).
 - serve: a request-supplied `vlm_endpoint` is outbound traffic steered by
   the caller, so it needs `--allow-url-fetch` and passes the same SSRF
   resolution check as URL inputs (private/loopback endpoints refused;
@@ -443,7 +455,8 @@ models load.
   encrypted entries, `..` paths, and entries over the limits — 10 000
   entries, 256 MiB per entry, 1 GiB in all, a 200:1 compression ratio
   (`DOCLING_RS_ZIP_MAX_ENTRIES` / `_MAX_ENTRY_MB` / `_MAX_TOTAL_MB` /
-  `_MAX_RATIO`, `ArchiveLimits::from_env`). A directory sweep does not open
+  `_MAX_RATIO`, `ArchiveLimits::from_env`; a METS-GBS `.tar.gz` is read
+  under the same entry / size knobs, #1297). A directory sweep does not open
   archives it finds — only explicitly named ones expand. Library:
   `DocumentConverter::convert_archive(reader)`, a lazy iterator of
   `Converted` / `Skipped` / `Failed` outcomes (`docling::archive`); Python

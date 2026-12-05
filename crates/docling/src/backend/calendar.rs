@@ -1030,7 +1030,10 @@ fn describe_rrule(raw: &str) -> Option<String> {
         text.push_str(&format!(" in {}", describe_bymonth(v)?));
     }
     if let Some(v) = get("BYDAY") {
-        let every = matches!(freq.as_str(), "MONTHLY" | "YEARLY");
+        // Every such day in a monthly or yearly rule — unless BYMONTHDAY
+        // limits it (docling#5550: `BYDAY=FR;BYMONTHDAY=13` is "on Friday
+        // on the 13th", not "on every Friday").
+        let every = matches!(freq.as_str(), "MONTHLY" | "YEARLY") && get("BYMONTHDAY").is_none();
         text.push_str(&format!(" on {}", describe_byday(v, every)?));
     }
     if let Some(v) = get("BYMONTHDAY") {
@@ -1419,7 +1422,14 @@ fn time_fields(entry: &Component) -> Vec<String> {
                 fields.push(format!("End: {}", format_property_time(end)));
             }
         }
-        (Some(prop), None) => fields.push(format!("{start_label}: {}", prop.value())),
+        (Some(prop), None) => {
+            fields.push(format!("{start_label}: {}", prop.value()));
+            // The end may still be a value this reads (docling#5553): kept,
+            // as for an entry without a start at all.
+            if let Some(end) = end_prop {
+                fields.push(format!("End: {}", format_property_time(end)));
+            }
+        }
         (Some(_), Some(start)) if start.all_day() && entry.name == "VEVENT" => {
             // DTEND of an all-day entry is exclusive: a one-day event ends the
             // next day.
@@ -1441,7 +1451,14 @@ fn time_fields(entry: &Component) -> Vec<String> {
                     fields.push(format!("Start: {} (all day)", format_time(&start)));
                     fields.push(format!("End: {} (all day)", last.iso()));
                 }
-                _ => fields.push(format!("Date: {} (all day)", format_time(&start))),
+                _ => {
+                    fields.push(format!("Date: {} (all day)", format_time(&start)));
+                    // An end the producer wrote in a form this does not
+                    // read is kept rather than dropped (docling#5553).
+                    if let (Some(prop), None) = (end_prop, &end) {
+                        fields.push(format!("End: {}", format_property_time(prop)));
+                    }
+                }
             }
         }
         (Some(_), Some(start)) => {
@@ -1777,10 +1794,56 @@ mod tests {
             ),
             ("FREQ=MONTHLY;BYDAY=-1FR", "Monthly on the last Friday"),
             ("FREQ=WEEKLY;BYDAY=MO", "Weekly on Monday"),
+            // docling#5550 (#1303): BYMONTHDAY limits the weekday.
+            (
+                "FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13",
+                "Monthly on Friday on the 13th",
+            ),
         ];
         for (rule, expected) in cases {
             assert_eq!(describe_rrule(rule).as_deref(), Some(expected), "{rule}");
         }
+    }
+
+    /// docling#5553 (#1303): an end is kept when the start cannot be read,
+    /// and an all-day event's end in a form this does not read is kept as
+    /// written instead of dropped.
+    #[test]
+    fn unreadable_start_or_all_day_end_keeps_the_end() {
+        let texts = |props: &str| -> Vec<String> {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Repro//EN\r\nBEGIN:VEVENT\r\n\
+                 UID:e@example.com\r\nSUMMARY:Party\r\n{props}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            let src = SourceDocument::from_bytes(
+                "t.ics",
+                crate::format::InputFormat::Calendar,
+                raw.into_bytes(),
+            );
+            let doc = CalendarBackend.convert(&src).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+            v["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["text"].as_str().map(str::to_string))
+                .collect()
+        };
+        let got = texts("DTSTART:soon\r\nDTEND:20261115T120000Z\r\n");
+        assert!(got.iter().any(|t| t == "Start: soon"), "{got:?}");
+        assert!(
+            got.iter().any(|t| t == "End: 2026-11-15 12:00 UTC"),
+            "{got:?}"
+        );
+        let got = texts("DTSTART;VALUE=DATE:20261115\r\nDTEND:2026-11-16 00:00:00\r\n");
+        assert!(
+            got.iter().any(|t| t == "Date: 2026-11-15 (all day)"),
+            "{got:?}"
+        );
+        assert!(
+            got.iter().any(|t| t == "End: 2026-11-16 00:00:00"),
+            "{got:?}"
+        );
     }
 
     /// docling#5391 (`test_end_without_start_is_retained`): an entry with a

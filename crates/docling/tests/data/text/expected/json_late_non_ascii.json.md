@@ -1,4 +1,4 @@
-```
+```json
 {
     "key1": "string_value",
     "key2": 1234,

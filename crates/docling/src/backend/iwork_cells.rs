@@ -128,10 +128,12 @@ fn is_numeric(ty: u8) -> bool {
     )
 }
 
-/// `iwa_cell_text`: the text of one packed cell, `None` for an empty cell or
-/// one holding a number.
+/// `iwa_cell_text`: what one packed cell shows ([`render`]) — text, and
+/// since docling#5215 (#1296) numbers, currencies, dates, durations and
+/// checkboxes in Pages and Keynote tables too, as Numbers shows them; `None`
+/// for an empty cell.
 pub(crate) fn cell_text(storage: &[u8], start: usize, values: &CellValues) -> Option<String> {
-    cell(storage, start, values).and_then(|c| c.text)
+    render(cell(storage, start, values).as_ref())
 }
 
 /// `iwa_cell`: one packed cell in either layout, `None` when the bytes there

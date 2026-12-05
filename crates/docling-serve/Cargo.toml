@@ -49,8 +49,8 @@ otel = [
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
-docling = { path = "../docling", version = "=2.96.0" }
-docling-core = { path = "../docling-core", version = "=2.96.0", default-features = false }
+docling = { path = "../docling", version = "=2.96.1" }
+docling-core = { path = "../docling-core", version = "=2.96.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
@@ -74,6 +74,9 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 # Parse URL-fetch inputs to validate the host against the SSRF IP block-list
 # before connecting (already in the graph via ureq).
 url = "2"
+# RFC 6266 download names (docling-serve#732): the ASCII `filename` is the
+# name's NFKD form. Already in the graph through docling.
+unicode-normalization = "0.1"
 # Structured logs + spans (#297): every request logs through `tracing`
 # (RUST_LOG-filtered, default info) and the same spans feed the optional
 # OTel export below.

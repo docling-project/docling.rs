@@ -889,7 +889,10 @@ pub(super) const MAX_TABLE_DEPTH: u32 = 64;
 struct ListState {
     counters: HashMap<(String, i64), i64>, // (numId, ilvl) -> running number
     numbered_headers: HashMap<u8, u64>,    // heading level -> running number
-    list_run_base: Option<i64>,            // base ilvl of the current contiguous list run
+    /// The last numbered heading's counter per `(numId, ilvl)`
+    /// (docling#5555's `heading_counters`), for [`numbered_heading_marker`].
+    heading_counters: HashMap<(String, i64), i64>,
+    list_run_base: Option<i64>, // base ilvl of the current contiguous list run
     /// The `numId` of the last list item emitted, while docling would still
     /// reuse its ListGroup: cleared by any non-empty body block (its
     /// `_end_list_on_body_text` / a parent change), kept across an empty
@@ -1250,15 +1253,27 @@ fn handle_paragraph_body(
             });
             let text = if visibly_numbered {
                 let docling_level = level.saturating_sub(1).max(1);
-                let text = numbered_heading_text(&mut state.numbered_headers, docling_level, &text);
+                let authored = text;
+                let mut text =
+                    numbered_heading_text(&mut state.numbered_headers, docling_level, &authored);
                 if let Some((num_id, ilvl)) = &numbering {
+                    let counter = state.numbered_headers[&docling_level] as i64;
                     sync_heading_counter(
                         &mut state.counters,
                         ctx.num_levels,
-                        state.numbered_headers[&docling_level] as i64,
+                        counter,
                         num_id,
                         *ilvl,
                     );
+                    if let Some(marker) = numbered_heading_marker(
+                        &mut state.heading_counters,
+                        ctx.num_levels,
+                        counter,
+                        num_id,
+                        *ilvl,
+                    ) {
+                        text = format!("{marker} {authored}").trim().to_string();
+                    }
                 }
                 text
             } else {
@@ -1266,6 +1281,11 @@ fn handle_paragraph_body(
             };
             doc.push(Node::Heading { level, text });
             state.seen_heading = true;
+        } else if named != Some(1) {
+            // docling#5522: an empty heading creates nothing, advances no
+            // numbering and leaves an open list open (a Title still closes
+            // it, as docling's Title branch does).
+            return;
         }
         state.end_list_run();
         state.last_list_num_id = None;
@@ -4147,6 +4167,82 @@ pub(super) fn caption_numbering_marker(
 /// counter takes the heading number; a deeper counter of the same `numId`
 /// whose template references this level (`%{ilvl+1}`) restarts, while
 /// unrelated deeper counters keep their state.
+/// A placeholder of `w:lvlText`: `%` and one digit 1–9 (`%113.1.%2` is
+/// `%1`, `13.1.`, `%2`), as the 0-based level it names, with its byte span.
+fn level_placeholders(lvl_text: &str) -> Vec<(usize, usize, i64)> {
+    let b = lvl_text.as_bytes();
+    (0..b.len().saturating_sub(1))
+        .filter(|&i| b[i] == b'%' && (b'1'..=b'9').contains(&b[i + 1]))
+        .map(|i| (i, i + 2, i64::from(b[i + 1] - b'1')))
+        .collect()
+}
+
+/// docling#5555 (`_set_heading_counter` + `_build_heading_marker`): store a
+/// numbered heading's `counter` for `(num_id, ilvl)` — forgetting the deeper
+/// levels of that `numId` — and return the number the level's `w:lvlText`
+/// gives it. Each `%N` is level N-1's last heading counter (its start value
+/// when no heading of that level came under the current parent) in that
+/// level's `numFmt`, `none`/`bullet` levels showing nothing; other template
+/// text is kept (`1.1.%2` → `1.1.3`, `Chapter %1:`); no or an empty
+/// `lvlText` gives an empty number, a template without `%N` (`Annex`) is
+/// the number as is. `None` — the caller keeps the dotted counters of
+/// [`numbered_heading_text`] — for a level outside numbering.xml or a
+/// template that only joins the decimal counters of levels 0..=ilvl
+/// (`%1.%2.` → `1.2`).
+pub(super) fn numbered_heading_marker(
+    heading_counters: &mut HashMap<(String, i64), i64>,
+    num_levels: &HashMap<(String, i64), NumLevel>,
+    counter: i64,
+    num_id: &str,
+    ilvl: i64,
+) -> Option<String> {
+    heading_counters.retain(|k, _| k.0 != num_id || k.1 < ilvl);
+    heading_counters.insert((num_id.to_string(), ilvl), counter);
+    let level = num_levels.get(&(num_id.to_string(), ilvl))?;
+    let template = level.lvl_text.as_str();
+    let places = level_placeholders(template);
+    let fmt = |l: i64| {
+        num_levels
+            .get(&(num_id.to_string(), l))
+            .and_then(|n| n.num_fmt.as_deref())
+    };
+    let mut rest = String::new();
+    let mut at = 0;
+    for &(s, e, _) in &places {
+        rest.push_str(&template[at..s]);
+        at = e;
+    }
+    rest.push_str(&template[at..]);
+    let only_separators = rest
+        .trim_matches(|c: char| " .)(:[]".contains(c))
+        .is_empty();
+    let in_order = places.iter().map(|p| p.2).eq(0..=ilvl);
+    let all_decimal = !places.iter().any(|p| is_non_decimal_format(fmt(p.2)));
+    if only_separators && in_order && all_decimal {
+        return None;
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for &(s, e, l) in &places {
+        out.push_str(&template[at..s]);
+        at = e;
+        if matches!(fmt(l), Some("none" | "bullet")) {
+            continue;
+        }
+        let n = heading_counters
+            .get(&(num_id.to_string(), l))
+            .copied()
+            .unwrap_or_else(|| {
+                num_levels
+                    .get(&(num_id.to_string(), l))
+                    .map_or(1, |n| n.start)
+            });
+        out.push_str(&format_enum_counter(n, fmt(l)));
+    }
+    out.push_str(&template[at..]);
+    Some(out.trim().to_string())
+}
+
 pub(super) fn sync_heading_counter(
     counters: &mut HashMap<(String, i64), i64>,
     num_levels: &HashMap<(String, i64), NumLevel>,

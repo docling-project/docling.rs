@@ -57,6 +57,9 @@ enum Format {
     Text,
     Doctags,
     Doclang,
+    /// docling-serve#815: the DCLX package — binary, so an entry of a zip
+    /// answer only; no `ExportDocumentResponse` field carries it.
+    Dclx,
 }
 
 impl Format {
@@ -71,20 +74,22 @@ impl Format {
             "text" | "txt" => Self::Text,
             "doctags" => Self::Doctags,
             "doclang" => Self::Doclang,
+            "dclx" => Self::Dclx,
             _ => return None,
         })
     }
 
-    /// The `ExportDocumentResponse` field it fills.
-    fn key(self) -> &'static str {
-        match self {
+    /// The `ExportDocumentResponse` field it fills (none for `dclx`).
+    fn key(self) -> Option<&'static str> {
+        Some(match self {
             Self::Md => "md_content",
             Self::Json => "json_content",
             Self::Html => "html_content",
             Self::Text => "text_content",
             Self::Doctags => "doctags_content",
             Self::Doclang => "doclang_content",
-        }
+            Self::Dclx => return None,
+        })
     }
 
     /// The file extension of its entry in a zip answer (docling-serve's).
@@ -96,6 +101,7 @@ impl Format {
             Self::Text => "txt",
             Self::Doctags => "doctags",
             Self::Doclang => "dclg.xml",
+            Self::Dclx => "dclx",
         }
     }
 }
@@ -116,6 +122,10 @@ fn truthy(v: &str) -> Option<bool> {
         _ => None,
     }
 }
+
+/// docling-serve's 422 for a request registering callbacks when its
+/// `DOCLING_SERVE_ENABLE_CALLBACKS` is off (docling-serve#780/#795).
+pub(crate) const CALLBACKS_DISABLED: &str = "Callbacks are disabled by server policy.";
 
 fn bad_value(name: &str, v: &str) -> ApiError {
     ApiError::Bad(format!("{name}: cannot read {v:?}"))
@@ -187,12 +197,21 @@ pub(crate) fn parse_fields(fields: &[(String, String)]) -> Result<(ConvertOption
             // Only the two pipelines this server has; docling's `asr` /
             // `legacy` select by input format here.
             "pipeline" => {
-                c.pipeline = match value.trim() {
-                    "vlm" => Some("vlm".into()),
-                    _ => None,
-                }
+                // Named either way, so the operator's policy (docling-serve
+                // #715) tells an explicit `standard` from none.
+                c.pipeline = Some(match value.trim() {
+                    "vlm" => "vlm".into(),
+                    _ => "standard".into(),
+                })
             }
             "target_type" => zip = target_is_zip(value)?,
+            // This server sends no callbacks; dropping the field silently
+            // would leave the client waiting for a webhook that never comes,
+            // so it answers as docling-serve does with
+            // `DOCLING_SERVE_ENABLE_CALLBACKS=false`.
+            "callbacks" if !value.trim().is_empty() => {
+                return Err(ApiError::Unsupported(CALLBACKS_DISABLED.into()))
+            }
             // docling's `PictureDescriptionApiOptions` as JSON (#670): its
             // `url` is the endpoint, `params.model` the model, an
             // `Authorization: Bearer …` header the key, `prompt` and
@@ -393,7 +412,8 @@ fn export_document(
         return out;
     };
     for f in &ask.formats {
-        out[f.key()] = match f {
+        let Some(key) = f.key() else { continue };
+        out[key] = match f {
             Format::Md => json!(markdown_string(state, doc, ask.image_mode, opts)),
             // #1258: `placeholder` leaves the pictures' bitmaps out.
             Format::Json => doc.export_to_json_value_with_images(ask.image_mode),
@@ -401,7 +421,7 @@ fn export_document(
             // #613: docling-core's `export_to_text`.
             Format::Text => json!(text_string(state, doc, opts)),
             Format::Doclang => json!(doc.export_to_doclang()),
-            Format::Doctags => Value::Null,
+            Format::Doctags | Format::Dclx => Value::Null,
         };
     }
     out
@@ -483,6 +503,11 @@ pub(crate) fn run(
             body: serde_json::to_vec(&body).expect("the envelope serializes"),
         };
     }
+    // docling-serve#732: an archive of one document is named after it.
+    let archive_name = match items.as_slice() {
+        [(filename, _)] => crate::single_document_zip_filename(filename),
+        _ => None,
+    };
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (filename, item) in items {
@@ -501,7 +526,15 @@ pub(crate) fn run(
             Ok(c) => {
                 let doc = export_document(state, &filename, Some(&c.document), ask, opts);
                 for f in &ask.formats {
-                    let body = match &doc[f.key()] {
+                    let Some(key) = f.key() else {
+                        // `dclx`: the package itself.
+                        entries.push((
+                            format!("{unique}.{}", f.ext()),
+                            docling::dclx::to_dclx_bytes(&c.document),
+                        ));
+                        continue;
+                    };
+                    let body = match &doc[key] {
                         Value::String(s) => s.clone().into_bytes(),
                         Value::Null => continue,
                         other => serde_json::to_vec_pretty(other).expect("JSON serializes"),
@@ -522,7 +555,12 @@ pub(crate) fn run(
     StoredResponse {
         errors: Vec::new(),
         content_type: "application/zip",
-        disposition: Some("attachment; filename=\"converted_docs.zip\"".into()),
+        disposition: Some(crate::content_disposition(
+            archive_name
+                .as_deref()
+                .unwrap_or(crate::DEFAULT_ZIP_FILENAME),
+            crate::DEFAULT_ZIP_FILENAME,
+        )),
         confidence: None,
         redaction: None,
         pdf_repairs: None,
@@ -618,6 +656,10 @@ struct SourceRequest {
     #[serde(default)]
     include_converted_doc: Option<Value>,
     target: Option<Value>,
+    /// docling-serve's task callbacks (docling-serve#780) — refused, see
+    /// [`CALLBACKS_DISABLED`].
+    #[serde(default)]
+    callbacks: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -723,6 +765,9 @@ async fn read_source_request(
     if zip_target {
         fields.push(("target_type".into(), "zip".into()));
     }
+    if !req.callbacks.is_empty() {
+        fields.push(("callbacks".into(), Value::Array(req.callbacks).to_string()));
+    }
     Ok((named, fields))
 }
 
@@ -733,7 +778,8 @@ async fn answer(
     items: Vec<(String, SourceItem)>,
     fields: Vec<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let (opts, ask) = parse_fields(&fields)?;
+    let (mut opts, ask) = parse_fields(&fields)?;
+    state.pipeline_policy.apply(&mut opts.convert.pipeline)?;
     if let Some(msg) = state.overloaded() {
         return Err(ApiError::Overloaded(msg));
     }
@@ -782,7 +828,8 @@ fn submit(
     items: Vec<(String, SourceItem)>,
     fields: Vec<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let (opts, ask) = parse_fields(&fields)?;
+    let (mut opts, ask) = parse_fields(&fields)?;
+    state.pipeline_policy.apply(&mut opts.convert.pipeline)?;
     if let Some(msg) = state.overloaded() {
         return Err(ApiError::Overloaded(msg));
     }
@@ -1135,7 +1182,10 @@ pub(crate) fn run_chunks(
         return StoredResponse {
             errors: Vec::new(),
             content_type: "application/zip",
-            disposition: Some("attachment; filename=\"converted_docs.zip\"".into()),
+            disposition: Some(crate::content_disposition(
+                crate::DEFAULT_ZIP_FILENAME,
+                crate::DEFAULT_ZIP_FILENAME,
+            )),
             confidence: None,
             redaction: None,
             pdf_repairs: None,
@@ -1168,7 +1218,8 @@ async fn chunk_answer(
     items: Vec<(String, SourceItem)>,
     fields: Vec<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let (opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    let (mut opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    state.pipeline_policy.apply(&mut opts.convert.pipeline)?;
     if let Some(msg) = state.overloaded() {
         return Err(ApiError::Overloaded(msg));
     }
@@ -1197,7 +1248,8 @@ fn chunk_submit(
     items: Vec<(String, SourceItem)>,
     fields: Vec<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let (opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    let (mut opts, _, chunk) = split_chunk_fields(kind, &fields)?;
+    state.pipeline_policy.apply(&mut opts.convert.pipeline)?;
     if let Some(msg) = state.overloaded() {
         return Err(ApiError::Overloaded(msg));
     }

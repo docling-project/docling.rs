@@ -531,3 +531,127 @@ fn skips_a_calendar_part_that_cannot_be_decoded() {
     )));
     assert!(md.ends_with("See the invitation."), "{md}");
 }
+
+// --- 2026-12 sync (#1299): RFC 3676 format=flowed, docling#5500/#5557 ---
+
+/// A `format=flowed` message (`params` appended to its content type).
+fn flowed(params: &str, body: &[u8]) -> Vec<u8> {
+    let mut m = format!(
+        "From: alice@example.com\nSubject: Flowed\nMIME-Version: 1.0\n\
+         Content-Type: text/plain; charset=\"utf-8\"; format=flowed{params}\n\n"
+    )
+    .into_bytes();
+    m.extend_from_slice(body);
+    m
+}
+
+fn text_of(doc: &DoclingDocument) -> Vec<String> {
+    texts(doc).into_iter().map(|(t, _)| t).collect()
+}
+
+/// `test_email_backend_joins_soft_line_breaks_of_flowed_text`, every case.
+#[test]
+fn joins_soft_line_breaks_of_flowed_text() {
+    let cases: &[(&str, &[u8], &[&str])] = &[
+        (
+            "",
+            b"This line was \nsoft wrapped.\n",
+            &["This line was soft wrapped."],
+        ),
+        (
+            "",
+            b"> Quoted text that \n> was wrapped too.\n",
+            &["> Quoted text that was wrapped too."],
+        ),
+        ("", b"> Quoted \n>> deeper\n", &["> Quoted \n>> deeper"]),
+        ("", b" >not a quote \nnext\n", &[">not a quote next"]),
+        (
+            "; delsp=yes",
+            "日本語の長い文章を \n折り返しました。\n".as_bytes(),
+            &["日本語の長い文章を折り返しました。"],
+        ),
+        (
+            "; delsp*=us-ascii''YES",
+            b"Wrapped \nline.\n",
+            &["Wrappedline."],
+        ),
+        (
+            "",
+            b"Hi Bob, \n\nThis is a long line that \nwas wrapped.\n",
+            &["Hi Bob,", "This is a long line that was wrapped."],
+        ),
+        ("", b"Thanks \n-- \nAlice\n", &["Thanks \n-- \nAlice"]),
+        (
+            "",
+            b"Caf\xe9 au lait was \nsoft wrapped here.\n",
+            &["Caf\u{fffd} au lait was soft wrapped here."],
+        ),
+    ];
+    for (params, body, expected) in cases {
+        let got = text_of(&convert(flowed(params, body)));
+        let mut want = vec!["Flowed".to_string(), "From: alice@example.com".to_string()];
+        want.extend(expected.iter().map(|s| s.to_string()));
+        assert_eq!(got, want, "params {params:?}");
+    }
+}
+
+/// `test_email_backend_exports_flowed_text_without_hard_breaks`.
+#[test]
+fn exports_flowed_text_without_hard_breaks() {
+    let doc = convert(flowed(
+        "",
+        b"This is a long line that \nwas soft wrapped by the \nclient.\n",
+    ));
+    assert!(md(&doc).ends_with("This is a long line that was soft wrapped by the client."));
+}
+
+/// `test_email_backend_unflows_only_the_flowed_part`.
+#[test]
+fn unflows_only_the_flowed_part() {
+    let eml = b"From: alice@example.com\nSubject: Mixed\nMIME-Version: 1.0\n\
+        Content-Type: multipart/mixed; boundary=\"B\"\n\n\
+        --B\nContent-Type: text/plain; charset=\"utf-8\"; format=flowed\n\n\
+        Same text \nhere.\n\
+        --B\nContent-Type: text/plain; charset=\"utf-8\"\n\
+        Content-Disposition: attachment; filename=\"notes.txt\"\n\n\
+        Attached text \nstays.\n\
+        --B\nContent-Type: text/plain; charset=\"utf-8\"\n\n\
+        Same text \nhere.\n\
+        --B--\n";
+    assert_eq!(
+        text_of(&convert(eml.to_vec())),
+        [
+            "Mixed",
+            "From: alice@example.com",
+            "Same text here.",
+            "Same text \nhere."
+        ]
+    );
+}
+
+/// `test_email_backend_ignores_flowed_parts_inside_attachment_containers`:
+/// a named inline part inside an attachment multipart is no body, and an
+/// empty `filename=""` names nothing.
+#[test]
+fn ignores_flowed_parts_inside_attachment_containers() {
+    let eml = b"From: alice@example.com\nSubject: Nested\nMIME-Version: 1.0\n\
+        Content-Type: multipart/mixed; boundary=\"B\"\n\n\
+        --B\nContent-Type: multipart/mixed; boundary=\"C\"\n\
+        Content-Disposition: attachment; filename=\"bundle.bin\"\n\n\
+        --C\nContent-Type: text/plain; charset=\"utf-8\"; format=flowed\n\
+        Content-Disposition: inline; filename=\"inner.txt\"\n\n\
+        Inner text \nstays.\n\
+        --C--\n\
+        --B\nContent-Type: text/plain; charset=\"utf-8\"\n\
+        Content-Disposition: x-custom; filename=\"\"\n\n\
+        Fixed text \nkeeps its break.\n\
+        --B--\n";
+    assert_eq!(
+        text_of(&convert(eml.to_vec())),
+        [
+            "Nested",
+            "From: alice@example.com",
+            "Fixed text \nkeeps its break."
+        ]
+    );
+}

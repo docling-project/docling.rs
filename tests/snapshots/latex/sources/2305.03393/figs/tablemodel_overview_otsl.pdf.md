@@ -26,7 +26,15 @@ unit
 
 150
 
-unit Standardized Images Encoder BBox Decoder Structure Decoder BBoxes
+unit Standardized
+
+Images Encoder BBox
+
+Decoder
+
+Structure
+
+Decoder BBoxes
 
 1
 
@@ -44,7 +52,9 @@ unit Standardized Images Encoder BBox Decoder Structure Decoder BBoxes
 
 Structure Tags
 
-in OTSL format BBoxes in sync with tag sequence
+in OTSL format BBoxes in sync
+
+with tag sequence
 
 1
 

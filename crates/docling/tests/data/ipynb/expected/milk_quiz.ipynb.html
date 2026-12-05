@@ -173,22 +173,22 @@
 </head>
 <body>
 <div class='page'>
-<pre><code>%matplotlib inline
+<pre><code class="language-python">%matplotlib inline
 
 import random
 import pandas as pd
 import matplotlib.pyplot as plt
 from sklearn.preprocessing import normalize
 import numpy as np</code></pre>
-<pre><code>data = pd.read_csv('monthly-milk-production.csv', sep = ';')
+<pre><code class="language-python">data = pd.read_csv('monthly-milk-production.csv', sep = ';')
 data.milk = data.milk.apply(pd.to_numeric)
 data['month_dt'] = pd.to_datetime(data.month, dayfirst = True)
 data['milk_daily'] = np.array([float(m) for m in data['milk']])/[m.days_in_month for m in data['month_dt']]
 
 data.head(6)</code></pre>
-<pre><code># 6.
+<pre><code class="language-python"># 6.
 pl = data['milk_daily'].plot()</code></pre>
-<pre><code># 7.
+<pre><code class="language-python"># 7.
 import statsmodels.api as sm
 adf_pvalue = sm.tsa.stattools.adfuller(data['milk_daily'].values)[0]
 D = [(0, adf_pvalue)]
@@ -231,19 +231,19 @@ diff.dropna(inplace = True)
 print(len(diff.values))
 adf = sm.tsa.stattools.adfuller(diff.values)
 print(adf)</code></pre>
-<pre><code>data['milk_shifted'] = diff # - data['milk_daily'].shift(12)
+<pre><code class="language-python">data['milk_shifted'] = diff # - data['milk_daily'].shift(12)
 pl = data['milk_shifted'].plot()</code></pre>
-<pre><code># 8.
+<pre><code class="language-python"># 8.
 import statsmodels.api as sm
 pl = sm.graphics.tsa.plot_acf(data['milk_daily'].values.squeeze(), lags=100)</code></pre>
-<pre><code>###### import statsmodels.api as sm
+<pre><code class="language-python">###### import statsmodels.api as sm
 plt.figure(figsize = (20,20))
 pl = sm.graphics.tsa.plot_acf(data.milk_shifted.dropna().squeeze(), lags=50)
 # 8.
 # Q = 4 (48) - NO
 # Q = 0 - NO
 # Q = 1 - YES !!!!</code></pre>
-<pre><code># 9.
+<pre><code class="language-python"># 9.
 import statsmodels.api as sm
 p = sm.graphics.tsa.plot_pacf(data.milk_shifted.dropna().squeeze(), lags=50)
 

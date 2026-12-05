@@ -1709,11 +1709,23 @@ impl MarkdownBackend {
                         // Strict concatenates, so the separator is explicit.
                         runs.push(if hard { "\n" } else { " " }.to_string());
                     } else {
-                        pending = Some(if hard { Break::Hard } else { Break::Soft });
+                        pending = Some(add_break(pending, hard));
                     }
                     *i += 1;
                 }
-                // Raw inline HTML tags are dropped.
+                // An inline `<br>` is a hard break (docling#5275): counted,
+                // so `First<br><br>second` keeps a blank line between.
+                Event::InlineHtml(t) if is_html_break(t) => {
+                    if table {
+                        // A cell is one line (see the breaks above).
+                    } else if self.strict {
+                        runs.push("\n".to_string());
+                    } else {
+                        pending = Some(add_break(pending, true));
+                    }
+                    *i += 1;
+                }
+                // Other raw inline HTML tags are dropped.
                 Event::InlineHtml(_) | Event::Html(_) => {
                     *i += 1;
                 }
@@ -1752,11 +1764,18 @@ impl MarkdownBackend {
                     *i += 1;
                     let inner = self.join_runs(&self.collect_inline(events, i, table), table);
                     consume_end(events, i);
-                    // A table cell keeps its links too (docling 2.140 prints
-                    // `[label](url)` in a cell); edge whitespace is hoisted.
-                    runs.push(docling_core::inline::hoist(&inner, |core| {
-                        docling_core::hyperlink::markdown_link(core, &url)
-                    }));
+                    // A malformed or empty target is no link, its text kept
+                    // (docling#5462: `[API](https://h:{port}/v1)`, `[B]()`).
+                    if super::odf::malformed_link(&url) {
+                        runs.push(inner);
+                    } else {
+                        // A table cell keeps its links too (docling 2.140
+                        // prints `[label](url)` in a cell); edge whitespace
+                        // is hoisted.
+                        runs.push(docling_core::inline::hoist(&inner, |core| {
+                            docling_core::hyperlink::markdown_link(core, &url)
+                        }));
+                    }
                 }
                 Event::Start(Tag::Image {
                     dest_url, title, ..
@@ -1800,8 +1819,8 @@ impl MarkdownBackend {
         let new = runs.pop().expect("two runs");
         let prev = runs.pop().expect("two runs");
         let sep = match brk {
-            Break::Hard => "\n",
-            Break::Soft => " ",
+            Break::Hard(n) => "\n".repeat(n),
+            Break::Soft => " ".to_string(),
         };
         let marker_of = |r: &str| -> Option<&'static str> {
             ["**", "~~", "*"]
@@ -1823,7 +1842,7 @@ impl MarkdownBackend {
                 // newline, or a space for a soft break (docling#3891).
                 runs.push(prev);
                 runs.push(match brk {
-                    Break::Hard => format!("\n{new}"),
+                    Break::Hard(n) => format!("{}{new}", "\n".repeat(n)),
                     Break::Soft => format!(" {new}"),
                 });
             }
@@ -1931,11 +1950,35 @@ fn consume_end(events: &[Event], i: &mut usize) {
     }
 }
 
-/// A line break waiting for the run that follows it (see `collect_inline`).
+/// A line break waiting for the run that follows it (see `collect_inline`):
+/// soft, or that many hard ones (docling#5275 counts consecutive `<br>`s).
 #[derive(Clone, Copy)]
 enum Break {
     Soft,
-    Hard,
+    Hard(usize),
+}
+
+/// One more break after `pending`: hard breaks add up, a hard one wins
+/// over a soft one (docling's `_pending_hard_line_breaks` /
+/// `_pending_soft_line_break` pair).
+fn add_break(pending: Option<Break>, hard: bool) -> Break {
+    match (pending, hard) {
+        (Some(Break::Hard(n)), true) => Break::Hard(n + 1),
+        (Some(Break::Hard(n)), false) => Break::Hard(n),
+        (_, true) => Break::Hard(1),
+        (_, false) => Break::Soft,
+    }
+}
+
+/// docling's `_is_inline_html_break` (docling#5275): an inline HTML
+/// opening `br` tag — `<br>`, `<br/>`, `<BR>`, `<br class="x">` — is a
+/// hard line break; `<bra>` or a closing `</br>` is not.
+pub(super) fn is_html_break(html: &str) -> bool {
+    let b = html.as_bytes();
+    b.len() >= 4
+        && b[0] == b'<'
+        && b[1..3].eq_ignore_ascii_case(b"br")
+        && (b[3].is_ascii_whitespace() || b[3] == b'/' || b[3] == b'>')
 }
 
 /// A link's target: an e-mail autolink (`<me@x.y>`, a bare address) is a
@@ -2167,6 +2210,58 @@ mod tests {
                 assert!(!groups.iter().any(|g| g == "inline"), "{md}: {groups:?}");
             }
         }
+    }
+
+    /// docling#5275 (#1300): an inline `<br>` (any case, self-closing, with
+    /// attributes) is a hard break in a paragraph, a heading and a list
+    /// item; consecutive ones count; an escaped or code `<br>` stays
+    /// literal; a trailing one leaves the paragraph as it was. Both walks.
+    #[test]
+    fn inline_br_is_a_hard_break() {
+        let texts = |md: &str| -> Vec<String> {
+            let json = convert(md).export_to_json_value();
+            json["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["text"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(texts("First<br>Second"), ["First\nSecond"]);
+        assert_eq!(texts("First<BR/>Second"), ["First\nSecond"]);
+        assert_eq!(texts("First<br class=\"x\">Second"), ["First\nSecond"]);
+        assert_eq!(texts("- First<br><br>second"), ["First\n\nsecond"]);
+        assert_eq!(texts("## Title<br>line"), ["Title\nline"]);
+        assert_eq!(texts("Intro\n<br>\n\nAfter"), ["Intro", "After"]);
+        assert_eq!(texts("Ends here<br>\n\nNext"), ["Ends here", "Next"]);
+        // Not a `br` tag: no break (the runs stay apart as before).
+        assert_eq!(texts("A<bra>B"), ["A", "B"]);
+        let md =
+            convert("First<br>Second\n\n- a<br><br>b\n\nx \\<br> y `<br>`").export_to_markdown();
+        assert!(md.starts_with("First  \nSecond\n\n"), "{md}");
+        assert!(md.contains("&lt;br&gt;"), "{md}");
+        assert!(!md.contains("FirstSecond"), "{md}");
+    }
+
+    /// docling#5462 (#1300): a link target that is empty, or that has a
+    /// scheme AnyUrl rejects (a bad port, an invalid IPv4 host), gives no
+    /// link — the text stays; a path, a drive path and a valid URL do.
+    #[test]
+    fn malformed_link_targets_are_dropped() {
+        let md = convert(
+            "[API](https://api.example.com:{port}/v1) [C](http://1.2.3.256/x) [B]() \
+             [ok](http://1.2.3.4/x) [p](sub/page.html) [d](C:/docs/page.html)",
+        )
+        .export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "API C B [ok](http://1.2.3.4/x) [p](sub/page.html) [d](C:/docs/page.html)"
+        );
+        let json = convert("[API](https://api.example.com:{port}/v1)").export_to_json_value();
+        assert!(json["texts"][0]
+            .get("hyperlink")
+            .is_none_or(|h| h.is_null()));
+        assert_eq!(json["texts"][0]["text"], "API");
     }
 
     /// docling#4991: an escape inside link text stays in the one text item

@@ -2563,7 +2563,11 @@ fn apply_actual_text(out: &mut Vec<Glyph>, begin: usize, text: &str) {
     }
     out.truncate(begin);
     // The characters of one cell share its box, as a ligature's do.
-    out.extend(chars.iter().map(|&ch| Glyph { ch, ..merged }));
+    out.extend(chars.iter().enumerate().map(|(k, &ch)| Glyph {
+        ch,
+        cont: k > 0,
+        ..merged
+    }));
 }
 
 /// Drop a space glyph the next glyph is drawn over (#992). A typesetter
@@ -3360,17 +3364,26 @@ fn run_content(
                     fsize,
                     tr,
                 };
+                let form_ctm = form_mat.then(ctm);
+                // The form's /BBox clips what it paints (docling-parse#467,
+                // 7.28's `clip_form_bbox`): a `re W n` in form space, so a
+                // glyph the box cuts carries it as its clip and the 7.26
+                // `clip_boundary` breaks words and lines there.
+                let mut form_gs = shape_gs.clone();
+                if let Some(bbox) = form_bbox(stream) {
+                    clip_form_bbox(bbox, form_ctm, &mut form_gs);
+                }
                 run_content(
                     doc,
                     form_res,
                     &form_content,
-                    form_mat.then(ctm),
+                    form_ctm,
                     state,
                     depth + 1,
                     caches,
                     out,
                     inks,
-                    shape_gs.clone(),
+                    form_gs,
                     shapes,
                 );
             }
@@ -3557,6 +3570,46 @@ fn shape_line(a: (f64, f64), z: (f64, f64), clips: &[[f64; 4]], out: &mut Vec<[f
         }
     }
     out.push(bbox);
+}
+
+/// A Form XObject's `/BBox` as `[x0, y0, x1, y1]` in form space, normalized
+/// so `x0 <= x1` and `y0 <= y1`; `None` when missing or malformed.
+fn form_bbox(stream: &lopdf::Stream) -> Option<[f64; 4]> {
+    let Ok(Object::Array(a)) = stream.dict.get(b"BBox") else {
+        return None;
+    };
+    let v: Vec<f64> = a.iter().filter_map(num).collect();
+    if v.len() != 4 || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    Some([
+        v[0].min(v[2]),
+        v[1].min(v[3]),
+        v[0].max(v[2]),
+        v[1].max(v[3]),
+    ])
+}
+
+/// docling-parse's `clip_form_bbox`: the form's bounding box, mapped
+/// through the form matrix and the CTM (`ctm`, already composed), becomes a
+/// clip of the form's graphics state — the `re` subpath `capture_clip`
+/// reads for a `re W n`.
+fn clip_form_bbox(bbox: [f64; 4], ctm: Mat, gs: &mut ShapeGs) {
+    let [x0, y0, x1, y1] = bbox;
+    let c = [
+        ctm.apply(x0, y0),
+        ctm.apply(x1, y0),
+        ctm.apply(x1, y1),
+        ctm.apply(x0, y1),
+    ];
+    let sub = ShapeSub {
+        start: c[0],
+        cur: c[3],
+        pts: vec![c[0], c[1], c[2], c[3], c[0]],
+        lines: vec![(c[0], c[1]), (c[1], c[2]), (c[2], c[3])],
+        closed: true,
+    };
+    capture_clip(&[sub], gs);
 }
 
 /// `capture_pending_clip`: each subpath of the clipping path with a segment
@@ -3846,7 +3899,7 @@ fn show_text(
         let pen = Some([ox as f32, oy as f32, (sx - ox).hypot(sy - oy) as f32]);
         if let Some(s) = text {
             // A run may map one code to multiple chars (ligature/fraction); share box.
-            for ch in s.chars() {
+            for (k, ch) in s.chars().enumerate() {
                 // A NUL from the `/ToUnicode` is an unmapped glyph too
                 // (docling#5070): U+FFFD.
                 let ch = if ch == '\u{0}' { '\u{FFFD}' } else { ch };
@@ -3868,6 +3921,7 @@ fn show_text(
                     spaced: false,
                     clip: None,
                     exact,
+                    cont: k > 0,
                 });
             }
         }
@@ -6325,12 +6379,59 @@ mod base14_fonts {
             ),
             (
                 "mark an advance on",
-                vec![(72.0, 700.0, 12.0, "x;"), (78.0, 700.0, 12.0, ";")],
+                vec![(72.0, 700.0, 12.0, "x;"), (84.0, 700.0, 12.0, ";")],
                 "x;;",
+            ),
+            // docling-parse#499 (#1291): a new show repainting the glyph
+            // before it at its own spot is read once — this was a counter-
+            // case here (`x;;`) before upstream settled it.
+            (
+                "mark repainted in place",
+                vec![(72.0, 700.0, 12.0, "x;"), (78.0, 700.0, 12.0, ";")],
+                "x;",
             ),
         ] {
             assert_eq!(read(&content).concat().replace(' ', ""), want, "{name}");
         }
+    }
+
+    /// docling-parse#499's `test_unit_overprinted_text.py` cases (#1291 P2):
+    /// a producer moves back over the glyph it just drew, paints it again
+    /// and continues the line — read once, not fused into a ligature
+    /// (`(Exercise 22);`); a number repeated at its own advance stays, and a
+    /// ligature decomposed from one code still recomposes.
+    #[test]
+    fn a_glyph_repainted_before_the_line_continues_is_read_once() {
+        const H: &[u8] =
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+        let lines = |content: &str| -> Vec<String> {
+            cells(&pdf_with_fonts(&[H], content.as_bytes()))
+                .into_iter()
+                .map(|c| c.text)
+                .collect()
+        };
+        for offset in [0.0, 0.02] {
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 10 Tf 72 700 Td (\\(Exercise 2) Tj {:.2} 0 Td (2\\);) Tj ET",
+                    44.45 + offset
+                )),
+                ["(Exercise 2);"],
+                "offset {offset}"
+            );
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 10 Tf 72 700 Td (\\(Exercise 32) Tj {:.3} 0 Td (32\\) was proposed) Tj ET",
+                    44.45 + offset
+                )),
+                ["(Exercise 32) was proposed"],
+                "offset {offset}"
+            );
+        }
+        assert_eq!(
+            lines("BT /F1 10 Tf 72 700 Td (\\(Exercise 32 ) Tj (32\\) was) Tj ET"),
+            ["(Exercise 32 32) was"]
+        );
     }
 
     /// docling-parse 7.26's clip boundary (docling-parse#443, #1150): its
@@ -6497,6 +6598,105 @@ mod base14_fonts {
              q 0 0 400 792 re W n BT /F1 12 Tf 72.01 700.01 Td (TOKEN) Tj ET Q\n",
         );
         assert_eq!(lines, ["TOKEN", "OTHER LINE", "TOKEN"]);
+    }
+
+    /// docling-parse#467 (7.28): a Form XObject's `/BBox` clips its glyphs,
+    /// through the form's `/Matrix` and the CTM, so a form that cuts its
+    /// text short splits it from the next form's text as a `re W n` clip
+    /// does (`a_clip_that_cuts_a_glyph_separates_words_and_lines`).
+    #[test]
+    fn a_form_bbox_clips_its_glyphs() {
+        // (`/BBox`, `/Matrix`, content) of each form, invoked in order.
+        let read = |forms: &[(&str, &str, &str)]| -> (Vec<String>, Vec<String>) {
+            let names: String = (0..forms.len())
+                .map(|i| format!("/X{i} {} 0 R", i + 6))
+                .collect();
+            let invoke: String = (0..forms.len()).map(|i| format!("/X{i} Do\n")).collect();
+            let mut objs: Vec<Vec<u8>> = vec![
+                b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+                format!(
+                    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R\
+                     /Resources<</Font<</F1 5 0 R>>/XObject<<{names}>>>>>>"
+                )
+                .into_bytes(),
+                format!("<</Length {}>>stream\n{invoke}endstream", invoke.len()).into_bytes(),
+                b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_vec(),
+            ];
+            for (bbox, matrix, content) in forms {
+                objs.push(
+                    format!(
+                        "<</Type/XObject/Subtype/Form/BBox[{bbox}]{matrix}/Length {}>>stream\n\
+                         {content}\nendstream",
+                        content.len() + 1
+                    )
+                    .into_bytes(),
+                );
+            }
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offsets = Vec::new();
+            for (i, body) in objs.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(format!("{} 0 obj", i + 1).as_bytes());
+                pdf.extend_from_slice(body);
+                pdf.extend_from_slice(b"endobj\n");
+            }
+            let xref_at = pdf.len();
+            pdf.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+            pdf.extend_from_slice(b"0000000000 65535 f \n");
+            for off in &offsets {
+                pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!(
+                    "trailer<</Size {}/Root 1 0 R>>\nstartxref\n{xref_at}\n%%EOF\n",
+                    objs.len() + 1
+                )
+                .as_bytes(),
+            );
+            let words = super::pdf_words(&pdf)
+                .into_iter()
+                .flat_map(|(_, _, c)| c)
+                .map(|c| c.text)
+                .collect();
+            let lines = cells(&pdf).into_iter().map(|c| c.text).collect();
+            (words, lines)
+        };
+        const HELLO: &str = "BT /F1 10 Tf 100 700 Td (Hello) Tj ET";
+        // Boxes that cut nothing: the runs join, as without a box.
+        let (words, lines) = read(&[
+            ("100 697 130 709", "", HELLO),
+            (
+                "125.56 697 155 709",
+                "",
+                "BT /F1 10 Tf 125.56 700 Td (World) Tj ET",
+            ),
+        ]);
+        assert_eq!(
+            (words, lines),
+            (
+                vec!["Hello".into(), "World".into()],
+                vec!["Hello World".into()]
+            )
+        );
+        // `Hello` cut short by its form's box, its hidden `lo` under the
+        // next form's `World` — placed by its `/Matrix` the second time.
+        for (bbox, matrix, content) in [
+            (
+                "115 697 141.11 709",
+                "",
+                "BT /F1 10 Tf 115 700 Td (World) Tj ET",
+            ),
+            (
+                "0 -3 26.11 9",
+                "/Matrix[1 0 0 1 115 700]",
+                "BT /F1 10 Tf 0 0 Td (World) Tj ET",
+            ),
+        ] {
+            let (words, lines) = read(&[("100 697 112 709", "", HELLO), (bbox, matrix, content)]);
+            assert_eq!(words, ["Hello", "World"], "{matrix:?}");
+            assert_eq!(lines, ["Hello", "World"], "{matrix:?}");
+        }
     }
 
     /// docling-parse's `test_small_text_keeps_repeated_letters`: a line at
@@ -7035,6 +7235,7 @@ mod base14_fonts {
             spaced: false,
             clip: None,
             exact: 0,
+            cont: false,
         };
         let mut out = vec![
             glyph('o', 0.0, 0.0),

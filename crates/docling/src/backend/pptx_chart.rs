@@ -18,8 +18,12 @@
 //!   from its first series; on a date axis, or a text axis showing a date
 //!   number format, the cached serials read as ISO 8601 dates (1900 or 1904
 //!   system). That plot's category axis title heads the category column.
-//! - **Title**: `c:chart/c:title`'s rich text only — an axis title is not the
-//!   chart's.
+//! - **Title**: `c:chart/c:title`'s rich text, else a cell-linked title's
+//!   cached text (docling#5622) — an axis title is not the chart's.
+//! - **Series names**: the literal `c:tx/c:v` or the cached
+//!   `c:tx/c:strRef` text (docling#5570).
+//! - **Multi-level categories** (`c:multiLvlStrRef`, docling#5683): one
+//!   category column per level, outer first, parent labels filled down.
 //!
 //! The XLSX and DOCX backends keep their own chart readers
 //! ([`super::xlsx_drawings`]): their upstream counterparts did not change.
@@ -29,7 +33,10 @@ use roxmltree::{Document, Node as XmlNode};
 use super::numfmt::{civil_from_days, days_from_civil};
 use std::collections::HashMap;
 
-use super::xlsx_drawings::{build_chart_table, chart_points_to_list, max_chart_data_rows};
+use super::xlsx_drawings::{
+    build_category_levels, build_chart_grid, build_chart_table, category_level_columns,
+    chart_points_to_list, max_chart_data_rows, read_chart_category_levels,
+};
 
 /// A PPTX chart as docling records it on the picture.
 pub struct PptxChart {
@@ -114,12 +121,37 @@ pub fn parse(xml: &str) -> Option<PptxChart> {
     })
 }
 
-/// python-pptx's `chart_title.text_frame.text`, stripped: the rich text's
-/// paragraphs joined with newlines (a line break is `\v`).
+/// docling's `_chart_title_text`: python-pptx's `chart_title.text_frame.text`
+/// (the rich text's paragraphs), stripped, else — a title linked to a cell —
+/// the cached cell text.
 fn chart_title(title: XmlNode) -> Option<String> {
-    let rich = child(title, "tx").and_then(|tx| child(tx, "rich"))?;
-    let text = rich
-        .children()
+    let tx = child(title, "tx");
+    let text = match tx.and_then(|tx| child(tx, "rich")) {
+        Some(rich) => rich_text(rich),
+        None => String::new(),
+    };
+    let text = match text.trim() {
+        // docling#5622: a title linked to a cell has no rich text; its text
+        // is the reference's cache, `c:title/c:tx/c:strRef//c:v`.
+        "" => tx
+            .and_then(|tx| child(tx, "strRef"))
+            .map(|r| {
+                r.descendants()
+                    .filter(|n| n.has_tag_name("v"))
+                    .filter_map(|v| v.text())
+                    .collect::<String>()
+            })
+            .unwrap_or_default(),
+        text => text.to_string(),
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// python-pptx's `text_frame.text`: the paragraphs joined with newlines (a
+/// line break is `\v`).
+fn rich_text(rich: XmlNode) -> String {
+    rich.children()
         .filter(|p| p.has_tag_name("p"))
         .map(|p| {
             let mut s = String::new();
@@ -137,9 +169,7 @@ fn chart_title(title: XmlNode) -> Option<String> {
             s
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
+        .join("\n")
 }
 
 /// docling's `_chart_to_table_data`.
@@ -156,12 +186,22 @@ fn chart_data(
         .sum();
     let max_rows = max_chart_data_rows(1 + num_series);
     let mut categories: Vec<String> = Vec::new();
+    let mut levels: Vec<Vec<String>> = Vec::new();
     let mut corner = String::new();
     let mut columns: Vec<(String, Vec<String>)> = Vec::new();
     for &plot in plots {
-        if categories.is_empty() {
+        if categories.is_empty() && levels.is_empty() {
             let axis = category_axis(plot_area, plot);
-            categories = category_labels(plot, axis, date1904, max_rows);
+            // A multi-level axis (docling#5683) gives one column per level,
+            // outer first; otherwise the leaf labels.
+            levels = child(plot, "ser")
+                .and_then(|ser| child(ser, "cat"))
+                .and_then(read_chart_category_levels)
+                .map(|raw| build_category_levels(raw, max_rows))
+                .unwrap_or_default();
+            if levels.is_empty() {
+                categories = category_labels(plot, axis, date1904, max_rows);
+            }
             corner = axis.map(axis_title).unwrap_or_default();
         }
         // `_plot_series`: sorted by `c:order`, whose absence python-pptx
@@ -176,12 +216,21 @@ fn chart_data(
         sers.sort_by_key(|(order, _)| *order);
         let xy = is_xy_plot(plot.tag_name().name());
         for (_, ser) in sers {
-            let name = ser
-                .children()
-                .filter(|c| c.has_tag_name("tx"))
-                .flat_map(|tx| tx.descendants())
-                .find(|n| n.has_tag_name("pt"))
-                .and_then(|pt| child(pt, "v"))
+            // `./c:tx/c:v | ./c:tx/c:strRef//c:v`, the first in document
+            // order (docling#5570): python-pptx's `series.name` reads only
+            // the cached reference, and a literal name came out empty.
+            let name = child(ser, "tx")
+                .and_then(|tx| {
+                    tx.children().find_map(|c| {
+                        if c.has_tag_name("v") {
+                            Some(c)
+                        } else if c.has_tag_name("strRef") {
+                            c.descendants().find(|n| n.has_tag_name("v"))
+                        } else {
+                            None
+                        }
+                    })
+                })
                 .and_then(|v| v.text())
                 .unwrap_or("")
                 .to_string();
@@ -192,6 +241,9 @@ fn chart_data(
     }
     if columns.is_empty() {
         return None;
+    }
+    if !levels.is_empty() {
+        return build_chart_grid(category_level_columns(levels, &corner), columns);
     }
     build_chart_table(categories, columns, corner)
 }
@@ -476,6 +528,39 @@ mod tests {
     }
 
     const SER_2026: &str = r#"<c:idx val="0"/><c:order val="0"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>2026</c:v></c:pt></c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt><c:pt idx="2"><c:v>30</c:v></c:pt></c:numCache></c:numRef></c:val>"#;
+
+    /// #1296: a literal series name (`c:tx/c:v`, docling#5570), a title
+    /// linked to a cell (docling#5622) and a multi-level category axis — one
+    /// column per level, outer first, parents filled down (docling#5683).
+    #[test]
+    fn literal_names_linked_titles_and_multi_level_categories() {
+        let ser = SER_2026
+            .replace(
+                r#"<c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>2026</c:v></c:pt></c:strCache></c:strRef></c:tx>"#,
+                "<c:tx><c:v>Plan 1.10</c:v></c:tx>",
+            )
+            .replace(
+                r#"<c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat>"#,
+                r#"<c:cat><c:multiLvlStrRef><c:f>S!$A$2:$B$4</c:f><c:multiLvlStrCache><c:ptCount val="3"/><c:lvl><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q1</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>2025</c:v></c:pt><c:pt idx="2"><c:v>2026</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#,
+            );
+        let xml = chart_xml("barChart", &[&ser]).replace(
+            "<c:chart>",
+            r#"<c:chart><c:title><c:tx><c:strRef><c:f>S!$A$1</c:f><c:strCache><c:pt idx="0"><c:v>Sales 2025.10</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title>"#,
+        );
+        let chart = parse(&xml).expect("chart");
+        assert_eq!(chart.title.as_deref(), Some("Sales 2025.10"));
+        let rows = chart.table.expect("table").rows;
+        let row = |a: &str, b: &str, c: &str| vec![a.to_string(), b.to_string(), c.to_string()];
+        assert_eq!(
+            rows,
+            vec![
+                row("", "", "Plan 1.10"),
+                row("2025", "Q1", "10"),
+                row("2025", "Q2", "20"),
+                row("2026", "Q1", "30"),
+            ]
+        );
+    }
 
     /// docling#4811: a plot python-pptx has no class for (3-D bar, line,
     /// pie, stock, surface, bar-of-pie) is read like any other and labelled

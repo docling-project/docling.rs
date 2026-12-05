@@ -35,19 +35,23 @@ impl DeclarativeBackend for EpubBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let mut pkg = Package::open(&source.bytes)
             .ok_or_else(|| ConversionError::Parse("epub: not a zip".into()))?;
+        // docling#5602: the package limits the other OOXML-style readers
+        // apply (EPUB never checked them), and the spine counted once per
+        // entry — a chapter listed 10 000 times is read 10 000 times.
+        let limits = super::ooxml::PackageLimits::from_env();
+        pkg.check_limits(&limits)
+            .map_err(|e| ConversionError::with_source("epub", e))?;
 
         let container = pkg
             .read("META-INF/container.xml")
             .ok_or_else(|| ConversionError::Parse("epub: no container.xml".into()))?;
-        let opf_path = rootfile_path(&container)
-            .ok_or_else(|| ConversionError::Parse("epub: no rootfile".into()))?;
-        let opf = pkg
-            .read(&opf_path)
-            .ok_or_else(|| ConversionError::Parse(format!("epub: missing {opf_path}")))?;
+        let (opf_path, opf) = read_package_document(&mut pkg, &container)?;
         let opf_dir = opf_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
 
         let spine =
             spine_files(&opf, opf_dir).map_err(|e| ConversionError::Parse(format!("epub: {e}")))?;
+        pkg.check_reference_total(&spine, &limits)
+            .map_err(|e| ConversionError::with_source("epub", e))?;
 
         let mut combined =
             String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>");
@@ -236,17 +240,44 @@ fn extract_images(
         .into_owned()
 }
 
+/// The OPF package named by `container.xml`, with the archive path it was
+/// read from: the literal `full-path` first, its percent-decoded spelling
+/// only when no member has the literal name (docling#5442 — an archive
+/// whose package really is `my%20book.opf` was unreadable since #5168's
+/// decoding).
+pub(crate) fn read_package_document<B: AsRef<[u8]>>(
+    pkg: &mut Package<B>,
+    container: &str,
+) -> Result<(String, String), ConversionError> {
+    let raw = rootfile_raw(container)
+        .ok_or_else(|| ConversionError::Parse("epub: no rootfile".into()))?;
+    if let Some(opf) = pkg.read(&raw) {
+        return Ok((raw, opf));
+    }
+    let decoded = percent_decode(&raw);
+    match pkg.read(&decoded) {
+        Some(opf) => Ok((decoded, opf)),
+        None => Err(ConversionError::Parse(format!("epub: missing {decoded}"))),
+    }
+}
+
+/// The `full-path` of the first `rootfile`, as written.
+fn rootfile_raw(container: &str) -> Option<String> {
+    let dom = Document::parse(container).ok()?;
+    dom.descendants()
+        .find(|n| n.has_tag_name("rootfile"))
+        .and_then(|n| n.attribute("full-path"))
+        .map(str::to_string)
+}
+
 /// `full-path` of the OPF package from `META-INF/container.xml`. It is a
 /// URL (a relative IRI reference inside the container) while the archive
 /// stores the literal file name, so its percent-escapes are decoded like the
 /// manifest hrefs' (docling#5168): `OEBPS/my%20book.opf` names
 /// `OEBPS/my book.opf`.
-pub(crate) fn rootfile_path(container: &str) -> Option<String> {
-    let dom = Document::parse(container).ok()?;
-    dom.descendants()
-        .find(|n| n.has_tag_name("rootfile"))
-        .and_then(|n| n.attribute("full-path"))
-        .map(percent_decode)
+#[cfg(test)]
+fn rootfile_path(container: &str) -> Option<String> {
+    rootfile_raw(container).as_deref().map(percent_decode)
 }
 
 /// Spine reading order resolved to archive paths (`opf_dir/href`).
@@ -333,6 +364,31 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::backend::images::ImageSources;
+
+    /// #1297 (docling#5602): a spine listing one chapter many times counts
+    /// the chapter once per listing against `max_total_bytes`.
+    #[test]
+    fn repeated_spine_entries_count_once_per_reference() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("OEBPS/c.xhtml", opts).unwrap();
+            std::io::Write::write_all(&mut zip, &[b'x'; 1000]).unwrap();
+            zip.finish().unwrap();
+        }
+        let mut pkg = crate::backend::ooxml::Package::open(&buf.into_inner()).unwrap();
+        let limits = crate::backend::ooxml::PackageLimits {
+            max_member_bytes: 1 << 20,
+            max_total_bytes: 10_000,
+            max_members: 10,
+        };
+        assert_eq!(pkg.check_limits(&limits), Ok(()));
+        let spine = |n: usize| vec!["OEBPS/c.xhtml".to_string(); n];
+        assert_eq!(pkg.check_reference_total(&spine(10), &limits), Ok(()));
+        let err = pkg.check_reference_total(&spine(11), &limits).unwrap_err();
+        assert_eq!((err.limit, err.actual), (10_000, 11_000));
+    }
     #[test]
     fn utf16_content_documents_decode_behind_their_bom() {
         // docling#4351: a UTF-16 content document used to be dropped.
@@ -771,5 +827,19 @@ mod tests {
             .as_deref(),
             Some("OEBPS/my book.opf")
         );
+    }
+
+    /// docling#5442 (#1303): a package whose member name literally holds
+    /// `%20` is read by that name — the literal `full-path` is tried
+    /// before its percent-decoded spelling.
+    #[test]
+    fn literal_package_path_is_tried_first() {
+        let bytes = build_epub(
+            "OEBPS/my%20book.opf",
+            "OEBPS/my%20book.opf",
+            &[("chapter-0.xhtml", "<p>Literal body.</p>")],
+        );
+        let md = convert_epub(bytes).unwrap().export_to_markdown();
+        assert!(md.contains("Literal body."), "{md}");
     }
 }

@@ -1,4 +1,4 @@
-```
+```yaml
 # Service configuration
 server:
   host: 0.0.0.0

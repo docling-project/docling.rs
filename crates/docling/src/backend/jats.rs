@@ -790,7 +790,9 @@ fn parse_authors(dom: &Document) -> (Vec<String>, Vec<String>) {
             .children()
             .filter(|c| c.has_tag_name("xref") && c.attribute("ref-type") == Some("aff"))
         {
-            if let Some(aff) = xref.attribute("rid").and_then(|id| aff_by_id.get(id)) {
+            // `@rid` is IDREFS (docling#4381): `rid="aff1 aff2"` names two.
+            let ids = xref.attribute("rid").unwrap_or_default().split_whitespace();
+            for aff in ids.filter_map(|id| aff_by_id.get(id)) {
                 if !affiliations.contains(aff) {
                     affiliations.push(aff.clone());
                 }
@@ -1261,6 +1263,10 @@ fn ext_link_href(node: XmlNode) -> Option<String> {
         .find(|a| a.name() == "href")
         .map(|a| a.value().trim())
         .filter(|v| !v.is_empty())?;
+    // A malformed target with a scheme is no link (docling#5462).
+    if super::odf::malformed_link(href) {
+        return None;
+    }
     Some(lowercase_http_host(&crate::backend::html::normalize_url(
         href,
     )))
@@ -2548,6 +2554,24 @@ mod table_footnote_tests;
 
 #[cfg(test)]
 mod tests {
+    /// docling#4381 (#1303): `xref/@rid` is IDREFS — `rid="aff1 aff2"`
+    /// names both affiliations, not one missing key.
+    #[test]
+    fn xref_rid_names_several_affiliations() {
+        let xml = r#"<article><front><article-meta>
+            <contrib-group><contrib contrib-type="author">
+              <name><surname>Doe</surname><given-names>Jane</given-names></name>
+              <xref ref-type="aff" rid="aff1  aff2"/>
+            </contrib></contrib-group>
+            <aff id="aff1">University A</aff>
+            <aff id="aff2">Institute B</aff>
+          </article-meta></front></article>"#;
+        let dom = roxmltree::Document::parse(xml).unwrap();
+        let (authors, affiliations) = super::parse_authors(&dom);
+        assert_eq!(authors, ["Jane Doe"]);
+        assert_eq!(affiliations, ["University A", "Institute B"]);
+    }
+
     use super::*;
     use crate::backend::images::ImageSources;
     use crate::format::InputFormat;

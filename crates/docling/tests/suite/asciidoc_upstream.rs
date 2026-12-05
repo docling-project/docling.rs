@@ -37,6 +37,10 @@
 //! `text_before_block_title_is_not_merged_with_text_after`) and a span takes
 //! its grid positions (docling#5010: `incomplete_table_does_not_emit_an_empty_table_2`,
 //! `rowspan_only_cell_specifier_keeps_the_row`).
+//!
+//! #1288 (K6): `source_listing_block_becomes_code_item.expected.md` is
+//! docling-core 2.109's `export_to_markdown()` of its committed JSON — the
+//! fence names the language (docling-core#1039, ```` ```python ````).
 use std::fs;
 use std::path::{Path, PathBuf};
 

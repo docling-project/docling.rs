@@ -84,6 +84,9 @@ struct StyleInfo {
     /// cancels an inherited one. `list_level` is ODF 1.3's `style:list-level`.
     list_style: Option<String>,
     list_level: Option<i64>,
+    /// `text:display` in the style's text properties (docling#5497):
+    /// `Some(true)` for `none`, Writer's Hidden font effect.
+    hidden: Option<bool>,
 }
 
 /// One list level's rendering: bullet vs numbered, its `start-value`, and the
@@ -248,6 +251,14 @@ pub(crate) fn convert_odf(
         }
         let styles_dom = Document::parse(&styles_xml).ok();
         let mut styles = parse_styles(&content_dom, styles_dom.as_ref());
+        // docling#5497: hidden spans, and hidden paragraphs in list items,
+        // table cells and notes, are cut out before either walk reads the
+        // body; the other hidden paragraphs go to the invisible layer.
+        let stripped = strip_hidden_text(&content_dom, &content, &styles);
+        drop(content_dom);
+        let content = stripped.unwrap_or(content);
+        let content_dom =
+            Document::parse(&content).map_err(|e| ConversionError::with_source("odf", e))?;
         styles.policy = policy.clone();
         if let Some(pkg) = pkg.as_mut() {
             styles.parts = Some(pkg.names().map(str::to_string).collect());
@@ -458,6 +469,90 @@ pub(super) fn slide_is_hidden(page: XmlNode, styles: &Styles) -> bool {
     attr(page, "style-name").is_some_and(|name| styles.hidden_pages.contains(name))
 }
 
+/// Whether `n` is in the text namespace — ODF's, or OpenOffice 1.x's
+/// (#215).
+fn in_text_ns(n: XmlNode) -> bool {
+    matches!(
+        n.tag_name().namespace(),
+        Some("urn:oasis:names:tc:opendocument:xmlns:text:1.0" | "http://openoffice.org/2000/text")
+    )
+}
+
+/// docling#5497's `_odf_hides_text`: whether a `text:p` / `text:h` /
+/// `text:span` / `text:a` is hidden by its style — the first style up the
+/// `style:parent-style-name` chain that sets `text:display` decides (`none`
+/// hides; Writer's Format > Character > Hidden).
+pub(super) fn hides_text(styles: &Styles, el: XmlNode) -> bool {
+    if !matches!(el.tag_name().name(), "p" | "h" | "span" | "a") || !in_text_ns(el) {
+        return false;
+    }
+    let mut name = attr(el, "style-name").map(str::to_string);
+    let mut seen = HashSet::new();
+    while let Some(n) = name {
+        if !seen.insert(n.clone()) {
+            break;
+        }
+        let Some(info) = styles.map.get(&n) else {
+            break;
+        };
+        if let Some(hidden) = info.hidden {
+            return hidden;
+        }
+        name = info.parent.clone();
+    }
+    false
+}
+
+/// docling#5497's `_detach_hidden_text`, as a rewrite of the part's XML:
+/// the byte ranges of the hidden text with no content layer of its own are
+/// cut out — a hidden span or link (unless its paragraph is hidden too: a
+/// hidden paragraph keeps its text, on the invisible layer), and a hidden
+/// paragraph or heading inside a list item, table cell or note (those text
+/// paths read it as shown text). Both walks then read the same text, as
+/// upstream's walk reads its edited DOM. `None` when nothing is hidden.
+fn strip_hidden_text(dom: &Document, xml: &str, styles: &Styles) -> Option<String> {
+    let body = dom
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("body"))?;
+    let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
+    for el in body.descendants().filter(|n| n.is_element()) {
+        if !hides_text(styles, el) {
+            continue;
+        }
+        let cut = match el.tag_name().name() {
+            "p" | "h" => el.ancestors().skip(1).any(|a| {
+                in_text_ns(a) && matches!(a.tag_name().name(), "list-item" | "note")
+                    || a.tag_name().name() == "table-cell"
+            }),
+            _ => !el
+                .ancestors()
+                .skip(1)
+                .find(|a| in_text_ns(*a) && matches!(a.tag_name().name(), "p" | "h"))
+                .is_some_and(|p| hides_text(styles, p)),
+        };
+        if cut {
+            cuts.push(el.range());
+        }
+    }
+    if cuts.is_empty() {
+        return None;
+    }
+    // Document order: a cut inside an earlier cut goes with it.
+    cuts.sort_by_key(|r| r.start);
+    let mut out = String::with_capacity(xml.len());
+    let mut at = 0;
+    for r in cuts {
+        if r.start < at {
+            continue;
+        }
+        out.push_str(&xml[at..r.start]);
+        at = r.end;
+    }
+    out.push_str(&xml[at..]);
+    Some(out)
+}
+
 /// Whether a `<text:section>` (or an index, #823) is hidden
 /// (`text:display="none"`, Writer's Format > Sections > Hide): its content
 /// is kept on the invisible layer (#753, docling#4860).
@@ -553,6 +648,7 @@ fn style_info(s: XmlNode) -> StyleInfo {
         info.underline = attr(tp, "text-underline-style")
             .or_else(|| attr(tp, "text-underline"))
             .map(|v| v != "none");
+        info.hidden = attr(tp, "display").map(|v| v == "none");
         info.script = attr(tp, "text-position").map(|v| {
             if v.starts_with("super") {
                 2
@@ -684,7 +780,9 @@ pub(super) fn hyperlink_from_href(href: Option<&str>) -> Option<String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
     });
-    let Some(k) = scheme_len else {
+    // A one-letter scheme is a Windows drive (`C:\\docs\\page.html`), a path
+    // (docling#5462's `parse_hyperlink`).
+    let Some(k) = scheme_len.filter(|&k| k > 1) else {
         // A relative target is kept as a path — unless `urlsplit` would
         // still read a network location (`//host…`) and reject it.
         if let Some(authority) = href.strip_prefix("//") {
@@ -782,7 +880,68 @@ fn authority_parses(authority: &str) -> bool {
                 .chars()
                 .any(|c| c.is_control() || " #/<>?@[\\]^|".contains(c))
     });
-    port_ok && host_ok
+    // A host whose last label is a number is an IPv4 address to the WHATWG
+    // parser, and one it rejects (`1.2.3.256`) fails `AnyUrl` (docling#5462).
+    let ipv4_ok = host.is_none_or(|h| !ends_in_number(h) || whatwg_ipv4(h));
+    port_ok && host_ok && ipv4_ok
+}
+
+/// One WHATWG IPv4 part: decimal, `0x` hex or `0`-led octal.
+fn ipv4_part(p: &str) -> Option<u64> {
+    if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+        return if hex.is_empty() {
+            Some(0)
+        } else {
+            u64::from_str_radix(hex, 16).ok()
+        };
+    }
+    if p.len() > 1 && p.starts_with('0') {
+        return u64::from_str_radix(&p[1..], 8).ok();
+    }
+    if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    p.parse().ok()
+}
+
+/// The WHATWG "ends in a number" check: the last label (a trailing dot
+/// dropped) is all digits or a `0x` hex number.
+fn ends_in_number(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let last = host.rsplit('.').next().unwrap_or("");
+    (!last.is_empty() && last.chars().all(|c| c.is_ascii_digit()))
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Whether the WHATWG IPv4 parser accepts `host`: at most four parts, each
+/// a number, all but the last under 256, the last filling the rest.
+fn whatwg_ipv4(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 4 {
+        return false;
+    }
+    let Some(nums) = parts
+        .iter()
+        .map(|p| ipv4_part(p))
+        .collect::<Option<Vec<u64>>>()
+    else {
+        return false;
+    };
+    let (last, init) = nums.split_last().expect("one part at least");
+    init.iter().all(|&n| n <= 255) && *last < 256u64.pow(5 - nums.len() as u32)
+}
+
+/// Whether a link target of a text format is dropped (docling#5462's
+/// `parse_hyperlink`): an empty address, or one with a URL scheme that does
+/// not parse (`https://api.example.com:{port}/v1`, `http://1.2.3.256/x`) —
+/// the link text stays, without a target. A schemeless address is a path
+/// and always kept.
+pub(super) fn malformed_link(dest: &str) -> bool {
+    hyperlink_from_href(Some(dest)).is_none()
 }
 
 /// Collect runs from a paragraph/heading element (recursing spans).
@@ -1540,6 +1699,23 @@ fn add_style_list_paragraph(
 }
 
 fn handle_block(
+    el: XmlNode,
+    styles: &Styles,
+    doc: &mut DoclingDocument,
+    list_level: u8,
+    counters: &mut Vec<u64>,
+) {
+    // docling#5497: a hidden paragraph or heading (its style's
+    // `text:display="none"`) is kept, like a hidden section, on the
+    // invisible layer — its pictures and text boxes with it.
+    let start = doc.nodes.len();
+    handle_shown_block(el, styles, doc, list_level, counters);
+    if hides_text(styles, el) {
+        hide_nodes_from(doc, start);
+    }
+}
+
+fn handle_shown_block(
     el: XmlNode,
     styles: &Styles,
     doc: &mut DoclingDocument,
@@ -3283,6 +3459,35 @@ pub(super) fn attr<'a>(node: XmlNode<'a, '_>, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    /// docling#5462 (#1300): `parse_hyperlink`'s cases — a bad port and a
+    /// host the WHATWG IPv4 parser rejects drop the link; a one-letter
+    /// scheme is a Windows drive path; numeric hosts it accepts stay.
+    #[test]
+    fn parse_hyperlink_rejects_bad_ports_and_ipv4_hosts() {
+        use super::{hyperlink_from_href as h, malformed_link};
+        assert_eq!(h(Some("https://api.example.com:{port}/v1")), None);
+        assert_eq!(h(Some("http://example.com:65536/")), None);
+        assert_eq!(h(Some("http://1.2.3.256/x")), None);
+        assert_eq!(h(Some("http://1.2.3.4.5/")), None);
+        assert_eq!(
+            h(Some("http://1.2.3.4/x")).as_deref(),
+            Some("http://1.2.3.4/x")
+        );
+        assert!(h(Some("http://0x7f.1/")).is_some());
+        assert!(h(Some("http://1.2.65535/")).is_some());
+        assert_eq!(
+            h(Some("http://v1.example.com/")).as_deref(),
+            Some("http://v1.example.com/")
+        );
+        assert_eq!(
+            h(Some("C:\\docs\\page.html")).as_deref(),
+            Some("C:\\docs\\page.html")
+        );
+        assert!(malformed_link(""));
+        assert!(malformed_link("  "));
+        assert!(!malformed_link("sub/page.html"));
+    }
+
     use super::*;
 
     /// Two cells a million rows and 16 000 columns apart: the region scan
@@ -4124,6 +4329,78 @@ mod tests {
     /// Flat ODF (#215): a single-file `<office:document>` converts without a
     /// zip envelope, and the in-DOM `<table:body>` style template earlier in
     /// document order does not shadow `<office:body>`.
+    /// #1298 (docling#5497): upstream's `test_odt_hidden_text_is_left_out`.
+    /// Hidden spans (own or inherited `text:display="none"`) are dropped; a
+    /// hidden paragraph or heading goes to the invisible layer; hidden text
+    /// in a list item or a table cell is dropped — in the Markdown and in
+    /// the JSON tree alike.
+    #[test]
+    fn hidden_text_is_left_out() {
+        let xml = r#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
+          <office:styles>
+            <style:style style:name="Hidden" style:family="text"><style:text-properties text:display="none"/></style:style>
+          </office:styles>
+          <office:automatic-styles>
+            <style:style style:name="T1" style:family="text"><style:text-properties text:display="none"/></style:style>
+            <style:style style:name="T2" style:family="text" style:parent-style-name="Hidden"><style:text-properties fo:font-weight="bold"/></style:style>
+            <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"><style:text-properties text:display="none"/></style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:p>Shown start.<text:span text:style-name="T1"> Hidden run.</text:span><text:span text:style-name="T2"> Hidden by parent style.</text:span> Shown end.</text:p>
+            <text:p text:style-name="P1">Hidden paragraph.</text:p>
+            <text:h text:outline-level="1" text:style-name="P1">Hidden heading</text:h>
+            <text:list><text:list-item><text:p>Item<text:span text:style-name="T1"> hidden</text:span></text:p></text:list-item></text:list>
+            <table:table table:name="Table1"><table:table-row>
+              <table:table-cell><text:p>Shown cell<text:span text:style-name="T1"> hidden</text:span></text:p></table:table-cell>
+              <table:table-cell><text:p>Shown paragraph</text:p><text:p text:style-name="P1">Hidden cell paragraph</text:p></table:table-cell>
+            </table:table-row></table:table>
+          </office:text></office:body></office:document>"#;
+        let source = SourceDocument::from_bytes(
+            "hidden.fodt",
+            crate::InputFormat::Odt,
+            xml.as_bytes().to_vec(),
+        );
+        let doc = OdfBackend.convert(&source).unwrap();
+        let md = doc.export_to_markdown();
+        assert!(
+            md.starts_with("Shown start. Shown end.\n\n- Item\n\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains("Shown cell") && md.contains("Shown paragraph"),
+            "{md}"
+        );
+        assert!(!md.contains("idden"), "{md}");
+        let v: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let invisible: Vec<&str> = v["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["content_layer"] == "invisible")
+            .filter_map(|t| t["text"].as_str())
+            .collect();
+        assert_eq!(invisible, ["Hidden paragraph.", "Hidden heading"]);
+        let shown: Vec<&str> = v["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["content_layer"] != "invisible")
+            .filter_map(|t| t["text"].as_str())
+            .collect();
+        assert!(!shown.iter().any(|t| t.contains("idden")), "{shown:?}");
+        let cells: Vec<&str> = v["tables"][0]["data"]["table_cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect();
+        assert_eq!(cells, ["Shown cell", "Shown paragraph"]);
+    }
+
     #[test]
     fn flat_odf_single_file_converts() {
         let xml = r#"<office:document xmlns:office="o" xmlns:text="x" xmlns:table="t">

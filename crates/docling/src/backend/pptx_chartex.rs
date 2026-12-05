@@ -18,7 +18,7 @@ use roxmltree::{Document, Node as XmlNode};
 
 use super::numfmt::python_float;
 use super::pptx_chart::PptxChart;
-use super::xlsx_drawings::{build_chart_grid, MAX_CHART_TABLE_CELLS};
+use super::xlsx_drawings::{build_chart_grid, fill_parent_labels, MAX_CHART_TABLE_CELLS};
 
 /// The chartex namespace — also the `uri` of the `a:graphicData` holding a
 /// chartex chart in a drawing.
@@ -198,28 +198,6 @@ fn category_columns_of(data: XmlNode, corner: &str) -> Vec<(String, Vec<String>)
             )
         })
         .collect()
-}
-
-/// `_fill_parent_labels`: a row whose outer cells are empty takes the
-/// parent labels of the row above, up to its first label — Excel's sparse
-/// hierarchy, where an empty cell means "the parent above". An empty cell
-/// after the first label stays empty: the row stops at a higher level.
-fn fill_parent_labels(levels: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    let num_rows = levels.iter().map(Vec::len).max().unwrap_or(0);
-    let mut filled: Vec<Vec<String>> = levels
-        .into_iter()
-        .map(|mut l| {
-            l.resize(num_rows, String::new());
-            l
-        })
-        .collect();
-    for row in 1..num_rows {
-        let first = filled.iter().position(|l| !l[row].is_empty()).unwrap_or(0);
-        for level in filled.iter_mut().take(first) {
-            level[row] = level[row - 1].clone();
-        }
-    }
-    filled
 }
 
 /// `_level_values`: a `cx:lvl`'s points, one entry per index, sized by the

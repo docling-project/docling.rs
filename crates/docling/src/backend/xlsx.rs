@@ -172,10 +172,16 @@ impl DeclarativeBackend for XlsxBackend {
             .iter()
             .map(|r| (r.id.clone(), resolve("xl", &r.target)))
             .collect();
-        let sheet_parts: HashMap<String, String> = workbook_sheets(&wb_xml)
+        let listed: Vec<(String, String)> = workbook_sheets(&wb_xml)
             .into_iter()
             .filter_map(|(name, rid)| Some((name, wb_rels.get(&rid)?.clone())))
             .collect();
+        // docling#5602: a worksheet part named by several `<sheet>`s is read
+        // once per sheet, so it counts once per sheet.
+        let listed_parts: Vec<String> = listed.iter().map(|(_, p)| p.clone()).collect();
+        pkg.check_reference_total(&listed_parts, &super::ooxml::PackageLimits::from_env())
+            .map_err(|e| ConversionError::with_source("xlsx", e))?;
+        let sheet_parts: HashMap<String, String> = listed.into_iter().collect();
         // Number formats (#634): `cellXfs` → code once per workbook, the
         // cells' style indexes per sheet (below, with the ranges).
         let xfs = Arc::new(numfmt::xlsx_xf_formats(
@@ -849,7 +855,8 @@ fn cell_ref_pub(cell: &str) -> Option<(usize, usize)> {
 
 /// docling's `_chart_to_table_data` (docling#4812): the series of every
 /// plot as columns, the categories of the first series with a category
-/// reference down the first column under its plot's category axis title,
+/// reference down the first column under its plot's category axis title
+/// (or, for cached multi-level categories, one column per level — #1296),
 /// laid out by `build_chart_table`. Each reference reads at most its share
 /// of the table's cell cap.
 fn chart_table(
@@ -866,14 +873,26 @@ fn chart_table(
         cells.truncate(max);
         cells
     };
-    let (categories, corner) = spec
-        .series
-        .iter()
-        .find_map(|s| {
-            let r = s.cat_ref.as_deref()?;
-            Some((read(r, column_cells), s.axis_title.clone()))
-        })
-        .unwrap_or_default();
+    // The first series with multi-level cached categories (docling#5683:
+    // one column per level, outer first) or a category reference.
+    let mut levels: Option<Vec<Vec<String>>> = None;
+    let mut categories: Vec<String> = Vec::new();
+    let mut corner = String::new();
+    for s in &spec.series {
+        if let Some(raw) = &s.cat_levels {
+            levels = Some(xlsx_drawings::build_category_levels(
+                raw.clone(),
+                column_cells,
+            ));
+            corner = s.axis_title.clone();
+            break;
+        }
+        if let Some(r) = s.cat_ref.as_deref() {
+            categories = read(r, column_cells);
+            corner = s.axis_title.clone();
+            break;
+        }
+    }
     let columns: Vec<(String, Vec<String>)> = spec
         .series
         .iter()
@@ -890,6 +909,12 @@ fn chart_table(
             (name, values)
         })
         .collect();
+    if let Some(levels) = levels.filter(|l| !l.is_empty()) {
+        return xlsx_drawings::build_chart_grid(
+            xlsx_drawings::category_level_columns(levels, &corner),
+            columns,
+        );
+    }
     xlsx_drawings::build_chart_table(categories, columns, corner)
 }
 
