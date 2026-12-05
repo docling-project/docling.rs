@@ -45,7 +45,9 @@
         ]
     ]
     (TableFoot ( "" , [] , [] ) [])
-, Para
+, Header
+    2
+    ( "" , [] , [] )
     [ Str "**1.1**"
     , Space
     , Str "Formatted"

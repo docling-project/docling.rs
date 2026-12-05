@@ -1307,12 +1307,22 @@ fn triplet_table_text(t: &Table) -> String {
     let num_headers = t.column_header_row_count().min(num_rows);
 
     // Column names: header-row texts joined per column with '.', or the integer
-    // positions when there are no header rows.
+    // positions when there are no header rows. A header cell spanning several
+    // header rows names its column once (docling-core 2.109,
+    // docling-core#1050: `Count`, not `Count.Count`) — the rows it merely
+    // covers are skipped.
     let columns: Vec<String> = if num_headers > 0 {
         (0..num_cols)
             .map(|c| {
                 let mut name = String::new();
                 for r in 0..num_headers {
+                    if anchors
+                        .get(r)
+                        .and_then(|row| row.get(c))
+                        .is_some_and(|&(ar, _)| ar != r)
+                    {
+                        continue;
+                    }
                     if !name.is_empty() {
                         name.push('.');
                     }
@@ -2576,6 +2586,11 @@ mod hf {
         ))
     }
 
+    /// The sequence length of docling's default embedding model
+    /// (`sentence-transformers/all-MiniLM-L6-v2`'s `max_seq_length`), the
+    /// base of [`HuggingFaceTokenizer::from_file_auto`]'s budget.
+    pub const DEFAULT_MAX_SEQ_LENGTH: usize = 256;
+
     /// [`ChunkTokenizer`] backed by a HuggingFace `tokenizer.json` — the Rust
     /// analogue of docling's `HuggingFaceTokenizer` (whose default is
     /// `sentence-transformers/all-MiniLM-L6-v2` with `max_tokens` 256).
@@ -2609,6 +2624,27 @@ mod hf {
             tok.with_padding(None);
             Ok(Self { tok, max_tokens })
         }
+
+        /// Load a `tokenizer.json` with docling's auto-detected budget:
+        /// the model's [`DEFAULT_MAX_SEQ_LENGTH`] less the special tokens
+        /// the model adds to every sequence (docling-core 2.109,
+        /// docling-core#1084: `max_seq_length − num_special_tokens_to_add()`,
+        /// so a chunk still fits once `[CLS]`/`[SEP]` are added — MiniLM's
+        /// 256 → 254). An explicit budget goes through [`Self::from_file`].
+        pub fn from_file_auto(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+            let mut tok = Self::from_file(path, DEFAULT_MAX_SEQ_LENGTH)?;
+            tok.max_tokens = DEFAULT_MAX_SEQ_LENGTH.saturating_sub(tok.num_special_tokens());
+            Ok(tok)
+        }
+
+        /// The tokens the post-processor adds to a single sequence —
+        /// `transformers`' `num_special_tokens_to_add()`; 0 without one.
+        pub fn num_special_tokens(&self) -> usize {
+            use tokenizers::PostProcessor;
+            self.tok
+                .get_post_processor()
+                .map_or(0, |p| p.added_tokens(false))
+        }
     }
 
     impl ChunkTokenizer for HuggingFaceTokenizer {
@@ -2622,10 +2658,55 @@ mod hf {
             self.max_tokens
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A word-level `tokenizer.json`, with MiniLM's `[CLS] $A [SEP]`
+        /// template when `template` is set.
+        fn tokenizer_json(template: bool) -> String {
+            let post = if template {
+                r#"{"type":"TemplateProcessing",
+                    "single":[{"SpecialToken":{"id":"[CLS]","type_id":0}},{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"[SEP]","type_id":0}}],
+                    "pair":[{"SpecialToken":{"id":"[CLS]","type_id":0}},{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"[SEP]","type_id":0}},{"Sequence":{"id":"B","type_id":1}},{"SpecialToken":{"id":"[SEP]","type_id":1}}],
+                    "special_tokens":{"[CLS]":{"id":"[CLS]","ids":[1],"tokens":["[CLS]"]},"[SEP]":{"id":"[SEP]","ids":[2],"tokens":["[SEP]"]}}}"#
+            } else {
+                "null"
+            };
+            format!(
+                r#"{{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],
+                    "normalizer":null,"pre_tokenizer":{{"type":"Whitespace"}},"post_processor":{post},
+                    "decoder":null,"model":{{"type":"WordLevel","vocab":{{"[UNK]":0,"[CLS]":1,"[SEP]":2,"a":3}},"unk_token":"[UNK]"}}}}"#
+            )
+        }
+
+        /// #1289 K12 (docling-core#1084, 2.109): the auto budget leaves room
+        /// for the special tokens — MiniLM's 256 → 254; a tokenizer without
+        /// a post-processor keeps the whole sequence length, and an explicit
+        /// budget is used as given. Counting itself never adds them.
+        #[test]
+        fn auto_budget_leaves_room_for_special_tokens() {
+            let dir = std::env::temp_dir().join(format!("docling-tok-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (template, expected) in [(true, 254), (false, 256)] {
+                let path = dir.join(format!("tokenizer-{template}.json"));
+                std::fs::write(&path, tokenizer_json(template)).unwrap();
+                let tok = HuggingFaceTokenizer::from_file_auto(&path).unwrap();
+                assert_eq!(tok.max_tokens(), expected, "template {template}");
+                assert_eq!(tok.count_tokens("a a a"), 3);
+                let explicit = HuggingFaceTokenizer::from_file(&path, 256).unwrap();
+                assert_eq!(explicit.max_tokens(), 256);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 #[cfg(feature = "chunking")]
-pub use hf::{resolve_tokenizer_path, HuggingFaceTokenizer, DEFAULT_TOKENIZER_PATH};
+pub use hf::{
+    resolve_tokenizer_path, HuggingFaceTokenizer, DEFAULT_MAX_SEQ_LENGTH, DEFAULT_TOKENIZER_PATH,
+};
 
 // ---------------------------------------------------------------------------
 // Window chunker (feature `chunking`) — docling-rag's Markdown window chunker
@@ -3757,6 +3838,30 @@ mod tests {
             );
             assert_eq!(triplet_table_text(&t), triplets, "{name}: triplets");
         }
+    }
+
+    /// #1289 K12 (docling-core#1050, 2.109): a header cell spanning both
+    /// header rows names its column once — upstream's `Caption, Count =
+    /// 22524`, which 2.108 printed as `Caption, Count.Count = 22524`.
+    #[test]
+    fn row_spanning_header_names_its_column_once() {
+        let t = cell_table(
+            3,
+            3,
+            &[
+                ("class label", 0, 0, 2, true),
+                ("Count", 0, 1, 2, true),
+                ("% of Total", 0, 2, 1, true),
+                ("Train", 1, 2, 1, true),
+                ("Caption", 2, 0, 1, false),
+                ("22524", 2, 1, 1, false),
+                ("2.5", 2, 2, 1, false),
+            ],
+        );
+        assert_eq!(
+            triplet_table_text(&t),
+            "Caption, Count = 22524. Caption, % of Total.Train = 2.5"
+        );
     }
 
     /// #777 (docling-core#857, 2.102): a rich header cell spanning two

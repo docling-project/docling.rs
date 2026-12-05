@@ -1801,7 +1801,7 @@ components:
         are accepted and ignored, `chunker` is the path's.
       properties:
         include_raw_text: { type: boolean, default: false, description: "Also answer each chunk's body without its headings as `raw_text`." }
-        max_tokens: { type: integer, minimum: 1, description: "Hybrid only: the chunk budget (default 256, `DOCLING_CHUNK_MAX_TOKENS`)." }
+        max_tokens: { type: integer, minimum: 1, description: "Hybrid only: the chunk budget (default `DOCLING_CHUNK_MAX_TOKENS`, else 254 — the model's 256 less its special tokens)." }
         merge_peers: { type: boolean, default: true, description: "Hybrid only: merge undersized same-heading neighbours." }
         tokenizer:
           type: string

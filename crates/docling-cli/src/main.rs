@@ -3707,7 +3707,8 @@ fn output_document(
         // Chunking conformance/debug dump: a JSON object with the hierarchical
         // chunk records and, when a tokenizer is configured, the hybrid ones.
         // `DOCLING_CHUNK_TOKENIZER` points at a HuggingFace tokenizer.json
-        // (`DOCLING_CHUNK_MAX_TOKENS` overrides the default budget of 256);
+        // (`DOCLING_CHUNK_MAX_TOKENS` overrides the default budget, 254 =
+        // MiniLM's 256 less its special tokens);
         // `--chunker`/`--chunk-*` override per run (#256).
         match chunks_json(&document, chunk) {
             Ok(json) => print!("{json}"),

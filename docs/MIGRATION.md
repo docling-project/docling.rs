@@ -1881,6 +1881,17 @@ context, docling-core 2.106's `test_rich_heading_chunk_metadata`
 (docling-core#924): it is no longer a chunk of its own under an empty
 heading. `inline_and_formatting.md`'s groundtruth is docling-core 2.106's
 chunkers over the fixture's current upstream conversion (its `.yaml`).
+Since docling-core 2.109 (#1289) a rich heading's inline group need only be
+its *first* child — the section body may follow it (docling-core#933; the
+Markdown, HTML and chunk headings of a docling-JSON input); a header cell
+spanning several header rows names its triplet column once (`Caption, Count
+= 22524`, not `Count.Count`, docling-core#1050); and the hybrid chunker's
+default budget is the model's 256 less its special tokens — **254** for
+MiniLM — while an explicit `max_tokens` / `DOCLING_CHUNK_MAX_TOKENS` is
+used as given (docling-core#1084). The HTML export writes a multi-line
+plain table cell's breaks as `<br>` (docling-core#1063) and renders each
+key-value graph cell once, a shared cell under its first parent only
+(docling-core#923).
 
 The port reproduces docling's semantics end-to-end: heading-path metadata with
 level shadowing, triplet table serialization over `export_to_dataframe`
