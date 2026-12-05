@@ -2083,6 +2083,76 @@ fn run_conversion_to_target(
     })
 }
 
+/// docling-serve's name for an archive of several documents, or of one whose
+/// name sanitizes to nothing (docling-serve#732).
+pub(crate) const DEFAULT_ZIP_FILENAME: &str = "converted_docs.zip";
+
+/// docling-jobkit's `single_document_zip_filename` (docling-serve#732): the
+/// download name of an archive holding the one document `name` — its last
+/// path component (either separator), leading dots and the last extension
+/// dropped, every control character and `"*/:<>?\|` replaced by `_`, spaces
+/// and dots trimmed — as `<stem>.zip`; `None` when nothing is left. The name
+/// is the client's (or, for a URL source, the remote host's), so nothing of
+/// it reaches the header unsanitized.
+pub(crate) fn single_document_zip_filename(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let core = last.trim_start_matches('.');
+    let stem = core.rsplit_once('.').map_or(core, |(stem, _)| stem);
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_control() || "\"*/:<>?\\|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches([' ', '.']);
+    (!stem.is_empty()).then(|| format!("{stem}.zip"))
+}
+
+/// docling-serve's `_content_disposition` (docling-serve#732, RFC 6266): an
+/// `attachment` header whose `filename="…"` is the name's ASCII form — NFKD,
+/// non-ASCII dropped, `"`, `\\` and anything unprintable replaced by `_`, so
+/// no client- or remote-chosen name can close the quote and add parameters —
+/// plus `filename*=UTF-8''<percent-encoded>` carrying the exact name when that
+/// form differs from it. `fallback` stands in for an ASCII form with no stem
+/// (`日本語.zip`).
+pub(crate) fn content_disposition(filename: &str, fallback: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut ascii: String = filename
+        .nfkd()
+        .filter(char::is_ascii)
+        .map(|c| {
+            if (' '..='~').contains(&c) && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let extension_only = ascii
+        .strip_prefix('.')
+        .is_some_and(|ext| filename.rsplit_once('.').is_some_and(|(_, e)| e == ext));
+    if ascii.is_empty() || extension_only {
+        ascii = fallback.to_string();
+    }
+    let mut header = format!("attachment; filename=\"{ascii}\"");
+    if ascii != filename {
+        header.push_str("; filename*=UTF-8''");
+        for byte in filename.bytes() {
+            // `urllib.parse.quote(name, safe="")`: the unreserved set as is.
+            if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
+                header.push(byte as char);
+            } else {
+                header.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    header
+}
+
 /// The #303 `zip` target: convert every source, render as for `to`, answer
 /// with one deflated archive of `<stem>.<ext>` entries — jobkit's batch
 /// download, and the only target whose output stays in the response body.
@@ -2099,7 +2169,7 @@ fn run_conversion_to_zip(
     let single = sources.len() == 1;
     let mut names = OutputNames::new(to);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut archive_stem: Option<String> = None;
+    let mut archive_name: Option<String> = None;
     for item in sources {
         let (name, rendered) = match item {
             Ok(source) => {
@@ -2113,7 +2183,7 @@ fn run_conversion_to_zip(
         };
         let entry = names.next(&name);
         if single {
-            archive_stem = entry.split('.').next().map(str::to_string);
+            archive_name = single_document_zip_filename(&name);
         }
         match rendered {
             Ok(body) => entries.push((entry, body)),
@@ -2130,11 +2200,11 @@ fn run_conversion_to_zip(
         .collect();
     // A single input names its archive after itself; a batch gets a generic
     // name (there is no one stem to speak for it).
-    let file_name = archive_stem.map_or_else(|| "converted.zip".into(), |s| format!("{s}.zip"));
+    let file_name = archive_name.unwrap_or_else(|| "converted.zip".into());
     Ok(StoredResponse {
         errors: Vec::new(),
         content_type: "application/zip",
-        disposition: Some(format!("attachment; filename=\"{file_name}\"")),
+        disposition: Some(content_disposition(&file_name, "converted.zip")),
         confidence: None,
         redaction: None,
         pdf_repairs: None,
@@ -2476,7 +2546,10 @@ fn render_stored(
         "dclx" => StoredResponse {
             errors: Vec::new(),
             content_type: "application/octet-stream",
-            disposition: Some(format!("attachment; filename=\"{name}.dclx\"")),
+            disposition: Some(content_disposition(
+                &format!("{name}.dclx"),
+                "converted.dclx",
+            )),
             confidence,
             redaction: None,
             pdf_repairs: None,

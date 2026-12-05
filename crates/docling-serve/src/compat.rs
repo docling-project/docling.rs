@@ -57,6 +57,9 @@ enum Format {
     Text,
     Doctags,
     Doclang,
+    /// docling-serve#815: the DCLX package — binary, so an entry of a zip
+    /// answer only; no `ExportDocumentResponse` field carries it.
+    Dclx,
 }
 
 impl Format {
@@ -71,20 +74,22 @@ impl Format {
             "text" | "txt" => Self::Text,
             "doctags" => Self::Doctags,
             "doclang" => Self::Doclang,
+            "dclx" => Self::Dclx,
             _ => return None,
         })
     }
 
-    /// The `ExportDocumentResponse` field it fills.
-    fn key(self) -> &'static str {
-        match self {
+    /// The `ExportDocumentResponse` field it fills (none for `dclx`).
+    fn key(self) -> Option<&'static str> {
+        Some(match self {
             Self::Md => "md_content",
             Self::Json => "json_content",
             Self::Html => "html_content",
             Self::Text => "text_content",
             Self::Doctags => "doctags_content",
             Self::Doclang => "doclang_content",
-        }
+            Self::Dclx => return None,
+        })
     }
 
     /// The file extension of its entry in a zip answer (docling-serve's).
@@ -96,6 +101,7 @@ impl Format {
             Self::Text => "txt",
             Self::Doctags => "doctags",
             Self::Doclang => "dclg.xml",
+            Self::Dclx => "dclx",
         }
     }
 }
@@ -393,7 +399,8 @@ fn export_document(
         return out;
     };
     for f in &ask.formats {
-        out[f.key()] = match f {
+        let Some(key) = f.key() else { continue };
+        out[key] = match f {
             Format::Md => json!(markdown_string(state, doc, ask.image_mode, opts)),
             // #1258: `placeholder` leaves the pictures' bitmaps out.
             Format::Json => doc.export_to_json_value_with_images(ask.image_mode),
@@ -401,7 +408,7 @@ fn export_document(
             // #613: docling-core's `export_to_text`.
             Format::Text => json!(text_string(state, doc, opts)),
             Format::Doclang => json!(doc.export_to_doclang()),
-            Format::Doctags => Value::Null,
+            Format::Doctags | Format::Dclx => Value::Null,
         };
     }
     out
@@ -483,6 +490,11 @@ pub(crate) fn run(
             body: serde_json::to_vec(&body).expect("the envelope serializes"),
         };
     }
+    // docling-serve#732: an archive of one document is named after it.
+    let archive_name = match items.as_slice() {
+        [(filename, _)] => crate::single_document_zip_filename(filename),
+        _ => None,
+    };
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (filename, item) in items {
@@ -501,7 +513,15 @@ pub(crate) fn run(
             Ok(c) => {
                 let doc = export_document(state, &filename, Some(&c.document), ask, opts);
                 for f in &ask.formats {
-                    let body = match &doc[f.key()] {
+                    let Some(key) = f.key() else {
+                        // `dclx`: the package itself.
+                        entries.push((
+                            format!("{unique}.{}", f.ext()),
+                            docling::dclx::to_dclx_bytes(&c.document),
+                        ));
+                        continue;
+                    };
+                    let body = match &doc[key] {
                         Value::String(s) => s.clone().into_bytes(),
                         Value::Null => continue,
                         other => serde_json::to_vec_pretty(other).expect("JSON serializes"),
@@ -522,7 +542,12 @@ pub(crate) fn run(
     StoredResponse {
         errors: Vec::new(),
         content_type: "application/zip",
-        disposition: Some("attachment; filename=\"converted_docs.zip\"".into()),
+        disposition: Some(crate::content_disposition(
+            archive_name
+                .as_deref()
+                .unwrap_or(crate::DEFAULT_ZIP_FILENAME),
+            crate::DEFAULT_ZIP_FILENAME,
+        )),
         confidence: None,
         redaction: None,
         pdf_repairs: None,
@@ -1135,7 +1160,10 @@ pub(crate) fn run_chunks(
         return StoredResponse {
             errors: Vec::new(),
             content_type: "application/zip",
-            disposition: Some("attachment; filename=\"converted_docs.zip\"".into()),
+            disposition: Some(crate::content_disposition(
+                crate::DEFAULT_ZIP_FILENAME,
+                crate::DEFAULT_ZIP_FILENAME,
+            )),
             confidence: None,
             redaction: None,
             pdf_repairs: None,
