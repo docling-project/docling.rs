@@ -418,7 +418,8 @@ warns once and the remaining pictures keep no description — the conversion
 never fails over it. With `--picture-ocr` on as well, the local models read
 only what the endpoint left undescribed. docling-serve maps docling's
 `picture_description_api` request option onto this (a request-supplied
-endpoint needs `--allow-url-fetch`, like `vlm_endpoint`).
+endpoint needs `--allow-url-fetch`, like `vlm_endpoint`); of its `params`,
+which docling merges into the request body, only `model` is read.
 
 ## PII redaction (`--redact-pii`)
 

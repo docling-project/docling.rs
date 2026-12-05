@@ -643,11 +643,10 @@ fn exponent(latex: &str) -> Option<&str> {
 
 /// Per-character Unicode → LaTeX: the strings docling's `process_unicode`
 /// returns (`_MATH_CHAR_MAP` first, else pylatexenc's `\ensuremath{…}`/`{…}`
-/// unwrapped to a **two-space**-padded macro; the two-space padding is
-/// load-bearing, see [`to_latex`]), generated into [`UNICODE_LATEX`].
-/// Deliberate differences: docling replaces *every* `}` with a space when it
-/// unwraps `\ensuremath{…}`, which leaves a macro with an argument unbalanced
-/// (`ℝ` → `\mathbb{R`); the table keeps that macro's braces (`\mathbb{R}`).
+/// unwrapped to a **two-space**-padded macro, the macro's own braces kept —
+/// `ℝ` → `\mathbb{R}`, as docling does since docling#5609; the two-space
+/// padding is load-bearing, see [`to_latex`]), generated into
+/// [`UNICODE_LATEX`]. Deliberate differences:
 /// `√` is `\surd`, and `{` / `}` are not in the table: [`do_r`] escapes them
 /// with `escape_latex` alone. Where docling writes a text-mode command math
 /// renderers reject (`→` → `\text{ \textrightarrow }`, #1253), the table has
