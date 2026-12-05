@@ -469,6 +469,7 @@ converted once more as that format with a warning.
   - a `Node::InlineGroup` in the flat model so DocLang writes the styled runs
 - **tables and delimiters (#776)**:
   - inside `|===` a blank line only separates rows and a line without a leading `|` continues the cell above (`.md or (also .markdown)`; docling#4761)
+  - inside `|===` an indented row (`  |3`) is a row, and each `|` in a wrapped line opens a cell — the text before the first continues the cell above, the rest join its row (docling#5518, #1303)
   - a row may hold one cell (the vertical layout) and `\|` is a pipe in its cell (docling#4431, docling#4378)
   - a short row keeps only the cells it has
   - a table whose rows never completed emits no empty grid (docling#4300)

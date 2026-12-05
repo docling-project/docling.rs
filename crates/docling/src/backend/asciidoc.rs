@@ -653,21 +653,33 @@ impl Parser<'_> {
 
     /// docling's `_continue_table`: inside `|===`, a blank line only
     /// separates rows and a line without a leading `|` continues the cell
-    /// above it (docling#4761). `false` for any other line — the closer, a
-    /// row, or text before the first row.
+    /// above it (docling#4761). Since docling#5518 an indented row
+    /// (`  |3`) is a row, and each `|` in a wrapped line opens a cell — the
+    /// text before the first one continues the cell above, the rest join its
+    /// row. `false` for any other line — the closer, a row, or text before
+    /// the first row.
     fn continue_table(&mut self, line: &str) -> bool {
         let stripped = line.trim();
         if stripped == "|===" || is_table_line(line) {
             return false;
         }
+        if is_table_line(stripped) {
+            self.table_data.push(parse_table_cells(stripped));
+            return true;
+        }
         if stripped.is_empty() {
             return true;
         }
-        let Some(cell) = self.table_data.last_mut().and_then(|row| row.last_mut()) else {
+        let Some(row) = self.table_data.last_mut().filter(|row| !row.is_empty()) else {
             return false;
         };
-        // Before an `N*` factor is expanded, so every copy gets the line.
-        cell.text = format!("{} {stripped}", cell.text).trim_start().to_string();
+        let mut cells = parse_table_cells(&format!("| {stripped}")).into_iter();
+        let head = cells.next().map(|c| c.text).unwrap_or_default();
+        if let Some(cell) = row.last_mut() {
+            // Before an `N*` factor is expanded, so every copy gets the line.
+            cell.text = format!("{} {head}", cell.text).trim().to_string();
+        }
+        row.extend(cells);
         true
     }
 
@@ -2383,6 +2395,30 @@ mod tests {
         assert_eq!(
             md("// note\n[NOTE]\n////\nhidden\n////\n:attr: x\ntext\n"),
             "text\n"
+        );
+    }
+
+    /// docling#5518 (#1303): inside `|===`, each `|` of a wrapped line opens
+    /// a cell — the text before the first continues the cell above, the rest
+    /// join its row — and an indented `  |beta` line is a row of its own
+    /// (both used to land in the cell above, shifting the table). Expected
+    /// outputs are docling 2.156's.
+    #[test]
+    fn wrapped_and_indented_table_lines_open_cells() {
+        assert_eq!(
+            md("|===\n|Name |Description |Value\n\n|alpha |a long description\nthat wraps |1\n\n  |beta |b |2\n|===\n"),
+            "| Name   | Description                   |   Value |\n\
+             |--------|-------------------------------|---------|\n\
+             | alpha  | a long description that wraps |       1 |\n\
+             | beta   | b                             |       2 |\n"
+        );
+        assert_eq!(
+            md("|===\n|A |B |C\n|1 |2\n|3\n  |4 |5 |6\nlong text that |wraps |here\n|7 |8 |9\n|===\n"),
+            "|   A |   B | C                |       |      |\n\
+             |-----|-----|------------------|-------|------|\n\
+             |   1 |   2 | 3                |       |      |\n\
+             |   4 |   5 | 6 long text that | wraps | here |\n\
+             |   7 |   8 | 9                |       |      |\n"
         );
     }
 
