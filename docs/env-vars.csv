@@ -75,6 +75,7 @@ DOCLING_RS_OCR_TEXT_SCORE,operational,crates/docling-pdf/src/ocr_prep.rs
 DOCLING_RS_RENDERER,operational,crates/docling-pdf/src/render/mod.rs
 DOCLING_RS_SCAN_RASTER,operational,crates/docling-pdf/src/raster/mod.rs
 DOCLING_RS_TESSERACT_PSM,operational,crates/docling-pdf/src/tesseract.rs
+DOCLING_RS_TESSERACT_DPI,operational,crates/docling-pdf/src/tesseract.rs
 DOCLING_RS_TF_SIMPLE_MATCH,operational,crates/docling-pdf/src/tf_core.rs
 DOCLING_RS_VLM_EXTRA_BODY,operational,crates/docling/src/vlm.rs
 DOCLING_RS_VLM_PROMPT,operational,crates/docling/src/vlm.rs
