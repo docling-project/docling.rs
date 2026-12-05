@@ -2563,7 +2563,11 @@ fn apply_actual_text(out: &mut Vec<Glyph>, begin: usize, text: &str) {
     }
     out.truncate(begin);
     // The characters of one cell share its box, as a ligature's do.
-    out.extend(chars.iter().map(|&ch| Glyph { ch, ..merged }));
+    out.extend(chars.iter().enumerate().map(|(k, &ch)| Glyph {
+        ch,
+        cont: k > 0,
+        ..merged
+    }));
 }
 
 /// Drop a space glyph the next glyph is drawn over (#992). A typesetter
@@ -3846,7 +3850,7 @@ fn show_text(
         let pen = Some([ox as f32, oy as f32, (sx - ox).hypot(sy - oy) as f32]);
         if let Some(s) = text {
             // A run may map one code to multiple chars (ligature/fraction); share box.
-            for ch in s.chars() {
+            for (k, ch) in s.chars().enumerate() {
                 // A NUL from the `/ToUnicode` is an unmapped glyph too
                 // (docling#5070): U+FFFD.
                 let ch = if ch == '\u{0}' { '\u{FFFD}' } else { ch };
@@ -3868,6 +3872,7 @@ fn show_text(
                     spaced: false,
                     clip: None,
                     exact,
+                    cont: k > 0,
                 });
             }
         }
@@ -6325,12 +6330,59 @@ mod base14_fonts {
             ),
             (
                 "mark an advance on",
-                vec![(72.0, 700.0, 12.0, "x;"), (78.0, 700.0, 12.0, ";")],
+                vec![(72.0, 700.0, 12.0, "x;"), (84.0, 700.0, 12.0, ";")],
                 "x;;",
+            ),
+            // docling-parse#499 (#1291): a new show repainting the glyph
+            // before it at its own spot is read once — this was a counter-
+            // case here (`x;;`) before upstream settled it.
+            (
+                "mark repainted in place",
+                vec![(72.0, 700.0, 12.0, "x;"), (78.0, 700.0, 12.0, ";")],
+                "x;",
             ),
         ] {
             assert_eq!(read(&content).concat().replace(' ', ""), want, "{name}");
         }
+    }
+
+    /// docling-parse#499's `test_unit_overprinted_text.py` cases (#1291 P2):
+    /// a producer moves back over the glyph it just drew, paints it again
+    /// and continues the line — read once, not fused into a ligature
+    /// (`(Exercise 22);`); a number repeated at its own advance stays, and a
+    /// ligature decomposed from one code still recomposes.
+    #[test]
+    fn a_glyph_repainted_before_the_line_continues_is_read_once() {
+        const H: &[u8] =
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+        let lines = |content: &str| -> Vec<String> {
+            cells(&pdf_with_fonts(&[H], content.as_bytes()))
+                .into_iter()
+                .map(|c| c.text)
+                .collect()
+        };
+        for offset in [0.0, 0.02] {
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 10 Tf 72 700 Td (\\(Exercise 2) Tj {:.2} 0 Td (2\\);) Tj ET",
+                    44.45 + offset
+                )),
+                ["(Exercise 2);"],
+                "offset {offset}"
+            );
+            assert_eq!(
+                lines(&format!(
+                    "BT /F1 10 Tf 72 700 Td (\\(Exercise 32) Tj {:.3} 0 Td (32\\) was proposed) Tj ET",
+                    44.45 + offset
+                )),
+                ["(Exercise 32) was proposed"],
+                "offset {offset}"
+            );
+        }
+        assert_eq!(
+            lines("BT /F1 10 Tf 72 700 Td (\\(Exercise 32 ) Tj (32\\) was) Tj ET"),
+            ["(Exercise 32 32) was"]
+        );
     }
 
     /// docling-parse 7.26's clip boundary (docling-parse#443, #1150): its
@@ -7035,6 +7087,7 @@ mod base14_fonts {
             spaced: false,
             clip: None,
             exact: 0,
+            cont: false,
         };
         let mut out = vec![
             glyph('o', 0.0, 0.0),

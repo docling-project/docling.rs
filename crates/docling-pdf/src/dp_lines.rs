@@ -401,11 +401,19 @@ fn build_cells(glyphs: &[Glyph], euclidean: bool) -> Vec<Cell> {
                 // (> 0.1) so a ligature expansion — which decomposes one glyph into
                 // several chars at the *identical* box (`ﬀ`→`ff`, diff ≈ 0) — is still
                 // recomposed; real doubled letters sit a full advance apart (> 0.5).
+                //
+                // A glyph at the identical box is a ligature's further
+                // character only when it comes from the *same* code
+                // ([`Glyph::cont`]); a new show that repaints the previous
+                // glyph where it stands — `(\(Exercise 2) Tj 44.45 0 Td
+                // (2\);) Tj` — is a re-stamp too, read once
+                // (docling-parse#499, #1291), not `(Exercise 22);`.
                 let offset = match g.quad {
                     None => (q[0] - last.rx0).abs(),
                     Some(_) => (q[0] - last.rx0).hypot(q[1] - last.ry0),
                 };
-                if euclidean && offset > 0.1 && last.text.ends_with(g.ch) {
+                let restamp = offset > 0.1 || (!g.cont && g.font == last.font);
+                if euclidean && restamp && last.text.ends_with(g.ch) {
                     continue;
                 }
                 last.text.push(g.ch);
@@ -1755,7 +1763,37 @@ mod tests {
             spaced: false,
             clip: None,
             exact: 0,
+            cont: false,
         }
+    }
+
+    /// #1291 P2 (docling-parse#499): characters at one box recompose into a
+    /// ligature only when they come from one code ([`Glyph::cont`]); the
+    /// same character from a new show at that box is a re-stamp, read once.
+    #[test]
+    fn only_one_codes_characters_recompose() {
+        let texts = |gs: &[Glyph]| -> Vec<String> {
+            build_cells(gs, true).into_iter().map(|c| c.text).collect()
+        };
+        let ff = [
+            glyph('f', 10.0, 16.0),
+            Glyph {
+                cont: true,
+                ..glyph('f', 10.0, 16.0)
+            },
+        ];
+        assert_eq!(texts(&ff), ["ff"]);
+        let repaint = [glyph('2', 10.0, 16.0), glyph('2', 10.0, 16.0)];
+        assert_eq!(texts(&repaint), ["2"]);
+        // Another face at the box is not a re-stamp of this one.
+        let other_font = [
+            glyph('2', 10.0, 16.0),
+            Glyph {
+                font: 7,
+                ..glyph('2', 10.0, 16.0)
+            },
+        ];
+        assert_eq!(texts(&other_font), ["22"]);
     }
 
     /// The exact-overprint pass compares quads at full precision (#1151):
@@ -1882,6 +1920,7 @@ mod tests {
             spaced: false,
             clip: None,
             exact: 0,
+            cont: false,
         };
         let mut g = Vec::new();
         let mut run = |text: &str, edges: &[f32], font: u64| {

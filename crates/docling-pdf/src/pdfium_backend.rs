@@ -1538,6 +1538,12 @@ pub(crate) struct Glyph {
     /// differ by 1e-5 pt is two copies there, though the `f32` boxes above
     /// are equal — `newspaper-00` reads both.
     pub(crate) exact: u64,
+    /// A further character of the code before it — one glyph whose
+    /// `/ToUnicode` (or ActualText) maps to several characters (`ﬀ` → `ff`,
+    /// a lam-alef, a fraction), all at the same box. Only these recompose
+    /// into one cell; a *new* show that repaints the previous glyph at the
+    /// same spot is a re-stamp (docling-parse#499, #1291).
+    pub(crate) cont: bool,
 }
 
 impl Glyph {
