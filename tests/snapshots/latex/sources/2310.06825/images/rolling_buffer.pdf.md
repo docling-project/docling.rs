@@ -40,10 +40,16 @@ IS
 
 example of
 
-on Mistral the mat
+on Mistral
+
+the mat
 
 a
 
-sat example good on
+sat example
+
+good
+
+on
 
 on

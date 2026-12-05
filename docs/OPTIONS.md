@@ -230,7 +230,9 @@ codec or copybook when the conversion runs.
   serve's `/v1/config` lists them as `tesseract_languages`).
   `DOCLING_TESSERACT` names the binary, `DOCLING_RS_TESSERACT_PSM` a page
   segmentation mode (unset = Tesseract's automatic 3; 6 = one uniform block,
-  11 = sparse text),
+  11 = sparse text), `DOCLING_RS_TESSERACT_DPI=0` drops the `--dpi`
+  render-resolution hint so Tesseract estimates it (docling's
+  `embed_render_dpi=False`, docling#5564; on by default),
   `DOCLING_RS_TESSDATA_DIR` the data directory (`TESSDATA_PREFIX` is honoured
   by Tesseract itself). A missing binary or traineddata warns and degrades
   to no OCR, like a missing model; under `force_full_page_ocr` it is an

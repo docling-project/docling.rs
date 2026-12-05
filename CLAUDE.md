@@ -219,6 +219,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `DOCLING_RS_OCR_ENGINE` (#460; `ppocr` default | `tesseract` = the system
   binary on the same layout-region crops — `DOCLING_TESSERACT` names it,
   `DOCLING_RS_TESSERACT_PSM` its page segmentation mode,
+  `DOCLING_RS_TESSERACT_DPI=0` drops its `--dpi` hint (docling#5564),
   `DOCLING_RS_TESSDATA_DIR` its data; under it `ocr_lang` is tessdata stems /
   BCP-47 tags), `DOCLING_RS_OCR_MODE` (#254; docling's `OcrMode` —
   `full_page`/`layout_regions` force-discard the text layer),

@@ -839,17 +839,26 @@ fn py_sort(v: &mut [usize], mut lt: impl FnMut(usize, usize) -> bool) {
 /// `predict_merges` (docling `ReadingOrderPredictor`): given elements already in
 /// reading order, return for each head the ordered list of following elements to
 /// merge into it. A merge chain starts at a TEXT element and extends to the next
-/// non-skipped TEXT element as long as the head is *strictly left of* it
+/// non-skipped TEXT element as long as the chain's tail is *strictly left of* it
 /// (horizontally adjacent — an author column, a wrap into the next column) and
 /// the running tail ends with a lowercase letter / comma / hyphen while the
 /// candidate starts with a letter. `boxes` are top-left; `strictly_left_of` is
 /// horizontal-only, so origin does not matter. The cross-page branch is omitted —
 /// this runs per page, where cross-page continuations are handled separately.
+///
+/// `by_tail` compares each candidate with the chain's tail (docling#5509,
+/// docling ≥ 2.155) — right for layout clusters, where the continuation at
+/// the top of the next column is a whole paragraph. The text-layer paths,
+/// whose regions are single lines, pass `false`: there the head rule is what
+/// stitches a column's lines onto the paragraph the previous column ends
+/// (`Apc 1" in` / `Galvão and Portugal, 1971` in elsevier-00), and the
+/// tail rule cut every such paragraph after its first continued line.
 pub fn predict_merges(
     boxes: &[(f32, f32, f32, f32)],
     texts: &[String],
     is_text: &[bool],
     is_skip: &[bool],
+    by_tail: bool,
 ) -> Vec<Vec<usize>> {
     let n = boxes.len();
     let mut merges = vec![Vec::new(); n];
@@ -866,7 +875,11 @@ pub fn predict_merges(
             }
             if p1 < n
                 && is_text[p1]
-                && strictly_left_of(boxes[ind], boxes[p1])
+                // The chain's *tail*, not its head (docling#5509): a
+                // paragraph continued at the top of the next column must
+                // not pull in the paragraphs stacked below the
+                // continuation, which are all right of the head too.
+                && strictly_left_of(boxes[if by_tail { check } else { ind }], boxes[p1])
                 && ends_mergeable(&texts[check])
                 && starts_mergeable(&texts[p1])
             {
@@ -1598,5 +1611,32 @@ mod separator_tests {
         let s = built(DUMMY, &elements, &lines);
         assert_eq!(s.len(), 5);
         assert!(s.iter().all(|s| s.horizontal));
+    }
+
+    /// docling#5509's `across_columns` case: a paragraph continues at the
+    /// top of the next column; the paragraphs stacked below the
+    /// continuation are right of the head too, but not of the chain's tail
+    /// — they stay their own. Top-left boxes.
+    #[test]
+    fn merge_chain_stops_at_the_continuation() {
+        let boxes = vec![
+            (40.0, 692.0, 280.0, 732.0),  // head, left column, page bottom
+            (320.0, 52.0, 550.0, 92.0),   // continuation, top of the right column
+            (320.0, 112.0, 550.0, 152.0), // a second paragraph below it
+            (320.0, 172.0, 550.0, 212.0), // a third one further down
+        ];
+        let texts: Vec<String> = [
+            "a paragraph continues on",
+            "the next page and ends with a list such as",
+            "a second paragraph below it,",
+            "and a third one further down",
+        ]
+        .map(String::from)
+        .to_vec();
+        let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4], true);
+        assert_eq!(merges, vec![vec![1], vec![], vec![], vec![]]);
+        // The text-layer paths keep the head rule (one region per line).
+        let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4], false);
+        assert_eq!(merges, vec![vec![1, 2, 3], vec![], vec![], vec![]]);
     }
 }

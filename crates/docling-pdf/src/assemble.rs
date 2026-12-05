@@ -1916,6 +1916,26 @@ thread_local! {
     /// [`assemble_page`] by [`TypographyScope`], so the text cleaners deep in
     /// it need no extra parameter.
     static KEEP_TYPOGRAPHY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the page being assembled is a text-layer page — one orphan
+    /// region per line, no layout model — set by
+    /// [`assemble_text_layer_page`]: its paragraph merge keeps the chain-head
+    /// comparison (see [`crate::reading_order::predict_merges`]).
+    static TEXT_LAYER_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`assemble_page`] for a text-layer page (no layout model: the regions
+/// are [`add_orphan_regions`]' lines).
+pub fn assemble_text_layer_page(
+    page: &PdfPage,
+    regions: Vec<Region>,
+    table_rows: &[Option<TableGrid>],
+    enrichments: &[Option<Enrichment>],
+    picture_scale: Option<f32>,
+) -> (Vec<Node>, Vec<(String, String)>) {
+    let prev = TEXT_LAYER_PAGE.with(|k| k.replace(true));
+    let out = assemble_page(page, regions, table_rows, enrichments, picture_scale);
+    TEXT_LAYER_PAGE.with(|k| k.set(prev));
+    out
 }
 
 /// Sets [`KEEP_TYPOGRAPHY`] for one page's assembly and restores it after.
@@ -3056,12 +3076,24 @@ fn cells_text_keep_wrap(inside: Vec<&TextCell>) -> String {
                     // placed belongs to the word and stays — after a
                     // one-character token (`n-` / `octanal`) or before a
                     // continuation opening on a digit (`15137-` / `15145`,
-                    // `6-methyl-` / `5-hepten-2-one`).
+                    // `6-methyl-` / `5-hepten-2-one`) — or after an uppercase
+                    // abbreviation with a lowercase continuation (docling#5498:
+                    // `DNA-` / `binding`, `EØS-` / `rettslige`; `INFOR-` /
+                    // `MATION` still fuses).
                     let (pw, nw) = (words(prev), words(t));
+                    let abbrev = pw
+                        .last()
+                        .and_then(|w| w.chars().next_back())
+                        .is_some_and(char::is_uppercase)
+                        && nw
+                            .first()
+                            .and_then(|w| w.chars().next())
+                            .is_some_and(char::is_lowercase);
                     let fuses = pw.last().is_some_and(|w| alnum(w) && w.chars().count() > 1)
                         && nw.first().is_some_and(|w| {
                             alnum(w) && !w.chars().next().is_some_and(|c| c.is_ascii_digit())
-                        });
+                        })
+                        && !abbrev;
                     if fuses {
                         out.pop(); // wrapped word: fuse without the dash
                     }
@@ -4245,10 +4277,15 @@ pub fn assemble_page(
         }
     }
     let mut merge_suffix: Vec<String> = vec![String::new(); regions.len()];
-    for (head, children) in
-        crate::reading_order::predict_merges(&boxes, &region_texts, &is_text, &is_skip)
-            .into_iter()
-            .enumerate()
+    for (head, children) in crate::reading_order::predict_merges(
+        &boxes,
+        &region_texts,
+        &is_text,
+        &is_skip,
+        !TEXT_LAYER_PAGE.with(|k| k.get()),
+    )
+    .into_iter()
+    .enumerate()
     {
         for c in children {
             let t = region_texts[c].trim();
@@ -5036,8 +5073,10 @@ pub(crate) enum Continuations {
 /// docling#4387 (`ReadingOrderModel`, `_TOKEN_BEFORE_HYPHEN_RE`): a hard
 /// hyphen ending a paragraph fragment belongs to the word when the token
 /// before it is one character (`n-` / `octanal`) or the continuation opens on
-/// a digit (`6-methyl-` / `5-hepten-2-one`) — no hyphenation rule places
-/// either. The fragments then join without a space and the hyphen stays.
+/// a digit (`6-methyl-` / `5-hepten-2-one`), or the token ends in an
+/// uppercase letter and the continuation opens lowercase (docling#5498,
+/// `DNA-` / `binding`) — no hyphenation rule places any of them. The
+/// fragments then join without a space and the hyphen stays.
 /// A hyphen after a space (`cost is -`) is no such token.
 fn hyphen_belongs_to_word(a: &str, b: &str) -> bool {
     let Some(stem) = a.strip_suffix('-') else {
@@ -5048,8 +5087,13 @@ fn hyphen_belongs_to_word(a: &str, b: &str) -> bool {
         .rev()
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .collect();
+    // `token` is reversed: its first char is the one before the hyphen.
+    let next = b.trim_start().chars().next();
     !token.is_empty()
-        && (token.chars().count() == 1 || b.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        && (token.chars().count() == 1
+            || next.is_some_and(|c| c.is_ascii_digit())
+            || (token.chars().next().is_some_and(char::is_uppercase)
+                && next.is_some_and(char::is_lowercase)))
 }
 
 pub(crate) fn merge_continuations(nodes: &mut Vec<Node>, how: Continuations) {
@@ -7159,6 +7203,10 @@ mod tests {
         assert!(super::hyphen_belongs_to_word("6-methyl-", "5-hepten-2-one"));
         assert!(!super::hyphen_belongs_to_word("cost is -", "5.00 USD"));
         assert!(!super::hyphen_belongs_to_word("algo-", "rithms"));
+        // docling#5498: an uppercase abbreviation, lowercase continuation.
+        assert!(super::hyphen_belongs_to_word("the DNA-", "binding domain"));
+        assert!(super::hyphen_belongs_to_word("E\u{d8}S-", "rettslige"));
+        assert!(!super::hyphen_belongs_to_word("INFOR-", "MATION"));
     }
 
     /// #1127: a paragraph joined across page breaks keeps every fragment's
@@ -7509,6 +7557,12 @@ mod tests {
             ("i-", "butyric acid", "i-butyric acid"),
             // An underscore-bearing token is no split word (unchanged).
             ("foo_bar-", "baz", "foo_bar-baz"),
+            // docling#5498: an uppercase abbreviation before a lowercase
+            // continuation keeps its hyphen …
+            ("the DNA-", "binding domain", "the DNA-binding domain"),
+            ("E\u{d8}S-", "rettslige", "E\u{d8}S-rettslige"),
+            // … an uppercase continuation is a hyphenated word.
+            ("INFOR-", "MATION", "INFORMATION"),
         ] {
             assert_eq!(cells_text(vec![&line(a, 0.0), &line(b, 12.0)]), want);
         }

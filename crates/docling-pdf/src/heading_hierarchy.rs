@@ -720,9 +720,14 @@ fn infer_from_style(
 
 // ---------------------------------------------------------------- bookmarks
 
-/// Lower-case, collapse whitespace, trim outer punctuation for matching.
+/// Lower-case, collapse whitespace, trim outer punctuation for matching —
+/// NFC first, so a composed accent and the same accent as a combining
+/// character compare equal (docling#5503).
 fn norm(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
     let collapsed = text
+        .nfc()
+        .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -740,8 +745,14 @@ fn strip_marker(text: &str) -> String {
     strip_marker_with(text, default_lexicon())
 }
 
-/// [`strip_marker`] with the keyword markers of `lex`.
+/// [`strip_marker`] with the keyword markers of `lex`. The lexicon is
+/// compiled from NFC spellings, so the text is NFC-normalized first: an NFD
+/// heading (`E` + U+0301 `tage II Tax`) strips the same marker as its NFC
+/// twin (docling#5503). The result feeds matching only.
 fn strip_marker_with(text: &str, lex: &KeywordLexicon) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let text: String = text.nfc().collect();
+    let text = text.as_str();
     let s = text.trim_start();
     let matched_len = leading_marker_len(s, lex);
     match matched_len {
@@ -1518,6 +1529,19 @@ mod tests {
         );
         assert!(match_score("Rozdział 1 Cel", "Cel") < 0.8);
         assert!((match_score_with("Rozdział 1 Cel", "Cel", &lex) - 1.0).abs() < 1e-6);
+    }
+
+    /// docling#5503: a keyword written with a combining accent (NFD)
+    /// strips like its NFC twin — the lexicon is compiled from NFC
+    /// spellings — and a marker-free heading matches across forms too.
+    #[test]
+    fn decomposed_keyword_marker_strips_like_composed() {
+        let lex = opts(&[("chapter", &["étage"])]).lexicon();
+        for heading in ["\u{c9}tage II Tax", "E\u{301}tage II Tax"] {
+            assert_eq!(strip_marker_with(heading, &lex), "Tax", "{heading:?}");
+            assert!((match_score_with(heading, "Tax", &lex) - 1.0).abs() < 1e-6);
+        }
+        assert!((match_score("Caf\u{e9}", "Cafe\u{301}") - 1.0).abs() < 1e-6);
     }
 
     #[test]

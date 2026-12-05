@@ -1399,6 +1399,10 @@ struct Agg {
     font: u64,
     /// The clip box all its glyphs share, else `None` (#1150).
     clip: Option<[f64; 4]>,
+    /// Right-to-left pieces not yet joined into `text`, in source order,
+    /// each with whether a space follows it — docling-parse's
+    /// `text_prefixes`, resolved by [`Agg::finish`].
+    prefixes: Vec<(String, bool)>,
 }
 
 impl Agg {
@@ -1410,7 +1414,32 @@ impl Agg {
             glued,
             font: c.font,
             clip: c.clip,
+            prefixes: Vec::new(),
         }
+    }
+
+    /// `finish_text` (docling-parse#494): join the deferred right-to-left
+    /// pieces before the text. They come in reverse visual order — the
+    /// logical order of right-to-left text — but a number inside it is
+    /// still written left to right, so every run of digit pieces (with a
+    /// single separator between two of them) goes back to visual order:
+    /// visual `۱۴۰۱ سال` reads `سال ۱۴۰۱`, not `سال ۱۰۴۱`.
+    fn finish(&mut self) {
+        if self.prefixes.is_empty() {
+            return;
+        }
+        let mut parts: Vec<(String, bool)> = self.prefixes.drain(..).rev().collect();
+        parts.push((std::mem::take(&mut self.text), false));
+        reorder_digit_runs(&mut parts);
+        let mut text =
+            String::with_capacity(parts.iter().map(|(t, s)| t.len() + usize::from(*s)).sum());
+        for (t, space) in parts {
+            text.push_str(&t);
+            if space {
+                text.push(' ');
+            }
+        }
+        self.text = text;
     }
 
     /// `append_cell`: the text in reading order (an RTL piece prepends), and
@@ -1427,8 +1456,9 @@ impl Agg {
             }
             self.text.push_str(text);
         } else {
-            let sep = if space { " " } else { "" };
-            self.text = format!("{text}{sep}{}", self.text);
+            // Prepended — deferred to `finish`, which also keeps a
+            // number's digits left to right (docling-parse#494).
+            self.prefixes.push((text.to_owned(), space));
             self.ltr = false;
         }
         let (mut ux, mut uy) = (self.q[2] - self.q[0], self.q[3] - self.q[1]);
@@ -1461,7 +1491,8 @@ impl Agg {
         self.q = [a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1];
     }
 
-    fn into_cell(self, page_h: f32) -> TextCell {
+    fn into_cell(mut self, page_h: f32) -> TextCell {
+        self.finish();
         let xs = [self.q[0], self.q[2], self.q[4], self.q[6]];
         let ys = [self.q[1], self.q[3], self.q[5], self.q[7]];
         let (l, r) = (
@@ -1479,6 +1510,79 @@ impl Agg {
             r: r as f32,
             b: page_h - b as f32,
         }
+    }
+}
+
+/// What a piece of right-to-left text is to [`reorder_digit_runs`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Other,
+    Digits,
+    Separator,
+}
+
+/// European, Arabic-Indic and extended Arabic-Indic (Persian, Urdu) digits:
+/// a run of them is written left to right even inside right-to-left text
+/// (docling-parse's `is_digit_char`).
+fn is_digit_char(c: char) -> bool {
+    c.is_ascii_digit()
+        || ('\u{0660}'..='\u{0669}').contains(&c)
+        || ('\u{06F0}'..='\u{06F9}').contains(&c)
+}
+
+/// Separators that stay inside a number between two digits — `9٬039٬000`,
+/// `3.5`, `1401/05/12`, `12:30` (docling-parse's `is_number_separator_char`).
+fn is_number_separator_char(c: char) -> bool {
+    matches!(c, ',' | '.' | '/' | ':' | '\u{066B}' | '\u{066C}')
+}
+
+/// docling-parse#494's digit pass over a right-to-left text's pieces in
+/// logical order (each with whether a space follows it): every run of two
+/// or more digit pieces, unspaced, with at most single separator pieces
+/// between digit ones, is reversed back to visual order; the run's
+/// trailing space stays at its end.
+fn reorder_digit_runs(parts: &mut [(String, bool)]) {
+    let kinds: Vec<PartKind> = parts
+        .iter()
+        .map(|(t, _)| {
+            let mut chars = t.chars();
+            match (chars.next(), chars.next()) {
+                (None, _) => PartKind::Other,
+                (Some(c), None) if is_number_separator_char(c) => PartKind::Separator,
+                _ if t.chars().all(is_digit_char) => PartKind::Digits,
+                _ => PartKind::Other,
+            }
+        })
+        .collect();
+    let mut begin = 0;
+    while begin < parts.len() {
+        if kinds[begin] != PartKind::Digits {
+            begin += 1;
+            continue;
+        }
+        let mut end = begin + 1;
+        while end < parts.len() && !parts[end - 1].1 {
+            if kinds[end] == PartKind::Digits {
+                end += 1;
+            } else if kinds[end] == PartKind::Separator
+                && end + 1 < parts.len()
+                && !parts[end].1
+                && kinds[end + 1] == PartKind::Digits
+            {
+                end += 2;
+            } else {
+                break;
+            }
+        }
+        if end - begin > 1 {
+            let trailing = parts[end - 1].1;
+            parts[begin..end].reverse();
+            for p in &mut parts[begin..end] {
+                p.1 = false;
+            }
+            parts[end - 1].1 = trailing;
+        }
+        begin = end;
     }
 }
 
@@ -1690,6 +1794,11 @@ fn contract_runs(
                     && (words.last().is_some_and(|w| opens(&w.text)) || closes(&c.cell.text));
             }
             if starts {
+                // Resolve the closed word's right-to-left pieces, as
+                // docling-parse's `finish_text` does at each word start.
+                if let Some(w) = words.last_mut() {
+                    w.finish();
+                }
                 words.push(Agg::of(c.cell, glued));
             } else {
                 let q = [
@@ -1707,6 +1816,9 @@ fn contract_runs(
             prev = Some(c);
             boundary = false;
         }
+        if let Some(w) = words.last_mut() {
+            w.finish();
+        }
         let mut it = words.into_iter();
         let Some(first) = it.next() else {
             continue;
@@ -1718,12 +1830,14 @@ fn contract_runs(
             glued: false,
             font: first.font,
             clip: first.clip,
+            prefixes: Vec::new(),
         };
         words_out.push(first);
         for w in it {
             line.append(&w.text, w.ltr, &w.q, !w.glued, w.clip);
             words_out.push(w);
         }
+        line.finish();
         lines_out.push(line);
     }
     let cells = |aggs: Vec<Agg>| {
@@ -2118,6 +2232,93 @@ mod tests {
             );
             assert_eq!(words.len(), 2, "{gap:?}");
         }
+    }
+
+    /// docling-parse#494's `test_unit_rtl_digits`: glyphs painted in
+    /// visual order, leftmost first; a number inside right-to-left text
+    /// keeps its left-to-right digit order in the words and the line.
+    #[test]
+    fn digits_in_rtl_text_keep_left_to_right_order() {
+        // Upstream's code → Unicode table: `0`–`9` Persian digits, `a`–`d`
+        // Arabic-Indic ones, `k` the Arabic thousands separator, `,` the
+        // Arabic comma, `s A l` = seen, alef, lam.
+        let map = |c: char| match c {
+            '0'..='9' => char::from_u32(0x06F0 + (c as u32 - '0' as u32)).unwrap(),
+            'a' => '\u{0660}',
+            'b' => '\u{0661}',
+            'c' => '\u{0662}',
+            'd' => '\u{0668}',
+            'k' => '\u{066C}',
+            ',' => '\u{060C}',
+            's' => '\u{0633}',
+            'A' => '\u{0627}',
+            'l' => '\u{0644}',
+            other => other,
+        };
+        let text = |codes: &str| codes.chars().map(map).collect::<String>();
+        for (visual, words, line) in [
+            ("1401 lAs", &["1401", "sAl"][..], "sAl 1401"),
+            ("9k039k000", &["9k039k000"][..], "9k039k000"),
+            (",1165", &["1165,"][..], "1165,"),
+            ("cabd", &["cabd"][..], "cabd"),
+            ("]7[]6[", &["[6][7]"][..], "[6][7]"),
+        ] {
+            let mut x = 40.0f32;
+            let glyphs: Vec<Glyph> = visual
+                .chars()
+                .map(|c| {
+                    let w = match c {
+                        ' ' => 3.36,
+                        'k' | ',' => 3.0,
+                        '[' | ']' | 'A' => 3.6,
+                        's' => 7.2,
+                        'l' => 4.8,
+                        _ => 6.0,
+                    };
+                    let g = glyph(map(c), x, x + w);
+                    x += w;
+                    g
+                })
+                .collect();
+            let (lines, got) = line_and_word_cells_with(&glyphs, 792.0, true, WordGap::Adaptive);
+            let want: Vec<String> = words.iter().map(|w| text(w)).collect();
+            assert_eq!(
+                got.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+                want,
+                "{visual}"
+            );
+            assert_eq!(
+                lines.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+                vec![text(line)],
+                "{visual}"
+            );
+        }
+    }
+
+    #[test]
+    fn digit_runs_reorder_only_between_digits() {
+        let run = |parts: &[(&str, bool)]| {
+            let mut v: Vec<(String, bool)> =
+                parts.iter().map(|(t, s)| (t.to_string(), *s)).collect();
+            reorder_digit_runs(&mut v);
+            v.iter()
+                .map(|(t, s)| format!("{t}{}", if *s { " " } else { "" }))
+                .collect::<String>()
+        };
+        // A spaced pair is two numbers, not one.
+        assert_eq!(run(&[("1", true), ("2", false)]), "1 2");
+        // A trailing separator is no part of the number.
+        assert_eq!(run(&[("2", false), ("1", false), (".", false)]), "12.");
+        // Two separators in a row end the run.
+        assert_eq!(
+            run(&[("2", false), (".", false), (".", false), ("1", false)]),
+            "2..1"
+        );
+        // The run's trailing space stays at its end.
+        assert_eq!(
+            run(&[("x", true), ("2", false), ("1", true), ("y", false)]),
+            "x 12 y"
+        );
     }
 
     /// The line cells of `glyphs` under the adaptive rule, with
