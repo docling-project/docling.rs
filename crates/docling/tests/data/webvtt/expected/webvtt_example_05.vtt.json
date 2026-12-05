@@ -30,10 +30,13 @@
         "$ref": "#/groups/2"
       },
       {
-        "$ref": "#/groups/3"
+        "$ref": "#/texts/8"
       },
       {
-        "$ref": "#/texts/15"
+        "$ref": "#/texts/9"
+      },
+      {
+        "$ref": "#/texts/10"
       }
     ],
     "content_layer": "body",
@@ -52,9 +55,6 @@
         },
         {
           "$ref": "#/texts/2"
-        },
-        {
-          "$ref": "#/texts/3"
         }
       ],
       "content_layer": "body",
@@ -68,13 +68,10 @@
       },
       "children": [
         {
+          "$ref": "#/texts/3"
+        },
+        {
           "$ref": "#/texts/4"
-        },
-        {
-          "$ref": "#/texts/5"
-        },
-        {
-          "$ref": "#/texts/6"
         }
       ],
       "content_layer": "body",
@@ -88,39 +85,13 @@
       },
       "children": [
         {
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/texts/6"
+        },
+        {
           "$ref": "#/texts/7"
-        },
-        {
-          "$ref": "#/texts/8"
-        },
-        {
-          "$ref": "#/texts/9"
-        },
-        {
-          "$ref": "#/texts/10"
-        },
-        {
-          "$ref": "#/texts/11"
-        }
-      ],
-      "content_layer": "body",
-      "name": "WebVTT cue span",
-      "label": "inline"
-    },
-    {
-      "self_ref": "#/groups/3",
-      "parent": {
-        "$ref": "#/body"
-      },
-      "children": [
-        {
-          "$ref": "#/texts/12"
-        },
-        {
-          "$ref": "#/texts/13"
-        },
-        {
-          "$ref": "#/texts/14"
         }
       ],
       "content_layer": "body",
@@ -176,30 +147,11 @@
           "end_time": 4.0
         }
       ],
-      "orig": "かんじ",
-      "text": "かんじ"
-    },
-    {
-      "self_ref": "#/texts/3",
-      "parent": {
-        "$ref": "#/groups/0"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "source": [
-        {
-          "kind": "track",
-          "start_time": 1.0,
-          "end_time": 4.0
-        }
-      ],
       "orig": " is the Japanese word for kanji.",
       "text": " is the Japanese word for kanji."
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/3",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -218,26 +170,7 @@
       "text": "東京"
     },
     {
-      "self_ref": "#/texts/5",
-      "parent": {
-        "$ref": "#/groups/1"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "source": [
-        {
-          "kind": "track",
-          "start_time": 4.0,
-          "end_time": 7.0
-        }
-      ],
-      "orig": "とうきょう",
-      "text": "とうきょう"
-    },
-    {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/4",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -256,7 +189,7 @@
       "text": " is the capital of Japan."
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -275,26 +208,7 @@
       "text": "日"
     },
     {
-      "self_ref": "#/texts/8",
-      "parent": {
-        "$ref": "#/groups/2"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "source": [
-        {
-          "kind": "track",
-          "start_time": 7.0,
-          "end_time": 10.0
-        }
-      ],
-      "orig": "に",
-      "text": "に"
-    },
-    {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -313,26 +227,7 @@
       "text": "本"
     },
     {
-      "self_ref": "#/texts/10",
-      "parent": {
-        "$ref": "#/groups/2"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "source": [
-        {
-          "kind": "track",
-          "start_time": 7.0,
-          "end_time": 10.0
-        }
-      ],
-      "orig": "ほん",
-      "text": "ほん"
-    },
-    {
-      "self_ref": "#/texts/11",
+      "self_ref": "#/texts/7",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -351,9 +246,9 @@
       "text": "語 is the Japanese language."
     },
     {
-      "self_ref": "#/texts/12",
+      "self_ref": "#/texts/8",
       "parent": {
-        "$ref": "#/groups/3"
+        "$ref": "#/body"
       },
       "children": [],
       "content_layer": "body",
@@ -371,29 +266,9 @@
       "text": "振り仮名"
     },
     {
-      "self_ref": "#/texts/13",
+      "self_ref": "#/texts/9",
       "parent": {
-        "$ref": "#/groups/3"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "source": [
-        {
-          "kind": "track",
-          "start_time": 10.0,
-          "end_time": 13.0,
-          "voice": "Aiko"
-        }
-      ],
-      "orig": "ふりがな",
-      "text": "ふりがな"
-    },
-    {
-      "self_ref": "#/texts/14",
-      "parent": {
-        "$ref": "#/groups/3"
+        "$ref": "#/body"
       },
       "children": [],
       "content_layer": "body",
@@ -411,7 +286,7 @@
       "text": " helps readers."
     },
     {
-      "self_ref": "#/texts/15",
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },

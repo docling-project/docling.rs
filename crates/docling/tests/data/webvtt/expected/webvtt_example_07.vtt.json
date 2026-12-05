@@ -1,0 +1,165 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.11.0",
+  "name": "webvtt_example_07",
+  "origin": {
+    "mimetype": "text/plain",
+    "binary_hash": 12969857936771806992,
+    "filename": "webvtt_example_07"
+  },
+  "furniture": {
+    "self_ref": "#/furniture",
+    "children": [],
+    "content_layer": "furniture",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "body": {
+    "self_ref": "#/body",
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
+      },
+      {
+        "$ref": "#/texts/4"
+      },
+      {
+        "$ref": "#/texts/5"
+      }
+    ],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 0.2,
+          "end_time": 3.45
+        }
+      ],
+      "orig": "Welcome back to the channel. Today we are looking",
+      "text": "Welcome back to the channel. Today we are looking"
+    },
+    {
+      "self_ref": "#/texts/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 0.2,
+          "end_time": 3.45
+        }
+      ],
+      "orig": "at a simple example.",
+      "text": "at a simple example."
+    },
+    {
+      "self_ref": "#/texts/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 3.45,
+          "end_time": 7.1
+        }
+      ],
+      "orig": "If you extract subtitles using yt-dlp,",
+      "text": "If you extract subtitles using yt-dlp,"
+    },
+    {
+      "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 3.45,
+          "end_time": 7.1
+        }
+      ],
+      "orig": "this is the structure you get.",
+      "text": "this is the structure you get."
+    },
+    {
+      "self_ref": "#/texts/4",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 7.1,
+          "end_time": 10.52
+        }
+      ],
+      "orig": "Each block has a timestamp and a line of text.",
+      "text": "Each block has a timestamp and a line of text."
+    },
+    {
+      "self_ref": "#/texts/5",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "source": [
+        {
+          "kind": "track",
+          "start_time": 10.52,
+          "end_time": 13.0
+        }
+      ],
+      "orig": "   This cue starts with blank spaces.",
+      "text": "   This cue starts with blank spaces."
+    }
+  ],
+  "pictures": [],
+  "tables": [],
+  "key_value_items": [],
+  "form_items": [],
+  "pages": {}
+}

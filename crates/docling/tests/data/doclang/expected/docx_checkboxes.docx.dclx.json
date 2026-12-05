@@ -435,7 +435,7 @@
             "start_col_offset_idx": 0,
             "end_col_offset_idx": 1,
             "text": "List of services",
-            "column_header": false,
+            "column_header": true,
             "row_header": false,
             "row_section": false,
             "fillable": false,
@@ -502,7 +502,7 @@
               "start_col_offset_idx": 0,
               "end_col_offset_idx": 1,
               "text": "List of services",
-              "column_header": false,
+              "column_header": true,
               "row_header": false,
               "row_section": false,
               "fillable": false

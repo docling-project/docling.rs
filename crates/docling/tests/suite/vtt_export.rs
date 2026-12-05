@@ -38,8 +38,9 @@ fn webvtt_round_trips_like_docling() {
 }
 
 /// docling-core#875 (2.102, #761): spans still open at the end of a cue are
-/// closed there, a stray end tag is ignored, a misnested cue is rejected.
-/// `unclosed_spans.cli.vtt` is the cues as docling-core 2.102's
+/// closed there, a stray end tag is ignored, and so is a misnested one
+/// (docling-core#1079: `<i>a <b>b</i></b>` is `<i>a <b>b</b></i>`).
+/// `unclosed_spans.cli.vtt` is the cues as docling-core 2.109's
 /// `WebVTTCueBlock.parse(…).format(omit_voice_end=True)` writes them.
 #[test]
 fn unclosed_spans_keep_their_text() {

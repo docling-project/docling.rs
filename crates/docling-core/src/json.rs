@@ -2113,13 +2113,20 @@ impl Builder {
                         Value::Array(footnotes.iter().map(|&c| ref_of(c)).collect());
                     // A `RichTableCell` is the plain cell plus a `ref` to the
                     // group holding its content — on `table_cells` only; the
-                    // derived `grid` shows plain cells.
+                    // derived `grid` shows plain cells. Of the replicas a
+                    // spanning cell leaves in `table_cells` (USPTO's
+                    // `XmlTable` lists one per column it covers) only the
+                    // last — the one the grid keeps — is rich: a rich cell
+                    // cannot share its group (docling#5236).
                     for &(row, col, group) in rich_cells {
-                        let cell_ref = ref_of(group);
-                        for c in t.data.cells.iter_mut() {
-                            if c.start_row == row && c.start_col == col {
-                                c.cell_ref = Some(Box::new(cell_ref.clone()));
-                            }
+                        if let Some(c) = t
+                            .data
+                            .cells
+                            .iter_mut()
+                            .rev()
+                            .find(|c| c.start_row == row && c.start_col == col)
+                        {
+                            c.cell_ref = Some(Box::new(ref_of(group)));
                         }
                     }
                     r
