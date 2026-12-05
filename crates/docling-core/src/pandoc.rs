@@ -1446,6 +1446,11 @@ impl<'a> Serializer<'a> {
         if sref.starts_with("#/tables/") {
             return self.table(item);
         }
+        // A track (schema 1.12) is written as its cues, like a plain group;
+        // its captions are its children too, so they come first.
+        if sref.starts_with("#/tracks/") {
+            return self.blocks_of(item);
+        }
         if sref.starts_with("#/pictures/") {
             return self.picture(item);
         }

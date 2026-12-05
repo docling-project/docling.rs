@@ -414,6 +414,15 @@ pub enum Node {
         cue: String,
         inner: Box<Node>,
     },
+    /// docling's `TrackItem` (docling-core 2.108, schema 1.12): a time-aligned
+    /// media transcript — the [`Node::Track`] cues of an ASR, video or WebVTT
+    /// conversion and a video's sampled frames, in time order. The JSON
+    /// writes it as `#/tracks/N` with the cues as its children (docling
+    /// puts the whole transcript under one track, the body's only child);
+    /// Markdown, HTML, LaTeX and the other serializers render the children
+    /// in place, as upstream's fallback serializers write a track as its
+    /// cues.
+    TrackItem { children: Vec<Node> },
     /// A node carrying layout provenance — the four DocLang `<location>` values
     /// (`x0,y0,x1,y1`, normalized to 0–511) docling attaches to elements from
     /// backends with real geometry (e.g. the slide shapes in PPTX). Markdown and
@@ -1594,9 +1603,9 @@ pub fn for_each_picture_in<'a>(nodes: &'a [Node], f: &mut dyn FnMut(&'a Node)) {
     for node in nodes {
         match node {
             Node::Picture { .. } => f(node),
-            Node::Group { children, .. } | Node::PictureChildren(children) => {
-                for_each_picture_in(children, f)
-            }
+            Node::Group { children, .. }
+            | Node::TrackItem { children }
+            | Node::PictureChildren(children) => for_each_picture_in(children, f),
             Node::Located { inner, .. }
             | Node::Prov { inner, .. }
             | Node::Track { inner, .. }
@@ -1625,9 +1634,9 @@ pub fn for_each_picture_in_mut(nodes: &mut [Node], f: &mut dyn FnMut(&mut Node))
     for node in nodes {
         match node {
             Node::Picture { .. } => f(node),
-            Node::Group { children, .. } | Node::PictureChildren(children) => {
-                for_each_picture_in_mut(children, f)
-            }
+            Node::Group { children, .. }
+            | Node::TrackItem { children }
+            | Node::PictureChildren(children) => for_each_picture_in_mut(children, f),
             Node::Located { inner, .. }
             | Node::Prov { inner, .. }
             | Node::Track { inner, .. }
@@ -1780,9 +1789,9 @@ impl DoclingDocument {
                     | Node::Furniture { inner, .. }
                     | Node::Commented { inner, .. }
                     | Node::DoclangOnly(inner) => recurse(std::slice::from_mut(inner)),
-                    Node::Group { children, .. } | Node::PictureChildren(children) => {
-                        recurse(children)
-                    }
+                    Node::Group { children, .. }
+                    | Node::TrackItem { children }
+                    | Node::PictureChildren(children) => recurse(children),
                     Node::Table(t) | Node::Chart { table: t, .. } => table(t, scale_box, &recurse),
                     Node::Picture {
                         image: Some(img), ..

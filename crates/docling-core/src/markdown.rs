@@ -1169,6 +1169,7 @@ fn render_one(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
     match node {
         // Containers and layer wrappers decide for their children.
         Node::Group { .. }
+        | Node::TrackItem { .. }
         | Node::Furniture { .. }
         | Node::PageFurniture { .. }
         | Node::FurnitureText { .. }
@@ -1382,7 +1383,11 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             render(children, blocks, ctx);
             ctx.current_layer = outer;
         }
-        Node::Group { children, .. } => render(children, blocks, ctx),
+        // A track is written as its cues (docling-core#940's fallback; its
+        // captions and cover, which slide media will bring, come first).
+        Node::Group { children, .. } | Node::TrackItem { children } => {
+            render(children, blocks, ctx)
+        }
         Node::FieldRegion { items } => {
             // The region container and each field item carry no text of their
             // own; docling-core 2.93 (#724) serializes them to nothing (older

@@ -1285,6 +1285,7 @@ impl<'a> Redactor<'a> {
                 self.redact_opt(name);
                 self.redact_nodes(children);
             }
+            Node::TrackItem { children } => self.redact_nodes(children),
             Node::FieldRegion { items } => self.redact_fields(items),
             Node::KeyValueGraph { cells, .. } => self.redact_graph(cells),
             Node::InlineGroup { runs, md_text, .. } => {
@@ -1369,6 +1370,8 @@ impl<'a> Redactor<'a> {
                     self.redact_opt(hyperlink);
                 }
                 TreeKind::Group { name, .. } => self.redact_text(name),
+                // A track's cover is a picture of the recording.
+                TreeKind::Track { image, .. } => self.redact_image(image),
                 TreeKind::Table { table, .. } => self.redact_table(table),
                 TreeKind::Picture {
                     image,

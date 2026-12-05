@@ -248,6 +248,9 @@ impl<'t> Ser<'t> {
             TreeKind::Group { label, .. } if label == "inline" => self.inline_group(id),
             // `DocLangFallbackSerializer`: a plain group is transparent.
             TreeKind::Group { .. } => self.get_parts(Some(id), false).join(DELIM),
+            // Until the `<track>` writer (K3), a track's cues are written in
+            // place, as before docling-core#940 gave them a container.
+            TreeKind::Track { .. } => self.get_parts(Some(id), false).join(DELIM),
             TreeKind::Text { .. } | TreeKind::Code { .. } => {
                 if self.caption[id] {
                     String::new()

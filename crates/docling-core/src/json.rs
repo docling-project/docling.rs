@@ -1,5 +1,5 @@
 //! Export a [`DoclingDocument`] to docling-core's native JSON wire format
-//! (`DoclingDocument` schema v1.11.0) — the same shape `export_to_dict()` /
+//! (`DoclingDocument` schema v1.12.0) — the same shape `export_to_dict()` /
 //! `save_as_json()` produce in Python docling, and the inverse of the
 //! JSON-docling reader.
 //!
@@ -12,7 +12,10 @@ use serde_json::{json, Map, Value};
 
 use crate::document::{CaptionParent, ContentLayer, DoclingDocument, Node, Table};
 
-const SCHEMA_VERSION: &str = "1.11.0";
+/// docling-core 2.108's schema (docling-core#940): `TrackItem`, the
+/// top-level `tracks` list (written only when not empty, as docling-core
+/// drops an empty one) and instants in `TrackSource`.
+const SCHEMA_VERSION: &str = "1.12.0";
 
 /// docling-core's `CodeLanguageLabel` values (anything else serializes as
 /// `unknown`, which the model requires for code items).
@@ -388,6 +391,7 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
         tables: b.tables,
         key_value_items: b.key_value_items,
         fields,
+        tracks: b.tracks,
         pages,
     }
 }
@@ -413,6 +417,9 @@ struct Parts {
     /// `field_regions` and `field_items`, present only for a document with
     /// form fields (non-form documents' JSON has neither key).
     fields: Option<(Vec<Value>, Vec<Value>)>,
+    /// `tracks` (schema 1.12), likewise only when there is one: docling-core
+    /// drops the empty list from the dump, after the field lists.
+    tracks: Vec<Value>,
     pages: serde_json::Map<String, Value>,
 }
 
@@ -480,6 +487,9 @@ impl Parts {
             out.insert("field_regions".into(), Value::Array(regions));
             out.insert("field_items".into(), Value::Array(items));
         }
+        if !self.tracks.is_empty() {
+            out.insert("tracks".into(), Value::Array(self.tracks));
+        }
         out.insert("pages".into(), Value::Object(self.pages));
         Value::Object(out)
     }
@@ -496,6 +506,7 @@ impl serde::Serialize for PartsWith<'_> {
         let mut m = s.serialize_map(Some(
             13 + 2 * usize::from(parts.fields.is_some())
                 + usize::from(parts.metadata.is_some())
+                + usize::from(!parts.tracks.is_empty())
                 + extras.len(),
         ))?;
         m.serialize_entry("schema_name", "DoclingDocument")?;
@@ -516,6 +527,9 @@ impl serde::Serialize for PartsWith<'_> {
         if let Some((regions, items)) = &parts.fields {
             m.serialize_entry("field_regions", regions)?;
             m.serialize_entry("field_items", items)?;
+        }
+        if !parts.tracks.is_empty() {
+            m.serialize_entry("tracks", &parts.tracks)?;
         }
         m.serialize_entry("pages", &parts.pages)?;
         for (k, v) in extras {
@@ -1528,6 +1542,9 @@ struct Builder {
     field_regions: Vec<Value>,
     field_items: Vec<Value>,
     key_value_items: Vec<Value>,
+    /// docling's `TrackItem`s (schema 1.12): [`Node::TrackItem`] and the
+    /// tree's [`TreeKind::Track`](crate::tree::TreeKind::Track).
+    tracks: Vec<Value>,
     /// Pages seen so far (`page_no`, width, height in points) — from the
     /// [`Node::PageInfo`] markers the PDF paths emit; empty for every other
     /// backend, which keeps their JSON byte-identical (`"pages": {}`, no prov).
@@ -1545,6 +1562,11 @@ struct Builder {
     /// The enclosing [`Node::Track`]'s timing, for the text item it wraps
     /// (#614).
     pending_track: Option<(crate::tree::TreeTrack, String)>,
+    /// The enclosing [`Node::Track`]'s timing when it wraps a picture — a
+    /// video's sampled frame, an instant (`end_time == start_time`) since
+    /// docling-core#940 — for that picture's `source`. Kept apart from
+    /// [`Self::pending_track`], which the frame's caption item would take.
+    pending_picture_source: Option<crate::tree::TreeTrack>,
     /// [`Node::Anchor`]s met since the last text item (#852): that item's
     /// `_anchors` on the Pandoc path.
     pending_anchors: Vec<String>,
@@ -1867,6 +1889,8 @@ impl Builder {
         }
         let bucket = if self_ref.starts_with("#/pictures/") {
             &mut self.pictures
+        } else if self_ref.starts_with("#/tracks/") {
+            &mut self.tracks
         } else if self_ref.starts_with("#/groups/") {
             &mut self.groups
         } else {
@@ -1883,7 +1907,7 @@ impl Builder {
         // Every item's `self_ref` first: children may be listed before they
         // are written (a rich cell's group is created after its content).
         let mut refs: Vec<String> = Vec::with_capacity(tree.items.len());
-        let (mut nt, mut ng, mut ntb, mut np, mut nf, mut nk) = (0, 0, 0, 0, 0, 0);
+        let (mut nt, mut ng, mut ntb, mut np, mut nf, mut nk, mut ntr) = (0, 0, 0, 0, 0, 0, 0);
         for item in &tree.items {
             if item.deleted {
                 refs.push(String::new());
@@ -1924,6 +1948,10 @@ impl Builder {
                 TreeKind::KeyValueGraph { .. } => {
                     nk += 1;
                     format!("#/key_value_items/{}", nk - 1)
+                }
+                TreeKind::Track { .. } => {
+                    ntr += 1;
+                    format!("#/tracks/{}", ntr - 1)
                 }
             };
             refs.push(r);
@@ -2220,6 +2248,20 @@ impl Builder {
                     }
                     r
                 }
+                TreeKind::Track { captions, image } => {
+                    let r = format!("#/tracks/{}", self.tracks.len());
+                    let prov = self.take_prov(0);
+                    self.tracks.push(Self::track_value(
+                        &r,
+                        prov,
+                        captions.iter().map(|&c| ref_of(c)).collect(),
+                        children,
+                        image.as_ref(),
+                        layer,
+                        parent,
+                    ));
+                    r
+                }
             };
             debug_assert_eq!(self_ref, refs[id], "tree item {id} numbered out of order");
             // An item over several boxes (a DocLang thread read back, #1207):
@@ -2482,6 +2524,22 @@ impl Builder {
                 layer,
                 children,
             } => Some(self.add_group(label, name.as_deref(), *layer, children, parent)),
+            Node::TrackItem { children } => {
+                // The track is created before its cues (docling's
+                // `add_track()` first), so its slot is taken before the walk.
+                let prov = self.take_prov(0);
+                let idx = self.tracks.len();
+                let self_ref = format!("#/tracks/{idx}");
+                self.tracks.push(Value::Null);
+                let kids: Vec<Value> = self
+                    .walk_into(children, &self_ref)
+                    .into_iter()
+                    .map(Child::into_value)
+                    .collect();
+                self.tracks[idx] =
+                    Self::track_value(&self_ref, prov, Vec::new(), kids, None, "body", parent);
+                Some(self_ref)
+            }
             Node::FieldRegion { items } => Some(self.add_field_region(items, parent)),
             Node::KeyValueGraph { cells, links } => {
                 Some(self.add_key_value_graph(cells, links, parent))
@@ -2564,9 +2622,14 @@ impl Builder {
                 None
             }
             Node::Track { track, cue, inner } => {
-                self.pending_track = Some((track.clone(), cue.clone()));
+                if matches!(**inner, Node::Picture { .. }) {
+                    self.pending_picture_source = Some(track.clone());
+                } else {
+                    self.pending_track = Some((track.clone(), cue.clone()));
+                }
                 let r = self.add_node(inner, parent);
                 self.pending_track = None;
+                self.pending_picture_source = None;
                 r
             }
             Node::Prov {
@@ -3282,6 +3345,11 @@ impl Builder {
         // the size as floats) between `footnotes` and `annotations` — pydantic
         // field order, which `preserve_order` lets us reproduce by rebuilding
         // the tail.
+        // A video frame's `TrackSource` (an instant) follows `prov`, as
+        // `DocItem.source` does in docling's field order.
+        if let Some(track) = self.pending_picture_source.take() {
+            insert_after(&mut item, "prov", "source", json!([track_json(&track)]));
+        }
         if let Some(img) = image {
             let mut image = image_ref_json(img);
             // The displayed size, for the Pandoc writer only (#834):
@@ -3299,6 +3367,37 @@ impl Builder {
         }
         self.pictures.push(item);
         self_ref
+    }
+
+    /// docling's `TrackItem` (docling-core#940) at `self_ref`: a floating
+    /// item — `prov`, `captions`, `references`, `footnotes`, the cover as its
+    /// `image` — whose children are the cues. `audio` / `video` (a
+    /// `MediaRef`) are left out, as docling-core leaves out a `None`.
+    #[allow(clippy::too_many_arguments)]
+    fn track_value(
+        self_ref: &str,
+        prov: Value,
+        captions: Vec<Value>,
+        children: Vec<Value>,
+        image: Option<&crate::PictureImage>,
+        layer: &str,
+        parent: &str,
+    ) -> Value {
+        let mut item = json!({
+            "self_ref": self_ref,
+            "parent": { "$ref": parent },
+            "children": children,
+            "content_layer": layer,
+            "label": "track",
+            "prov": prov,
+            "captions": captions,
+            "references": [],
+            "footnotes": [],
+        });
+        if let Some(img) = image {
+            item["image"] = image_ref_json(img);
+        }
+        item
     }
 
     fn add_group(
@@ -3464,6 +3563,31 @@ fn group_index(self_ref: &str) -> usize {
 
 fn ref_index(self_ref: &str) -> Option<usize> {
     self_ref.rsplit('/').next()?.parse().ok()
+}
+
+/// Insert `key: value` into the object `target` right after `after` (at the
+/// end when `after` is missing) — a field in docling's pydantic order
+/// without rebuilding the item by hand.
+fn insert_after(target: &mut Value, after: &str, key: &str, value: Value) {
+    let Some(obj) = target.as_object_mut() else {
+        return;
+    };
+    let tail: Vec<(String, Value)> = obj
+        .iter()
+        .skip_while(|(k, _)| k.as_str() != after)
+        .skip(1)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, _) in &tail {
+        #[cfg(feature = "preserve-order")]
+        obj.shift_remove(k);
+        #[cfg(not(feature = "preserve-order"))]
+        obj.remove(k);
+    }
+    obj.insert(key.into(), value);
+    for (k, v) in tail {
+        obj.insert(k, v);
+    }
 }
 
 /// Merge the key/values of `extra` (an object) into `target` (an object).
@@ -4166,7 +4290,9 @@ mod tests {
 
         let v: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
         assert_eq!(v["schema_name"], "DoclingDocument");
-        assert_eq!(v["version"], "1.11.0");
+        assert_eq!(v["version"], "1.12.0");
+        // No track: docling-core drops the empty `tracks` list.
+        assert!(v.get("tracks").is_none());
         assert_eq!(v["texts"][0]["label"], "title");
         assert_eq!(v["texts"][1]["label"], "section_header");
         assert_eq!(v["texts"][1]["level"], 1); // heading level 2 → docling level 1
@@ -4658,6 +4784,89 @@ mod tests {
             v["texts"][4]["prov"][0]["charspan"],
             serde_json::json!([0, 1])
         );
+    }
+
+    /// docling#4752 / docling-core#940: an ASR or video transcript is one
+    /// `TrackItem` under the body, its cues the track's children — a
+    /// segment a text item with its `TrackSource`, a frame a picture with
+    /// an instant (`end_time == start_time`) — and `tracks` sits after
+    /// `form_items`, before `pages`; both writers agree.
+    #[test]
+    fn a_transcript_is_one_track_of_cues() {
+        let cue = |s: f64, e: f64, words: &str, inner: Node| Node::Track {
+            track: crate::tree::TreeTrack {
+                start_time: s,
+                end_time: e,
+                identifier: None,
+                voice: None,
+            },
+            cue: words.into(),
+            inner: Box::new(inner),
+        };
+        let mut doc = DoclingDocument::new("talk");
+        doc.push(Node::TrackItem {
+            children: vec![
+                cue(
+                    0.0,
+                    0.0,
+                    "",
+                    Node::Picture {
+                        caption: None,
+                        caption_href: None,
+                        image: None,
+                        classification: None,
+                        description: None,
+                        caption_parent: Default::default(),
+                        caption_location: None,
+                    },
+                ),
+                cue(
+                    0.0,
+                    2.5,
+                    "Hello there",
+                    Node::Paragraph {
+                        text: "[time: 0.0-2.5] Hello there".into(),
+                    },
+                ),
+            ],
+        });
+        let v = crate::json::to_json(&doc);
+        assert_eq!(
+            v["body"]["children"],
+            serde_json::json!([{ "$ref": "#/tracks/0" }])
+        );
+        assert_eq!(
+            v["tracks"],
+            serde_json::json!([{
+                "self_ref": "#/tracks/0",
+                "parent": { "$ref": "#/body" },
+                "children": [{ "$ref": "#/pictures/0" }, { "$ref": "#/texts/0" }],
+                "content_layer": "body",
+                "label": "track",
+                "prov": [],
+                "captions": [],
+                "references": [],
+                "footnotes": [],
+            }])
+        );
+        assert_eq!(v["texts"][0]["parent"]["$ref"], "#/tracks/0");
+        assert_eq!(v["texts"][0]["text"], "Hello there");
+        assert_eq!(v["pictures"][0]["parent"]["$ref"], "#/tracks/0");
+        assert_eq!(
+            v["pictures"][0]["source"],
+            serde_json::json!([{ "kind": "track", "start_time": 0.0, "end_time": 0.0 }])
+        );
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        #[cfg(feature = "preserve-order")]
+        assert_eq!(
+            &keys[keys.len() - 3..],
+            ["form_items", "tracks", "pages"],
+            "{keys:?}"
+        );
+        assert!(keys.contains(&"tracks"));
+        let mut streamed = Vec::new();
+        crate::json::write_json(&doc, &mut streamed, false).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&streamed).unwrap(), v);
     }
 
     #[test]

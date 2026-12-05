@@ -1186,6 +1186,13 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 }
                 emit_list(out, depth, nodes, i, *l);
             }
+            // Until the `<track>` writer (K3) a track's cues render in place,
+            // as they did before docling-core#940 gave them a container.
+            Node::TrackItem { children } => {
+                let mut j = 0usize;
+                emit_nodes(out, depth, children, &mut j, 0);
+                *i += 1;
+            }
             // DocLang has no group element: a group's children render in place.
             // A layered group (a hidden sheet) stamps its layer on each child,
             // exactly as a `Node::Furniture` wrapper around each one would.

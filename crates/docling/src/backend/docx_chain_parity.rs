@@ -112,7 +112,9 @@ fn node_words(node: &Node, into: &mut Words) {
                 words_of(c, into);
             }
         }
-        Node::Group { children, .. } | Node::PictureChildren(children) => {
+        Node::Group { children, .. }
+        | Node::TrackItem { children }
+        | Node::PictureChildren(children) => {
             for c in children {
                 node_words(c, into);
             }
@@ -186,7 +188,7 @@ fn tree_words(tree: &ItemTree) -> Words {
                     words_of(&c.text, &mut out);
                 }
             }
-            TreeKind::Group { .. } => {}
+            TreeKind::Group { .. } | TreeKind::Track { .. } => {}
         }
         for note in &item.notes {
             words_of(&note.text, &mut out);

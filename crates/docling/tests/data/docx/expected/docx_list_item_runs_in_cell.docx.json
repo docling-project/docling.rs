@@ -1,6 +1,6 @@
 {
   "schema_name": "DoclingDocument",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "name": "docx_list_item_runs_in_cell",
   "origin": {
     "mimetype": "text/plain",

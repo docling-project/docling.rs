@@ -660,8 +660,11 @@ mod tests {
         )
         .unwrap();
         let mut got = json_of(&doc);
+        // Upstream's file still says schema 1.11.0: docling-core 2.108
+        // (schema 1.12) did not regenerate it, and nothing in it changed.
         for v in [&mut want, &mut got] {
             v.as_object_mut().unwrap().remove("origin");
+            v.as_object_mut().unwrap().remove("version");
         }
         assert_eq!(got, want);
     }

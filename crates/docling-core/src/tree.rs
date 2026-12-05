@@ -115,6 +115,15 @@ pub enum TreeKind {
         /// which is what upstream's other office backends pass.
         dpi: Option<u32>,
     },
+    /// A `TrackItem` (`tracks`, schema 1.12, docling-core#940): a
+    /// time-aligned media transcript whose children are the cues — the text
+    /// items (or inline groups of runs) carrying a [`TreeItem::source`].
+    /// `captions` are caption text items, `image` the cover (a video's
+    /// poster frame); WebVTT gives neither.
+    Track {
+        captions: Vec<usize>,
+        image: Option<PictureImage>,
+    },
     /// A form key-value region (`field_regions` / `field_items`).
     FieldRegion { items: Vec<FieldItem> },
     /// A `KeyValueItem` (`key_value_items`): docling's `GraphData` of key and
@@ -735,7 +744,9 @@ impl ItemTree {
                         *c = shift(*c);
                     }
                 }
-                TreeKind::Picture { captions, .. } | TreeKind::Code { captions, .. } => {
+                TreeKind::Picture { captions, .. }
+                | TreeKind::Code { captions, .. }
+                | TreeKind::Track { captions, .. } => {
                     for c in captions.iter_mut() {
                         *c = shift(*c);
                     }
@@ -834,9 +845,9 @@ impl ItemTree {
                     });
                     remap(captions);
                 }
-                TreeKind::Picture { captions, .. } | TreeKind::Code { captions, .. } => {
-                    remap(captions)
-                }
+                TreeKind::Picture { captions, .. }
+                | TreeKind::Code { captions, .. }
+                | TreeKind::Track { captions, .. } => remap(captions),
                 _ => {}
             }
             self.items.push(item);
