@@ -338,6 +338,17 @@ pub struct ServeConfig {
     /// `off` disable, anything else enables), then on — upstream's default
     /// is off, ours stays on, so an unset variable changes nothing.
     pub ui: Option<bool>,
+    /// The pipelines a request may select (docling-serve#715): `standard`,
+    /// `vlm`, as a JSON array or a comma-separated list. `None` falls back
+    /// to `DOCLING_SERVE_ALLOWED_PIPELINES`, then both. A `vlm` request drives
+    /// the operator's `DOCLING_RS_VLM_ENDPOINT` — which can cost money — so
+    /// an operator can take it off the table. A request naming another one
+    /// answers 422.
+    pub allowed_pipelines: Option<String>,
+    /// The pipeline of a request that names none (docling-serve#715). `None`
+    /// falls back to `DOCLING_SERVE_DEFAULT_PIPELINE`, then `standard`. It
+    /// must be allowed, or the server refuses to start.
+    pub default_pipeline: Option<String>,
 }
 
 impl Default for ServeConfig {
@@ -356,7 +367,112 @@ impl Default for ServeConfig {
             api_key: None,
             idle_unload_secs: None,
             ui: None,
+            allowed_pipelines: None,
+            default_pipeline: None,
         }
+    }
+}
+
+/// The pipelines a request can name.
+const PIPELINES: [&str; 2] = ["standard", "vlm"];
+
+/// The operator's pipeline policy (docling-serve#715): which pipelines a
+/// request may select and which one an unnamed request gets.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PipelinePolicy {
+    allowed: Vec<&'static str>,
+    default: &'static str,
+}
+
+impl Default for PipelinePolicy {
+    fn default() -> Self {
+        Self {
+            allowed: PIPELINES.to_vec(),
+            default: "standard",
+        }
+    }
+}
+
+impl PipelinePolicy {
+    /// [`ServeConfig::allowed_pipelines`] / [`ServeConfig::default_pipeline`]
+    /// over their `DOCLING_SERVE_*` variables. An unknown name, or a default
+    /// that is not allowed, is an error: the server does not start.
+    fn from_config(cfg: &ServeConfig) -> Result<Self, String> {
+        Self::parse(
+            cfg.allowed_pipelines
+                .clone()
+                .or_else(|| docling_core::env::nonempty("DOCLING_SERVE_ALLOWED_PIPELINES"))
+                .as_deref(),
+            cfg.default_pipeline
+                .clone()
+                .or_else(|| docling_core::env::nonempty("DOCLING_SERVE_DEFAULT_PIPELINE"))
+                .as_deref(),
+        )
+    }
+
+    fn parse(allowed: Option<&str>, default: Option<&str>) -> Result<Self, String> {
+        fn known(name: &str, what: &str) -> Result<&'static str, String> {
+            let name = name.trim().trim_matches('"').trim();
+            PIPELINES
+                .into_iter()
+                .find(|p| *p == name)
+                .ok_or_else(|| format!("{what}: unknown pipeline '{name}' (known: standard, vlm)"))
+        }
+        const ALLOWED: &str = "allowed pipelines (DOCLING_SERVE_ALLOWED_PIPELINES)";
+        let allowed = match allowed.map(str::trim) {
+            None | Some("") => PIPELINES.to_vec(),
+            // docling-serve's settings take a JSON array or a CSV.
+            Some(list) if list.starts_with('[') => {
+                let names: Vec<String> = serde_json::from_str(list)
+                    .map_err(|e| format!("{ALLOWED}: not a JSON array of names: {e}"))?;
+                let mut out = Vec::new();
+                for n in &names {
+                    out.push(known(n, ALLOWED)?);
+                }
+                out
+            }
+            Some(list) => list
+                .split(',')
+                .filter(|n| !n.trim().is_empty())
+                .map(|n| known(n, ALLOWED))
+                .collect::<Result<_, _>>()?,
+        };
+        let default = match default.map(str::trim) {
+            None | Some("") => "standard",
+            Some(name) => known(name, "default pipeline (DOCLING_SERVE_DEFAULT_PIPELINE)")?,
+        };
+        if !allowed.contains(&default) {
+            return Err(format!(
+                "the default pipeline '{default}' is not allowed (allowed: {}); set \
+                 DOCLING_SERVE_DEFAULT_PIPELINE / --default-pipeline to one of them",
+                allowed.join(", ")
+            ));
+        }
+        Ok(Self { allowed, default })
+    }
+
+    /// Check a request's `pipeline` against the policy, an unnamed one
+    /// resolving to the default. A name outside the allowlist is docling-
+    /// serve's 422 (`pipeline 'vlm' is not allowed. Allowed values:
+    /// ['standard'].`); an unknown name is left to the options' own
+    /// validation.
+    fn apply(&self, pipeline: &mut Option<String>) -> Result<(), ApiError> {
+        let requested = pipeline.as_deref().map(str::trim).filter(|p| !p.is_empty());
+        let name = requested.unwrap_or(self.default);
+        if !PIPELINES.contains(&name) {
+            return Ok(());
+        }
+        if !self.allowed.contains(&name) {
+            let allowed: Vec<String> = self.allowed.iter().map(|a| format!("'{a}'")).collect();
+            return Err(ApiError::Unsupported(format!(
+                "pipeline '{name}' is not allowed. Allowed values: [{}].",
+                allowed.join(", ")
+            )));
+        }
+        if requested.is_none() && name != "standard" {
+            *pipeline = Some(name.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -372,6 +488,8 @@ fn ui_enabled(cfg: &ServeConfig) -> bool {
 }
 
 struct AppState {
+    /// The operator's pipeline policy (docling-serve#715).
+    pipeline_policy: PipelinePolicy,
     /// Warm ML pipeline (mutable ONNX sessions) — one PDF/image conversion at
     /// a time, but the models stay loaded across requests.
     pipeline: Mutex<Option<(PipelineFlags, Pipeline)>>,
@@ -524,7 +642,12 @@ pub fn router(cfg: ServeConfig) -> Router {
         .filter(|k| !k.is_empty())
         .or_else(|| docling_core::env::nonempty("DOCLING_SERVE_API_KEY"))
         .map(Arc::from);
+    // Validated by [`serve`] before it builds the router, so only a direct
+    // caller handing a bad policy gets here with one.
+    let pipeline_policy =
+        PipelinePolicy::from_config(&cfg).unwrap_or_else(|e| panic!("docling-serve: {e}"));
     let state = Arc::new(AppState {
+        pipeline_policy,
         pipeline: Mutex::new(None),
         last_pipeline_use: Mutex::new(Instant::now()),
         permits: Arc::new(Semaphore::new(cfg.concurrency.max(1))),
@@ -574,18 +697,20 @@ pub fn router(cfg: ServeConfig) -> Router {
             *st.readiness.lock().unwrap_or_else(|p| p.into_inner()) = next;
         });
     }
-    // The idle unloader (#842): flag > DOCLING_RS_IDLE_UNLOAD_SECS > never.
-    // Polls at a fraction of the window off the runtime; the drop itself —
-    // ~10 ONNX sessions, on a GPU their arenas — runs on a blocking thread.
-    let idle_unload = cfg
-        .idle_unload_secs
-        .or_else(|| docling_core::env::parse::<u64>("DOCLING_RS_IDLE_UNLOAD_SECS"))
-        .filter(|&s| s > 0)
-        .map(Duration::from_secs);
+    // The idle unloader (#842): flag > DOCLING_RS_IDLE_UNLOAD_SECS >
+    // upstream's DOCLING_SERVE_IDLE_UNLOAD_SECONDS (docling-serve#741,
+    // fractional) > never. Polls at a fraction of the window off the
+    // runtime; the drop itself — ~10 ONNX sessions, on a GPU their arenas —
+    // runs on a blocking thread.
+    let idle_unload = idle_unload_window(
+        cfg.idle_unload_secs,
+        docling_core::env::parse::<u64>("DOCLING_RS_IDLE_UNLOAD_SECS"),
+        docling_core::env::parse::<f64>("DOCLING_SERVE_IDLE_UNLOAD_SECONDS"),
+    );
     if let Some(idle) = idle_unload {
         eprintln!(
             "docling-serve: the warm pipeline unloads after {}s without a PDF/image conversion (#842)",
-            idle.as_secs()
+            idle.as_secs_f64()
         );
         let st = state.clone();
         tokio::spawn(async move {
@@ -701,6 +826,16 @@ pub async fn serve(cfg: ServeConfig) -> Result<(), String> {
     // PDF requests despite the trim, with it it held at ~590 MB, at the same
     // latency. See [`docling::memory`].
     docling::memory::pin_mmap_threshold();
+    // docling-serve#715: a pipeline policy that names an unknown pipeline,
+    // or whose default it does not allow, refuses to start.
+    let policy = PipelinePolicy::from_config(&cfg)?;
+    if policy != PipelinePolicy::default() {
+        eprintln!(
+            "docling-serve: pipelines allowed: {} (default {})",
+            policy.allowed.join(", "),
+            policy.default
+        );
+    }
     let addr = cfg.addr.clone();
     let app = router(cfg);
     let listener = tokio::net::TcpListener::bind(&addr)
@@ -1045,6 +1180,18 @@ enum ResolvedTarget {
 }
 
 async fn parse_convert_request(
+    state: &Arc<AppState>,
+    query: ConvertOptions,
+    headers: HeaderMap,
+    body: axum::extract::Request,
+) -> Result<(Vec<SourceItem>, ConvertOptions, Option<ResolvedTarget>), ApiError> {
+    let (sources, mut options, target) =
+        parse_convert_request_unchecked(state, query, headers, body).await?;
+    state.pipeline_policy.apply(&mut options.convert.pipeline)?;
+    Ok((sources, options, target))
+}
+
+async fn parse_convert_request_unchecked(
     state: &Arc<AppState>,
     query: ConvertOptions,
     headers: HeaderMap,
@@ -2329,6 +2476,22 @@ fn trim_heap() {
     docling::memory::release_free_memory();
 }
 
+/// The idle unloader's window: the first of the flag, our variable and
+/// upstream's fractional one that is set decides; `0` (or none) is never.
+fn idle_unload_window(
+    flag: Option<u64>,
+    ours: Option<u64>,
+    upstream: Option<f64>,
+) -> Option<Duration> {
+    match (flag.or(ours), upstream) {
+        (Some(secs), _) => (secs > 0).then(|| Duration::from_secs(secs)),
+        (None, Some(secs)) => Duration::try_from_secs_f64(secs)
+            .ok()
+            .filter(|d| !d.is_zero()),
+        (None, None) => None,
+    }
+}
+
 /// How often the idle unloader (#842) looks: a quarter of the window, at
 /// least a second and at most half a minute — an unload lands within that
 /// of the window's end, and the check itself is a `try_lock` and a clock
@@ -2340,6 +2503,24 @@ fn idle_unload_period(idle: Duration) -> Duration {
 #[cfg(test)]
 mod idle_unload_tests {
     use super::*;
+
+    /// docling-serve#741's `DOCLING_SERVE_IDLE_UNLOAD_SECONDS` is read after
+    /// ours, fractions and all; `0` or a negative value is never.
+    #[test]
+    fn upstream_idle_variable_is_an_alias() {
+        assert_eq!(
+            idle_unload_window(None, None, Some(0.1)),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            idle_unload_window(None, Some(30), Some(0.1)),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(idle_unload_window(Some(0), Some(30), Some(5.0)), None);
+        assert_eq!(idle_unload_window(None, None, Some(0.0)), None);
+        assert_eq!(idle_unload_window(None, None, Some(-1.0)), None);
+        assert_eq!(idle_unload_window(None, None, None), None);
+    }
 
     #[test]
     fn period_is_a_bounded_fraction_of_the_window() {
@@ -2359,6 +2540,7 @@ mod idle_unload_tests {
 
     fn state(idle_unload_secs: Option<u64>) -> Arc<AppState> {
         Arc::new(AppState {
+            pipeline_policy: crate::PipelinePolicy::default(),
             pipeline: Mutex::new(None),
             last_pipeline_use: Mutex::new(Instant::now()),
             permits: Arc::new(Semaphore::new(1)),
@@ -4151,6 +4333,7 @@ mod vlm_tests {
 
     fn state(allow_url_fetch: bool) -> AppState {
         AppState {
+            pipeline_policy: crate::PipelinePolicy::default(),
             pipeline: Mutex::new(None),
             last_pipeline_use: Mutex::new(std::time::Instant::now()),
             permits: Arc::new(Semaphore::new(1)),
@@ -4268,6 +4451,7 @@ mod cancel_tests {
 
     fn state() -> AppState {
         AppState {
+            pipeline_policy: crate::PipelinePolicy::default(),
             pipeline: Mutex::new(None),
             last_pipeline_use: Mutex::new(std::time::Instant::now()),
             permits: Arc::new(Semaphore::new(1)),
@@ -4342,5 +4526,90 @@ mod cancel_tests {
         handler.abort();
         let _ = handler.await;
         assert!(token.is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod download_name_tests {
+    use super::*;
+
+    /// docling-serve's `test_response_preparation.py` cases.
+    #[test]
+    fn content_disposition_follows_rfc_6266() {
+        let zip = DEFAULT_ZIP_FILENAME;
+        assert_eq!(
+            content_disposition("report.zip", zip),
+            "attachment; filename=\"report.zip\""
+        );
+        let h = content_disposition("Übersicht für Prüfung.zip", zip);
+        assert_eq!(
+            h,
+            "attachment; filename=\"Ubersicht fur Prufung.zip\"; \
+             filename*=UTF-8''%C3%9Cbersicht%20f%C3%BCr%20Pr%C3%BCfung.zip"
+        );
+        assert!(h.is_ascii());
+        assert_eq!(
+            content_disposition("日本語.zip", zip),
+            "attachment; filename=\"converted_docs.zip\"; \
+             filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.zip"
+        );
+        let h = content_disposition("a\"b\\c\r\nX-Injected: 1.zip", zip);
+        assert_eq!(
+            h.split(';').nth(1),
+            Some(" filename=\"a_b_c__X-Injected: 1.zip\"")
+        );
+        assert!(!h.contains('\r') && !h.contains('\n'));
+        assert_eq!(
+            content_disposition("日本.dclx", "converted.dclx"),
+            "attachment; filename=\"converted.dclx\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC.dclx"
+        );
+    }
+
+    /// docling-jobkit's `single_document_zip_filename`.
+    #[test]
+    fn single_document_zip_names_are_sanitized() {
+        for (name, want) in [
+            ("report.pdf", Some("report.zip")),
+            ("dir/sub\\scan.tar.gz", Some("scan.tar.zip")),
+            ("..pdf", Some("pdf.zip")),
+            (".hidden", Some("hidden.zip")),
+            ("a:b*c?.docx", Some("a_b_c_.zip")),
+            ("  spaced . .pdf", Some("spaced.zip")),
+            ("bad\"\x07name.md", Some("bad__name.zip")),
+            ("...", None),
+            ("dir/", None),
+            ("Übersicht.pdf", Some("Übersicht.zip")),
+        ] {
+            assert_eq!(
+                single_document_zip_filename(name).as_deref(),
+                want,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pipeline_policy_parses_json_and_csv_and_checks_the_default() {
+        assert_eq!(
+            PipelinePolicy::parse(None, None).unwrap(),
+            PipelinePolicy::default()
+        );
+        let p = PipelinePolicy::parse(Some("vlm, standard"), None).unwrap();
+        assert_eq!(p.allowed, ["vlm", "standard"]);
+        let p = PipelinePolicy::parse(Some(r#"["vlm"]"#), Some("vlm")).unwrap();
+        assert_eq!((p.allowed.as_slice(), p.default), (&["vlm"][..], "vlm"));
+        assert!(PipelinePolicy::parse(Some("vlm"), None).is_err());
+        assert!(PipelinePolicy::parse(Some("standard,turbo"), None).is_err());
+        assert!(PipelinePolicy::parse(None, Some("asr")).is_err());
+
+        // An unnamed request resolves to the default.
+        let mut pipeline = None;
+        p.apply(&mut pipeline).unwrap();
+        assert_eq!(pipeline.as_deref(), Some("vlm"));
+        let mut pipeline = Some("standard".to_string());
+        assert!(p.apply(&mut pipeline).is_err());
+        // An unknown name is the options' own validation's to refuse.
+        let mut pipeline = Some("turbo".to_string());
+        assert!(p.apply(&mut pipeline).is_ok());
     }
 }

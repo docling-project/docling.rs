@@ -2778,6 +2778,27 @@ These are deliberate or unavoidable divergences, not bugs.
     `image` (#1258), as upstream's does. `doctags_content` is `null`, because there is no DocTags writer.
     `timings` is `{}`. A failed document answers a `200` envelope with
     `status: "failure"`, as upstream does for a conversion error.
+    The docling-serve 1.39–1.41 sync (#1304): a zip of one document is
+    `<stem>.zip`, of several `converted_docs.zip` (docling-serve#732,
+    jobkit's sanitized stem), and every download name — those zips, the
+    `/v1/convert` zip target and `to=dclx` — goes out as an RFC 6266 header
+    (`filename="…"` ASCII with `"` / `\` / controls replaced, plus
+    `filename*=UTF-8''…` for anything else), so a client's or a remote
+    host's name can no longer add header parameters; `to_formats=dclx` is a
+    `<stem>.dclx` zip entry (docling-serve#815). `--allowed-pipelines` /
+    `DOCLING_SERVE_ALLOWED_PIPELINES` and `--default-pipeline` /
+    `DOCLING_SERVE_DEFAULT_PIPELINE` are upstream's pipeline policy
+    (docling-serve#715): a request naming a pipeline outside the list gets
+    upstream's 422, an unnamed one the default, and a default that is not
+    allowed stops the server from starting — on both APIs. A non-empty
+    `callbacks` answers upstream's `Callbacks are disabled by server
+    policy.` 422 (docling-serve#780): this server sends none, and dropping
+    the field left a client waiting for a webhook.
+    `DOCLING_SERVE_IDLE_UNLOAD_SECONDS` (docling-serve#741, fractional) is
+    read after `--idle-unload-secs` / `DOCLING_RS_IDLE_UNLOAD_SECS`. The
+    playground page takes the API key (sent as `X-Api-Key`, kept in
+    `sessionStorage`), so it works on a server that requires one.
+    `/v1/capabilities` is not served.
     Targets are `inbody` and `zip`; any other `target_type` / `target.kind`
     — `presigned_url`, which docling's `DoclingServiceClient` (and so
     `docling-mcp`) asks for first — is a 422 before anything is fetched or

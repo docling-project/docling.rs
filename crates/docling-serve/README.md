@@ -112,12 +112,13 @@ pages that fit come back as `partial_success`) or use the async routes.
 | `--max-body-mb N` | 256 | upload cap |
 | `--queue-size N` · `--result-ttl SECS` | 16 · 600 | async jobs queued or unfetched at once (429 beyond) · how long a finished result stays fetchable |
 | `--warmup` | off | load the PDF/image models at startup; `/ready` is 503 until they are |
-| `--idle-unload-secs N` | 0 = never (`DOCLING_RS_IDLE_UNLOAD_SECS`) | drop the warm PDF/image pipeline — its ONNX sessions and, on a GPU, their device memory — after N seconds without a PDF/image conversion (#842); the next one reloads it (~1 s on a GPU), `/ready` says `models: lazy` meanwhile |
+| `--idle-unload-secs N` | 0 = never (`DOCLING_RS_IDLE_UNLOAD_SECS`, then docling-serve's fractional `DOCLING_SERVE_IDLE_UNLOAD_SECONDS`) | drop the warm PDF/image pipeline — its ONNX sessions and, on a GPU, their device memory — after N seconds without a PDF/image conversion (#842); the next one reloads it (~1 s on a GPU), `/ready` says `models: lazy` meanwhile |
 | `--allow-url-fetch` | off | URL inputs, remote images, caller-supplied VLM endpoints, `put` targets. Private/loopback targets stay blocked (`DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1` opts out) and downloads are capped (`DOCLING_RS_MAX_FETCH_BYTES`) |
 | `--allow-local-images` | off | accept `image_sources=local` (#646) |
 | `--strict` | off | strict Markdown for requests that don't say |
 | `--no-ui` · `--enable-ui` | on (`DOCLING_RS_ENABLE_UI`, else `DOCLING_SERVE_ENABLE_UI`) | serve the API only — `/` answers 404, no page or logo; `/v1`, `/openapi.yaml`, the probes and `/metrics` stay (#892). `--enable-ui` is docling-serve's flag (its default is off, ours on) |
-| `--api-key KEY` | unset | `X-Api-Key` on every `/v1` route (#615); `DOCLING_SERVE_API_KEY` when the flag is absent — prefer it, a flag shows in the process list |
+| `--api-key KEY` | unset | `X-Api-Key` on every `/v1` route (#615); `DOCLING_SERVE_API_KEY` when the flag is absent — prefer it, a flag shows in the process list. The web UI page has a field for it |
+| `--allowed-pipelines LIST` · `--default-pipeline NAME` | `standard,vlm` · `standard` | the pipelines a request may select (comma-separated or a JSON array; another one answers 422) and the one an unnamed request gets — docling-serve's `DOCLING_SERVE_ALLOWED_PIPELINES` / `DOCLING_SERVE_DEFAULT_PIPELINE` when absent (#1304). A default that is not allowed stops the server from starting. Drop `vlm` to keep clients off the operator's `DOCLING_RS_VLM_ENDPOINT` |
 | `--max-memory-mb N` | the cgroup limit (`DOCLING_RS_MAX_MEMORY_MB`) | admission control (#263): above 85 % of it (`DOCLING_RS_MEMORY_WATERMARK_PCT`) new conversions get 503 + Retry-After instead of an OOM kill; `0` disables |
 
 ## Resources and observability
@@ -172,7 +173,11 @@ conversion. This server's own option names (`strict`, `password`, …) work
 there too. `doctags_content` stays `null`: there is no DocTags writer
 (`doclang_content` carries its successor). `--api-key KEY`, or upstream's
 `DOCLING_SERVE_API_KEY`, requires `X-Api-Key` on every `/v1` route; `/health`,
-`/ready`, `/metrics` and the docs page stay open.
+`/ready`, `/metrics` and the docs page stay open. A zip answer of one
+document is named `<stem>.zip`, of several `converted_docs.zip`, and
+`to_formats=dclx` adds a `<stem>.dclx` entry. A request registering
+`callbacks` gets upstream's 422 `Callbacks are disabled by server policy.`:
+this server sends none.
 
 The chunk routes (#1259) run the same chunkers as `/v1/convert?to=chunks`.
 `chunking_tokenizer` names a server-local `tokenizer.json`: upstream's

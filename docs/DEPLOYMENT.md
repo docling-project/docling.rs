@@ -414,3 +414,7 @@ curl http://localhost:5001/v1/status/$TASK_ID
 # Retrieve result
 curl http://localhost:5001/v1/result/$TASK_ID
 ```
+
+Async jobs live in the process's memory: behind several replicas, route a
+client's polls to the replica that took its job (sticky sessions), or a poll
+that lands elsewhere gets 404 — as with docling-serve (docling-serve#781).

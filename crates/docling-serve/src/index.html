@@ -81,6 +81,14 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
 <h2>Try it</h2>
 <div class="form">
   <div class="row">
+    <label>API key <input type="password" id="api_key" autocomplete="off"
+      placeholder="X-Api-Key — only when the server requires one"></label>
+  </div>
+  <div class="hint err" id="api-key-note" style="display:none">
+    This server requires an API key (<code>--api-key</code> / <code>DOCLING_SERVE_API_KEY</code>):
+    enter it above. It is kept for this browser tab only.
+  </div>
+  <div class="row">
     <label><input type="radio" name="mode" value="file" checked> Upload</label>
     <label id="url-mode"><input type="radio" name="mode" value="url"> URL</label>
     <input type="file" id="file" multiple>
@@ -268,6 +276,24 @@ curl -O localhost:5001/openapi.yaml                                # the API des
 
 <script>
 const $ = (id) => document.getElementById(id);
+// The server's API key, when it requires one (--api-key): sent as X-Api-Key
+// on every request and kept in sessionStorage — this tab only, gone when it
+// closes. Storage can be unavailable (private mode, blocked site data); the
+// field then simply does not survive a reload.
+const API_KEY_STORE = 'docling-serve.api-key';
+try { $('api_key').value = sessionStorage.getItem(API_KEY_STORE) || ''; } catch { /* no storage */ }
+function apiHeaders(extra = {}) {
+  const key = $('api_key').value.trim();
+  return key ? { ...extra, 'X-Api-Key': key } : extra;
+}
+// A 401 means the key is missing or wrong: say so where the key goes.
+function showApiKeyNote(status) {
+  $('api-key-note').style.display = status === 401 ? '' : 'none';
+}
+$('api_key').addEventListener('change', () => {
+  try { sessionStorage.setItem(API_KEY_STORE, $('api_key').value.trim()); } catch { /* no storage */ }
+  loadConfig();
+});
 for (const radio of document.querySelectorAll('input[name=mode]')) {
   radio.addEventListener('change', () => {
     const file = document.querySelector('input[name=mode]:checked').value === 'file';
@@ -301,9 +327,12 @@ $('ocr_engine').addEventListener('change', ocrLangHints);
 // Reflect server capabilities: when URL fetch is disabled (--allow-url-fetch
 // off, the secure default), disable the URL radio and explain why, so the
 // option isn't a dead end that only fails with a 422 on Convert.
-(async () => {
+async function loadConfig() {
   try {
-    const cfg = await fetch('/v1/config').then((r) => r.json());
+    const response = await fetch('/v1/config', { headers: apiHeaders() });
+    showApiKeyNote(response.status);
+    if (!response.ok) return;
+    const cfg = await response.json();
     if (!cfg.allow_url_fetch) {
       const urlRadio = document.querySelector('input[name=mode][value=url]');
       urlRadio.disabled = true;
@@ -323,7 +352,8 @@ $('ocr_engine').addEventListener('change', ocrLangHints);
     tesseractLangs = Array.isArray(cfg.tesseract_languages) ? cfg.tesseract_languages : [];
     ocrLangHints();
   } catch { /* config endpoint unavailable — leave the UI as-is */ }
-})();
+}
+loadConfig();
 // Pull embedded pictures (data URIs) out of the Markdown / docling JSON / Pandoc AST,
 // show them as a gallery under the text, and shorten the base64 blobs in
 // the text panel so it stays readable. Markdown embeds only with the
@@ -426,13 +456,13 @@ $('go').addEventListener('click', async () => {
     const form = new FormData();
     for (const file of files) form.append('file', file); // several = one batch (#182)
     for (const [k, v] of Object.entries(opts)) form.append(k, String(v));
-    request = fetch('/v1/convert', { method: 'POST', body: form });
+    request = fetch('/v1/convert', { method: 'POST', headers: apiHeaders(), body: form });
   } else {
     const url = $('url').value.trim();
     if (!url) { out.textContent = 'Enter a URL first.'; return; }
     request = fetch('/v1/convert', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: apiHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({ url, ...opts }),
     });
   }
@@ -440,9 +470,14 @@ $('go').addEventListener('click', async () => {
   out.textContent = 'Converting… (a first PDF/image conversion loads the models)';
   try {
     const response = await request;
+    showApiKeyNote(response.status);
     if (!response.ok) {
       const body = await response.text();
       out.classList.add('err');
+      if (response.status === 401) {
+        out.textContent = 'HTTP 401: this server requires an API key — enter it in the API key field above.';
+        return;
+      }
       try { out.textContent = `HTTP ${response.status}: ${JSON.parse(body).error}`; }
       catch { out.textContent = `HTTP ${response.status}: ${body}`; }
       return;

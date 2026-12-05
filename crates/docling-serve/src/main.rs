@@ -3,7 +3,8 @@
 //! Usage: docling-serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N]
 //!                      [--queue-size N] [--result-ttl SECS] [--max-memory-mb N]
 //!                      [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--allow-local-images]
-//!                      [--strict] [--api-key KEY] [--no-ui | --enable-ui]
+//!                      [--strict] [--api-key KEY] [--allowed-pipelines LIST]
+//!                      [--default-pipeline NAME] [--no-ui | --enable-ui]
 //!
 //!   --addr HOST:PORT  bind address (default: 127.0.0.1:5001). Bind 0.0.0.0
 //!                     only behind a trusted proxy.
@@ -32,6 +33,15 @@
 //!                     docling-serve's DOCLING_SERVE_API_KEY, which is read
 //!                     when the flag is absent — prefer it: a flag shows up in
 //!                     the process list)
+//!   --allowed-pipelines LIST
+//!                     the pipelines a request may select — `standard`,
+//!                     `vlm`, comma-separated or a JSON array (docling-serve's
+//!                     DOCLING_SERVE_ALLOWED_PIPELINES when absent; both by
+//!                     default); another one answers 422
+//!   --default-pipeline NAME
+//!                     the pipeline of a request that names none
+//!                     (DOCLING_SERVE_DEFAULT_PIPELINE; `standard`); it must
+//!                     be allowed, or the server does not start
 //!   --no-ui           serve the API only: no web UI page at `/` (#892;
 //!                     DOCLING_RS_ENABLE_UI=0, or docling-serve's
 //!                     DOCLING_SERVE_ENABLE_UI=0, when the flag is absent)
@@ -105,6 +115,14 @@ fn main() -> ExitCode {
                 Some(v) if !v.is_empty() => cfg.api_key = Some(v),
                 _ => return usage("--api-key needs a key"),
             },
+            "--allowed-pipelines" => match args.next() {
+                Some(v) => cfg.allowed_pipelines = Some(v),
+                None => return usage("--allowed-pipelines needs a list"),
+            },
+            "--default-pipeline" => match args.next() {
+                Some(v) => cfg.default_pipeline = Some(v),
+                None => return usage("--default-pipeline needs a name"),
+            },
             "--no-ui" => cfg.ui = Some(false),
             "--enable-ui" => cfg.ui = Some(true),
             "--help" | "-h" => return usage(""),
@@ -133,7 +151,7 @@ fn usage(err: &str) -> ExitCode {
         eprintln!("error: {err}");
     }
     eprintln!(
-        "usage: docling-serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--allow-local-images] [--strict] [--api-key KEY] [--no-ui | --enable-ui]"
+        "usage: docling-serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--allow-local-images] [--strict] [--api-key KEY] [--allowed-pipelines LIST] [--default-pipeline NAME] [--no-ui | --enable-ui]"
     );
     if err.is_empty() {
         ExitCode::SUCCESS

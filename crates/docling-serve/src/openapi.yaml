@@ -1846,14 +1846,18 @@ components:
       type: object
       description: |
         Python docling-serve's option names (#615). Read: `to_formats`
-        (md, json, html, text, doclang; doctags is always null),
+        (md, json, html, text, doclang; doctags is always null; dclx only
+        as a `<stem>.dclx` entry of a zip answer — one document's zip is
+        `<stem>.zip`, several `converted_docs.zip`),
         `image_export_mode` (embedded default | placeholder; referenced is
         answered as placeholder), `md_page_break_placeholder`, `do_ocr`,
         `force_ocr`, `do_table_structure`, `page_range`,
         `do_pdf_heading_hierarchy`, `md_compact_tables`,
         `do_code_enrichment`, `do_formula_enrichment`,
         `do_picture_classification`, `document_timeout`, `images_scale`,
-        `pipeline` (vlm; others select by input format), `ocr_engine`
+        `pipeline` (vlm; others select by input format; outside the
+        operator's `--allowed-pipelines` a 422), `callbacks` (non-empty →
+        422 `Callbacks are disabled by server policy.`), `ocr_engine`
         (tesseract / tesserocr / tesseract_cli → Tesseract, the rest → the
         built-in PP-OCR), `ocr_lang`, `target_type` (zip; any value but `inbody` / `zip` — e.g.
         `presigned_url` — is a 422, #1267). This server's own
