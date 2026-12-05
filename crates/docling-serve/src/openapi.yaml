@@ -147,6 +147,9 @@ paths:
         - { $ref: "#/components/parameters/asr_lang" }
         - { $ref: "#/components/parameters/encoding" }
         - { $ref: "#/components/parameters/ipynb_outputs" }
+        - { $ref: "#/components/parameters/mediawiki_references" }
+        - { $ref: "#/components/parameters/mediawiki_preserve_bold" }
+        - { $ref: "#/components/parameters/mediawiki_preserve_italic" }
         - { $ref: "#/components/parameters/metadata" }
         - { $ref: "#/components/parameters/track_changes" }
         - { $ref: "#/components/parameters/extract_diagrams" }
@@ -252,6 +255,9 @@ paths:
                 asr_lang: { type: string, examples: ["auto", "en", "de"] }
                 encoding: { type: string, examples: ["shift_jis", "koi8-r", "windows-1251"] }
                 ipynb_outputs: { $ref: "#/components/schemas/IpynbOutputs" }
+                mediawiki_references: { $ref: "#/components/schemas/MediaWikiReferences" }
+                mediawiki_preserve_bold: { type: boolean }
+                mediawiki_preserve_italic: { type: boolean }
                 metadata: { $ref: "#/components/schemas/MetadataOutput" }
                 track_changes: { $ref: "#/components/schemas/TrackChanges" }
                 extract_diagrams: { $ref: "#/components/schemas/DiagramFormat" }
@@ -974,6 +980,15 @@ components:
         `frontmatter` adds YAML front matter at the top of the Markdown as
         well. `redact_pii` masks the author fields as persons and drops the
         GPS position.
+    MediaWikiReferences:
+      type: string
+      enum: [omit, inline, list]
+      default: omit
+      description: >-
+        MediaWiki (#1301, docling's `reference_mode`): how `<ref>` citations
+        render — `omit` drops them, `inline` puts each citation's text in
+        place as a superscript, `list` writes numbered `[n]` markers and a
+        numbered list under a `References` heading.
     IpynbOutputs:
       type: string
       enum: [none, text]
@@ -1482,6 +1497,15 @@ components:
             cannot decode fail the request instead of being guessed.
           examples: ["auto", "en", "de"]
         ipynb_outputs: { $ref: "#/components/schemas/IpynbOutputs" }
+        mediawiki_references: { $ref: "#/components/schemas/MediaWikiReferences" }
+        mediawiki_preserve_bold:
+          type: boolean
+          default: true
+          description: MediaWiki (#1301) — keep bold formatting.
+        mediawiki_preserve_italic:
+          type: boolean
+          default: true
+          description: MediaWiki (#1301) — keep italic formatting.
         metadata: { $ref: "#/components/schemas/MetadataOutput" }
         track_changes: { $ref: "#/components/schemas/TrackChanges" }
         extract_diagrams: { $ref: "#/components/schemas/DiagramFormat" }
@@ -2031,6 +2055,12 @@ components:
       { name: encoding, in: query, schema: { type: string } }
     ipynb_outputs:
       { name: ipynb_outputs, in: query, schema: { $ref: "#/components/schemas/IpynbOutputs" } }
+    mediawiki_references:
+      { name: mediawiki_references, in: query, schema: { $ref: "#/components/schemas/MediaWikiReferences" } }
+    mediawiki_preserve_bold:
+      { name: mediawiki_preserve_bold, in: query, schema: { type: boolean, default: true } }
+    mediawiki_preserve_italic:
+      { name: mediawiki_preserve_italic, in: query, schema: { type: boolean, default: true } }
     metadata:
       { name: metadata, in: query, schema: { $ref: "#/components/schemas/MetadataOutput" } }
     track_changes:

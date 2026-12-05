@@ -463,6 +463,11 @@ class DocumentConverter:
       the kernel's language, raw cells as code blocks) or ``"text"`` (stream
       and ``text/plain`` results as code blocks after their cell, image
       outputs as pictures).
+    * ``mediawiki_references`` — MediaWiki exports and wikitext (#1301):
+      ``"omit"`` (default), ``"inline"`` (each ``<ref>`` citation in place)
+      or ``"list"`` (numbered markers and a References list);
+      ``mediawiki_preserve_bold`` / ``mediawiki_preserve_italic`` (default
+      ``True``) keep the emphasis.
     * ``track_changes`` — tracked changes in DOCX / DOC / ODT (#851, Pandoc's
       ``--track-changes``): ``"accept"`` (insertions shown, deletions left
       out), ``"reject"`` (the reverse) or ``"all"`` (both kept, typed with
@@ -597,6 +602,9 @@ class DocumentConverter:
         asr_lang: Optional[str] = None,
         encoding: Optional[str] = None,
         ipynb_outputs: Optional[str] = None,
+        mediawiki_references: Optional[str] = None,
+        mediawiki_preserve_bold: Optional[bool] = None,
+        mediawiki_preserve_italic: Optional[bool] = None,
         metadata: Optional[str] = None,
         track_changes: Optional[str] = None,
         extract_diagrams: Optional[str] = None,
@@ -889,6 +897,9 @@ class DocumentConverter:
             asr_lang=asr_lang,
             encoding=encoding,
             ipynb_outputs=ipynb_outputs,
+            mediawiki_references=mediawiki_references,
+            mediawiki_preserve_bold=mediawiki_preserve_bold,
+            mediawiki_preserve_italic=mediawiki_preserve_italic,
             metadata=metadata,
             track_changes=track_changes,
             extract_diagrams=extract_diagrams,

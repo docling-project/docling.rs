@@ -40,7 +40,10 @@
 //! inside a `tabular` is LaTeX's "Not in outer par mode" anyway. In a cell a
 //! picture is its placeholder and its caption as text, a table its bare
 //! `tabular` (the caption ahead of it), and a line ending in a comment keeps
-//! its line break ([`flatten_cell`]).
+//! its line break ([`flatten_cell`]). Likewise a column holding a cell's
+//! list is a `p{…}` column of an equal share of the line instead of `l`: a
+//! list is a paragraph-mode environment, and in an `l` cell's LR mode LaTeX
+//! stops with "perhaps a missing \item" ([`needs_par_mode`]).
 //!
 //! Deliberate deviation: upstream *raises* on a section header deeper than
 //! `\subsubsection`; a conversion should not fail on an `<h5>`, so those
@@ -102,6 +105,16 @@ fn flatten_cell(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a rendered cell holds content an `l` column's LR mode rejects
+/// ("Something's wrong--perhaps a missing \\item"): a list environment,
+/// verbatim, or an explicit paragraph break (a nested table's notes).
+fn needs_par_mode(cell: &str) -> bool {
+    ["itemize", "enumerate", "description", "verbatim"]
+        .iter()
+        .any(|env| cell.contains(&format!("\\begin{{{env}}}")))
+        || cell.contains("\\par}")
 }
 
 /// Whether `line` holds a TeX comment: a `%` not escaped by a backslash.
@@ -826,7 +839,24 @@ pub(crate) fn render_table(t: &Table) -> String {
     }
     let mut tabular = String::new();
     if !grid.is_empty() {
-        let colspec = format!("|{}|", vec!["l"; num_cols].join("|"));
+        // A column whose cell needs paragraph mode (a rich cell's list) is a
+        // `p` column of an equal share of the line; the rest stay `l`.
+        let colspec = format!(
+            "|{}|",
+            (0..num_cols)
+                .map(|c| {
+                    if grid
+                        .iter()
+                        .any(|row| row.get(c).is_some_and(|t| needs_par_mode(t)))
+                    {
+                        format!("p{{\\dimexpr\\linewidth/{num_cols}-2\\tabcolsep\\relax}}")
+                    } else {
+                        "l".to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        );
         let mut lines = vec![
             format!("\\begin{{tabular}}{{{colspec}}}"),
             "\\hline".to_string(),
@@ -1070,6 +1100,56 @@ mod tests {
         assert_eq!(flatten_cell("a\n% image"), "a % image\n");
         assert_eq!(flatten_cell("50\\% off\nnext"), "50\\% off next");
         assert!(has_comment("\\\\% after a line break"));
+    }
+
+    /// A column holding a rich cell's list is a `p` column, so the list has
+    /// the paragraph mode an `l` cell lacks ("perhaps a missing \\item");
+    /// the other columns, and tables without one, stay `l`.
+    #[test]
+    fn list_cells_get_paragraph_columns() {
+        let item = |text: &str, first: bool| Node::ListItem {
+            ordered: false,
+            number: 1,
+            first_in_list: first,
+            text: text.into(),
+            level: 0,
+            marker: None,
+            location: None,
+            split: None,
+            dclx: None,
+            href: None,
+            layer: None,
+        };
+        let table = Table {
+            rows: vec![
+                vec!["Name".into(), "Where".into(), "Note".into()],
+                vec!["Teal".into(), "".into(), "Quack".into()],
+            ],
+            cell_blocks: Some(vec![
+                vec![Vec::new(), Vec::new(), Vec::new()],
+                vec![
+                    Vec::new(),
+                    vec![item("Pond", true), item("Marsh", false)],
+                    Vec::new(),
+                ],
+            ]),
+            ..Table::default()
+        };
+        let tex = render_table(&table);
+        assert!(
+            tex.contains("\\begin{tabular}{|l|p{\\dimexpr\\linewidth/3-2\\tabcolsep\\relax}|l|}"),
+            "{tex}"
+        );
+        assert!(
+            tex.contains("Teal & \\begin{itemize} \\item Pond \\item Marsh \\end{itemize} & Quack"),
+            "{tex}"
+        );
+        let plain = Table {
+            rows: vec![vec!["a".into(), "b".into()]],
+            ..Table::default()
+        };
+        assert!(render_table(&plain).contains("\\begin{tabular}{|l|l|}"));
+        assert!(!needs_par_mode("50\\% \\textbf{off}"));
     }
 
     #[test]

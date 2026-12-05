@@ -50,6 +50,7 @@ mod json_prov;
 mod latex_upstream;
 mod legacy_216;
 mod md_upstream;
+mod mediawiki;
 mod mets_gbs;
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 mod no_text_layer;

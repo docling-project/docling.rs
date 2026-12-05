@@ -481,6 +481,10 @@ impl PyDocumentConverter {
     /// * `ipynb_outputs` — Jupyter notebooks (#673): `"none"` (default, the
     ///   notebook as written) or `"text"` (stream and `text/plain` results
     ///   as code blocks after their cell, image outputs as pictures).
+    /// * `mediawiki_references` — MediaWiki (#1301): `"omit"` (default),
+    ///   `"inline"` (each `<ref>` citation in place) or `"list"` (numbered
+    ///   markers and a References list); `mediawiki_preserve_bold` /
+    ///   `mediawiki_preserve_italic` (default `True`) keep the emphasis.
     /// * `metadata` — document metadata (#679): `"none"` (default, nowhere),
     ///   `"json"` (a `metadata` object in the docling JSON, and
     ///   `result.metadata`) or `"frontmatter"` (YAML front matter at the top
@@ -557,6 +561,9 @@ impl PyDocumentConverter {
         asr_lang = None,
         encoding = None,
         ipynb_outputs = None,
+        mediawiki_references = None,
+        mediawiki_preserve_bold = None,
+        mediawiki_preserve_italic = None,
         metadata = None,
         track_changes = None,
         extract_diagrams = None,
@@ -643,6 +650,9 @@ impl PyDocumentConverter {
         asr_lang: Option<String>,
         encoding: Option<String>,
         ipynb_outputs: Option<String>,
+        mediawiki_references: Option<String>,
+        mediawiki_preserve_bold: Option<bool>,
+        mediawiki_preserve_italic: Option<bool>,
         metadata: Option<String>,
         track_changes: Option<String>,
         extract_diagrams: Option<String>,
@@ -715,6 +725,9 @@ impl PyDocumentConverter {
             ebcdic_layout,
             encoding,
             ipynb_outputs,
+            mediawiki_references,
+            mediawiki_preserve_bold,
+            mediawiki_preserve_italic,
             metadata,
             track_changes,
             extract_diagrams,
@@ -1390,6 +1403,7 @@ fn parse_format(name: &str) -> Option<docling::InputFormat> {
         "ipynb" => Ipynb,
         "afp" => Afp,
         "calendar" => Calendar,
+        "mediawiki" => MediaWiki,
         _ => return None,
     })
 }
