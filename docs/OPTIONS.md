@@ -440,7 +440,8 @@ models load.
   encrypted entries, `..` paths, and entries over the limits — 10 000
   entries, 256 MiB per entry, 1 GiB in all, a 200:1 compression ratio
   (`DOCLING_RS_ZIP_MAX_ENTRIES` / `_MAX_ENTRY_MB` / `_MAX_TOTAL_MB` /
-  `_MAX_RATIO`, `ArchiveLimits::from_env`). A directory sweep does not open
+  `_MAX_RATIO`, `ArchiveLimits::from_env`; a METS-GBS `.tar.gz` is read
+  under the same entry / size knobs, #1297). A directory sweep does not open
   archives it finds — only explicitly named ones expand. Library:
   `DocumentConverter::convert_archive(reader)`, a lazy iterator of
   `Converted` / `Skipped` / `Failed` outcomes (`docling::archive`); Python

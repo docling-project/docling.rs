@@ -540,7 +540,9 @@ fn iwork_kind(zip: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Option<InputFormat> {
     if members.iter().any(|n| is_slide(n)) {
         return Some(InputFormat::Keynote);
     }
-    let stream = crate::backend::iwork::decode_iwa(&document?).ok()?;
+    let stream =
+        crate::backend::iwork::decode_iwa(&document?, crate::backend::iwork::MAX_IWA_STREAM_BYTES)
+            .ok()?;
     let mut archives = Vec::new();
     crate::backend::iwork::parse_archives(&stream, &mut archives, false);
     match archives.first()?.ty {

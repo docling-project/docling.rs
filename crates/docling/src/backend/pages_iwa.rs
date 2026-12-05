@@ -220,7 +220,8 @@ pub(crate) fn read_content(pkg: &mut Package) -> Result<Content, ConversionError
 
 /// docling's `read_objects`, first half: every archived object of every
 /// `.iwa` member, in archive order and with every message. Upstream fails the
-/// document on a malformed member.
+/// document on a malformed member, and on streams that together decompress
+/// past `max_total_bytes`.
 pub(crate) fn read_archives(pkg: &mut Package) -> Result<Vec<Archive>, ConversionError> {
     let names: Vec<String> = pkg
         .names()
@@ -228,11 +229,16 @@ pub(crate) fn read_archives(pkg: &mut Package) -> Result<Vec<Archive>, Conversio
         .map(str::to_string)
         .collect();
     let mut archives: Vec<Archive> = Vec::new();
+    // docling#5604: every `.iwa` stream of the document shares one
+    // decompressed budget, `max_total_bytes` (`DOCLING_RS_OOXML_MAX_TOTAL_MB`).
+    let limit = super::ooxml::PackageLimits::from_env().max_total_bytes;
+    let mut remaining = usize::try_from(limit).unwrap_or(usize::MAX);
     for name in &names {
         let Some(bytes) = pkg.read_bytes(name) else {
             continue;
         };
-        let stream = decode_iwa(&bytes)?;
+        let stream = decode_iwa(&bytes, remaining)?;
+        remaining -= stream.len();
         parse_archives(&stream, &mut archives, true);
     }
     Ok(archives)

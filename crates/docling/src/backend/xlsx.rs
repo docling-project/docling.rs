@@ -172,10 +172,16 @@ impl DeclarativeBackend for XlsxBackend {
             .iter()
             .map(|r| (r.id.clone(), resolve("xl", &r.target)))
             .collect();
-        let sheet_parts: HashMap<String, String> = workbook_sheets(&wb_xml)
+        let listed: Vec<(String, String)> = workbook_sheets(&wb_xml)
             .into_iter()
             .filter_map(|(name, rid)| Some((name, wb_rels.get(&rid)?.clone())))
             .collect();
+        // docling#5602: a worksheet part named by several `<sheet>`s is read
+        // once per sheet, so it counts once per sheet.
+        let listed_parts: Vec<String> = listed.iter().map(|(_, p)| p.clone()).collect();
+        pkg.check_reference_total(&listed_parts, &super::ooxml::PackageLimits::from_env())
+            .map_err(|e| ConversionError::with_source("xlsx", e))?;
+        let sheet_parts: HashMap<String, String> = listed.into_iter().collect();
         // Number formats (#634): `cellXfs` → code once per workbook, the
         // cells' style indexes per sheet (below, with the ranges).
         let xfs = Arc::new(numfmt::xlsx_xf_formats(

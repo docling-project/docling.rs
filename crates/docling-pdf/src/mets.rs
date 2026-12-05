@@ -79,21 +79,129 @@ pub fn convert_mets_gbs_with_pipeline(
 /// the whole archive; the others now convert.
 type MetsPages = (Vec<(usize, PdfPage)>, Vec<(usize, String)>);
 
+/// docling#5606: the most one pax / GNU long-name header's payload may hold
+/// (1 MiB), and all of them in one archive (16 MiB).
+const MAX_TAR_EXTENSION_BYTES: u64 = 1 << 20;
+const MAX_TAR_EXTENSION_TOTAL: u64 = 16 << 20;
+
+/// What a METS package may make the reader hold: regular members, bytes
+/// per member, bytes in all — the ZIP-input knobs' defaults and variables
+/// (`DOCLING_RS_ZIP_MAX_ENTRIES` 10 000, `_MAX_ENTRY_MB` 256, `_MAX_TOTAL_MB`
+/// 1024), checked on each member's declared size before it is read.
+struct TarLimits {
+    max_members: usize,
+    max_member_bytes: u64,
+    max_total_bytes: u64,
+}
+
+impl TarLimits {
+    fn from_env() -> Self {
+        let mb = |var: &str, default: u64| {
+            docling_core::env::parse::<u64>(var)
+                .unwrap_or(default)
+                .saturating_mul(1 << 20)
+        };
+        Self {
+            max_members: docling_core::env::parse("DOCLING_RS_ZIP_MAX_ENTRIES").unwrap_or(10_000),
+            max_member_bytes: mb("DOCLING_RS_ZIP_MAX_ENTRY_MB", 256),
+            max_total_bytes: mb("DOCLING_RS_ZIP_MAX_TOTAL_MB", 1024),
+        }
+    }
+}
+
+/// The `path` record of a pax extended header (`<len> path=<value>\n`).
+fn pax_path(payload: &[u8]) -> Option<String> {
+    let mut rest = payload;
+    while !rest.is_empty() {
+        let space = rest.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?;
+        let record = rest.get(space + 1..len)?;
+        if let Some(value) = record.strip_prefix(b"path=") {
+            let value = value.strip_suffix(b"\n").unwrap_or(value);
+            return Some(String::from_utf8_lossy(value).into_owned());
+        }
+        rest = &rest[len..];
+    }
+    None
+}
+
 fn mets_pages(bytes: &[u8]) -> Result<MetsPages, PdfError> {
     let mut html: BTreeMap<String, String> = BTreeMap::new();
     let mut tiff: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
+    let tar_err = |e: std::io::Error| PdfError::Document(format!("mets tar: {e}"));
+    let limits = TarLimits::from_env();
     let mut archive = Archive::new(GzDecoder::new(bytes));
-    let entries = archive
-        .entries()
-        .map_err(|e| PdfError::Document(format!("mets tar: {e}")))?;
+    // Raw entries: the extension headers (GNU long names, pax records) come
+    // through as entries of their own, so their payloads are read here under
+    // a cap (docling#5606) — the tar crate reads them whole into memory.
+    let entries = archive.entries().map_err(tar_err)?.raw(true);
+    let mut long_name: Option<String> = None;
+    let mut extension_bytes = 0u64;
+    let mut members = 0usize;
+    let mut total = 0u64;
     for entry in entries {
-        let mut entry = entry.map_err(|e| PdfError::Document(format!("mets tar: {e}")))?;
-        let path = entry
-            .path()
-            .map_err(|e| PdfError::Document(format!("mets tar: {e}")))?
-            .to_string_lossy()
-            .into_owned();
+        let mut entry = entry.map_err(tar_err)?;
+        let kind = entry.header().entry_type();
+        let size = entry.header().size().map_err(tar_err)?;
+        if kind.is_gnu_sparse() {
+            return Err(PdfError::Document(
+                "mets tar: GNU sparse members are not supported".into(),
+            ));
+        }
+        if kind.is_gnu_longname()
+            || kind.is_gnu_longlink()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions()
+        {
+            extension_bytes = extension_bytes.saturating_add(size);
+            if size > MAX_TAR_EXTENSION_BYTES || extension_bytes > MAX_TAR_EXTENSION_TOTAL {
+                return Err(PdfError::Document(format!(
+                    "mets tar: extension headers over {MAX_TAR_EXTENSION_BYTES} bytes each \
+                     or {MAX_TAR_EXTENSION_TOTAL} in all"
+                )));
+            }
+            let mut payload = Vec::with_capacity(size as usize);
+            (&mut entry)
+                .take(MAX_TAR_EXTENSION_BYTES)
+                .read_to_end(&mut payload)
+                .map_err(tar_err)?;
+            if kind.is_gnu_longname() {
+                let end = payload
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(payload.len());
+                long_name = Some(String::from_utf8_lossy(&payload[..end]).into_owned());
+            } else if kind.is_pax_local_extensions() {
+                if let Some(path) = pax_path(&payload) {
+                    long_name = Some(path);
+                }
+            }
+            continue;
+        }
+        let path = match long_name.take() {
+            Some(name) => name,
+            None => entry
+                .path()
+                .map_err(tar_err)?
+                .to_string_lossy()
+                .into_owned(),
+        };
+        if !kind.is_file() {
+            continue;
+        }
+        members += 1;
+        total = total.saturating_add(size);
+        if members > limits.max_members
+            || size > limits.max_member_bytes
+            || total > limits.max_total_bytes
+        {
+            return Err(PdfError::Document(format!(
+                "mets tar: over the archive limits ({} members, {} bytes each, {} bytes in all; \
+                 DOCLING_RS_ZIP_MAX_ENTRIES / _MAX_ENTRY_MB / _MAX_TOTAL_MB)",
+                limits.max_members, limits.max_member_bytes, limits.max_total_bytes
+            )));
+        }
         let base = path.rsplit('/').next().unwrap_or(&path);
         if let Some(stem) = base
             .strip_suffix(".html")
@@ -222,6 +330,64 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gzipped tar from raw 512-byte header blocks: `(name, type, payload)`.
+    fn targz(members: &[(&str, u8, Vec<u8>)]) -> Vec<u8> {
+        let mut tar = Vec::new();
+        for (name, kind, data) in members {
+            let mut h = tar::Header::new_gnu();
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_size(data.len() as u64);
+            h.set_entry_type(tar::EntryType::new(*kind));
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.extend_from_slice(h.as_bytes());
+            tar.extend_from_slice(data);
+            tar.resize(tar.len().div_ceil(512) * 512, 0);
+        }
+        tar.extend_from_slice(&[0u8; 1024]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    /// #1297 (docling#5606): a GNU long-name payload over 1 MiB and a GNU
+    /// sparse member are refused; a long name within the cap names the
+    /// member that follows it.
+    #[test]
+    fn tar_extension_headers_are_capped() {
+        let big = targz(&[("././@LongLink", b'L', vec![b'a'; (1 << 20) + 1])]);
+        let Err(err) = mets_pages(&big) else {
+            panic!("accepted")
+        };
+        let err = err.to_string();
+        assert!(err.contains("extension headers"), "{err}");
+        // Refused, whether by the tar reader (an incomplete sparse map) or
+        // by the explicit check.
+        let sparse = targz(&[("p.tif", b'S', Vec::new())]);
+        assert!(mets_pages(&sparse).is_err());
+        let long = format!("{}/0001", "d".repeat(150));
+        let ok = targz(&[
+            ("././@LongLink", b'L', format!("{long}.html\0").into_bytes()),
+            (
+                "short.html",
+                b'0',
+                b"<div class='ocr_page' title='bbox 0 0 10 10'></div>".to_vec(),
+            ),
+            ("././@LongLink", b'L', format!("{long}.tif\0").into_bytes()),
+            ("short.tif", b'0', b"not a tiff".to_vec()),
+        ]);
+        // The pages are named by the long names: `0001`, whose image is not
+        // readable, so the package has no page.
+        let Err(err) = mets_pages(&ok) else {
+            panic!("accepted")
+        };
+        assert!(
+            err.to_string().contains("image 0001 cannot be read"),
+            "{err}"
+        );
+        assert_eq!(pax_path(b"19 path=a/b/c.html\n"), Some("a/b/c.html".into()));
+    }
 
     #[test]
     fn parse_hocr_extracts_page_geometry_and_word_cells() {
