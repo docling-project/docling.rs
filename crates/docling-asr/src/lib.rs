@@ -141,7 +141,10 @@ pub fn convert_audio_with_options(
 /// item (a silent file) there is no track, and the nodes stay as they are.
 pub fn track_nodes(nodes: Vec<Node>) -> Vec<Node> {
     if nodes.iter().any(|n| matches!(n, Node::Track { .. })) {
-        vec![Node::TrackItem { children: nodes }]
+        vec![Node::TrackItem {
+            caption: None,
+            children: nodes,
+        }]
     } else {
         nodes
     }

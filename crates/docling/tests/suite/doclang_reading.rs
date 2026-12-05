@@ -201,22 +201,49 @@ fn markdown_checkbox_does_not_double_a_space() {
     );
 }
 
-/// `test_track_is_skipped_with_a_warning`: a media track is not supported
-/// yet — none of its content leaks into the body.
+/// docling-core#940 (2.108): a `<track>` is a `TrackItem` — its caption a
+/// body `caption` item, each cue block's turn a text item under the track
+/// with the block's `TrackSource` (a block without an end time an
+/// instant), `<chapter>` skipped with a warning — and DocLang writes it
+/// back as docling-core 2.109 does (`export_to_doclang()` of the same
+/// input, captured).
 #[test]
-fn track_is_skipped() {
+fn track_reads_its_cues() {
     let doc = read(
         "<doclang version=\"0.8\"><text>Before</text><track><caption>Talk</caption>\
          <bdiv/><seconds value=\"0\"/><seconds value=\"4\"/><chapter><text>Intro</text></chapter>Hello world\
          <bdiv/><seconds value=\"4\"/>Second cue</track><text>After</text></doclang>",
     );
-    assert_eq!(doc.export_to_markdown().trim_end(), "Before\n\nAfter");
+    assert_eq!(
+        doc.export_to_markdown().trim_end(),
+        "Before\n\nTalk\n\nHello world\n\nSecond cue\n\nAfter"
+    );
     assert_eq!(
         texts(&doc),
         [
             ("Before".into(), "text".into()),
+            ("Talk".into(), "caption".into()),
+            ("Hello world".into(), "text".into()),
+            ("Second cue".into(), "text".into()),
             ("After".into(), "text".into())
         ]
+    );
+    let v: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+    assert_eq!(v["tracks"][0]["captions"][0]["$ref"], "#/texts/1");
+    assert_eq!(v["texts"][2]["parent"]["$ref"], "#/tracks/0");
+    assert_eq!(
+        v["texts"][2]["source"],
+        serde_json::json!([{ "kind": "track", "start_time": 0.0, "end_time": 4.0 }])
+    );
+    assert_eq!(
+        v["texts"][3]["source"],
+        serde_json::json!([{ "kind": "track", "start_time": 4.0, "end_time": 4.0 }])
+    );
+    assert_eq!(
+        doc.export_to_doclang(),
+        "<doclang version=\"0.10\">\n  <text>Before</text>\n  <track>\n    <caption>Talk</caption>\n    \
+         <bdiv/>\n    <seconds value=\"0\"/>\n    <seconds value=\"4\"/>\n    Hello world\n    \
+         <bdiv/>\n    <seconds value=\"4\"/>\n    Second cue\n  </track>\n  <text>After</text>\n</doclang>"
     );
 }
 

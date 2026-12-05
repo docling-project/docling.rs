@@ -1285,7 +1285,10 @@ impl<'a> Redactor<'a> {
                 self.redact_opt(name);
                 self.redact_nodes(children);
             }
-            Node::TrackItem { children } => self.redact_nodes(children),
+            Node::TrackItem { caption, children } => {
+                self.redact_opt(caption);
+                self.redact_nodes(children);
+            }
             Node::FieldRegion { items } => self.redact_fields(items),
             Node::KeyValueGraph { cells, .. } => self.redact_graph(cells),
             Node::InlineGroup { runs, md_text, .. } => {

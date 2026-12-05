@@ -96,10 +96,13 @@ const FIELD_HOSTS: &[&str] = &["key", "value"];
 /// `DocLangVocabulary.IS_SELFCLOSING`): `serialize_doc` expands `<x/>` to
 /// `<x></x>` for these.
 const NON_SELFCLOSING: &[&str] = &[
+    "audio",
     "bold",
     "caption",
+    "chapter",
     "code",
     "content",
+    "cover",
     "custom",
     "description",
     "doclang",
@@ -108,6 +111,7 @@ const NON_SELFCLOSING: &[&str] = &[
     "field_region",
     "footnote",
     "formula",
+    "frame",
     "group",
     "handwriting",
     "head",
@@ -129,8 +133,10 @@ const NON_SELFCLOSING: &[&str] = &[
     "table",
     "tabular",
     "text",
+    "track",
     "underline",
     "value",
+    "voice",
     "xref",
 ];
 

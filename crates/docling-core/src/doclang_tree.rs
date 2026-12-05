@@ -34,7 +34,9 @@
 
 use std::collections::HashMap;
 
-use crate::doclang::{code_lang_label, is_rtl, Pictures};
+use crate::doclang::{
+    code_lang_label, is_rtl, track_cues_markup, track_msecs, Pictures, TrackCue, TrackTurn,
+};
 use crate::tree::{ItemTree, TreeKind};
 use crate::ContentLayer;
 
@@ -170,7 +172,8 @@ impl<'t> Ser<'t> {
         }
         // `_with_pictures_refs` counts every body-layer picture of the
         // default `iterate_items` walk (a picture's own children unvisited),
-        // image or not.
+        // image or not — and every track, whose image is its cover
+        // (docling-core#940).
         let mut pic_index = HashMap::new();
         let mut order = Vec::new();
         for &b in &tree.body {
@@ -178,7 +181,9 @@ impl<'t> Ser<'t> {
         }
         for id in order {
             let it = &tree.items[id];
-            if matches!(it.kind, TreeKind::Picture { .. }) && it.layer.is_none() {
+            if matches!(it.kind, TreeKind::Picture { .. } | TreeKind::Track { .. })
+                && it.layer.is_none()
+            {
                 let next = pic_index.len();
                 pic_index.insert(id, next);
             }
@@ -189,6 +194,9 @@ impl<'t> Ser<'t> {
             crate::pixel_digest::Assets::prepare(ids.into_iter().filter_map(|id| {
                 match &tree.items[id].kind {
                     TreeKind::Picture {
+                        image: Some(img), ..
+                    }
+                    | TreeKind::Track {
                         image: Some(img), ..
                     } => Some(img.data.as_slice()),
                     _ => None,
@@ -243,14 +251,28 @@ impl<'t> Ser<'t> {
         self.visited[id] = true;
         let tree = self.tree;
         let item = &tree.items[id];
+        // `DocLangDocSerializer.serialize` (docling-core#940): a timed item
+        // outside a track starts an implicit `<track>` of the timed siblings
+        // that follow it — a transcript read from a 1.11 document.
+        if self.is_timed_unit(id)
+            && !item
+                .parent
+                .is_some_and(|p| matches!(tree.items[p].kind, TreeKind::Track { .. }))
+        {
+            let run = self.implicit_track(id);
+            let cues = self.track_cues(&run);
+            return if cues.is_empty() {
+                String::new()
+            } else {
+                wrap(&cues, "track")
+            };
+        }
         match &item.kind {
             TreeKind::Group { label, .. } if is_list_label(label) => self.list(id, inline),
             TreeKind::Group { label, .. } if label == "inline" => self.inline_group(id),
             // `DocLangFallbackSerializer`: a plain group is transparent.
             TreeKind::Group { .. } => self.get_parts(Some(id), false).join(DELIM),
-            // Until the `<track>` writer (K3), a track's cues are written in
-            // place, as before docling-core#940 gave them a container.
-            TreeKind::Track { .. } => self.get_parts(Some(id), false).join(DELIM),
+            TreeKind::Track { .. } => self.track(id),
             TreeKind::Text { .. } | TreeKind::Code { .. } => {
                 if self.caption[id] {
                     String::new()
@@ -785,29 +807,7 @@ impl<'t> Ser<'t> {
             image: Some(img), ..
         } = &tree.items[id].kind
         {
-            // `REFERENCED` names the asset `_with_pictures_refs` saved — body
-            // pictures only: any other keeps the data URI `ImageRef.from_pil`
-            // gave it, which both modes write as is; `EMBEDDED` inlines it.
-            let embedded = || Some(crate::pixel_digest::docling_data_uri(img).1);
-            let uri = match self.pictures {
-                Pictures::Placeholder => None,
-                Pictures::Embedded => embedded(),
-                Pictures::Referenced { .. } if !self.pic_index.contains_key(&id) => embedded(),
-                Pictures::Referenced { .. } => self.pic_index.get(&id).copied().map(|idx| {
-                    let path = format!(
-                        "assets/image_{idx:06}_{}.png",
-                        self.digests.digest(&img.data)
-                    );
-                    if self.assets.is_some() {
-                        let bytes = self.digests.take_png(&img.data);
-                        if let Some(assets) = self.assets.as_mut() {
-                            assets.push((path.clone(), bytes));
-                        }
-                    }
-                    path
-                }),
-            };
-            if let Some(uri) = uri {
+            if let Some(uri) = self.image_uri(id, img) {
                 body.push_str(&format!("<src uri=\"{}\"/>", escape_attr(&uri)));
             }
         }
@@ -856,6 +856,226 @@ impl<'t> Ser<'t> {
     }
 }
 
+impl<'t> Ser<'t> {
+    /// `_image_src_uri` for the image of item `id` (a picture, a frame, a
+    /// track's cover). `REFERENCED` names the asset `_with_pictures_refs`
+    /// saved — body pictures only: any other keeps the data URI
+    /// `ImageRef.from_pil` gave it, which both modes write as is;
+    /// `EMBEDDED` inlines it.
+    fn image_uri(&mut self, id: usize, img: &crate::PictureImage) -> Option<String> {
+        let embedded = || Some(crate::pixel_digest::docling_data_uri(img).1);
+        match self.pictures {
+            Pictures::Placeholder => None,
+            Pictures::Embedded => embedded(),
+            Pictures::Referenced { .. } if !self.pic_index.contains_key(&id) => embedded(),
+            Pictures::Referenced { .. } => self.pic_index.get(&id).copied().map(|idx| {
+                let path = format!(
+                    "assets/image_{idx:06}_{}.png",
+                    self.digests.digest(&img.data)
+                );
+                if self.assets.is_some() {
+                    let bytes = self.digests.take_png(&img.data);
+                    if let Some(assets) = self.assets.as_mut() {
+                        assets.push((path.clone(), bytes));
+                    }
+                }
+                path
+            }),
+        }
+    }
+
+    /// `_is_timed_unit`: a text or picture with a `TrackSource`, or an
+    /// inline group whose runs all are timed texts.
+    fn is_timed_unit(&self, id: usize) -> bool {
+        let it = &self.tree.items[id];
+        match &it.kind {
+            TreeKind::Group { label, .. } if label == "inline" => {
+                !it.children.is_empty()
+                    && it.children.iter().all(|&c| {
+                        let run = &self.tree.items[c];
+                        matches!(run.kind, TreeKind::Text { .. } | TreeKind::Code { .. })
+                            && run.source.is_some()
+                    })
+            }
+            TreeKind::Text { .. } | TreeKind::Code { .. } | TreeKind::Picture { .. } => {
+                it.source.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// `_implicit_track`: the run of timed siblings that starts at `id` —
+    /// any other item ends it, and it stays within `id`'s parent.
+    fn implicit_track(&self, id: usize) -> Vec<usize> {
+        let siblings = match self.tree.items[id].parent {
+            Some(p) => &self.tree.items[p].children,
+            None => &self.tree.body,
+        };
+        let start = siblings.iter().position(|&s| s == id).unwrap_or(0);
+        siblings[start..]
+            .iter()
+            .copied()
+            .filter(|&s| !self.tree.items[s].deleted)
+            .take_while(|&s| self.is_timed_unit(s))
+            .collect()
+    }
+
+    /// `_track_turns`: a timed text's turn (a formatted one — empty text
+    /// over an inline group — takes its runs' text), or an inline group's
+    /// runs merged while the time and voice stay the same. Formatting is
+    /// not kept.
+    fn track_turns(&self, id: usize) -> Vec<(u64, u64, TrackCue<usize>)> {
+        let tree = self.tree;
+        let turn = |text: String, t: &crate::tree::TreeTrack| {
+            (
+                track_msecs(t.start_time),
+                track_msecs(t.end_time),
+                TrackCue::Turn(TrackTurn {
+                    text,
+                    voice: t.voice.clone(),
+                }),
+            )
+        };
+        let it = &tree.items[id];
+        if let (TreeKind::Text { text, .. } | TreeKind::Code { text, .. }, Some(src)) =
+            (&it.kind, &it.source)
+        {
+            let text = if text.is_empty() {
+                it.children
+                    .iter()
+                    .filter(|&&g| {
+                        matches!(&tree.items[g].kind, TreeKind::Group { label, .. } if label == "inline")
+                    })
+                    .flat_map(|&g| tree.items[g].children.iter())
+                    .filter_map(|&r| match &tree.items[r].kind {
+                        TreeKind::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                text.clone()
+            };
+            return vec![turn(text, src)];
+        }
+        let mut turns: Vec<(String, &crate::tree::TreeTrack)> = Vec::new();
+        for &r in &it.children {
+            let run = &tree.items[r];
+            let (TreeKind::Text { text, .. } | TreeKind::Code { text, .. }, Some(src)) =
+                (&run.kind, &run.source)
+            else {
+                continue;
+            };
+            match turns.last_mut() {
+                Some((t, last))
+                    if (last.start_time, last.end_time, &last.voice)
+                        == (src.start_time, src.end_time, &src.voice) =>
+                {
+                    t.push_str(text)
+                }
+                _ => turns.push((text.clone(), src)),
+            }
+        }
+        turns.into_iter().map(|(t, src)| turn(t, src)).collect()
+    }
+
+    /// `_serialize_track_cues`: the cue blocks of `items` — a track's
+    /// children, or an implicit track's run. The track writes its cues
+    /// itself, so everything under them is visited; a child that is no
+    /// cue is left out (upstream warns).
+    fn track_cues(&mut self, items: &[usize]) -> String {
+        let tree = self.tree;
+        let mut cues = Vec::new();
+        for &id in items {
+            let mut sub = Vec::new();
+            sub_tree(tree, id, &mut sub);
+            for s in sub {
+                self.visited[s] = true;
+            }
+            if !self.is_timed_unit(id) {
+                crate::debug_log!(
+                    "doclang: track item {id} is not a text or picture with a track source, \
+                     so it is not serialized"
+                );
+                continue;
+            }
+            match (&tree.items[id].kind, &tree.items[id].source) {
+                (TreeKind::Picture { .. }, Some(src)) => cues.push((
+                    track_msecs(src.start_time),
+                    track_msecs(src.end_time),
+                    TrackCue::Frame(id),
+                )),
+                _ => cues.extend(self.track_turns(id)),
+            }
+        }
+        track_cues_markup(cues, |frame| self.frame(frame))
+    }
+
+    /// A `<frame>`'s inside: the picture's element head (layer, captions,
+    /// description), then its `<src>`.
+    fn frame(&mut self, id: usize) -> String {
+        let mut caption = self.captions(id);
+        let tree = self.tree;
+        if let TreeKind::Picture {
+            description: Some(d),
+            ..
+        } = &tree.items[id].kind
+        {
+            caption.push_str(&wrap(&escape(&d.text), "description"));
+        }
+        let mut s = self.head(id, None, None, &caption, false);
+        if let TreeKind::Picture {
+            image: Some(img), ..
+        } = &tree.items[id].kind
+        {
+            if let Some(uri) = self.image_uri(id, img) {
+                s.push_str(&format!("<src uri=\"{}\"/>", escape_attr(&uri)));
+            }
+        }
+        s
+    }
+
+    /// `_serialize_track`: `<track>` — the element head (layer, captions),
+    /// the `<cover>`, then a cue block per time; nothing for an empty one.
+    fn track(&mut self, id: usize) -> String {
+        let tree = self.tree;
+        let caption = self.captions(id);
+        let mut inner = self.head(id, None, None, &caption, false);
+        if let TreeKind::Track {
+            image: Some(img), ..
+        } = &tree.items[id].kind
+        {
+            if let Some(uri) = self.image_uri(id, img) {
+                inner.push_str(&wrap(
+                    &format!("<src uri=\"{}\"/>", escape_attr(&uri)),
+                    "cover",
+                ));
+            }
+        }
+        let caps = captions_of(&tree.items[id].kind);
+        let items: Vec<usize> = tree.items[id]
+            .children
+            .iter()
+            .copied()
+            .filter(|c| !caps.contains(c) && !tree.items[*c].deleted)
+            .collect();
+        inner.push_str(&self.track_cues(&items));
+        if inner.is_empty() {
+            String::new()
+        } else {
+            wrap(&inner, "track")
+        }
+    }
+}
+
+/// `iterate_items(root=id, with_groups=True, traverse_pictures=True)`:
+/// everything under `id`, itself included.
+fn sub_tree(tree: &ItemTree, id: usize, out: &mut Vec<usize>) {
+    out.push(id);
+    for &c in &tree.items[id].children {
+        sub_tree(tree, c, out);
+    }
+}
+
 /// `_picture_is_chart`: the main prediction is one of docling's chart classes.
 fn is_chart_class(class: &str) -> bool {
     matches!(
@@ -901,7 +1121,8 @@ fn captions_of(kind: &TreeKind) -> &[usize] {
     match kind {
         TreeKind::Table { captions, .. }
         | TreeKind::Picture { captions, .. }
-        | TreeKind::Code { captions, .. } => captions,
+        | TreeKind::Code { captions, .. }
+        | TreeKind::Track { captions, .. } => captions,
         _ => &[],
     }
 }

@@ -1,0 +1,23 @@
+<doclang version="0.10">
+  <track>
+    <location value="10"/>
+    <location value="20"/>
+    <location value="300"/>
+    <location value="60"/>
+    <caption>Opening remarks</caption>
+    <bdiv/>
+    <seconds value="0"/>
+    <seconds value="4"/>
+    <voice>Speaker</voice>
+    Welcome everyone.
+    <bdiv/>
+    <seconds value="4"/>
+    <frame>
+      <location value="0"/>
+      <location value="0"/>
+      <location value="320"/>
+      <location value="240"/>
+    </frame>
+    <![CDATA[Let's begin.]]>
+  </track>
+</doclang>

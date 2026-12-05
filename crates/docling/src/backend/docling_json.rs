@@ -784,7 +784,10 @@ fn walk_inner(
             walk(c, root, level, doc, g);
         }
         let children = doc.nodes.split_off(start);
-        doc.push(Node::TrackItem { children });
+        doc.push(Node::TrackItem {
+            caption: caption_of(item, root),
+            children,
+        });
     }
 }
 
@@ -1634,15 +1637,17 @@ fn caption_is_claimed(item: &Value, root: &Value) -> bool {
     let Some(me) = item["self_ref"].as_str() else {
         return false;
     };
-    ["tables", "pictures", "texts"].iter().any(|bucket| {
-        root[bucket].as_array().is_some_and(|items| {
-            items.iter().any(|it| {
-                it["captions"]
-                    .as_array()
-                    .is_some_and(|caps| caps.iter().any(|c| ref_str(c) == Some(me)))
+    ["tables", "pictures", "texts", "tracks"]
+        .iter()
+        .any(|bucket| {
+            root[bucket].as_array().is_some_and(|items| {
+                items.iter().any(|it| {
+                    it["captions"]
+                        .as_array()
+                        .is_some_and(|caps| caps.iter().any(|c| ref_str(c) == Some(me)))
+                })
             })
         })
-    })
 }
 
 /// An item's `captions` (refs into `texts`), joined as docling-core joins them

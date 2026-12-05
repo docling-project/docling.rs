@@ -441,8 +441,237 @@ pub(super) fn thread_id(el: XmlNode) -> Option<String> {
         .map(str::to_string)
 }
 
-fn layer_of(el: XmlNode) -> Option<ContentLayer> {
+pub(super) fn layer_of(el: XmlNode) -> Option<ContentLayer> {
     layer_from_nodes(&split_head_body(el).0)
+}
+
+/// One cue of a `<track>` cue block, in the order the block holds them.
+pub(super) enum TrackCue<'a, 'i> {
+    /// A transcript turn: its text and voice.
+    Turn { text: String, voice: Option<String> },
+    /// A `<frame>`: the still at the block's start.
+    Frame(XmlNode<'a, 'i>),
+}
+
+/// A `<track>` cue block: its start and end in milliseconds (an instant
+/// when it has no end time) and its cues.
+pub(super) struct TrackBlock<'a, 'i> {
+    pub start: u64,
+    pub end: u64,
+    pub cues: Vec<TrackCue<'a, 'i>>,
+}
+
+/// A `<track>`'s body (docling-core#940's `_parse_track`): its `<cover>`
+/// and its cue blocks — each `<bdiv/>` and what follows it up to the next
+/// one; a `<cover>` counts only before the first block.
+pub(super) fn parse_track<'a, 'i>(
+    el: XmlNode<'a, 'i>,
+) -> (Option<XmlNode<'a, 'i>>, Vec<TrackBlock<'a, 'i>>) {
+    let (_, body) = split_head_body(el);
+    let mut cover = None;
+    let mut blocks = Vec::new();
+    let mut block: Option<Vec<XmlNode>> = None;
+    for n in body {
+        if has_tag(n, "bdiv") {
+            if let Some(b) = block.take() {
+                blocks.extend(track_cue_block(&b));
+            }
+            block = Some(vec![n]);
+        } else if let Some(b) = block.as_mut() {
+            b.push(n);
+        } else if has_tag(n, "cover") {
+            cover = Some(n);
+        }
+    }
+    if let Some(b) = block {
+        blocks.extend(track_cue_block(&b));
+    }
+    (cover, blocks)
+}
+
+/// `_parse_track_cue_block`: the timestamp runs after the `<bdiv/>` — a
+/// `<seconds>` anchors a run, a coarser unit or a new `<seconds>` after it
+/// starts the next — give the start and the end (none: an instant; an end
+/// before the start reads as one too); then a `<voice>` starts a turn (one
+/// without text too), a `<frame>` is the block's still, `<chapter>` and
+/// `<audio>` are skipped (upstream warns), and everything else is the
+/// current turn's text. A block without a turn or a frame keeps its time as
+/// an empty turn. `None` — the block skipped — without a start time or with
+/// an invalid timestamp value.
+fn track_cue_block<'a, 'i>(nodes: &[XmlNode<'a, 'i>]) -> Option<TrackBlock<'a, 'i>> {
+    fn unit_msecs(name: &str) -> Option<u64> {
+        Some(match name {
+            "hours" => 3_600_000,
+            "minutes" => 60_000,
+            "seconds" => 1000,
+            "msecs" => 1,
+            _ => return None,
+        })
+    }
+    let mut runs: Vec<u64> = Vec::new();
+    // A Python dict: a unit set again keeps its place, takes the new value.
+    let mut run: Vec<(&str, u64)> = Vec::new();
+    let mut content: Vec<XmlNode> = Vec::new();
+    let end_run = |run: &mut Vec<(&str, u64)>, runs: &mut Vec<u64>| {
+        if !run.is_empty() {
+            let ms = run.iter().fold(0u64, |acc, (unit, v)| {
+                acc.saturating_add(unit_msecs(unit).unwrap_or(0).saturating_mul(*v))
+            });
+            runs.push(ms);
+            run.clear();
+        }
+    };
+    for &node in &nodes[1..] {
+        // Comments and processing instructions do not count.
+        if !(node.is_element() || node.is_text()) {
+            continue;
+        }
+        let name = node.is_element().then(|| node.tag_name().name());
+        if content.is_empty() && name.and_then(unit_msecs).is_some() {
+            let name = name.unwrap_or_default();
+            if run.iter().any(|(u, _)| *u == "seconds") && name != "msecs" {
+                end_run(&mut run, &mut runs);
+            }
+            let value = node
+                .attribute("value")
+                .filter(|v| !v.is_empty())
+                .unwrap_or("0");
+            let Some(v) = value
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| value.parse::<u64>().ok())
+                .flatten()
+            else {
+                eprintln!(
+                    "warning: doclang: <track> cue block with an invalid <{name}> value {value:?}; skipped"
+                );
+                return None;
+            };
+            match run.iter_mut().find(|(u, _)| *u == name) {
+                Some(slot) => slot.1 = v,
+                None => run.push((name, v)),
+            }
+        } else if content.is_empty()
+            && !(node.is_text() && node.text().unwrap_or("").trim().is_empty())
+        {
+            end_run(&mut run, &mut runs);
+            content.push(node);
+        } else if !content.is_empty() {
+            content.push(node);
+        }
+    }
+    end_run(&mut run, &mut runs);
+    let Some(&start) = runs.first() else {
+        eprintln!("warning: doclang: <track> cue block without a start time; skipped");
+        return None;
+    };
+    let mut end = runs.get(1).copied().unwrap_or(start);
+    if end < start {
+        eprintln!("warning: doclang: <track> cue block ends before it starts; read as an instant");
+        end = start;
+    }
+    let mut cues = Vec::new();
+    let mut voice: Option<String> = None;
+    let mut turn: Vec<XmlNode> = Vec::new();
+    let mut in_turn = false;
+    let mut has_items = false;
+    let add_turn = |turn: &[XmlNode],
+                    in_turn: bool,
+                    voice: &Option<String>,
+                    cues: &mut Vec<TrackCue<'a, 'i>>,
+                    has_items: &mut bool| {
+        let text = track_turn_text(turn);
+        if !text.is_empty() || in_turn {
+            cues.push(TrackCue::Turn {
+                text,
+                voice: voice.clone(),
+            });
+            *has_items = true;
+        }
+    };
+    for node in content {
+        match node.is_element().then(|| node.tag_name().name()) {
+            Some("frame") => {
+                cues.push(TrackCue::Frame(node));
+                has_items = true;
+            }
+            Some(name @ ("chapter" | "audio")) => {
+                eprintln!("warning: doclang: <{name}> in <track> is not supported yet; skipped");
+            }
+            Some("voice") => {
+                add_turn(&turn, in_turn, &voice, &mut cues, &mut has_items);
+                let v = get_text(node);
+                let v = v.trim_matches(py_space);
+                voice = (!v.is_empty()).then(|| v.to_string());
+                turn.clear();
+                in_turn = true;
+            }
+            _ => turn.push(node),
+        }
+    }
+    in_turn = in_turn || !has_items;
+    add_turn(&turn, in_turn, &voice, &mut cues, &mut has_items);
+    Some(TrackBlock { start, end, cues })
+}
+
+/// Python's `str.isspace`, what `\s` and `strip()` match.
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+}
+
+/// `_track_turn_text`: the turn's text — whitespace runs collapsed to one
+/// space except inside `<content>`, the edges stripped but not into
+/// preserved text.
+fn track_turn_text(nodes: &[XmlNode]) -> String {
+    let mut segments: Vec<(String, bool)> = Vec::new();
+    let collapse = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut ws = false;
+        for c in s.chars() {
+            if py_space(c) {
+                ws = true;
+            } else {
+                if ws {
+                    out.push(' ');
+                    ws = false;
+                }
+                out.push(c);
+            }
+        }
+        if ws {
+            out.push(' ');
+        }
+        out
+    };
+    for &n in nodes {
+        if n.is_text() {
+            // minidom's Text and CDATA nodes, each collapsed on its own.
+            for piece in pieces(n) {
+                segments.push((collapse(&piece), false));
+            }
+        } else if n.is_element() {
+            segments.push((get_text(n), n.tag_name().name() == "content"));
+        }
+    }
+    for (text, preserved) in segments.iter_mut() {
+        if *preserved {
+            break;
+        }
+        *text = text.trim_start_matches(py_space).to_string();
+        if !text.is_empty() {
+            break;
+        }
+    }
+    for (text, preserved) in segments.iter_mut().rev() {
+        if *preserved {
+            break;
+        }
+        *text = text.trim_end_matches(py_space).to_string();
+        if !text.is_empty() {
+            break;
+        }
+    }
+    segments.into_iter().map(|(t, _)| t).collect()
 }
 
 /// `_code_language_label_from_doclang`: the DocLang (Linguist) label back
@@ -661,13 +890,7 @@ impl Builder<'_> {
     /// `_dispatch_element`.
     fn dispatch(&mut self, el: XmlNode, parent: Option<usize>) {
         match el.tag_name().name() {
-            // docling-core#880: a media track is not supported yet — skipped
-            // with all its content (its captions would read as body text).
-            "track" => {
-                eprintln!(
-                    "warning: doclang: <track> is not supported yet; skipped with all its content"
-                )
-            }
+            "track" => self.track(el, parent),
             "text" | "caption" | "footnote" | "page_header" | "page_footer" | "code"
             | "formula" | "ldiv" | "bold" | "italic" | "underline" | "strikethrough"
             | "subscript" | "superscript" | "content" => self.text_like(el, parent),
@@ -1753,6 +1976,75 @@ impl Builder<'_> {
         for n in content {
             self.dispatch(n, Some(pic));
         }
+    }
+
+    /// `_parse_track` (docling-core#940): a `TrackItem` — its captions,
+    /// location and layer, its `<cover>` as the image — with an item per
+    /// cue: a turn a text item with the block's `TrackSource` and voice, a
+    /// `<frame>` a picture with an instant at the block's start (its own
+    /// captions, location and layer, else the track's). The cues take the
+    /// track's content layer.
+    fn track(&mut self, el: XmlNode, parent: Option<usize>) {
+        let captions = self.extract_captions(el);
+        let provs = self.provenance(el);
+        let layer = layer_of(el);
+        let (cover, blocks) = parse_track(el);
+        let image = cover.and_then(|c| self.track_media_image(c));
+        let track = self.add_text_item(
+            parent,
+            layer,
+            TreeKind::Track { captions, image },
+            provs,
+            None,
+        );
+        for block in blocks {
+            let source = |instant: bool, voice: Option<String>| docling_core::tree::TreeTrack {
+                start_time: block.start as f64 / 1000.0,
+                end_time: if instant { block.start } else { block.end } as f64 / 1000.0,
+                identifier: None,
+                voice,
+            };
+            for cue in block.cues {
+                match cue {
+                    TrackCue::Turn { text, voice } => {
+                        let id =
+                            self.tree
+                                .add(Some(track), layer, Self::text_kind("text", &text, None));
+                        self.tree.items[id].source = Some(source(false, voice));
+                    }
+                    TrackCue::Frame(frame) => {
+                        let captions = self.extract_captions(frame);
+                        let provs = self.provenance(frame);
+                        let image = self.track_media_image(frame);
+                        let id = self.add_text_item(
+                            Some(track),
+                            layer_of(frame).or(layer),
+                            TreeKind::Picture {
+                                captions,
+                                image,
+                                classification: None,
+                                extra_classes: Vec::new(),
+                                description: None,
+                                confidence: None,
+                                chart: None,
+                                dpi: None,
+                            },
+                            provs,
+                            None,
+                        );
+                        self.tree.items[id].source = Some(source(true, None));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `_track_media_image`: a `<cover>`'s or `<frame>`'s `<src>`, restored
+    /// like a picture's — only from an archive.
+    fn track_media_image(&mut self, el: XmlNode) -> Option<PictureImage> {
+        self.pkg.as_ref()?;
+        let uri = first_child(el, "src")?.attribute("uri")?.trim().to_string();
+        self.load_image(&uri)
     }
 
     /// `_image_ref_from_archive_uri`: a `data:` URI is decoded (and, as

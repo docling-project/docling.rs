@@ -2214,6 +2214,8 @@ impl Builder {
                         }
                     }
                     let prov = self.take_prov(0);
+                    // A track's frame: its `TrackSource` instant.
+                    self.pending_picture_source = item.source.clone();
                     let r = self.push_picture(
                         prov,
                         captions.iter().map(|&c| ref_of(c)).collect(),
@@ -2524,7 +2526,14 @@ impl Builder {
                 layer,
                 children,
             } => Some(self.add_group(label, name.as_deref(), *layer, children, parent)),
-            Node::TrackItem { children } => {
+            Node::TrackItem { caption, children } => {
+                // A caption is a body-side `caption` item created ahead of
+                // the track and listed in its `captions`, as docling-core's
+                // DocLang reader adds a track's.
+                let cap_ref = caption
+                    .as_deref()
+                    .filter(|c| !c.is_empty())
+                    .map(|cap| self.add_text("caption", cap, parent, json!({})));
                 // The track is created before its cues (docling's
                 // `add_track()` first), so its slot is taken before the walk.
                 let prov = self.take_prov(0);
@@ -2536,8 +2545,15 @@ impl Builder {
                     .into_iter()
                     .map(Child::into_value)
                     .collect();
+                // Listed in the parent ahead of the track — queued only now,
+                // so the cues' own walk does not take it.
+                let mut captions = Vec::new();
+                if let Some(cap_ref) = cap_ref {
+                    self.pending_siblings.push(ref_value(cap_ref.as_str()));
+                    captions.push(ref_value(cap_ref));
+                }
                 self.tracks[idx] =
-                    Self::track_value(&self_ref, prov, Vec::new(), kids, None, "body", parent);
+                    Self::track_value(&self_ref, prov, captions, kids, None, "body", parent);
                 Some(self_ref)
             }
             Node::FieldRegion { items } => Some(self.add_field_region(items, parent)),
@@ -4805,6 +4821,7 @@ mod tests {
         };
         let mut doc = DoclingDocument::new("talk");
         doc.push(Node::TrackItem {
+            caption: None,
             children: vec![
                 cue(
                     0.0,

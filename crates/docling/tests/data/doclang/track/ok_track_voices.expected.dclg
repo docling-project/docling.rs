@@ -1,0 +1,19 @@
+<doclang version="0.10">
+  <track>
+    <bdiv/>
+    <seconds value="2"/>
+    <voice>John</voice>
+    Hi Mary!
+    <voice>Mary</voice>
+    Hello John!
+    <bdiv/>
+    <seconds value="9"/>
+    First unattributed line. Second unattributed line.
+    <bdiv/>
+    <seconds value="12"/>
+    <voice>Esme</voice>
+    Hee!
+    <voice></voice>
+    laughter
+  </track>
+</doclang>

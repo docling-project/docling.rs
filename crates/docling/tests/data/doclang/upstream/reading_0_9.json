@@ -1,6 +1,6 @@
 {
   "schema_name": "DoclingDocument",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "name": "reading_0_9",
   "origin": {
     "mimetype": "application/xml",
@@ -24,7 +24,13 @@
         "$ref": "#/texts/1"
       },
       {
+        "$ref": "#/tracks/0"
+      },
+      {
         "$ref": "#/texts/2"
+      },
+      {
+        "$ref": "#/texts/3"
       },
       {
         "$ref": "#/groups/0"
@@ -33,10 +39,10 @@
         "$ref": "#/groups/2"
       },
       {
-        "$ref": "#/texts/8"
+        "$ref": "#/texts/9"
       },
       {
-        "$ref": "#/texts/9"
+        "$ref": "#/texts/10"
       }
     ],
     "content_layer": "body",
@@ -51,7 +57,7 @@
       },
       "children": [
         {
-          "$ref": "#/texts/3"
+          "$ref": "#/texts/4"
         }
       ],
       "content_layer": "body",
@@ -61,11 +67,11 @@
     {
       "self_ref": "#/groups/1",
       "parent": {
-        "$ref": "#/texts/3"
+        "$ref": "#/texts/4"
       },
       "children": [
         {
-          "$ref": "#/texts/4"
+          "$ref": "#/texts/5"
         }
       ],
       "content_layer": "body",
@@ -79,13 +85,13 @@
       },
       "children": [
         {
-          "$ref": "#/texts/5"
-        },
-        {
           "$ref": "#/texts/6"
         },
         {
           "$ref": "#/texts/7"
+        },
+        {
+          "$ref": "#/texts/8"
         }
       ],
       "content_layer": "body",
@@ -113,13 +119,25 @@
       },
       "children": [],
       "content_layer": "body",
+      "label": "caption",
+      "prov": [],
+      "orig": "Talk",
+      "text": "Talk"
+    },
+    {
+      "self_ref": "#/texts/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
       "label": "text",
       "prov": [],
       "orig": "After",
       "text": "After"
     },
     {
-      "self_ref": "#/texts/2",
+      "self_ref": "#/texts/3",
       "parent": {
         "$ref": "#/body"
       },
@@ -131,7 +149,7 @@
       "text": " y"
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/4",
       "parent": {
         "$ref": "#/groups/0"
       },
@@ -149,7 +167,7 @@
       "marker": ""
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -161,7 +179,7 @@
       "text": " n"
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -173,7 +191,7 @@
       "text": "H"
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/7",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -192,7 +210,7 @@
       }
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/8",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -204,7 +222,7 @@
       "text": "O and a b"
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/9",
       "parent": {
         "$ref": "#/body"
       },
@@ -216,7 +234,7 @@
       "text": "hidden"
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },
@@ -232,6 +250,25 @@
   "tables": [],
   "key_value_items": [],
   "form_items": [],
+  "tracks": [
+    {
+      "self_ref": "#/tracks/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "track",
+      "prov": [],
+      "captions": [
+        {
+          "$ref": "#/texts/1"
+        }
+      ],
+      "references": [],
+      "footnotes": []
+    }
+  ],
   "pages": {
     "1": {
       "size": {
