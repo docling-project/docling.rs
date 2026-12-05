@@ -347,9 +347,10 @@ fn column_quotas(grid: XmlNode, num_cols: usize, entry_count: usize) -> Option<V
     (quotas.len() == num_cols && quotas.iter().sum::<usize>() <= entry_count).then_some(quotas)
 }
 
-/// `cell_text`: one cell rendered, `None` when it holds nothing readable
-/// (`sf:g`, an empty cell, only holds its place).
-fn cell_text(cell: XmlNode) -> Option<String> {
+/// `legacy_cell_value`: one cell rendered, `None` when it holds nothing
+/// readable (`sf:g`, an empty cell, only holds its place). Pages and Keynote
+/// '09 tables read their cells through it too since docling#5215 (#1296).
+pub(crate) fn cell_text(cell: XmlNode) -> Option<String> {
     if !cell.is_element() || cell.tag_name().namespace() != Some(SF_NS) {
         return None;
     }
@@ -379,11 +380,14 @@ fn text_value(cell: XmlNode) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// `popup_text`: a pop-up menu cell, through the choice it points at.
+/// `popup_text`: a pop-up menu cell, through the choice it points at. A
+/// choice is a value cell, so a pop-up menu — the cell itself included — is
+/// never followed as one: a cell selecting itself, or a chain of nested
+/// menus, would recurse until the stack overflowed (docling#5215).
 fn popup_text(cell: XmlNode) -> Option<String> {
     let chosen = sfa(child(cell, "proxied-cell-ref")?, "IDREF")?;
     cell.descendants()
-        .find(|c| sfa(*c, "ID") == Some(chosen))
+        .find(|c| !is_sf(*c, "pm") && sfa(*c, "ID") == Some(chosen))
         .and_then(cell_text)
 }
 

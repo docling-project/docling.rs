@@ -236,30 +236,20 @@ pub(crate) fn legacy_table(model: XmlNode) -> Option<docling_core::Table> {
     if num_cols == 0 || num_rows == 0 {
         return None;
     }
-    // `legacy_cell_text`: the datasource holds one element per cell of the
+    // `legacy_cell_value`: the datasource holds one element per cell of the
     // grid, in row-major order, named for what the cell holds — `sf:t` for
-    // text, `sf:n` for a number, and so on. Only text is recovered (a number,
-    // a date or a formula result is left empty rather than guessed at), but
-    // every cell still takes its place, or everything after the first
-    // non-text one would shift along a column (docling#4330, #466).
+    // text, `sf:n` for a number, `sf:cb`/`sf:b` a checkbox, `sf:d` a date,
+    // `sf:pm` a pop-up (its chosen value), `sf:f` a formula (its cached
+    // result). They render as the Numbers reader renders them (docling#5215,
+    // #1296; text alone used to be read). Every cell takes its place, or
+    // everything after an unreadable one would shift along a column
+    // (docling#4330, #466).
     let source = grid.descendants().find(|n| is_sf(*n, "datasource"))?;
     let values: Vec<String> = source
         .children()
         .filter(XmlNode::is_element)
         .map(|cell| {
-            let Some(ct) = cell.descendants().find(|n| is_sf(*n, "ct")) else {
-                return String::new();
-            };
-            let text = match sfa_attr(ct, "s") {
-                Some(s) if !s.is_empty() => s.to_string(),
-                // Text *nodes* only: an element's `text()` is its first text
-                // child, which would count the same text twice.
-                _ => ct
-                    .descendants()
-                    .filter(|n| n.is_text())
-                    .filter_map(|n| n.text())
-                    .collect::<String>(),
-            };
+            let text = super::numbers_xml::cell_text(cell).unwrap_or_default();
             clean(&text).trim().to_string()
         })
         .collect();
@@ -584,6 +574,39 @@ mod tests {
 
     const HEAD: &str = r#"<sl:document xmlns:sl="http://developer.apple.com/namespaces/sl" xmlns:sf="http://developer.apple.com/namespaces/sf" xmlns:sfa="http://developer.apple.com/namespaces/sfa">"#;
 
+    /// #1296 (docling#5215): an '09 table reads typed cells as Numbers does —
+    /// a number, a checkbox, a date, a pop-up's chosen value, a formula's
+    /// cached result — each in its own place; a pop-up that selects itself
+    /// is not followed (it used to recurse without bound).
+    #[test]
+    fn legacy_table_reads_typed_cells() {
+        let xml = format!(
+            r#"{HEAD}<sf:tabular-model sf:num-header-rows="0"><sf:grid sf:numcols="4" sf:numrows="2"><sf:datasource>
+              <sf:t><sf:ct sfa:s="Name"/></sf:t>
+              <sf:n sf:v="7"/>
+              <sf:cb sf:v="1"/>
+              <sf:d sf:cell-date="0"/>
+              <sf:pm><sf:proxied-cell-ref sfa:IDREF="c2"/><sf:menu-choices><sf:t sfa:ID="c1"><sf:ct sfa:s="Low"/></sf:t><sf:t sfa:ID="c2"><sf:ct sfa:s="High"/></sf:t></sf:menu-choices></sf:pm>
+              <sf:f><sf:fo/><sf:r><sf:rn sf:v="2.5"/></sf:r></sf:f>
+              <sf:pm sfa:ID="self"><sf:proxied-cell-ref sfa:IDREF="self"/></sf:pm>
+              <sf:g/>
+            </sf:datasource></sf:grid></sf:tabular-model></sl:document>"#
+        );
+        let dom = roxmltree::Document::parse(&xml).unwrap();
+        let model = dom
+            .descendants()
+            .find(|n| is_sf(*n, "tabular-model"))
+            .unwrap();
+        let table = legacy_table(model).expect("table");
+        assert_eq!(
+            table.rows,
+            vec![
+                vec!["Name", "7", "True", "2001-01-01 00:00:00"],
+                vec!["High", "2.5", "", ""],
+            ]
+        );
+    }
+
     /// Spans carry character styles, links carry hrefs, the tail after a span
     /// keeps the paragraph's formatting, placeholders are skipped, and the
     /// spaces around a formatted phrase survive (trimmed only at the ends).
@@ -705,7 +728,7 @@ mod tests {
               <sf:p sf:list-style="ls" sf:list-level="2">second</sf:p>
               <sf:p sf:list-style="ls" sf:list-level="3">plain again</sf:p>
               <sf:tabular-model sf:num-header-rows="1"><sf:grid sf:numcols="2" sf:numrows="2">
-                <sf:datasource><sf:ct sfa:s="A"/><sf:ct><sf:p>B</sf:p></sf:ct><sf:ct sfa:s="1"/><sf:ct sfa:s="2"/></sf:datasource>
+                <sf:datasource><sf:t><sf:ct sfa:s="A"/></sf:t><sf:t><sf:ct><sf:p>B</sf:p></sf:ct></sf:t><sf:t><sf:ct sfa:s="1"/></sf:t><sf:n sf:v="2"/></sf:datasource>
               </sf:grid></sf:tabular-model>
               <sf:media><sf:content><sf:image-media><sf:data sf:path="missing.png"/></sf:image-media></sf:content></sf:media>
             </sf:text-body></sl:document>"#

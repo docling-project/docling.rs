@@ -13,10 +13,13 @@
 //! `"Due "mmm d`, `h:mm AM/PM`), the built-in `mm-dd-yy` (14) and
 //! `m/d/yy h:mm` (22) as ISO so the century and the day/month order
 //! survive, `mm` next to `h`/`ss` as minutes, `h`/`d`/`m` unpadded; and
-//! everything the PR does not interpret — elapsed `[h]:mm:ss`, conditions,
-//! other locale markers, optional `#` decimals, scaling, `"EUR"` and other
-//! currency words, plain `#,##0` and `00000` — stays `str(value)`, as it did,
+//! everything the PR does not interpret — conditions, other locale markers,
+//! optional `#` decimals, scaling, `"EUR"` and other currency words, plain
+//! `#,##0` and `00000` — stays `str(value)`, as it did,
 //! so nothing reads worse than before. Formulas keep their cached results.
+//! Since #1296: any Unicode currency sign and `[$€-407]` tags, Accounting
+//! layouts (`_x` padding, `*x` fills, literal-only sections — docling#5534)
+//! and elapsed times (`[h]:mm:ss` → `26:30:00`, docling#5647).
 //!
 //! The format codes come from the workbook itself: `xl/styles.xml`
 //! (`numFmts` + `cellXfs`, [`xlsx_xf_formats`]) and each sheet's `c/@s`
@@ -565,7 +568,7 @@ pub(crate) fn format_value(value: CellValue, fmt: &str) -> Option<String> {
             }
             format_number(f, fmt)
         }
-        CellValue::Duration(_) => None,
+        CellValue::Duration(us) => format_elapsed(us, fmt),
         CellValue::DateTime(..) | CellValue::Time(..) => format_date(value, fmt),
     }
 }
@@ -624,18 +627,72 @@ fn split_sections(s: &str) -> Vec<String> {
     out
 }
 
+/// openpyxl's built-in 44 (Excel's "Accounting") lost its `;` section
+/// separators, so every cell using it reports the broken string; docling#5534
+/// maps it back to Excel's code before parsing.
+const OPENPYXL_BUILTIN_44_BROKEN: &str =
+    r#"_("$"* #,##0.00_)_("$"* \(#,##0.00\)_("$"* "-"??_)_(@_)"#;
+const EXCEL_BUILTIN_44: &str = r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#;
+
+/// docling#5534's `_strip_section_layout`: quoted and escaped literals pass
+/// through, `_x` (the width of `x`) is dropped, a `*x` fill becomes one space;
+/// the result is trimmed.
+fn strip_section_layout(section: &str) -> String {
+    cached_regex!(r#""[^"]*"|\\.|_.|\*."#)
+        .replace_all(section, |c: &regex::Captures<'_>| {
+            let token = &c[0];
+            if token.starts_with('_') {
+                String::new()
+            } else if token.starts_with('*') {
+                " ".to_string()
+            } else {
+                token.to_string()
+            }
+        })
+        .trim()
+        .to_string()
+}
+
+/// docling#5534's `_literal_section_text`: the text of a section made only of
+/// quoted/escaped literals (`"$" "-"??` → `$ -`), `?` placeholders dropped and
+/// whitespace runs collapsed.
+fn literal_section_text(section: &str) -> String {
+    let without_placeholders = section.replace('?', "");
+    let text = cached_regex!(r#""([^"]*)"|\\(.)"#).replace_all(
+        &without_placeholders,
+        |c: &regex::Captures<'_>| {
+            c.get(1)
+                .or_else(|| c.get(2))
+                .map_or("", |m| m.as_str())
+                .to_string()
+        },
+    );
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// `_format_excel_number`: a plain currency/percent section, rendered with
-/// Excel's half-up rounding; `None` for everything else.
+/// Excel's half-up rounding; `None` for everything else. Since docling#5534
+/// any Unicode currency sign (`\p{Sc}`) counts, not only `$`; a
+/// `[$€-407]` locale tag becomes its symbol, padding (`_x`) and fills (`*x`)
+/// are layout only, and a section of literals alone (`"$" "-"??`) prints as
+/// its text.
 fn format_number(value: f64, fmt: &str) -> Option<String> {
     if !value.is_finite() {
         return None;
     }
+    let fmt = if fmt == OPENPYXL_BUILTIN_44_BROKEN {
+        EXCEL_BUILTIN_44
+    } else {
+        fmt
+    };
     let without_colors =
         cached_regex!(r"(?i)\[(?:Black|Blue|Cyan|Green|Magenta|Red|White|Yellow)\]")
             .replace_all(fmt, "");
-    let currency_format =
-        cached_regex!(r"\[\$\$-[0-9a-fA-F]+\]").replace_all(&without_colors, "\"$$\"");
-    if currency_format.contains('[') || currency_format.contains("\\;") {
+    let currency_format = cached_regex!(r"\[\$([^\]\-]+)(?:-[0-9a-fA-F]+)?\]")
+        .replace_all(&without_colors, |c: &regex::Captures<'_>| {
+            format!("\"{}\"", &c[1])
+        });
+    if currency_format.contains('[') || currency_format.contains(r"\;") {
         return None;
     }
     let sections = split_sections(&currency_format);
@@ -649,29 +706,28 @@ fn format_number(value: f64, fmt: &str) -> Option<String> {
     } else {
         0
     };
-    let section = sections[section_index].as_str();
+    let section = strip_section_layout(&sections[section_index]);
     if section.is_empty() {
         return Some(String::new());
     }
-    if cached_regex!(r##"^"[^"]*"$"##).is_match(section) {
-        return Some(section[1..section.len() - 1].to_string());
+    if cached_regex!(r#"^(?:"[^"]*"|\\.|[ ?])*$"#).is_match(&section) {
+        return Some(literal_section_text(&section));
     }
     let literal_has_digit = cached_regex!(r#""([^"]*)""#)
-        .captures_iter(section)
+        .captures_iter(&section)
         .any(|c| c[1].contains(['0', '#', '.', ',', '%']));
     if literal_has_digit {
         return None;
     }
-    let normalized = cached_regex!(r"_.")
-        .replace_all(section, "")
-        .replace('"', "");
-    let normalized = cached_regex!(r"\\([()$ -])").replace_all(&normalized, "$1");
-    let caps =
-        cached_regex!(r"^([$( -]*)(#,##0|0)(?:\.(0{1,15}))?([$% )-]*)$").captures(&normalized)?;
-    if normalized.matches('%').count() > 1 || normalized.matches('$').count() > 1 {
+    let normalized = section.replace('"', "");
+    let normalized = cached_regex!(r"\\([()\p{Sc} -])").replace_all(&normalized, "$1");
+    let caps = cached_regex!(r"^([\p{Sc}( -]*)(#,##0|0)(?:\.(0{1,15}))?([\p{Sc}% )-]*)$")
+        .captures(&normalized)?;
+    let currency_signs = cached_regex!(r"\p{Sc}").find_iter(&normalized).count();
+    if normalized.matches('%').count() > 1 || currency_signs > 1 {
         return None;
     }
-    if !normalized.contains('$') && !normalized.contains('%') {
+    if currency_signs == 0 && !normalized.contains('%') {
         return None;
     }
     let decimals = caps.get(3).map_or(0, |m| m.len());
@@ -807,7 +863,7 @@ fn format_date(value: CellValue, fmt: &str) -> Option<String> {
         return Some(out);
     }
     let token_re = cached_regex!(
-        r#"(?i)"[^"]*"|\\.|am/pm|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|[ :/.,-]"#
+        r#"(?i)"[^"]*"|\\.|am/pm|yyyy|yy|mmmmm|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|[ :/.,-]"#
     );
     let parts: Vec<&str> = token_re.find_iter(fmt).map(|m| m.as_str()).collect();
     if parts.concat() != fmt {
@@ -874,7 +930,15 @@ fn format_date(value: CellValue, fmt: &str) -> Option<String> {
                     };
                     rendered.push_str(&format!("{number:0width$}", width = token.len()));
                 }
-                "am/pm" => rendered.push_str(if h < 12 { "AM" } else { "PM" }),
+                // The code's own spelling: `AM/PM` → `AM`, `am/pm` → `pm`.
+                "am/pm" => rendered.push_str(if h < 12 { &part[..2] } else { &part[3..] }),
+                // `mmmmm`: the month's initial (docling 2.156).
+                "mmmmm" => {
+                    if is_time {
+                        return None;
+                    }
+                    rendered.push_str(&MONTHS[(mo - 1) as usize][..1]);
+                }
                 "yyyy" => rendered.push_str(&format!("{y:04}")),
                 "yy" => rendered.push_str(&format!("{:02}", y.rem_euclid(100))),
                 "mmm" => rendered.push_str(&MONTHS[(mo - 1) as usize][..3]),
@@ -886,6 +950,58 @@ fn format_date(value: CellValue, fmt: &str) -> Option<String> {
         }
     }
     Some(rendered)
+}
+
+/// docling#5647's `_format_excel_elapsed`: an elapsed-time format such as
+/// `[h]:mm:ss` shows the whole duration in the bracketed unit, then what
+/// remains in each following `m`/`s` — 26 h 30 min under `[h]:mm:ss` is
+/// `26:30:00`, not the timedelta `str()` `1 day, 2:30:00`. The letter count
+/// sets the zero-padding; the duration is rounded to whole seconds first (no
+/// fractional-second code is read). Negative durations (Excel shows `#####`
+/// in the 1900 system), fractional seconds, several sections, colours or a
+/// unit out of order keep `str(value)` — `None` here.
+fn format_elapsed(us: i64, fmt: &str) -> Option<String> {
+    let token_re = cached_regex!(r#"(?i)"[^"]*"|\\.|\[(?:h+|m+|s+)\]|mm?|ss?|[ :/.,-]"#);
+    let parts: Vec<&str> = token_re.find_iter(fmt).map(|m| m.as_str()).collect();
+    if parts.concat() != fmt || us < 0 {
+        return None;
+    }
+    let is_unit = |p: &str| p.starts_with('[') || p.chars().next().is_some_and(char::is_alphabetic);
+    let units: Vec<String> = parts
+        .iter()
+        .filter(|p| is_unit(p))
+        .map(|p| p.to_ascii_lowercase())
+        .collect();
+    let first = units.first().filter(|u| u.starts_with('['))?;
+    const ORDER: &str = "hms";
+    let smaller = &ORDER[ORDER.find(first[1..].chars().next()?)? + 1..];
+    let following: String = units[1..].iter().filter_map(|u| u.chars().next()).collect();
+    if !smaller.starts_with(following.as_str()) {
+        return None;
+    }
+    // `(value // timedelta(microseconds=1) + 500_000) // 1_000_000`.
+    let mut remaining = (us + 500_000).div_euclid(1_000_000);
+    let mut out = String::new();
+    for part in parts {
+        if let Some(lit) = part.strip_prefix('"') {
+            out.push_str(&lit[..lit.len() - 1]);
+        } else if let Some(esc) = part.strip_prefix('\\') {
+            out.push_str(esc);
+        } else if is_unit(part) {
+            let token = part.trim_matches(['[', ']']).to_ascii_lowercase();
+            let unit = match token.as_bytes()[0] {
+                b'h' => 3600,
+                b'm' => 60,
+                _ => 1,
+            };
+            let amount = remaining / unit;
+            remaining %= unit;
+            out.push_str(&format!("{amount:0width$}", width = token.len()));
+        } else {
+            out.push_str(part);
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -960,7 +1076,7 @@ mod tests {
             (
                 CellValue::Duration(26 * 3_600_000_000 + 7 * 60_000_000),
                 "[h]:mm:ss",
-                "1 day, 2:07:00",
+                "26:07:00",
             ),
             (
                 dt(2025, 2, 1, 0, 0, 0),
@@ -972,6 +1088,92 @@ mod tests {
             (n(12.5), r#""$0"0.00"#, "12.5"),
         ];
         for (value, code, expected) in cases {
+            assert_eq!(fmt(value, code), expected, "{value:?} with {code:?}");
+        }
+    }
+
+    /// #1296 (docling#5534, docling#5647, docling 2.156's date tokens):
+    /// upstream's `test_excel_number_format_tokens_and_sections` additions and
+    /// `test_excel_elapsed_time_formats`, verbatim.
+    #[test]
+    fn currencies_accounting_and_elapsed_time_match_docling() {
+        const ACC: &str = r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#;
+        const EUR_ACC: &str =
+            r#"_-[$€-407]* #,##0.00_-;-[$€-407]* #,##0.00_-;_-[$€-407]* "-"??_-;_-@_-"#;
+        let cases: Vec<(CellValue, &str, &str)> = vec![
+            (t(13, 30, 0), "h:mm am/pm", "1:30 pm"),
+            (t(0, 7, 0), "hh:mm am/pm", "12:07 am"),
+            (t(0, 7, 0), "hh:mm AM/PM", "12:07 AM"),
+            (dt(2025, 2, 1, 0, 0, 0), "mmmmm", "F"),
+            (dt(2025, 3, 1, 0, 0, 0), "mmmmm d", "M 1"),
+            (dt(2025, 2, 1, 0, 0, 0), r#""mmmmm "mmmmm"#, "mmmmm F"),
+            (t(13, 30, 0), "mmmmm", "13:30:00"),
+            (n(1234.5), r##""€"#,##0.00"##, "€1,234.50"),
+            (n(1234.5), r##""£"#,##0.00"##, "£1,234.50"),
+            (n(-1234.5), r##""£"#,##0.00"##, "-£1,234.50"),
+            (n(1234.5), r#"#,##0.00 "€""#, "1,234.50 €"),
+            (n(1234.5), "[$€-407] #,##0.00", "€ 1,234.50"),
+            (n(1234.5), "#,##0.00 [$€-407]", "1,234.50 €"),
+            (n(1234.5), "[$₹-4009] #,##0.00", "₹ 1,234.50"),
+            (n(1234.5), "[$¥-411]#,##0", "¥1,235"),
+            (n(1234.5), ACC, "$ 1,234.50"),
+            (n(-1234.5), ACC, "$ (1,234.50)"),
+            (n(0.0), ACC, "$ -"),
+            (
+                n(1234.5),
+                r#"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"#,
+                "$ 1,235",
+            ),
+            (n(1234.5), EUR_ACC, "€ 1,234.50"),
+            (n(-1234.5), EUR_ACC, "-€ 1,234.50"),
+            // openpyxl's built-in 44 without its section separators.
+            (n(1234.5), builtin_format(44).unwrap(), "$ 1,234.50"),
+            (n(-1234.5), builtin_format(44).unwrap(), "$ (1,234.50)"),
+            (
+                CellValue::Duration(-3_600_000_000),
+                "[h]:mm:ss",
+                "-1 day, 23:00:00",
+            ),
+            (
+                CellValue::Duration(5_250_000),
+                "[mm]:ss.00",
+                "0:00:05.250000",
+            ),
+            (n(12.5), r#""$"0.0?"#, "12.5"),
+            (n(12.5), r#""$"€0.00"#, "12.5"),
+            (
+                n(1234.5),
+                r#"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"#,
+                "1234.5",
+            ),
+        ];
+        for (value, code, expected) in cases {
+            assert_eq!(fmt(value, code), expected, "{value:?} with {code:?}");
+        }
+        let sec = |h: i64, m: i64, s: i64, ms: i64| {
+            CellValue::Duration(((h * 3600 + m * 60 + s) * 1000 + ms) * 1000)
+        };
+        let elapsed: Vec<(CellValue, &str, &str)> = vec![
+            (sec(26, 30, 0, 0), "[h]:mm:ss", "26:30:00"),
+            (sec(26, 30, 0, 0), "[hh]:mm:ss", "26:30:00"),
+            (sec(1, 5, 0, 0), "[hh]:mm", "01:05"),
+            (sec(250, 0, 0, 0), "[h]", "250"),
+            (sec(0, 90, 40, 0), "[h]:mm", "1:30"),
+            (sec(0, 90, 0, 0), "[h]:m", "1:30"),
+            (sec(0, 2, 5, 0), "[mm]:ss", "02:05"),
+            (sec(0, 2, 5, 0), "[m]:s", "2:5"),
+            (sec(1, 1, 1, 0), "[ss]", "3661"),
+            (sec(0, 0, 0, 0), "[h]:mm:ss", "0:00:00"),
+            (sec(0, 59, 59, 500), "[h]:mm:ss", "1:00:00"),
+            (sec(0, 0, 59, 499), "[m]:ss", "0:59"),
+            (sec(26, 30, 0, 0), r#"[h]" h "mm" min""#, "26 h 30 min"),
+            (sec(26, 30, 0, 0), r"[h]\hmm", "26h30"),
+            (sec(1, 0, 0, 0), "[h]:ss", "1:00:00"),
+            (sec(1, 0, 0, 0), "mm:[h]", "1:00:00"),
+            (sec(1, 0, 0, 0), "[h]:mm;@", "1:00:00"),
+            (sec(1, 0, 0, 0), "[Red][h]:mm", "1:00:00"),
+        ];
+        for (value, code, expected) in elapsed {
             assert_eq!(fmt(value, code), expected, "{value:?} with {code:?}");
         }
     }
