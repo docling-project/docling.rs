@@ -702,6 +702,26 @@ fn needs_space_pad(text: &str) -> bool {
         && !normalized.trim_matches(' ').is_empty()
 }
 
+/// The language docling-core 2.109 writes on a code fence
+/// (docling-core#1039): the item's `code_language` label lowercased, nothing
+/// for `unknown`; `mermaid`, which has no docling label, stays (see the
+/// `Node::Code` arm of the Markdown export). The chunkers serialize a code
+/// item through the same Markdown serializer, so their fences carry it too.
+pub(crate) fn fence_language(language: Option<&str>) -> String {
+    match language {
+        Some("mermaid") => "mermaid".to_string(),
+        Some(l) => {
+            let label = crate::json::code_language_label(l).to_ascii_lowercase();
+            if label == "unknown" {
+                String::new()
+            } else {
+                label
+            }
+        }
+        None => String::new(),
+    }
+}
+
 /// A fenced code block whose fence out-lengths every backtick run in `body`
 /// (docling-core's `_code_block`, #859): three backticks, or one more than
 /// the longest run inside, so a body quoting a ``` fence cannot close the
@@ -1035,6 +1055,8 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         /// The column the item's sub-lists start at: its content column when
         /// the item has block children, four spaces deeper otherwise.
         child_col: usize,
+        /// The item's content column: where its block children go.
+        content_col: usize,
     }
     let mut lines: Vec<String> = Vec::new();
     // Whether a top-level item has been rendered yet — a fresh-list flag on
@@ -1055,9 +1077,36 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
     };
 
     for (idx, item) in items.iter().enumerate() {
-        if let Node::ListText { level, text, glue } = item {
+        if let Node::ListText {
+            level,
+            text,
+            glue,
+            item_child,
+        } = item
+        {
             let level = *level as usize;
             let text = ctx.text(text);
+            // A text child of the item open at `level`: one more block of
+            // that item — blank line, content column — the way the item's
+            // folded pictures and code blocks are written. Without its item
+            // in this run (a block that broke the run came between them) it
+            // is a plain line of the list, as before docling-core 2.109.
+            if *item_child && open.iter().any(|p| p.level == level) {
+                while open.last().is_some_and(|p| p.level > level) {
+                    open.pop();
+                }
+                let col = open.last().map_or(0, |p| p.content_col);
+                if lines.last().is_some_and(|l| !l.is_empty()) {
+                    lines.push(String::new());
+                }
+                lines.push(indent_lines(&ctx.breaks(&text), col));
+                owed.retain(|&l| l < level);
+                owed.push(level);
+                if next_item_level(&items[idx + 1..]).is_some_and(|l| l > level) {
+                    lines.push(String::new());
+                }
+                continue;
+            }
             match lines.last_mut() {
                 Some(last) if *glue => last.push_str(&text),
                 _ => {
@@ -1155,11 +1204,14 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         lines.push(rendered);
 
         // Sub-lists of an item with block children are further parts of it:
-        // they open after a blank line, at its content column.
-        let continued = !children.is_empty();
+        // they open after a blank line, at its content column. A text child
+        // later in the run (`ListText::item_child`) is such a block too, and
+        // makes the sub-lists before it parts of the item as well.
+        let continued = !children.is_empty() || has_child_text(&items[idx + 1..], level);
         open.push(Open {
             level,
             child_col: col + if continued { content_col } else { 4 },
+            content_col: col + content_col,
         });
         if continued {
             owed.push(level);
@@ -1174,6 +1226,23 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
     if !lines.is_empty() {
         blocks.push(lines.join("\n"));
     }
+}
+
+/// Whether the item at `level` that `rest` follows has a text child
+/// (`ListText::item_child`) before the next item that closes it.
+fn has_child_text(rest: &[Node], level: usize) -> bool {
+    for n in rest {
+        match n {
+            Node::ListItem { level: l, .. } if *l as usize <= level => return false,
+            Node::ListText {
+                level: l,
+                item_child: true,
+                ..
+            } if *l as usize == level => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The level of the next list item in a run (a `ListText` has none).
@@ -1415,16 +1484,11 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // the graph is a code block no renderer draws.
             let label;
             let lang = match language {
-                Some(l) if ctx.strict || l == "mermaid" => l.as_str(),
-                Some(l) => {
-                    label = crate::json::code_language_label(l).to_ascii_lowercase();
-                    if label == "unknown" {
-                        ""
-                    } else {
-                        label.as_str()
-                    }
+                Some(l) if ctx.strict => l.as_str(),
+                _ => {
+                    label = fence_language(language.as_deref());
+                    label.as_str()
                 }
-                None => "",
             };
             // Strict prefers the line-preserving rendering when the backend
             // supplied one (PDF); legacy stays on docling's flat `text`.
@@ -2410,6 +2474,37 @@ mod tests {
             "- outer\n    1. inner\n\n       ```\n       deep\n       ```\n\n\
              \x20   2. inner two\n\n       <!-- image -->\n- next\n"
         );
+    }
+
+    /// docling-core#830, a text child of an item (LaTeX: a paragraph after a
+    /// blank line inside an `\\item`): a block at the item's content column,
+    /// before and after the item's sub-lists, which become parts of the item
+    /// too; without its item in the run it stays a plain line.
+    #[test]
+    fn a_list_item_text_child_is_a_block_of_the_item() {
+        let child = |level: u8, text: &str| Node::ListText {
+            level,
+            text: text.into(),
+            glue: false,
+            item_child: true,
+        };
+        assert_eq!(
+            list_md(vec![
+                li(0, true, 1, "First rule:"),
+                child(0, "A paragraph child."),
+                child(0, "Second paragraph child."),
+                li(0, true, 2, "With sublist"),
+                li(1, false, 1, "inner a"),
+                child(1, "inner para"),
+                li(1, false, 2, "inner b"),
+                child(0, "text after sublist"),
+                li(0, true, 3, "Last"),
+            ]),
+            "1. First rule:\n\n   A paragraph child.\n\n   Second paragraph child.\n\n\
+             2. With sublist\n\n   - inner a\n\n     inner para\n\n   - inner b\n\n\
+             \x20  text after sublist\n\n3. Last\n"
+        );
+        assert_eq!(list_md(vec![child(0, "stray")]), "stray\n");
     }
 
     /// Every line of a nested item is indented, not only its first.

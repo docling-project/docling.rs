@@ -41,8 +41,8 @@ bulk of the porting under review).
 > against *live* docling; the PDF/image/METS ML path lives in `docling-pdf`
 > (a pure-Rust PDF text/metadata parser and page renderer — no native PDF library; the docling-parse renderer plugin is a development oracle — + ONNX
 > layout/TableFormer/OCR + a port of docling-parse's line sanitizer) and is also
-> measured byte-for-byte against upstream's groundtruth and live docling (2.151.1, docling-parse 7.27.0) —
-> **10 / 21 PDF fixtures exact, 358 diff lines** against the groundtruth, 6 / 18 and 360 against live docling (see `PDF_CONFORMANCE.md`), with a snapshot baseline
+> measured byte-for-byte against upstream's groundtruth and live docling (2.156.0, docling-parse 7.28.0) —
+> **10 / 21 PDF fixtures exact, 358 diff lines** against the groundtruth, which live docling reproduces file for file (see `PDF_CONFORMANCE.md`), with a snapshot baseline
 > guarding against regressions. `cargo test` is green (unit tests + a 159-source
 > output-regression suite).
 
@@ -51,7 +51,7 @@ bulk of the porting under review).
 | | |
 |---|---|
 | **What** | A Rust port of docling's converter, backends, and discriminative PDF/ASR pipelines; same `convert → DoclingDocument → export_to_markdown()/json()` shape, single static binary, no Python/torch at runtime |
-| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang 0.9 output 132/146 byte-exact, 99% mean vs docling 2.148's own `.dclx` (§2); PDF ML path 9/21 fixtures byte-exact against upstream's groundtruth and 6/18 against live docling 2.151.1, rest close; every optimization is gated on this not regressing |
+| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang 0.9 output 132/146 byte-exact, 99% mean vs docling 2.148's own `.dclx` (§2); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
 | **Performance** | PDF ML pipeline **4.3× faster warm / 4.7× end-to-end** than Python docling at 2.3–2.6× less peak RAM (INT8 + SIMD, conformance-validated); declarative formats 20–60× warm, ~60× less RAM; XLSX sheets / PPTX slides additionally fan out over rayon (~2–3× on many-sheet/slide files, conformance byte-identical); details + methodology in [`PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md) |
 | **Models** | docling's own checkpoints, no retraining: layout heron and TableFormer are format-converted to ONNX by `scripts/install/export_layout.py` / `export_tableformer.py` (CodeFormula by `export_code_formula.py`); PP-OCRv3 and Whisper tiny ship as their upstream ONNX exports; INT8 variants are calibrated post-training quantizations (`scripts/install/quantize_models.py`) |
 | **Tracking upstream** | See [§9](#9-keeping-up-with-upstream-docling): conformance is measured against the *latest published* docling on demand, so an upstream release that changes output surfaces as a concrete per-fixture diff |
@@ -242,22 +242,30 @@ PyPI; run via `scripts/conformance/conformance.sh <fmt>`), not the committed gro
 `.md` (which predates docling-core's current table serializer — see §4).
 "Exact" = byte-for-byte.
 
-Full sweep against docling **2.151.1** with docling-core **2.107.1**
-(2026-11-21, `scripts/conformance/full_conformance.py` over the corpus mirrored
-at docling `f93ee6bc`, #1143 — Markdown byte-for-byte and JSON structurally,
+Full sweep against docling **2.156.0** with docling-core **2.109.0**
+(2026-12-06, `scripts/conformance/full_conformance.py` over the corpus mirrored
+from docling 2.156, #1288 — Markdown byte-for-byte and JSON structurally,
 i.e. every key and value but `origin`/`version`, re-encoded image bytes and
 this port's documented additions (alt-text descriptions #676, rendered picture
 payloads #858/#536); the files upstream itself cannot convert are left out;
 the six LaTeX arXiv projects are checked file by file on their `main.tex`;
-XBRL with arelle 2.47.5 and each fixture's `*-taxonomy` directory on both
+XBRL with arelle 2.48.0 and each fixture's `*-taxonomy` directory on both
 sides, the inline report `ixbrl/mlac-20251231.htm` included). The previous
-sweep (2.148.0 / docling-core 2.106.0, the `bcb3678` mirror) moved mostly
-with the inline whitespace contract (#997, § JSON); this one with the
-2026-11-20 upstream sync (#1208):
+sweep (2.151.1 / docling-core 2.107.1, 2026-11-21, the `f93ee6bc` mirror,
+#1143) moved with the 2026-11-20 upstream sync (#1208); this one with
+docling-core 2.109's Markdown list layout and fence languages (#1288): JATS
+went 2 → 5 Markdown exact, the inline XBRL report is measured again, and
+two DocLang files differ in the JSON where this port is ahead of the
+release (below). A LaTeX list item's text children — a paragraph after a
+blank line inside an `\item` — are blocks at the item's content column, as
+docling-core 2.109 writes them (`2305.03393`, exact again). Install docling
+without a `docling-core` pin: an old pin makes the resolver keep the
+`docling` meta package and downgrade the code wheel `docling-slim`
+underneath it.
 
 | Format | Files | Markdown exact | JSON identical | Residual |
 |---|---|---|---|---|
-| DOCX | 40 | 38 | 38 | `equations.docx`, Markdown and JSON: the OMML divergences of #1239 (§ DOCX — Word's hidden n-ary limits left out, `m:nor` runs as `\text{…}`; exact until then); `docx_symbol_font_glyphs`: the five Wingdings lines alone, in the Markdown and the JSON (the #588 divergence below); `docx_checkboxes` JSON, the third in that sweep, keeps the content controls' ☒/☐ glyphs in its table-cell text since #1288, as live docling does and upstream's 2.156 groundtruth now has it (measured against that groundtruth, not a new sweep; § DOCX). `docx_wrapped_table_rows` is Markdown and JSON exact (#527: a JPEG picture is stored as docling's `ImageRef.from_pil` PNG, re-encoded from libjpeg-exact pixels) |
+| DOCX | 40 | 38 | 38 | `equations.docx`, Markdown and JSON: the OMML divergences of #1239 (§ DOCX — Word's hidden n-ary limits left out, `m:nor` runs as `\text{…}`; exact until then); `docx_symbol_font_glyphs`: the five Wingdings lines alone, in the Markdown and the JSON (the #588 divergence below); `docx_checkboxes` JSON, the third in that sweep, keeps the content controls' ☒/☐ glyphs in its table-cell text since #1288, as live docling does and upstream's 2.156 groundtruth now has it (confirmed by the 2026-12-06 sweep; § DOCX). `docx_wrapped_table_rows` is Markdown and JSON exact (#527: a JPEG picture is stored as docling's `ImageRef.from_pil` PNG, re-encoded from libjpeg-exact pixels) |
 | HTML | 32 | 31 | **32** | `html_nested_block_in_list_item`: a table inside a `<li>` sits after its item, not at the item's content column (a divergence, § HTML; 32/32 after whitespace normalization) |
 | PPTX | 8 | **8** | **8** | — (`pptx_chart`'s 3-D column chart now reads as upstream's `bar_chart`, docling#4811) |
 | XLSX | 17 | **17** | **17** | — (`xlsx_10_place_in_cell`: the images placed in its cells, docling#5015, since #1019, its `#N/A` error cell since #1020; `xlsx_11_image_function` and `xlsx_12_image_function_and_place_in_cell`, the `IMAGE()` pictures, #1169; beyond that the PNG bytes PIL re-encodes. Live docling's Markdown has no `## <sheet>` heading the committed groundtruth of the two image workbooks has, below) |
@@ -266,22 +274,22 @@ with the inline whitespace contract (#997, § JSON); this one with the
 | DeepSeek-OCR Markdown | 3 | **3** | n/a | — (2.129's first-row-only `column_header` for HTML tables ported) |
 | AsciiDoc | 5 | **5** | **5** | — (JSON: docling's `parents`/`indents` tree — title root, headings at their level, nested `list` groups, body-level captions) |
 | LaTeX | 8 | **8** | 7 | docling 2.142's rewrite (docling#4817) ported in full — see § LaTeX. `1706.03762` differs in one `tabular` only: upstream writes a span into the cell's end offsets but leaves `row_span`/`col_span` at 1, here the two agree (a deliberate divergence). Upstream's 213 test-suite inputs (`tests/test_latex`) convert identically too, bar the same span fields (3) and, in Markdown only, the Python repr of a TikZ picture's `meta.code` docling-core prints (8) |
-| JATS | 7 | 2 | **7** | the inline whitespace, image tables, `<term>`s, reference links (#1015), formatted table cells (#1016) and table footnotes (#1010) match; the Markdown of all seven matches after whitespace normalization — `pntd.0008301` / `pone.0234687` differ only in the blank lines upstream prints for a table's empty note items, the `elife-56337` copies in their one-run footnote (both divergences, § JATS) |
+| JATS | 7 | 5 | **7** | the inline whitespace, image tables, `<term>`s, reference links (#1015), formatted table cells (#1016) and table footnotes (#1010) match; the Markdown of all seven matches after whitespace normalization — `pntd.0008301` / `pone.0234687` differ only in the blank lines upstream prints for a table's empty note items (a divergence, § JATS); the three `elife-56337` copies are exact since their footnote items wrap a single run in an inline group as docling 2.156 does (#1288) |
 | USPTO | 9 | **9** | **9** | — (JSON: the SAX handlers' `level`/`parents` tree — everything under the title, `ABSTRACT`/`CLAIMS` as level-2 headings holding `paragraph` items, `<heading level>` nesting, table placeholders at `</table>` filled with `XmlTable` cells that list a spanning entry once per covered column; `tables_ipa20180000016` fails in upstream) |
 | WebVTT | 4 | **4** | **4** | per-cue `source` (`kind: track`, start/end seconds, identifier, voice), inherited `formatting`, inline `WebVTT cue span` groups |
 | ODF | 7 | **7** | **7** | — (`text_document_03`: the string cell ` Column A` reads `Column A` in the Markdown as in the JSON, docling#5232, #1171; its picture's alt text, also a `description` annotation here, is the #676 extension the comparison leaves out) |
 | EPUB | 1 | **1** | **1** | — |
 | Email (`.eml`) | 2 | **2** | **2** | — (`.msg` is a docling.rs extension; the synthetic HTML-body, calendar-invitation and Cc messages of the sync match docling 2.151.1 too, § Email) |
-| XBRL | 3 | 2 | 0 | live, with arelle (was out of the sweep): `mlac-20251231` (the instance and its inline report) Markdown exact — the inline report as measured before docling#5403, which made it its HTML page plus the facts (#1302; not re-measured since); the JSON differs in text-block runs' trailing boundary space (`'- '` here `'-  '`, 9 runs; 1 in `grve_10q_htm`) and, for the inline report, the three `ixt-sec:numwordsen` facts we read and arelle cannot (§ XBRL); `grve_10q_htm`'s Markdown in one table (10 lines) where live docling and the committed groundtruth, which we match, misplace the same two header cells differently through `concatenate`'s rich-cell references (the source has December before March in both text blocks). Against the committed groundtruth: 2/2 Markdown exact, the graphs identical |
+| XBRL | 3 | 1 | 0 | live, with arelle: the instance `mlac-20251231.xml` is Markdown exact. Its inline report `ixbrl/mlac-20251231.htm` — since docling#5403 the HTML page plus the facts (#1302) — is measured again: 274 diff lines of 2,735, in the page's tables, where live docling writes a space at each `ix:` fact boundary inside a cell (`$ 10.49`, `( 735,570`; we print `$10.49`, `(735,570`) and `&amp;` in two linked cells; open. The JSON differs in text-block runs' trailing boundary space (`'- '` here `'-  '`, 9 runs; 1 in `grve_10q_htm`) and, for the inline report, the three `ixt-sec:numwordsen` facts we read and arelle cannot (§ XBRL); `grve_10q_htm`'s Markdown in one table (10 lines) where live docling and the committed groundtruth, which we match, misplace the same two header cells differently through `concatenate`'s rich-cell references (the source has December before March in both text blocks). Against the committed groundtruth: 2/2 Markdown exact, the graphs identical |
 | MediaWiki (`.xml` exports, `.wiki`, `.wikitext`, `.gz`) | — | — | — | upstream keeps no fixtures (docling#5536 builds its inputs inline); its `test_backend_mediawiki.py` cases are ported as `crates/docling/tests/suite/mediawiki.rs` + the renderer/tokenizer unit tests (#1301), all passing except the `<math>` formulas (§ MediaWiki) |
 | iCalendar (`.ics`) | 4 | **4** | **4** | — (#1032, docling#4880; against upstream's committed groundtruth, `crates/docling/tests/suite/calendar.rs`) |
 | iWork Pages | 3 | **3** | **3** | — (the password-protected and nested-dir fixtures fail in upstream) |
-| iWork Keynote | 5 | **5** | **5** | — (JSON against upstream's committed groundtruth; live docling 2.151.1 writes the float32 boxes widened, `708.9999694824219` for `709.0`, which makes 4 of the 5 differ from it on those numbers alone) (docling#4330 + docling#4376, 2.130+; #466 — both container generations and the nested 2018 index; charts as classified pictures with their data table and title caption, the fixture built the way upstream's test builds it: the Numbers chart placed on the deck's table slide) |
+| iWork Keynote | 5 | **5** | **5** | — (JSON against upstream's committed groundtruth; live docling 2.156.0, like 2.151.1, writes the float32 boxes widened, `708.9999694824219` for `709.0`, which makes 4 of the 5 differ from it on those numbers alone) (docling#4330 + docling#4376, 2.130+; #466 — both container generations and the nested 2018 index; charts as classified pictures with their data table and title caption, the fixture built the way upstream's test builds it: the Numbers chart placed on the deck's table slide) |
 | iWork Numbers | 4 | **4** | **4** | — (#1031, docling#4113 + docling#5087 + docling#5101; against upstream's committed groundtruth, `crates/docling/tests/suite/numbers.rs` — picture bytes aside, which we keep as stored; the three fixtures without groundtruth match a live run too) |
 | EBCDIC | 3 | **3** | **3** | — |
 | AFP (MO:DCA) | 1 | **1** | **1** | — (#1034, docling#4177; against upstream's committed groundtruth, `crates/docling/tests/suite/afp.rs`) |
 | Box Note | 1 | **1** | **1** | — (#1033, against upstream's committed groundtruth) |
-| DocLang (`.dclg`/`.dclx`) | 15 | 14 | **15** | read under DocLang 0.9's rules (§ DocLang input), `<href>` heads onto the runs they scope as docling-core 2.107 reads them (docling-core#1019, #1200); `equations`: an inline formula's Markdown keeps one space at each side where upstream's has two (15/15 after whitespace normalization) |
+| DocLang (`.dclg`/`.dclx`) | 15 | 14 | 13 | read under DocLang 0.9's rules (§ DocLang input), `<href>` heads onto the runs they scope as docling-core 2.107 reads them (docling-core#1019, #1200); `equations`: an inline formula's Markdown keeps one space at each side where upstream's has two (15/15 after whitespace normalization); JSON: `docx_checkboxes` and `docx_rich_cells` differ in the `column_header` of their rich `<ched/>` cells alone — docling-core 2.109.0 builds a rich cell without its header flags, docling-core#1116 keeps them and is ported here (#1287), so the two agree again with the release that carries it; the other 13 are identical) |
 
 "The flat shape" is the JSON derived from the flat node stream — `text` for
 docling's `paragraph`, `-` list markers, no heading nesting or inline groups —
@@ -1031,7 +1039,7 @@ converted once more as that format with a warning.
 #### JATS
 
 **Backend:** `jats.rs` (roxmltree)\
-**Status:** vs docling 2.151.1 (the 2026-11-21 sweep, #1143; the same counts at `bcb3678`, #997, #1015, #1016, #1010): **2/7 Markdown exact, 7/7 after whitespace normalization, JSON 7/7** — the JSON now with the furniture statements and joined headings of the sync (§ below) — the inline whitespace matches throughout (`*B*. *malayi*`, `(CO2)`), and so do image tables, reference links, formatted table cells and table footnotes; the Markdown differs only in blank lines (`pntd.0008301`, `pone.0234687`) and in the three `elife-56337` copies' one-run footnote, both divergences below. Before, vs docling 2.142.1: **4/7 Markdown exact, 7/7 after whitespace normalization**; **JSON 7/7 structurally identical** — the three `elife-56337` copies differ in how a footnote of one run prints (below)
+**Status:** vs docling 2.156.0 (the 2026-12-06 sweep): **5/7 Markdown exact, 7/7 after whitespace normalization, JSON 7/7** — the three `elife-56337` copies became exact with #1288's single-run footnote group. Before, vs docling 2.151.1 (the 2026-11-21 sweep, #1143; the same counts at `bcb3678`, #997, #1015, #1016, #1010): **2/7 Markdown exact, 7/7 after whitespace normalization, JSON 7/7** — the JSON now with the furniture statements and joined headings of the sync (§ below) — the inline whitespace matches throughout (`*B*. *malayi*`, `(CO2)`), and so do image tables, reference links, formatted table cells and table footnotes; the Markdown differs only in blank lines (`pntd.0008301`, `pone.0234687`) and in the three `elife-56337` copies' one-run footnote, both divergences below. Before, vs docling 2.142.1: **4/7 Markdown exact, 7/7 after whitespace normalization**; **JSON 7/7 structurally identical** — the three `elife-56337` copies differ in how a footnote of one run prints (below)
 
 - docling#4826 (2.142): a `<sub-article>`/`<response>` — an eLife decision letter, the author response — converts like a `<sec>`: its body and back matter under a heading with its title, a nested one under the heading of the one that holds it; they were dropped, and the article's own body and back are no longer looked up inside one
 - docling#4361 (2.142): an abstract's `<p>`s are walked as body paragraphs, so their italics, bold, sub- and superscripts stay (`*Yersinia pestis*`, `CO` + subscript `2`) — one text item or inline group per paragraph, where they were one flattened text item; a structured abstract's plain paragraphs come first and are kept beside its sections (they were dropped); a footnote keeps its runs, label and styling (`footnote` items, an inline group when there are several). docling-core joins an inline group's runs with a space, so the Markdown reads `*in vitro* .` and `CO 2` as upstream's does
@@ -1223,7 +1231,7 @@ converted once more as that format with a warning.
 #### DocLang (`.dclg`/`.dclx`)
 
 **Backend:** `doclang.rs` (roxmltree)\
-**Status:** **14/15 Markdown exact (15/15 whitespace-normalized), JSON 15/15 structurally identical** vs docling 2.151.1 / docling-core 2.107.1 (DocLang 0.9; the 2026-11-21 sweep, #1143, measured 12/13 before the `<href>` reading below, #1200); upstream's own `multi_captions_footnotes[_top_level]` fixtures and the reading cases of its `test_inline_whitespace_contract.py` in `crates/docling/tests/suite/doclang_{upstream,reading}.rs
+**Status:** **14/15 Markdown exact (15/15 whitespace-normalized), JSON 13/15 structurally identical** vs docling 2.156.0 / docling-core 2.109.0 (the 2026-12-06 sweep; the two JSON files differ in the header flags of rich `<ched/>` cells, which docling-core#1116 keeps and the 2.109.0 release does not yet) — 15/15 vs docling 2.151.1 / docling-core 2.107.1 (DocLang 0.9; the 2026-11-21 sweep, #1143, measured 12/13 before the `<href>` reading below, #1200); upstream's own `multi_captions_footnotes[_top_level]` fixtures and the reading cases of its `test_inline_whitespace_contract.py` in `crates/docling/tests/suite/doclang_{upstream,reading}.rs
 
 - docling-core ≥ 2.93 serializes a `<field_region>` / `<field_item>` to nothing (the `<!-- missing-text -->` placeholders per container are gone, only each item's key and value remain)
 - a rich cell's `<text>` is serialized as Markdown *before* the cell flatten, so a `<content>` newline is a GFM hard break and lands as three spaces in the table (`Rich cell   A nested table`) — `docx_rich_cells`/`kvp_data_example` groundtruth refreshed
@@ -1263,7 +1271,7 @@ converted once more as that format with a warning.
 **Backend:** `latex.rs` + `latex_walker.rs`\
 **Status:** **8/8 Markdown exact, 7/8 JSON identical** vs docling 2.148.0 / docling-core 2.106.0 too (#997: the Markdown concatenates the runs, `states $h_t$,`); **8/8 DocLang exact** vs docling bcb3678 (docling-core 2.106, DocLang 0.9), the six arXiv projects included; upstream's own `tests/test_latex` inputs 205/213 Markdown, 210/213 JSON, every difference one of the divergences below
 
-- #1182 (docling#4518, docling#5413): every `\item` is exactly one list item — `enumerated` in an `enumerate` (`1. Alpha`), kept when empty so the numbering matches the typeset list — and its content goes inside it: the first paragraph is the item's text (also after a leading `\newline`, footnote or blank line, or nested in a group, `quote` or `center`), a display formula starting the item opens the item's line (an `inline` group that takes the text after it, `1. $x=1$ First`), and later paragraphs, display math, quotes and nested lists are the item's children; before the first `\item`, comments and macros add nothing and stray text is an item; an `\input` file's items join the open list. The flat Markdown prints an item's children as lines of the list run (`1. First\nContinuation\n2. Second`), as docling-core does. `example_01.tex` and `2305.03393_main.tex` match upstream's refreshed groundtruth (mirrored) on the moved lines — Markdown, JSON list structure and DocLang (`<list class="ordered">`)
+- #1182 (docling#4518, docling#5413): every `\item` is exactly one list item — `enumerated` in an `enumerate` (`1. Alpha`), kept when empty so the numbering matches the typeset list — and its content goes inside it: the first paragraph is the item's text (also after a leading `\newline`, footnote or blank line, or nested in a group, `quote` or `center`), a display formula starting the item opens the item's line (an `inline` group that takes the text after it, `1. $x=1$ First`), and later paragraphs, display math, quotes and nested lists are the item's children; before the first `\item`, comments and macros add nothing and stray text is an item; an `\input` file's items join the open list. The flat Markdown prints an item's text children as blocks of the item — after a blank line, at its content column, a blank line before the next item (`1. First\n\n   Continuation\n\n2. Second`) — as docling-core 2.109 does (docling-core#830; lines of the list run before it), the item's sub-lists then being parts of it at that column too; a `verbatim` block inside an item still prints at column 0, where docling indents the fence (open). `example_01.tex` and `2305.03393_main.tex` match upstream's refreshed groundtruth (mirrored) on the moved lines — Markdown, JSON list structure and DocLang (`<list class="ordered">`)
 - #1183 (docling#4544, docling#5190): code is kept as written — a code environment's optional argument may hold brackets inside a braced value (`lstlisting[caption={A [nested] cap}]`) and `minted`'s `{language}` is skipped, so neither starts the code; a `\verb` argument keeps its own braces and spaces (`The {x} key`, `\section{Intro}`), where it was trimmed of `{} `
 - docling's `LatexDocumentBackend` ported handler for handler (#466; docling 2.142's arXiv rewrite, docling#4817, plus #4974, #4517, #4644, #4579, #4502, #4475, #4441, #4325, #4340) on a port of pylatexenc 2.11's tolerant `LatexWalker`
 - `example_01/02` plus the six arXiv projects (`1706.03762`, `2305.03393`, `2310.06825`, `2412.19437`, `2501.00089`, `arXiv-2501.01300v2`), `\input` files parsed in place and decoded like the main file (UTF-8, cp1252, latin-1)
@@ -1683,8 +1691,8 @@ content-type resolution, and image extraction — reused by DOCX/PPTX/XLSX/EPUB.
 
 These run docling's *discriminative* PDF pipeline ported to ONNX. They are now
 measured **byte-for-byte against docling** (the committed PDF groundtruth mirrors
-upstream's, at docling `4c0a96d` — docling-parse 7.27, #1290 — which reads what live docling 2.151.1 reads): **10 / 21
-exact, 358 diff lines** against the groundtruth, 6 / 18 and 360 against live docling 2.151.1, the rest close — see `PDF_CONFORMANCE.md`. A deterministic snapshot baseline
+upstream's, the docling-parse 7.28 mirror, #1291): **10 / 21
+exact, 358 diff lines** against the groundtruth — which live docling 2.156.0 (docling-parse 7.28.0) reproduces on all 21 files, so the live score is the same — the rest close — see `PDF_CONFORMANCE.md`. A deterministic snapshot baseline
 (`scripts/conformance/pdf_conformance.sh`) still guards against regressions.
 
 #### PDF
@@ -1910,13 +1918,22 @@ headings + contextualization — the payload an embedding model sees):
 
 | Chunker | Identical chunk records | Fully-exact documents |
 |---|---|---|
-| Hierarchical | **624 / 676 (92.3%)** | 77 / 103 |
-| Hybrid (MiniLM tokenizer, 256 tokens) | **254 / 365 (69.6%)** | 65 / 103 |
+| Hierarchical | **616 / 676 (91.1%)** | 76 / 103 |
+| Hybrid (MiniLM tokenizer, 256 tokens) | **253 / 366 (69.1%)** | 65 / 103 |
 
-Re-measured 2026-11-08 (#1041) against groundtruth regenerated with docling
-2.148.0 / docling-core 2.106.0 (`gen_chunks.py`; the earlier 475 / 563 and
-224 / 312 were scored on a groundtruth older than the inline whitespace
-contract, #997, and the link-URL encoding). A table's captions open its
+Re-measured 2026-12-06 against groundtruth regenerated with docling 2.156.0 /
+docling-core 2.109.0 (`gen_chunks.py`; 20 of the 206 files moved with it).
+A code chunk's fence names the language, as docling-core 2.109's Markdown
+serializer writes it (docling-core#1039: ` ```python `, nothing for an
+unknown language) — `blocks.md`, `docx_code_blocks`, `html_code_snippets`.
+What the new groundtruth took away is docling-core 2.109's list layout
+inside a chunk (docling-core#830: an item's block children after a blank
+line at its content column), which the Markdown export has and the
+chunkers' list text does not yet — `html_nested_block_in_list_item` 6 / 8.
+Before: 624 / 676 and 254 / 365 on 2026-11-08 (#1041) against groundtruth
+regenerated with docling 2.148.0 / docling-core 2.106.0 (the earlier
+475 / 563 and 224 / 312 were scored on a groundtruth older than the inline
+whitespace contract, #997, and the link-URL encoding). A table's captions open its
 chunk and are among its items, as docling's `TripletTableSerializer` writes
 them (`Table 1: Revenue\n\n2024, Revenue = 10`, #1041). A rich heading (an
 empty heading whose only child is an inline group, formula or code — what

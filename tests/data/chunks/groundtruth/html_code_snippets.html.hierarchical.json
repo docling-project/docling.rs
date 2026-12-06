@@ -41,14 +41,14 @@
   "contextualize": "Code snippets\nTo convert individual documents with python, use `convert()`, for example:"
  },
  {
-  "text": "```\nfrom docling.document_converter import DocumentConverter\n\nsource = \"https://arxiv.org/pdf/2408.09869\"\nconverter = DocumentConverter()\nresult = converter.convert(source)\nprint(result.document.export_to_markdown())\n```",
+  "text": "```python\nfrom docling.document_converter import DocumentConverter\n\nsource = \"https://arxiv.org/pdf/2408.09869\"\nconverter = DocumentConverter()\nresult = converter.convert(source)\nprint(result.document.export_to_markdown())\n```",
   "headings": [
    "Code snippets"
   ],
   "doc_items": [
    "#/texts/16"
   ],
-  "contextualize": "Code snippets\n```\nfrom docling.document_converter import DocumentConverter\n\nsource = \"https://arxiv.org/pdf/2408.09869\"\nconverter = DocumentConverter()\nresult = converter.convert(source)\nprint(result.document.export_to_markdown())\n```"
+  "contextualize": "Code snippets\n```python\nfrom docling.document_converter import DocumentConverter\n\nsource = \"https://arxiv.org/pdf/2408.09869\"\nconverter = DocumentConverter()\nresult = converter.convert(source)\nprint(result.document.export_to_markdown())\n```"
  },
  {
   "text": "The program will output: `## Docling Technical Report[...]`",

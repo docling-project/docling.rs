@@ -130,7 +130,7 @@
   "contextualize": "my setext heading level 1\nmy setext heading level 2\nFenced code block:"
  },
  {
-  "text": "```\nprint(\"Hello world!\")\n```",
+  "text": "```python\nprint(\"Hello world!\")\n```",
   "headings": [
    "my setext heading level 1",
    "my setext heading level 2"
@@ -138,7 +138,7 @@
   "doc_items": [
    "#/texts/17"
   ],
-  "contextualize": "my setext heading level 1\nmy setext heading level 2\n```\nprint(\"Hello world!\")\n```"
+  "contextualize": "my setext heading level 1\nmy setext heading level 2\n```python\nprint(\"Hello world!\")\n```"
  },
  {
   "text": "Empty fenced code block:",

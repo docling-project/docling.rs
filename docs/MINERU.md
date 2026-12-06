@@ -31,9 +31,9 @@ byte for byte.
 
 ## Why switch — measured side by side
 
-MinerU 4.0.12 (`mineru`, CPU: its `flash` tier without models and its
-`basic` tier with its ONNX models) vs docling.rs master after 2.51.3 on 4
-vCPU, no GPU (2026-10-25),
+MinerU 4.3.0 (`mineru`, CPU: its `flash` tier without models and its
+`basic` tier with its ONNX models) vs docling.rs 2.100.1 on 4
+vCPU, no GPU (2026-12-06),
 with [`scripts/conformance/mineru_compare.py`](../scripts/conformance/mineru_compare.py);
 the per-format table is in the README's
 [MinerU comparison](../README.md#conformance-with-mineru), the scoring
@@ -43,20 +43,20 @@ and memory do not depend on it.
 
 | | MinerU `flash` | MinerU `basic` | docling.rs |
 |---|---|---|---|
-| PDF (18 files), warm | 38.8 s | 190 s (+ 78 s model load) | **62.7 s** (`--text-layer-only`: 0.82 s) |
-| PDF, peak RSS | 1.4 GB | 4.4 GB | **2.9 GB** |
-| One CLI call, cold (median PDF) | 5.7 s | 11.1 s | **1.7 s** |
-| PDF word F1 / table-cell recall / heading recall | 0.87 / 0.28 / 0.57 | 0.74 / 0.44 / 0.58 | **0.997 / 0.94 / 0.91** |
-| DOCX (38 files), warm | 4.36 s | — (flash only) | **0.70 s** |
-| DOCX table-cell / heading recall | 0.82 / 0.96 | — | **1.00 / 1.00** |
+| PDF (21 files), warm | 56.2 s | 142 s (+ 41 s model load) | **43.7 s** (`--text-layer-only`: 0.66 s) |
+| PDF, peak RSS | 1.9 GB | 4.8 GB | **2.7 GB** |
+| One CLI call, cold (median PDF) | 2.3 s | 4.6 s | **0.7 s** |
+| PDF word F1 / table-cell recall / heading recall | 0.89 / 0.27 / 0.51 | 0.77 / 0.48 / 0.58 | **0.993 / 0.96 / 0.92** |
+| DOCX (40 files), warm | 2.21 s | — (flash only) | **0.37 s** |
+| DOCX table-cell / heading recall | 0.83 / 0.97 | — | **1.00 / 1.00** |
 | Install | `mineru` + DocVortex + Gradio + ONNX Runtime + a llama.cpp build (~1 GB of wheels); `basic` models and the `standard` VLM from Hugging Face / ModelScope on first use | one wheel, ~90 MB; models ~700 MB once |
 | Runtime | Python, DocVortex render workers, a llama.cpp VLM server for `standard` / `advanced` | one process, ONNX Runtime; no server |
 
-MinerU's `basic` tier scored below its `flash` tier on word F1 here: on the
-DocLayNet paper it kept 6.5 k of the groundtruth's 7.3 k words where `flash`
-kept 8.3 k (headers, footers and figure text included), so its layout pass
-dropped body text that the text layer had. docling.rs's full pipeline keeps
-0.997 of the words.
+MinerU's `basic` tier scored below its `flash` tier on word F1 here (0.77
+against 0.89): in the earlier run (MinerU 4.0.12), on the DocLayNet paper it
+kept 6.5 k of the groundtruth's 7.3 k words where `flash` kept 8.3 k
+(headers, footers and figure text included), so its layout pass dropped body
+text that the text layer had. docling.rs's full pipeline scores 0.993.
 
 MinerU's `flash` tier reads the text layer with no model, as docling.rs's
 `--text-layer-only` does; its `basic` tier runs small ONNX models for

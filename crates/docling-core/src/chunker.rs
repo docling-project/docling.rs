@@ -957,9 +957,12 @@ impl Walker<'_> {
                     }],
                 );
             }
-            Node::Code { text, .. } => {
+            Node::Code { language, text, .. } => {
                 let self_ref = self.alloc.text();
-                let body = crate::markdown::code_fence("", &unescape_text(text));
+                // docling-core 2.109 names the language on the fence
+                // (docling-core#1039), in a chunk as in the Markdown export.
+                let lang = crate::markdown::fence_language(language.as_deref());
+                let body = crate::markdown::code_fence(&lang, &unescape_text(text));
                 self.emit(
                     body.clone(),
                     vec![ChunkItem {
@@ -1754,7 +1757,10 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
         Node::Paragraph { text } | Node::ListText { text, .. } => unescape_text(text),
         Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph(), tables),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
-        Node::Code { text, .. } => crate::markdown::code_fence("", &unescape_text(text)),
+        Node::Code { language, text, .. } => crate::markdown::code_fence(
+            &crate::markdown::fence_language(language.as_deref()),
+            &unescape_text(text),
+        ),
         Node::Table(inner) => match tables {
             TableFormat::Triplet => triplet_table_text(inner),
             TableFormat::Markdown => markdown_table_text(inner),

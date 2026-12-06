@@ -61,10 +61,6 @@
    "#/texts/14",
    "#/texts/15",
    "#/texts/16",
-   "#/texts/17",
-   "#/texts/18",
-   "#/texts/19",
-   "#/texts/20",
    "#/texts/21"
   ],
   "contextualize": "- *Italic bullet 1*\n- **Bold bullet 2**\n- Underline bullet 3\n- Some *italic* **bold** underline\n    - Nested *italic* **bold**"

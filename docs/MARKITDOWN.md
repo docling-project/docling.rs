@@ -26,8 +26,8 @@ the same Markdown byte for byte.
 
 ## Why switch — measured side by side
 
-MarkItDown 0.1.9 (`markitdown[all]`) vs docling.rs master after 2.51.3 on 4 vCPU,
-no GPU (2026-10-25),
+MarkItDown 0.1.10 (`markitdown[all]`) vs docling.rs 2.100.1 on 4 vCPU,
+no GPU (2026-12-06; the image-text row is the 2026-10-25 run's, MarkItDown 0.1.9),
 with [`scripts/conformance/markitdown_compare.py`](../scripts/conformance/markitdown_compare.py);
 the per-format table is in the README's
 [MarkItDown comparison](../README.md#conformance-with-microsoft-markitdown),
@@ -37,19 +37,19 @@ docling.rs by construction; the timings do not depend on it.
 
 | | MarkItDown | docling.rs |
 |---|---|---|
-| DOCX (38 files), warm | 9.32 s | **0.57 s** |
-| One CLI call, cold (DOCX) | 1360 ms | **31 ms** |
-| DOCX table-cell / heading recall | 0.81 / 0.78 | **1.00 / 1.00** |
-| PDF table-cell recall (full pipeline) | 0.31 | **0.94** |
-| PDF heading recall (full pipeline) | 0.00 | **0.91** |
-| PDF text layer only, 18 files | 19.0 s | **0.8 s** (`text_layer_only`) |
+| DOCX (40 files), warm | 4.40 s | **0.42 s** |
+| One CLI call, cold (DOCX) | 691 ms | **20 ms** |
+| DOCX table-cell / heading recall | 0.82 / 0.79 | **1.00 / 1.00** |
+| PDF table-cell recall (full pipeline) | 0.28 | **0.96** |
+| PDF heading recall (full pipeline) | 0.00 | **0.92** |
+| PDF text layer only, 21 files | 11.2 s | **0.7 s** (`text_layer_only`) |
 | Text drawn into images (27 files) | 0.00–0.33 without an LLM; 1.00 with GPT-4o (46 API calls, $0.064) | **1.00**, local OCR, offline, no API key |
 
 The full PDF pipeline renders every page and runs neural models — it is
-slower than MarkItDown's pdfminer pass (60.3 s vs 19.0 s on the 18 PDFs) and
-does the work that turns 0.31 table-cell recall into 0.94 and reads scans at
-all. When only the text layer matters, `text_layer_only` is 24× faster than
-MarkItDown and still scores higher on word F1 (0.97 vs 0.63).
+slower than MarkItDown's pdfminer pass (39.7 s vs 11.2 s on the 21 PDFs) and
+does the work that turns 0.28 table-cell recall into 0.96 and reads scans at
+all. When only the text layer matters, `text_layer_only` is 16× faster than
+MarkItDown and still scores higher on word F1 (0.97 vs 0.64).
 
 ## How the comparison is scored
 

@@ -945,9 +945,10 @@ impl Flat<'_> {
     /// A list item as docling-core's list serializer prints it (docling#4518,
     /// #1182): the item's line — its text, or the inline group a formula
     /// starting it opened — numbered by its position among its group's items
-    /// when the list is enumerated; then its children, each a line of the
-    /// list run (`Node::ListText`, unindented, as docling-core writes a text
-    /// child), a nested list one level deeper, anything else after the list.
+    /// when the list is enumerated; then its children: a text is a block of
+    /// the item (`Node::ListText` with `item_child`, which docling-core 2.109
+    /// writes after a blank line at the item's content column), a nested
+    /// list one level deeper, anything else after the list.
     fn list_item_nodes(&self, id: usize, first_in_list: bool, level: u8) -> Vec<Node> {
         let item = &self.tree.items[id];
         let TreeKind::Text { text, list, .. } = &item.kind else {
@@ -999,9 +1000,10 @@ impl Flat<'_> {
                     let text = self.item_md(c);
                     if !text.is_empty() {
                         out.push(Node::ListText {
-                            level: 0,
+                            level,
                             text,
                             glue: false,
+                            item_child: true,
                         });
                     }
                 }

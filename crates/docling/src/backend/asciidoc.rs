@@ -1079,6 +1079,7 @@ impl Parser<'_> {
                     level,
                     text: shown,
                     glue: false,
+                    item_child: false,
                 },
                 None => Node::Paragraph { text: shown },
             });
@@ -1189,6 +1190,7 @@ impl Parser<'_> {
                 level,
                 text: md_text,
                 glue: true,
+                item_child: false,
             });
             return;
         }
