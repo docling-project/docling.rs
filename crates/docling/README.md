@@ -167,7 +167,7 @@ tokenizer — splits oversized chunks (item boundaries, then docling's
 `semchunk` inside text, tables line by line) and merges undersized
 same-heading neighbours. Against docling's chunkers on the 103-document
 corpus (`scripts/conformance/chunks_conformance.sh`, docling 2.156): hierarchical
-91.1 % / hybrid 69.1 % identical chunk records. Each chunk's `doc_items` refs
+93.0 % / hybrid 70.8 % identical chunk records. Each chunk's `doc_items` refs
 name items of the document's own JSON export (#1041).
 
 ```rust

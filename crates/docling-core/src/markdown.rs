@@ -70,6 +70,12 @@ struct Ctx {
     image_placeholder: String,
     /// The plain-text export ([`MarkdownExportOptions::plain_text`], #613).
     plain: bool,
+    /// Rendering a list for a chunk ([`chunk_list_text`]): docling-core's
+    /// chunking serializer is its Markdown serializer with an empty image
+    /// placeholder and no escaping, so a picture folded into a list item
+    /// prints nothing — but is still a block child of its item, which is
+    /// what makes the item's sub-lists parts of it at the content column.
+    chunking: bool,
 }
 
 impl Ctx {
@@ -95,6 +101,7 @@ impl Ctx {
             escape_underscores: options.escape_underscores,
             image_placeholder: options.image_placeholder.clone(),
             plain: options.plain_text,
+            chunking: false,
         }
     }
 
@@ -590,6 +597,7 @@ impl MarkdownStreamer {
             escape_underscores: self.escape_underscores,
             image_placeholder: std::mem::take(&mut self.image_placeholder),
             plain: self.plain,
+            chunking: false,
         };
         let mut blocks: Vec<String> = Vec::new();
         render(nodes, &mut blocks, &mut ctx);
@@ -1179,7 +1187,7 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         // docling-core's `content_indent`: the width of the marker it wrote
         // (`-` in front of an informative `a)`), plus the space.
         let content_col = marker.split(' ').next().map_or(0, str::len) + 1;
-        let (own, children) = list_item_parts(text, ctx);
+        let (own, children, folded) = list_item_parts(text, ctx);
         let mut line = format!("{marker} {own}");
         if own.is_empty() && !children.is_empty() {
             // A blank line after a marker without text would end the item:
@@ -1207,15 +1215,25 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
         // they open after a blank line, at its content column. A text child
         // later in the run (`ListText::item_child`) is such a block too, and
         // makes the sub-lists before it parts of the item as well.
-        let continued = !children.is_empty() || has_child_text(&items[idx + 1..], level);
+        // (In a chunk a folded picture prints nothing and is a child all
+        // the same.)
+        let continued = !children.is_empty()
+            || (ctx.chunking && folded)
+            || has_child_text(&items[idx + 1..], level);
         open.push(Open {
             level,
             child_col: col + if continued { content_col } else { 4 },
             content_col: col + content_col,
         });
         if continued {
-            owed.push(level);
-            if next_item_level(&items[idx + 1..]).is_some_and(|l| l > level) {
+            let sub_list = next_item_level(&items[idx + 1..]).is_some_and(|l| l > level);
+            // The blank line before the next item comes with a second part
+            // of this one: a block, a text child or a sub-list. A chunk's
+            // folded picture alone prints nothing and owes none.
+            if !children.is_empty() || sub_list || has_child_text(&items[idx + 1..], level) {
+                owed.push(level);
+            }
+            if sub_list {
                 lines.push(String::new());
             }
         }
@@ -1336,7 +1354,8 @@ fn list_item_marker(marker: &str, ordered: bool, number: u64) -> String {
 /// so a folded tail keeps its newlines unmarked. Blocks that render empty
 /// (the plain export's empty image placeholder) are dropped, as docling joins
 /// only the parts that carry text.
-fn list_item_parts(text: &str, ctx: &Ctx) -> (String, Vec<String>) {
+fn list_item_parts(text: &str, ctx: &Ctx) -> (String, Vec<String>, bool) {
+    const MARKER: &str = "<!-- image -->";
     let own_text = |t: &str| {
         let escaped = ctx.text(t);
         if ctx.plain {
@@ -1349,13 +1368,48 @@ fn list_item_parts(text: &str, ctx: &Ctx) -> (String, Vec<String>) {
         if let Some(children) = folded_child_blocks(tail) {
             let children = children
                 .iter()
-                .map(|b| ctx.text(b))
+                .map(|b| {
+                    let b = ctx.text(b);
+                    if ctx.chunking {
+                        // The chunking serializer's empty image placeholder.
+                        b.replace(MARKER, "").trim_end().to_string()
+                    } else {
+                        b
+                    }
+                })
                 .filter(|b| !b.trim().is_empty())
                 .collect();
-            return (own_text(own), children);
+            return (own_text(own), children, true);
         }
     }
-    (own_text(text), Vec::new())
+    if ctx.chunking && text.contains(MARKER) {
+        // A marker inside the item's own text prints nothing either.
+        let kept: Vec<&str> = text
+            .split('\n')
+            .map(str::trim_end)
+            .filter(|l| *l != MARKER)
+            .collect();
+        return (own_text(kept.join("\n").trim_end()), Vec::new(), false);
+    }
+    (own_text(text), Vec::new(), false)
+}
+
+/// One list as docling-core's chunkers print it: the Markdown list
+/// serializer's text (`ChunkingDocSerializer` is a `MarkdownDocSerializer`)
+/// — docling-core 2.109's layout, [`render_list_run`] — with the raw text
+/// (no HTML or underscore escaping) and an empty image placeholder.
+pub(crate) fn chunk_list_text(items: &[Node]) -> String {
+    let options = MarkdownExportOptions {
+        escape_html: false,
+        escape_underscores: false,
+        image_placeholder: String::new(),
+        ..Default::default()
+    };
+    let mut ctx = Ctx::new(&DoclingDocument::new(""), false, &options);
+    ctx.chunking = true;
+    let mut blocks = Vec::new();
+    render_list_run(items, &mut blocks, &ctx);
+    blocks.join("\n\n")
 }
 
 /// The block children folded after a list item's own first line, when
@@ -2409,18 +2463,19 @@ mod tests {
         let parts = |t: &str| list_item_parts(t, &ctx);
         assert_eq!(
             parts("Step\n<!-- image -->"),
-            ("Step".into(), vec!["<!-- image -->".into()])
+            ("Step".into(), vec!["<!-- image -->".into()], true)
         );
         assert_eq!(
             parts("Step\nAlt text\n<!-- image -->\n<!-- image -->"),
             (
                 "Step".into(),
-                vec!["Alt text\n\n<!-- image -->".into(), "<!-- image -->".into()]
+                vec!["Alt text\n\n<!-- image -->".into(), "<!-- image -->".into()],
+                true
             )
         );
         assert_eq!(
             parts("line one\nline two"),
-            ("line one  \nline two".into(), vec![])
+            ("line one  \nline two".into(), vec![], false)
         );
     }
 
@@ -2505,6 +2560,24 @@ mod tests {
              \x20  text after sublist\n\n3. Last\n"
         );
         assert_eq!(list_md(vec![child(0, "stray")]), "stray\n");
+    }
+
+    /// The chunkers' list text is this serializer's (docling-core's
+    /// `ChunkingDocSerializer`): raw text, hard line breaks, original
+    /// markers, and an empty image placeholder — a folded picture prints
+    /// nothing, yet as a child of its item it makes the item's sub-list a
+    /// part of it (content column, blank lines); alone it owes no blank line.
+    #[test]
+    fn a_chunk_list_is_the_markdown_list_without_escaping_or_images() {
+        assert_eq!(
+            chunk_list_text(&[
+                li(0, true, 1, "Step 1 text\n<!-- image -->"),
+                li(1, false, 1, "Note text"),
+                li(0, true, 2, "a\\_b &amp; c\n<!-- image -->"),
+                li(0, true, 3, "First line\nSecond line"),
+            ]),
+            "1. Step 1 text\n\n   - Note text\n\n2. a_b & c\n3. First line  \nSecond line"
+        );
     }
 
     /// Every line of a nested item is indented, not only its first.

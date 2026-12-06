@@ -1217,37 +1217,12 @@ fn level_of(node: &Node) -> u8 {
     }
 }
 
-/// Render one sibling list as its markdown chunk text (indented items, same
-/// rules as the full markdown serializer's list rendering).
+/// Render one sibling list as its chunk text: the Markdown list
+/// serializer's own layout (docling-core 2.109 — an item's block children
+/// and, with them, its sub-lists at its content column, original markers,
+/// hard line breaks), as docling-core's chunking serializer prints it.
 fn render_list(items: &[Node]) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for item in items {
-        let Node::ListItem {
-            ordered,
-            number,
-            text,
-            level,
-            layer,
-            ..
-        } = item
-        else {
-            continue;
-        };
-        if layer.is_some() {
-            continue;
-        }
-        let indent = "    ".repeat(*level as usize);
-        let marker = if *ordered {
-            format!("{number}.")
-        } else {
-            "-".to_string()
-        };
-        lines.push(format!(
-            "{indent}{marker} {}",
-            unescape_text(&strip_image_markers(text))
-        ));
-    }
-    lines.join("\n")
+    crate::markdown::chunk_list_text(items)
 }
 
 /// Strip the Markdown image placeholders a list item's own images fold into
@@ -1731,8 +1706,19 @@ fn cell_chunk_text(
         .filter(|b| !b.is_empty())
     {
         let mut parts: Vec<String> = Vec::new();
-        for node in blocks.iter() {
-            let part = block_chunk_text(node, tables);
+        let mut i = 0;
+        while i < blocks.len() {
+            // A run of list items is one list, serialized as one part.
+            let run = blocks[i..]
+                .iter()
+                .take_while(|n| matches!(n, Node::ListItem { .. }))
+                .count();
+            let part = if run > 0 {
+                render_list(&blocks[i..i + run])
+            } else {
+                block_chunk_text(&blocks[i], tables)
+            };
+            i += run.max(1);
             if !part.is_empty() {
                 parts.push(part);
             }

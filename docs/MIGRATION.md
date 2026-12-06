@@ -1918,18 +1918,28 @@ headings + contextualization — the payload an embedding model sees):
 
 | Chunker | Identical chunk records | Fully-exact documents |
 |---|---|---|
-| Hierarchical | **616 / 676 (91.1%)** | 76 / 103 |
-| Hybrid (MiniLM tokenizer, 256 tokens) | **253 / 366 (69.1%)** | 65 / 103 |
+| Hierarchical | **629 / 676 (93.0%)** | 80 / 103 |
+| Hybrid (MiniLM tokenizer, 256 tokens) | **259 / 366 (70.8%)** | 67 / 103 |
 
 Re-measured 2026-12-06 against groundtruth regenerated with docling 2.156.0 /
 docling-core 2.109.0 (`gen_chunks.py`; 20 of the 206 files moved with it).
 A code chunk's fence names the language, as docling-core 2.109's Markdown
 serializer writes it (docling-core#1039: ` ```python `, nothing for an
 unknown language) — `blocks.md`, `docx_code_blocks`, `html_code_snippets`.
-What the new groundtruth took away is docling-core 2.109's list layout
-inside a chunk (docling-core#830: an item's block children after a blank
-line at its content column), which the Markdown export has and the
-chunkers' list text does not yet — `html_nested_block_in_list_item` 6 / 8.
+A list's chunk text is the Markdown list serializer's own, as docling-core's
+`ChunkingDocSerializer` prints it — docling-core 2.109's layout
+(docling-core#830: an item's block children, and with them its sub-lists,
+after a blank line at its content column), the original markers (`１.`),
+GFM hard line breaks (`First line  \nSecond line`) — with the raw text
+and an empty image placeholder: a picture folded into an item prints
+nothing but still makes the item's sub-list a part of it. The lists of a
+rich table cell are one part each. That took the regenerated groundtruth
+from 616 / 676 and 253 / 366 to the numbers above
+(`docx_list_east_asian_num_fmt`, `wiki_duck`, `table_03` / `table_04`
+exact; `docx_rich_cells` 4 → 8 of 9). Open: a table inside a list item is
+a chunk after the list (docling folds its triplets into the item,
+`html_nested_block_in_list_item` 7 / 8 — the HTML divergence of § HTML), and
+a LaTeX item's text children are still chunks of their own.
 Before: 624 / 676 and 254 / 365 on 2026-11-08 (#1041) against groundtruth
 regenerated with docling 2.148.0 / docling-core 2.106.0 (the earlier
 475 / 563 and 224 / 312 were scored on a groundtruth older than the inline
