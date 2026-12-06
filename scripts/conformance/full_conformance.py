@@ -14,9 +14,11 @@ slim install without torch is enough:
     uv pip install --python .venv-compare/bin/python \\
         "docling-slim[format-docx,format-email,format-html,format-iwork,format-latex,\\
 format-markdown,format-office,format-opendocument,format-pptx,format-xlsx,\\
-format-xml-jats,format-xml-uspto,format-xml-xbrl]" pypdfium2 pylatexenc \\
-        "docling-core==2.103.1"   # what docling 2.142.1 locks; 2.104.0 prints a
-                                  # Markdown raw HTML block as escaped text
+format-xml-jats,format-xml-uspto,format-xml-xbrl]" pypdfium2 pylatexenc
+    # No docling-core pin: an old one (`==2.103.1`, what docling 2.142.1
+    # locked) makes the resolver keep the `docling` meta package and silently
+    # downgrade the code wheel `docling-slim` — check that `docling`,
+    # `docling-slim` and `docling-core` are the versions you mean to measure.
     cargo build -p docling-cli
     .venv-compare/bin/python scripts/conformance/full_conformance.py [fmt ...]
 
