@@ -2,8 +2,11 @@
 //! oriented crops, the 90° turn of tall lines, the 0/180 classifier — and
 //! the picture-only OCR scale. Fixtures (`tests/fixtures/textline/`,
 //! `generate.py`): an upright line over an upside-down one, a chart with a
-//! bottom-to-top axis title, a line and its ~10° skewed twin. Off (the
-//! default) each loses the turned line; on, each reads it. Needs the OCR
+//! bottom-to-top axis title, a line and its ~10° skewed twin. The crops are
+//! RapidOCR's either way since #981 — warped upright out of the detector's
+//! rotated rectangle, tall lines turned 90° — so the skewed twin reads on
+//! and off; the option adds the 0/180 classifier, which the upside-down
+//! line and the axis title (upside down after its 90° turn) need. Needs the OCR
 //! models plus `.models/ocr_textline_ori.onnx`, skipping cleanly without
 //! them like the other ML tests.
 
@@ -66,7 +69,9 @@ fn an_upside_down_line_reads_upright() {
 }
 
 /// The bottom-to-top title is a tall crop: turned 90°, then 180° by the
-/// classifier, it reads — off, it is lost.
+/// classifier, it reads. Off, the 90° turn alone (#981) leaves it upside
+/// down, and the recognizer reads noise in its place — as for the
+/// upside-down line above.
 #[test]
 fn a_vertical_axis_title_is_read() {
     if !models_ready() {
@@ -77,11 +82,15 @@ fn a_vertical_axis_title_is_read() {
         read("axis_title.png", true),
         "Revenue in millions\nJan Feb Mar Apr May"
     );
-    assert_eq!(read("axis_title.png", false), "Jan Feb Mar Apr May");
+    let off = read("axis_title.png", false);
+    assert!(off.ends_with("Jan Feb Mar Apr May"), "{off:?}");
+    assert!(!off.contains("Revenue in millions"), "{off:?}");
 }
 
 /// The skewed twin, warped upright out of its rotated rectangle, reads as
-/// its upright original; its axis-aligned box alone loses it.
+/// its upright original — with the classifier or without it: the warp is
+/// every detected line's crop since #981 (until then the axis-aligned box
+/// alone lost it when the option was off).
 #[test]
 fn a_skewed_line_reads_like_its_upright_twin() {
     if !models_ready() {
@@ -90,7 +99,7 @@ fn a_skewed_line_reads_like_its_upright_twin() {
     }
     let line = "Shipping address confirmed";
     assert_eq!(read("skewed.png", true), format!("{line}\n{line}"));
-    assert_eq!(read("skewed.png", false), line);
+    assert_eq!(read("skewed.png", false), format!("{line}\n{line}"));
 }
 
 /// End to end through the converter: `picture_ocr_scale(1.0)` and the

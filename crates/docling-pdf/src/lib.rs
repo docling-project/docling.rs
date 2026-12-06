@@ -3644,15 +3644,16 @@ impl Pipeline {
     }
 
     /// RapidOCR's handling of text-line orientation (#666), off by default
-    /// (`DOCLING_RS_OCR_TEXTLINE_ORIENTATION` sets the process default): each
-    /// detected line is cropped along the detector's rotated rectangle (a
-    /// perspective warp, `get_rotate_crop_image`) instead of its axis-aligned
-    /// box, a crop at least 1.5× taller than wide is turned 90°
-    /// counter-clockwise, and the PP-LCNet text-line orientation classifier
+    /// (`DOCLING_RS_OCR_TEXTLINE_ORIENTATION` sets the process default): the
+    /// PP-LCNet text-line orientation classifier
     /// (`.models/ocr_textline_ori.onnx`, `DOCLING_OCR_TEXTLINE_ORI_ONNX`)
-    /// turns lines it reads as upside down (`180` above 0.9). Vertical axis
-    /// titles, rotated headers, skewed and upside-down lines then read as
-    /// text. Applies to every PP-OCR line read off the detector — pages and
+    /// turns lines it reads as upside down (`180` above 0.9). The crops it
+    /// sees are every detected line's since #981, whatever this option says:
+    /// cut along the detector's rotated rectangle (a perspective warp,
+    /// `get_rotate_crop_image`) instead of the axis-aligned box, one at
+    /// least 1.5× taller than wide turned 90° counter-clockwise. So skewed
+    /// lines read either way; upside-down lines and bottom-to-top titles
+    /// (upside down after their 90° turn) read as text only with it on. Applies to every PP-OCR line read off the detector — pages and
     /// pictures alike — but not to table words or the projection fallback;
     /// the reported boxes stay axis-aligned. A missing classifier warns once
     /// and keeps the crop and the 90° turn. Tesseract orients on its own.
