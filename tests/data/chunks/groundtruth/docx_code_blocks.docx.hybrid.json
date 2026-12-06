@@ -33,7 +33,7 @@
   "contextualize": "Code-detection fixture\nCase C - paragraph in 'Source Code' style\n```\nimport sys\nprint(sys.argv)\n```"
  },
  {
-  "text": "```\nSELECT * FROM users WHERE active = 1;\n```",
+  "text": "```sql\nSELECT * FROM users WHERE active = 1;\n```",
   "headings": [
    "Code-detection fixture",
    "Case D - fully monospaced paragraph, no code style"
@@ -41,10 +41,10 @@
   "doc_items": [
    "#/texts/8"
   ],
-  "contextualize": "Code-detection fixture\nCase D - fully monospaced paragraph, no code style\n```\nSELECT * FROM users WHERE active = 1;\n```"
+  "contextualize": "Code-detection fixture\nCase D - fully monospaced paragraph, no code style\n```sql\nSELECT * FROM users WHERE active = 1;\n```"
  },
  {
-  "text": "```\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```",
+  "text": "```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```",
   "headings": [
    "Code-detection fixture",
    "Case E - multi-line monospaced block"
@@ -52,7 +52,7 @@
   "doc_items": [
    "#/texts/10"
   ],
-  "contextualize": "Code-detection fixture\nCase E - multi-line monospaced block\n```\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```"
+  "contextualize": "Code-detection fixture\nCase E - multi-line monospaced block\n```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```"
  },
  {
   "text": "See the original source for details.",

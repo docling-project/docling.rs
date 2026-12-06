@@ -165,9 +165,9 @@ per document item (whole lists, triplet-serialized tables, picture
 captions) with its heading path; `HybridChunker` refines them with a
 tokenizer — splits oversized chunks (item boundaries, then docling's
 `semchunk` inside text, tables line by line) and merges undersized
-same-heading neighbours. Against docling's chunkers on the 83-document
-corpus (`scripts/conformance/chunks_conformance.sh`, docling 2.148): hierarchical
-92.3 % / hybrid 69.6 % identical chunk records. Each chunk's `doc_items` refs
+same-heading neighbours. Against docling's chunkers on the 103-document
+corpus (`scripts/conformance/chunks_conformance.sh`, docling 2.156): hierarchical
+93.0 % / hybrid 70.8 % identical chunk records. Each chunk's `doc_items` refs
 name items of the document's own JSON export (#1041).
 
 ```rust

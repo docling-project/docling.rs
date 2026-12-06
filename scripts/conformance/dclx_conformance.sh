@@ -34,7 +34,15 @@ trap 'rm -rf "$tmp"' EXIT
 # The binary resolves .models relative to its CWD (then next to the exe); we
 # run it inside $tmp so the .dclx lands there, so make the assets reachable
 # from $tmp. Harmless for declarative formats that load no models.
-[ -d models ]  && ln -sfn "$(pwd)/models"  "$tmp/models"
+# (`.models`, not the pre-v1.0 `models`: with the old name linked, every PDF
+# fixture scored FAIL / 0 % on a checkout without `DOCLING_RS_MODELS_DIR`.)
+# The docling-parse shim resolves the same way, and the PDF numbers in
+# docs/PDF_CONFORMANCE.md are its renders — default to it when it is there.
+[ -d .models ] && ln -sfn "$(pwd)/.models" "$tmp/.models"
+if [ -d .docling-parse ]; then
+  ln -sfn "$(pwd)/.docling-parse" "$tmp/.docling-parse"
+  export DOCLING_RS_RENDERER="${DOCLING_RS_RENDERER:-docling-parse}"
+fi
 
 declare -a fmts=()
 if [ $# -gt 0 ]; then fmts=("$@"); else

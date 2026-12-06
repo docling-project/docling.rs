@@ -518,7 +518,18 @@ pub enum Node {
     /// when it is an inline group, appended to the line before it with no
     /// separator at all. `text` is Markdown, like a paragraph's. Every other
     /// serializer reads it as a paragraph.
-    ListText { level: u8, text: String, glue: bool },
+    ///
+    /// `item_child` marks a text that is a child of a list *item* instead —
+    /// the item at depth `level` open before it (LaTeX: a paragraph after a
+    /// blank line inside an `\item`). docling-core 2.109 (docling-core#830)
+    /// prints such a child as a block of the item: after a blank line, at
+    /// the item's content column, with a blank line before the next item.
+    ListText {
+        level: u8,
+        text: String,
+        glue: bool,
+        item_child: bool,
+    },
     /// An invisible page marker — the first node of every page the PDF paths
     /// assemble: the 1-based page number and the page size in PDF points. It
     /// carries exactly what the JSON export needs to populate docling's

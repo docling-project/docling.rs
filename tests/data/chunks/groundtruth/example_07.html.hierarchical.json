@@ -1,6 +1,6 @@
 [
  {
-  "text": "- Asia\n    - China\n    - Japan\n    - Thailand\n- Europe\n    - UK\n    - Germany\n    - Switzerland\n            - Bern\n            - Aargau\n    - Italy\n            - Piedmont\n            - Liguria\n- Africa",
+  "text": "- Asia\n    - China\n    - Japan\n    - Thailand\n- Europe\n    - UK\n    - Germany\n    - Switzerland\n        - Bern\n        - Aargau\n    - Italy\n        - Piedmont\n        - Liguria\n- Africa",
   "headings": null,
   "doc_items": [
    "#/texts/0",
@@ -18,6 +18,6 @@
    "#/texts/12",
    "#/texts/13"
   ],
-  "contextualize": "- Asia\n    - China\n    - Japan\n    - Thailand\n- Europe\n    - UK\n    - Germany\n    - Switzerland\n            - Bern\n            - Aargau\n    - Italy\n            - Piedmont\n            - Liguria\n- Africa"
+  "contextualize": "- Asia\n    - China\n    - Japan\n    - Thailand\n- Europe\n    - UK\n    - Germany\n    - Switzerland\n        - Bern\n        - Aargau\n    - Italy\n        - Piedmont\n        - Liguria\n- Africa"
  }
 ]

@@ -879,7 +879,7 @@ fn latex_enumerate_item_starting_with_paragraph_break() {
         assert_eq!(texts, ["Continuation"], "{items:?}");
         assert_eq!(
             enumerate_md(items),
-            "1. First\nContinuation\n2. Second",
+            "1. First\n\n   Continuation\n\n2. Second",
             "{items:?}"
         );
     }
@@ -927,12 +927,12 @@ fn latex_enumerate_line_of_item_starting_with_formula() {
         (
             r"\item \[x=1\] \begin{itemize}\item In\end{itemize} After",
             vec!["inline", "list", "text"],
-            "1. $x=1$\n    - In\nAfter\n2. Second",
+            "1. $x=1$\n\n   - In\n\n   After\n\n2. Second",
         ),
         (
             r"\item \[x=1\]\footnote{Note.} First",
             vec!["inline", "footnote"],
-            "1. $x=1$ First\nNote.\n2. Second",
+            "1. $x=1$ First\n\n   Note.\n\n2. Second",
         ),
     ] {
         assert_eq!(

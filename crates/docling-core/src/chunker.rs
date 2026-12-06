@@ -957,9 +957,12 @@ impl Walker<'_> {
                     }],
                 );
             }
-            Node::Code { text, .. } => {
+            Node::Code { language, text, .. } => {
                 let self_ref = self.alloc.text();
-                let body = crate::markdown::code_fence("", &unescape_text(text));
+                // docling-core 2.109 names the language on the fence
+                // (docling-core#1039), in a chunk as in the Markdown export.
+                let lang = crate::markdown::fence_language(language.as_deref());
+                let body = crate::markdown::code_fence(&lang, &unescape_text(text));
                 self.emit(
                     body.clone(),
                     vec![ChunkItem {
@@ -1214,37 +1217,12 @@ fn level_of(node: &Node) -> u8 {
     }
 }
 
-/// Render one sibling list as its markdown chunk text (indented items, same
-/// rules as the full markdown serializer's list rendering).
+/// Render one sibling list as its chunk text: the Markdown list
+/// serializer's own layout (docling-core 2.109 — an item's block children
+/// and, with them, its sub-lists at its content column, original markers,
+/// hard line breaks), as docling-core's chunking serializer prints it.
 fn render_list(items: &[Node]) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for item in items {
-        let Node::ListItem {
-            ordered,
-            number,
-            text,
-            level,
-            layer,
-            ..
-        } = item
-        else {
-            continue;
-        };
-        if layer.is_some() {
-            continue;
-        }
-        let indent = "    ".repeat(*level as usize);
-        let marker = if *ordered {
-            format!("{number}.")
-        } else {
-            "-".to_string()
-        };
-        lines.push(format!(
-            "{indent}{marker} {}",
-            unescape_text(&strip_image_markers(text))
-        ));
-    }
-    lines.join("\n")
+    crate::markdown::chunk_list_text(items)
 }
 
 /// Strip the Markdown image placeholders a list item's own images fold into
@@ -1728,8 +1706,19 @@ fn cell_chunk_text(
         .filter(|b| !b.is_empty())
     {
         let mut parts: Vec<String> = Vec::new();
-        for node in blocks.iter() {
-            let part = block_chunk_text(node, tables);
+        let mut i = 0;
+        while i < blocks.len() {
+            // A run of list items is one list, serialized as one part.
+            let run = blocks[i..]
+                .iter()
+                .take_while(|n| matches!(n, Node::ListItem { .. }))
+                .count();
+            let part = if run > 0 {
+                render_list(&blocks[i..i + run])
+            } else {
+                block_chunk_text(&blocks[i], tables)
+            };
+            i += run.max(1);
             if !part.is_empty() {
                 parts.push(part);
             }
@@ -1754,7 +1743,10 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
         Node::Paragraph { text } | Node::ListText { text, .. } => unescape_text(text),
         Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph(), tables),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
-        Node::Code { text, .. } => crate::markdown::code_fence("", &unescape_text(text)),
+        Node::Code { language, text, .. } => crate::markdown::code_fence(
+            &crate::markdown::fence_language(language.as_deref()),
+            &unescape_text(text),
+        ),
         Node::Table(inner) => match tables {
             TableFormat::Triplet => triplet_table_text(inner),
             TableFormat::Markdown => markdown_table_text(inner),

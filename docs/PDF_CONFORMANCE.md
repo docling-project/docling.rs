@@ -71,29 +71,29 @@ not. docling-parse's char box — the font's descent and ascent scaled by
 `elsevier-00` 287 → 236 and `table_misidentified_as_form` 38 → 28, the
 other 19 unmoved.
 
-Against **live docling 2.151.1** (docling-parse 7.27.0, docling-core
-2.107.1, docling-ibm-models 4.0.4, torch 2.15 CPU; measured 2026-11-21) the
-18 upstream fixtures score **6 / 18 strict, 360 diff lines** (386 before
-#1233, `table_misidentified_as_form` 28 → 2) — 2.150.0 scored
-6 / 18 and 414: `multi_page` became exact (docling-parse 7.26's `SymbolMT`
-bullet, below) and `2305.03393v1` stopped being, live 2.151.1 cutting two
-author/affiliation blocks after a comma (`… Christoph Auer[…] ,` /
-`and Peter Staar[…]`) that the groundtruth and we keep whole. The three
-`base14_fonts_rot*` files, our own fixtures, are exact against it too.
-Live docling 2.151.1 differs from upstream's committed groundtruth on seven
-files (96 lines): the five below and `2305.03393v1` (4), `elsevier-00` (2,
-`## ARTICLE INFO` where the groundtruth letter-spaces it). Live docling no longer reproduces upstream's
-committed groundtruth on those five (the 2.150 observation, 60 lines then): docling-parse 7.25's word
-segmentation (docling-parse#437 — word gaps judged in em, no per-line
-k-means) now splits the pairs docling-parse 7.22–7.24 glued and we already
-split (`Khurram Azeem Hashmi`, `RELATED WORK`, `mAP @`, `Chefredaktorin
-Désirée Pomper`), and its font decoding (docling-parse#431) reads
-`2203.01017v2`'s `Dingbats` marks as `✓` / `✗` and redp5110's
-private-use Symbol arrows as `→` where the groundtruth reads `3` / `7` and
-U+F0AE — ported here (#1113). The upstream groundtruth will move to that
-when docling regenerates it.
+Against **live docling 2.156.0** (docling-parse 7.28.0, docling-core
+2.109.0, docling-ibm-models 4.0.5, torch 2.15 CPU; measured 2026-12-06)
+the score is the groundtruth's: live docling reproduces upstream's
+committed groundtruth byte for byte on all 21 files, so the 21 score
+**10 / 21 strict, 358 diff lines** against it too, file for file the
+left column below. `base14_fonts` and `docling-rs-demotion-repro`, our own
+fixtures without a groundtruth, are exact against it as well. With the
+*runtime* defaults instead of the pinned conformance set (int8 models, the
+SIMD resize) the same 21 files score 476 lines — `table_misidentified_as_form`
+exact → 48, `table_mislabeled_as_picture` 24 → 39, `elsevier-00` 234 → 264,
+`2203.01017v2` 6 → 13, `2206.01062` 12 → 18, `2305.03393v1` 4 → 10,
+`newspaper-00` 24 → 28, `redp5110_sampled` 26 → 28.
 
-| PDF | vs groundtruth | vs live 2.151.1 | dominant remaining blocker |
+Before: live docling 2.151.1 (docling-parse 7.27.0, docling-core 2.107.1,
+docling-ibm-models 4.0.4; measured 2026-11-21) scored the 18 upstream
+fixtures **6 / 18 strict, 360 diff lines** and differed from upstream's
+groundtruth of the time on seven files (96 lines) — docling-parse 7.25's
+word segmentation (docling-parse#437) and font decoding (docling-parse#431),
+both ported here (#1113), which the groundtruth had not been regenerated
+with. docling#5456 and docling#5558 regenerated it (#1290, #1291), and the
+two references are one again.
+
+| PDF | vs groundtruth | vs live 2.156.0 | dominant remaining blocker |
 |---|---:|---:|---|
 | picture_classification | **exact** | **exact** | — |
 | 2305.03393v1-pg9 | **exact** | **exact** | — (TableFormer table, cell for cell) |
@@ -101,7 +101,7 @@ when docling regenerates it.
 | code_and_formula | **exact** | **exact** | — |
 | right_to_left_03 | **exact** | **exact** | — |
 | 2305.03393v1 | 4 | 4 | — (the figure file names' underscores: outline boxes, a cell assigned once); live 2.151.1 and the docling-parse 7.27 groundtruth (#1290) cut the author block after a comma (`… Christoph Auer[…] ,` / `and Peter Staar[…]`), we keep it whole |
-| table_misidentified_as_form | **exact** | 2 | live docling 2.151.1 differs from the groundtruth on this file; until #1233 (28 / 28) the container de-overlap kept the field form nested in the whole one, and the form's table, pictures and heading fell outside it |
+| table_misidentified_as_form | **exact** | **exact** | until #1233 (28 / 28) the container de-overlap kept the field form nested in the whole one, and the form's table, pictures and heading fell outside it |
 | base14_fonts_rot90 / _rot180 / _rot270 | **exact** | **exact** | — (`/Rotate` display-frame normalization, docling#4008; our fixtures, groundtruth = the unrotated upstream file) |
 | right_to_left_01 | 2 | 2 | docling-parse cuts `أيضًا` before its tanween (`أيض ً`); we keep the word. `DOCLING_RS_PDF_ZERO_ADVANCE_RUN=1` cuts it as docling-parse does, and the file is then exact |
 | right_to_left_02 | 2 | 2 | one word's place at a line start (`ووف`), the same cut: exact under `DOCLING_RS_PDF_ZERO_ADVANCE_RUN=1` |
