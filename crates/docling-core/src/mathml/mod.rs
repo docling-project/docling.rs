@@ -319,8 +319,9 @@ const MULTIPRIMES: &str = "multiprimes";
 const MAX_MACRO_DEPTH: usize = 100;
 /// Python's default recursion limit is what stops a runaway `{{{{…` there;
 /// the walker and the converter each recurse once per nesting level. The
-/// frames are large in a debug build, so the HTML serializer calls in here
-/// from its own 256 MB thread; a release build fits this depth in 2 MB.
+/// frames are large in a debug build (about 20 MB at this depth, 1.5 MB in
+/// a release one), which the HTML serializer's thread budgets for
+/// (`serializer_stack::BASE`, #1342).
 const MAX_NESTING: usize = 400;
 
 /// `commands.EXTENSIBLE_ARROWS`.
@@ -1297,6 +1298,8 @@ impl Walker {
         macros: &mut Macros,
         depth: usize,
     ) -> Result<Vec<Node>> {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         if self.nesting > MAX_NESTING {
             return Err(Error::Runtime("RecursionError"));
         }
@@ -2582,6 +2585,8 @@ impl Converter {
 
     /// `_convert_group`.
     fn convert_group(&mut self, nodes: &[Node], parent: El, font: Option<Font>) -> Result<()> {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         self.nesting += 1;
         if self.nesting > MAX_NESTING {
             self.nesting -= 1;
@@ -3304,7 +3309,7 @@ mod tests {
     #[test]
     fn deep_nesting_is_an_error_not_a_crash() {
         // Debug frames of the walker are large; the HTML serializer runs
-        // this on its 256 MB thread, so the test does likewise.
+        // this on a thread sized for it, so the test runs on a big one.
         std::thread::Builder::new()
             .stack_size(256 << 20)
             .spawn(|| {

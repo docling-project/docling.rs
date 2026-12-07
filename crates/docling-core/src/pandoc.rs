@@ -273,22 +273,21 @@ fn render_json(
             ser.artifacts,
         )
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Ok(std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("docling-pandoc".into())
-                .stack_size(256 << 20)
-                .spawn_scoped(scope, render)
-                .expect("spawn the pandoc serializer thread")
-                .join()
-                .expect("pandoc serializer thread panicked")
-        }))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Ok(render())
-    }
+    // Its stack is sized from the tree depth (#1342), see `serializer_stack`.
+    Ok(crate::serializer_stack::run(
+        "docling-pandoc",
+        crate::serializer_stack::tree_depth(json),
+        render,
+    ))
+}
+
+/// The Pandoc JSON of `json` rendered on the calling thread, for the
+/// stack-budget test.
+#[cfg(test)]
+pub(crate) fn render_inline(json: &Value) -> String {
+    let mut ser = Serializer::new(json, &PandocExportOptions::default());
+    let blocks = ser.body();
+    serde_json::to_string(&ast::document_with_meta(meta_of(json), blocks)).unwrap()
 }
 
 /// Pandoc's auto-identifier of a heading (`Text.Pandoc.Shared.
@@ -1367,6 +1366,8 @@ impl<'a> Serializer<'a> {
     /// a container marks what it renders as visited, so the flat walk
     /// skips it.
     fn blocks_of(&mut self, item: &'a Value) -> Vec<Value> {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         let mut nodes = Vec::new();
         self.descendants(item, &mut nodes);
         let mut out = Vec::new();
@@ -1413,6 +1414,8 @@ impl<'a> Serializer<'a> {
 
     /// One item's blocks.
     fn serialize(&mut self, item: &'a Value) -> Vec<Value> {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         let sref = Self::self_ref(item);
         if Self::is_group(item) {
             return match Self::label(item) {
