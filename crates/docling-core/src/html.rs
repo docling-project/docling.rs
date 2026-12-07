@@ -277,24 +277,21 @@ fn render_html(
         );
         (html, ser.artifacts)
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("docling-html".into())
-                .stack_size(256 << 20)
-                .spawn_scoped(scope, render)
-                .expect("spawn the html serializer thread")
-                .join()
-                .expect("html serializer thread panicked")
-        })
-    }
-    // wasm32-unknown-unknown has no threads (`spawn` fails, and `expect`
-    // would abort the `"html"` output kind): render on the caller's stack.
-    #[cfg(target_arch = "wasm32")]
-    {
-        render()
-    }
+    // Its stack is sized from the tree depth (#1342), see `serializer_stack`.
+    crate::serializer_stack::run(
+        "docling-html",
+        crate::serializer_stack::tree_depth(&json),
+        render,
+    )
+}
+
+/// The HTML export rendered on the calling thread, for the stack-budget test.
+#[cfg(test)]
+pub(crate) fn render_html_inline(doc: &DoclingDocument) -> String {
+    let (json, tables) = crate::json::to_json_typed_tables(doc, false);
+    let mut ser = Serializer::new(&json, &HtmlExportOptions::default());
+    ser.tables = &tables;
+    ser.serialize_body()
 }
 
 /// Python's `html.escape(s, quote)`.
@@ -586,6 +583,8 @@ impl<'a> Serializer<'a> {
     /// under a picture only its own caption items are visited. `root` itself
     /// is not yielded.
     fn descendants(&self, root: &'a Value, out: &mut Vec<&'a Value>) {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         let root_is_picture = Self::self_ref(root).starts_with("#/pictures/");
         let caption_refs: Vec<&str> = if root_is_picture {
             root.get("captions")
@@ -654,6 +653,8 @@ impl<'a> Serializer<'a> {
     /// visited by the caller): the per-kind serializer, then the item's meta
     /// block after it.
     fn serialize(&mut self, item: &'a Value, inline: bool) -> String {
+        #[cfg(test)]
+        crate::serializer_stack::probe::probe();
         let sref = Self::self_ref(item);
         let mut parts: Vec<String> = Vec::new();
         let wraps_meta = sref.starts_with("#/pictures/");

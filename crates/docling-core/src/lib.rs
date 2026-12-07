@@ -41,6 +41,7 @@ pub mod pdf_repair;
 mod pixel_digest;
 pub mod redact;
 mod revisions;
+mod serializer_stack;
 pub mod tree;
 pub mod typst;
 mod vtt;
