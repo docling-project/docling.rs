@@ -172,3 +172,76 @@ fn no_assets_keeps_the_default_path() {
         .document;
     assert_eq!(pictures(&doc), [None]);
 }
+
+const MIXED: &str = "![standalone](media/logo.png)\n\n\
+                     before ![inline](media/logo.png) after\n\n\
+                     | image |\n|---|\n| ![table](media/logo.png) |\n";
+
+/// The pictures of the flat nodes, a table's rich cells included.
+fn all_pictures(nodes: &[Node], out: &mut Vec<Option<(u32, u32)>>) {
+    for n in nodes {
+        match n {
+            Node::Picture { image, .. } => out.push(image.as_ref().map(|i| (i.width, i.height))),
+            Node::Group { children, .. } => all_pictures(children, out),
+            Node::Table(t) => {
+                for cell in t.cell_blocks.iter().flatten().flatten() {
+                    all_pictures(cell, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// #1346: an image inside a sentence and one in a table cell resolve the
+/// supplied asset too, not only a paragraph's lone image. The sentence keeps
+/// the alt text where the image stood and the picture follows it; the cell
+/// becomes a rich cell holding the picture — so the Typst export references
+/// all three images and prints no escaped `![…](…)` source.
+#[test]
+fn inline_and_table_cell_images_resolve_a_supplied_asset() {
+    let source = markdown(MIXED)
+        .with_asset("media/logo.png", tiny_png())
+        .unwrap();
+    let doc = DocumentConverter::new().convert(source).unwrap().document;
+    let mut pics = Vec::new();
+    all_pictures(&doc.nodes, &mut pics);
+    assert_eq!(pics, [Some((1, 1)); 3]);
+
+    let md = doc.export_to_markdown();
+    assert!(md.contains("before inline after\n\n<!-- image -->"), "{md}");
+    assert!(!md.contains("!["), "{md}");
+    assert!(md.contains("| <!-- image --> |"), "{md}");
+
+    let (typst, assets) = doc.export_to_typst_with(&docling_core::typst::TypstExportOptions {
+        image_mode: ImageMode::Referenced,
+        artifacts_dir: "media".into(),
+    });
+    assert_eq!(typst.matches("#image(").count(), 3, "{typst}");
+    assert!(!assets.is_empty(), "{typst}");
+    assert!(!typst.contains(r"!\["), "{typst}");
+    assert!(!typst.contains("<!-- image -->"), "{typst}");
+    // The JSON item tree (docling's inline group / `RichTableCell`) carries
+    // the bytes on all three pictures as well.
+    assert_eq!(json_has_image(&doc), [true; 3]);
+}
+
+/// Without the asset (or with `image_sources=none` and nothing supplied) the
+/// same pictures are placeholders — the structure, not the bytes, changed.
+#[test]
+fn inline_and_table_cell_images_without_an_asset_are_placeholders() {
+    let doc = DocumentConverter::new()
+        .convert(markdown(MIXED))
+        .unwrap()
+        .document;
+    let mut pics = Vec::new();
+    all_pictures(&doc.nodes, &mut pics);
+    assert_eq!(pics, [None; 3]);
+    let source = markdown(MIXED)
+        .with_asset("media/other.png", tiny_png())
+        .unwrap();
+    let doc = DocumentConverter::new().convert(source).unwrap().document;
+    let mut pics = Vec::new();
+    all_pictures(&doc.nodes, &mut pics);
+    assert_eq!(pics, [None; 3]);
+}

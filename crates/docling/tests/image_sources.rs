@@ -250,8 +250,10 @@ fn markdown_data_images_resolve_under_embedded() {
         .unwrap()
         .document;
     // The lone-image paragraph is a picture in the flat chain; the inline
-    // `<img>` inside `<p>` comes through the HTML fragment as a picture too.
-    assert_eq!(pictures(&doc), [Some((24, 16)), Some((16, 24))]);
+    // `<img>` inside `<p>` comes through the HTML fragment as a picture too;
+    // the relative-path image inside a sentence is a picture after it
+    // (#1346), a placeholder under this tier.
+    assert_eq!(pictures(&doc), [Some((24, 16)), Some((16, 24)), None]);
     assert!(matches!(
         &doc.nodes[2],
         Node::Picture { caption: Some(c), .. } if c == "Red box"
