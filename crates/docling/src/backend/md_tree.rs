@@ -1537,6 +1537,27 @@ mod tests {
         );
     }
 
+    /// #1344: a display formula opened on the line right after a prose line
+    /// ends the paragraph in the tree too; prose after its closer is a new
+    /// text item.
+    #[test]
+    fn display_math_after_a_paragraph_line_is_a_formula_item() {
+        let t = tree("Text before\n$$\nx = 1\n$$\nwhich continues.\n");
+        let items: Vec<(String, String)> = t
+            .items
+            .iter()
+            .map(|it| (label(it), text(it).to_string()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("text".to_string(), "Text before".to_string()),
+                ("formula".to_string(), "x = 1".to_string()),
+                ("text".to_string(), "which continues.".to_string()),
+            ]
+        );
+    }
+
     /// A raw HTML block sends the document through the HTML backend: its
     /// markup is parsed (a table, not text), the rest keeps its structure.
     #[test]
