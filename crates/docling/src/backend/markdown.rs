@@ -459,6 +459,7 @@ pub(super) fn fold_math_into_text<'a>(
     raw: Vec<(Event<'a>, std::ops::Range<usize>)>,
     text: &'a str,
 ) -> Vec<(Event<'a>, std::ops::Range<usize>)> {
+    let raw = split_display_math_paragraphs(raw);
     let standalone = |k: usize| {
         matches!(
             raw.get(k.wrapping_sub(1)),
@@ -476,6 +477,102 @@ pub(super) fn fold_math_into_text<'a>(
             _ => (event.clone(), range.clone()),
         })
         .collect()
+}
+
+/// #1344: a display formula on lines of its own inside a paragraph — the
+/// `$$` / `\[` opener on the line right after a prose line, as LaTeX
+/// exports, notebooks and LLM answers write it — ends that paragraph.
+/// CommonMark has no such block (the line is a paragraph continuation, so
+/// pulldown yields `Start(Paragraph) Text SoftBreak DisplayMath …`), and
+/// [`fold_math_into_text`] would fold it back into `$$…$$` text. Here the
+/// paragraph is cut around every `DisplayMath` that sits at the paragraph's
+/// top level (not in emphasis or a link) with a line break or the
+/// paragraph's edge on both sides: the prose before and after become
+/// paragraphs of their own and the formula a standalone one, exactly the
+/// events a blank-line-separated source gives. Math in the middle of a line
+/// (`a $$x$$ b`) has text next to it and stays prose; a tight list item's
+/// text has no paragraph and is left as it was. An extension, like the math
+/// itself (`docs/MIGRATION.md`).
+fn split_display_math_paragraphs<'a>(
+    raw: Vec<(Event<'a>, std::ops::Range<usize>)>,
+) -> Vec<(Event<'a>, std::ops::Range<usize>)> {
+    type Seg<'a> = Vec<(Event<'a>, std::ops::Range<usize>)>;
+    let is_break = |e: &Event| matches!(e, Event::SoftBreak | Event::HardBreak);
+    if !raw.iter().any(|(e, _)| matches!(e, Event::DisplayMath(_))) {
+        return raw;
+    }
+    let mut out = Vec::with_capacity(raw.len() + 8);
+    let mut it = raw.into_iter();
+    while let Some((event, range)) = it.next() {
+        if !matches!(event, Event::Start(Tag::Paragraph)) {
+            out.push((event, range));
+            continue;
+        }
+        // Paragraphs don't nest: collect the body up to its end.
+        let mut body = Vec::new();
+        let mut end = None;
+        for (e, r) in it.by_ref() {
+            if matches!(e, Event::End(TagEnd::Paragraph)) {
+                end = Some((e, r));
+                break;
+            }
+            body.push((e, r));
+        }
+        // The indices of the formulas that stand on lines of their own.
+        let mut depth = 0usize;
+        let mut cuts = Vec::new();
+        for (k, (e, _)) in body.iter().enumerate() {
+            match e {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth = depth.saturating_sub(1),
+                Event::DisplayMath(_)
+                    if depth == 0
+                        && (k == 0 || is_break(&body[k - 1].0))
+                        && body.get(k + 1).is_none_or(|(n, _)| is_break(n)) =>
+                {
+                    cuts.push(k)
+                }
+                _ => {}
+            }
+        }
+        if cuts.is_empty() || body.len() == 1 {
+            out.push((event, range));
+            out.extend(body);
+            out.extend(end);
+            continue;
+        }
+        // Emit `[from, to)` of the body as a paragraph, line breaks at its
+        // edges dropped (a run of only breaks emits nothing).
+        let emit = |seg: &mut Seg<'a>, out: &mut Seg<'a>| {
+            while seg.first().is_some_and(|(e, _)| is_break(e)) {
+                seg.remove(0);
+            }
+            while seg.last().is_some_and(|(e, _)| is_break(e)) {
+                seg.pop();
+            }
+            if let (Some(first), Some(last)) = (seg.first(), seg.last()) {
+                let span = first.1.start..last.1.end;
+                out.push((Event::Start(Tag::Paragraph), span.clone()));
+                out.append(seg);
+                out.push((Event::End(TagEnd::Paragraph), span));
+            }
+            seg.clear();
+        };
+        let mut seg = Vec::new();
+        let mut cut_iter = cuts.into_iter().peekable();
+        for (k, item) in body.into_iter().enumerate() {
+            if cut_iter.peek() == Some(&k) {
+                cut_iter.next();
+                emit(&mut seg, &mut out);
+                seg.push(item);
+                emit(&mut seg, &mut out);
+            } else {
+                seg.push(item);
+            }
+        }
+        emit(&mut seg, &mut out);
+    }
+    out
 }
 
 /// Is this trimmed line a GFM table delimiter row (`--- | :---:` …)? Every
@@ -2561,6 +2658,51 @@ mod tests {
         );
         assert!(typ.contains("Inline $lr(\\( frac(a, b) \\))$."), "{typ}");
         assert!(typ.contains("```latex\n\\[x\\]\n```"), "{typ}");
+    }
+
+    /// #1344: a display formula opened on the line right after a prose
+    /// line ends the paragraph — `\[…\]` or `$$…$$`, several lines or one —
+    /// and prose after its closer is a paragraph of its own. Mid-line
+    /// display math, inline math and fenced code stay as they were.
+    #[test]
+    fn display_math_right_after_a_paragraph_line_is_a_formula() {
+        let src = "**a.**\n\\[\n24 \\times 30 = 720\n\\]\n\n\
+                   Text before\n$$\nx = 1\n$$\n\n\
+                   One line:\n\\[ y = 2 \\]\n\n\
+                   text\n\\[x=1\\]\nwhich continues.\n\n\
+                   Separated by a blank line (already works):\n\n\\[\nz = 3\n\\]\n\n\
+                   mid a $$m$$ b and $i$ inline\n\n\
+                   ```\ntext\n$$\nc = 1\n$$\n```\n";
+        let expected = [
+            "P:**a.**",
+            "F:24 \\times 30 = 720",
+            "P:Text before",
+            "F:x = 1",
+            "P:One line:",
+            "F:y = 2",
+            "P:text",
+            "F:x=1",
+            "P:which continues.",
+            "P:Separated by a blank line (already works):",
+            "F:z = 3",
+            "P:mid a $$m$$ b and $i$ inline",
+            "C:text\n$$\nc = 1\n$$",
+        ];
+        let doc = convert(src);
+        let nodes: Vec<String> = doc
+            .nodes
+            .iter()
+            .map(|n| match n {
+                Node::Paragraph { text } => format!("P:{text}"),
+                Node::Formula { latex, .. } => format!("F:{latex}"),
+                Node::Code { text, .. } => format!("C:{text}"),
+                Node::ListItem { text, .. } => format!("L:{text}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(nodes, expected, "{nodes:#?}");
+        let md = doc.export_to_markdown();
+        assert!(!md.contains("\\$\\$"), "{md}");
     }
 
     #[test]
