@@ -258,6 +258,9 @@ impl DeclarativeBackend for DocBackend {
 
         // Walk the main-document text paragraph by paragraph, assembling nodes.
         let mut doc = DoclingDocument::new(&source.name);
+        // Mixed-format paragraphs are docling's inline groups of formatted
+        // text items in the JSON (#1347), as the `.docx` save reads.
+        doc.inline_run_items = true;
         story.walk(&mut chpx_cache, 0, ccp_text, true, &mut doc);
         // A text box no anchor in the main text placed (its shape lives in a
         // header, or the drawing tables disagree) still reaches the document:
@@ -526,6 +529,15 @@ impl Story<'_> {
         if hidden && !matches!(ch, '\u{0013}' | '\u{0014}' | '\u{0015}') {
             return;
         }
+        // Hidden text (#1348) is kept with its run marked, as far as the
+        // run and its character style say; the paragraph's end settles the
+        // rest against its style and drops or layers it ([`ParaAccum::finish`]).
+        // The operands themselves are cleared so runs differing only in
+        // how they came to their Hidden still merge.
+        let mut fmt = fmt;
+        fmt.hidden = resolve_run_hidden(self.stis, fmt.vanish, fmt.cistd);
+        fmt.vanish = None;
+        fmt.cistd = None;
         let font = |ftc: u16| {
             self.fonts
                 .get(ftc as usize)
@@ -1382,6 +1394,7 @@ fn convert_word6(
     };
     let mut cache = ChpxCache::default();
     let mut doc = DoclingDocument::new(name);
+    doc.inline_run_items = true;
     story.walk(&mut cache, 0, ccp_text, false, &mut doc);
 
     // Headers / footers (furniture, after the body): a section's stories in
@@ -1567,6 +1580,7 @@ fn convert_word2(name: &str, data: &[u8]) -> Result<DoclingDocument, ConversionE
     let styles = word2_styles(data);
 
     let mut doc = DoclingDocument::new(name);
+    doc.inline_run_items = true;
     let mut builder = NodeBuilder::new(ListTables::default());
     let mut para = ParaAccum::default();
     let mut i = 0usize;
@@ -2221,6 +2235,13 @@ fn apply_word6_chp_sprms(sprms: &[u8], fmt: &mut CharFmt) {
             v => fmt.italic = v == 1,
         },
         93 => fmt.ftc_ascii = Some(u16::from_le_bytes([operand[0], operand[1]])),
+        // sprmCFVanish / sprmCIstd (#1348).
+        92 => fmt.vanish = Some(operand[0]),
+        80 => {
+            if let Some(b) = operand.get(..2) {
+                fmt.cistd = Some(u16::from_le_bytes([b[0], b[1]]));
+            }
+        }
         // sprmCFRMarkDel / sprmCFRMark (#851).
         65 => fmt.deleted = operand[0] == 1,
         66 => fmt.inserted = operand[0] == 1,
@@ -2317,6 +2338,9 @@ struct StyleDef {
     /// `None` = not set (the base style's). A run's 0x81 toggles *this*.
     bold: Option<u8>,
     italic: Option<u8>,
+    /// The style's own `sprmCFVanish` operand (#1348), the same encoding;
+    /// read from a paragraph style's CHPX UPX and a character style's.
+    vanish: Option<u8>,
     /// A Word 6/95 style's autonumber (#828): the `sprmPAnld` / `sprmPNLvlAnm`
     /// of its PAPX UPX — "List Bullet" and the like carry the list here,
     /// their paragraphs only the `istd`.
@@ -2333,6 +2357,7 @@ impl StyleDef {
         base: 0x0FFF,
         bold: None,
         italic: None,
+        vanish: None,
         anld: None,
         anld_level: None,
     };
@@ -2405,6 +2430,49 @@ fn style_chain_bold(stis: &[StyleDef], istd: u16) -> bool {
         cur = style.base;
     }
     false
+}
+
+/// The Hidden a style's `basedOn` chain sets (#1348): the first style with
+/// an absolute `sprmCFVanish` (0 / 1) wins, a 0x81 on the way toggles what
+/// the ancestors set; `None` when no style on the chain says — python-docx's
+/// `font.hidden` climb in docling's `_is_hidden_run`.
+fn style_chain_hidden(stis: &[StyleDef], istd: u16) -> Option<bool> {
+    let mut cur = istd;
+    let mut flip = false;
+    let mut said = false;
+    for _ in 0..MAX_STYLE_CHAIN {
+        let Some(style) = stis.get(cur as usize) else {
+            break;
+        };
+        match style.vanish {
+            Some(0) => return Some(flip),
+            Some(1) => return Some(!flip),
+            Some(0x81) => {
+                flip = !flip;
+                said = true;
+            }
+            _ => {}
+        }
+        if style.base == 0x0FFF || style.base == cur {
+            break;
+        }
+        cur = style.base;
+    }
+    said.then_some(flip)
+}
+
+/// A run's Hidden as far as the run itself can tell (#1348): its own
+/// `sprmCFVanish`, else its character style's chain. 0x80 defers to the
+/// style; 0x81 is the opposite of the character style's (off when it says
+/// nothing). `None` leaves it to the paragraph style.
+fn resolve_run_hidden(stis: &[StyleDef], vanish: Option<u8>, cistd: Option<u16>) -> Option<bool> {
+    let style = cistd.and_then(|i| style_chain_hidden(stis, i));
+    match vanish {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(0x81) => Some(!style.unwrap_or(false)),
+        _ => style,
+    }
 }
 
 /// Ancestors a based-on walk follows before giving up on a malformed or
@@ -2556,6 +2624,20 @@ fn parse_stsh(stsh: &[u8], format: DocFormat) -> Vec<StyleDef> {
             // fixed STDF part comes the 2-byte-counted UTF-16 name (plus its
             // null), then the 2-byte-aligned UPX array — UPX[0] is `istd +
             // grpprl`, the same sprm stream the paragraph walker reads.
+            // A character style (sgc 2) has its CHPX UPX alone; a paragraph
+            // style's CHPX is its UPX[1] — the style's Hidden (#1348).
+            if sgc == 2 && format == DocFormat::Word97 {
+                if let Some(cch) = u16_at(std, cb_std_base) {
+                    let mut upx = cb_std_base + 2 + (cch as usize + 1) * 2;
+                    upx += upx & 1;
+                    if let Some(cb_upx) = u16_at(std, upx) {
+                        let g = std.get(upx + 2..upx + 2 + cb_upx as usize).unwrap_or(&[]);
+                        let mut chp = CharFmt::default();
+                        apply_chp_sprms(g, &mut chp);
+                        def.vanish = chp.vanish;
+                    }
+                }
+            }
             if sgc == 1 {
                 match format {
                     DocFormat::Word97 => {
@@ -2570,6 +2652,16 @@ fn parse_stsh(stsh: &[u8], format: DocFormat) -> Vec<StyleDef> {
                                     def.outline = props.outline;
                                     def.ilfo = props.ilfo;
                                     def.ilvl = props.ilvl;
+                                }
+                                let mut chpx = upx + 2 + cb_upx as usize;
+                                chpx += chpx & 1;
+                                if let Some(cb_chpx) = u16_at(std, chpx) {
+                                    let g = std
+                                        .get(chpx + 2..chpx + 2 + cb_chpx as usize)
+                                        .unwrap_or(&[]);
+                                    let mut chp = CharFmt::default();
+                                    apply_chp_sprms(g, &mut chp);
+                                    def.vanish = chp.vanish;
                                 }
                             }
                         }
@@ -2615,6 +2707,7 @@ fn parse_stsh(stsh: &[u8], format: DocFormat) -> Vec<StyleDef> {
                                     walk_word6_sprms(g, |op, operand| match op {
                                         85 => def.bold = Some(operand[0]),
                                         86 => def.italic = Some(operand[0]),
+                                        92 => def.vanish = Some(operand[0]),
                                         _ => {}
                                     });
                                 }
@@ -2665,6 +2758,16 @@ struct CharFmt {
     /// Word also sets `sprmCFSpec` on such a run, but not in every CHPX of
     /// a document that shares them, so the placeholder alone is the cue.
     symbol: Option<(u16, u16)>,
+    /// `sprmCFVanish` (#1348): the run's own Hidden operand — 0 off, 1 on,
+    /// 0x80 the style's, 0x81 its opposite; `None` = not set.
+    vanish: Option<u8>,
+    /// `sprmCIstd`: the run's character style, whose `basedOn` chain may
+    /// set Hidden (#1348).
+    cistd: Option<u16>,
+    /// The run is Hidden (#1348) by its own operand or its character
+    /// style — settled as the character is kept ([`resolve_run_hidden`]);
+    /// `None` = neither says, the paragraph style decides at its end.
+    hidden: Option<bool>,
 }
 
 /// FC → [`CharFmt`] through the PlcfBteChpx and CHPX FKPs, memoizing the last
@@ -2755,6 +2858,8 @@ fn apply_chp_sprms(mut sprms: &[u8], fmt: &mut CharFmt) {
             0x0836 => fmt.italic = sprms[0] == 1 || sprms[0] == 0x81, // sprmCFItalic
             0x0800 => fmt.deleted = sprms[0] == 1,                  // sprmCFRMarkDel
             0x0801 => fmt.inserted = sprms[0] == 1,                 // sprmCFRMark
+            0x083C => fmt.vanish = Some(sprms[0]),                  // sprmCFVanish
+            0x4A30 => fmt.cistd = Some(u16::from_le_bytes([sprms[0], sprms[1]])), // sprmCIstd
             0x4A4F => fmt.ftc_ascii = Some(u16::from_le_bytes([sprms[0], sprms[1]])), // sprmCRgFtc0
             0x4A51 => fmt.ftc_other = Some(u16::from_le_bytes([sprms[0], sprms[1]])), // sprmCRgFtc2
             // sprmCSymbol: the font and the glyph code of an inserted symbol.
@@ -3354,9 +3459,52 @@ impl ParaAccum {
         }
     }
 
-    /// Flat text, formatting ignored (headings, table-structure decisions).
+    /// Flat text, formatting ignored (headings, table-structure decisions,
+    /// header/footer and note bodies) — a Hidden run's left out (#1348).
     fn plain(&self) -> String {
-        self.segments.iter().map(|(t, _)| t.as_str()).collect()
+        self.segments
+            .iter()
+            .filter(|(_, f)| f.hidden != Some(true))
+            .map(|(t, _)| t.as_str())
+            .collect()
+    }
+
+    /// Settle the paragraph's Hidden text (#1348), docling's
+    /// `_is_hidden_run` / `_is_hidden_paragraph` (docling#4958, the DOCX
+    /// backend's `docx_hidden`): a run its own operand and character style
+    /// say nothing about takes the paragraph style's chain. A paragraph
+    /// whose every text run is hidden is kept whole and `true` returned —
+    /// the caller layers it `invisible`; otherwise its hidden runs go.
+    fn settle_hidden(&mut self, stis: &[StyleDef], istd: u16) -> bool {
+        let para = style_chain_hidden(stis, istd).unwrap_or(false);
+        for (_, fmt) in self.segments.iter_mut() {
+            fmt.hidden = Some(fmt.hidden.unwrap_or(para));
+        }
+        let text = |hidden: bool| {
+            self.segments
+                .iter()
+                .any(|(t, f)| f.hidden == Some(hidden) && !t.trim().is_empty())
+        };
+        let fully = text(true) && !text(false);
+        if fully {
+            for (_, fmt) in self.segments.iter_mut() {
+                fmt.hidden = Some(false);
+            }
+        } else {
+            self.segments.retain(|(_, f)| f.hidden != Some(true));
+        }
+        // One merged run per visible formatting again.
+        for (_, fmt) in self.segments.iter_mut() {
+            fmt.hidden = None;
+        }
+        self.segments.dedup_by(|next, prev| {
+            let same = next.1 == prev.1;
+            if same {
+                prev.0.push_str(&next.0);
+            }
+            same
+        });
+        fully
     }
 
     /// Markdown text with `**bold**` / `*italic*` markers per run, whitespace
@@ -3398,6 +3546,45 @@ impl ParaAccum {
         out
     }
 
+    /// The paragraph's runs as docling's `.docx` read gives its text items
+    /// (#1347): raw text, one per change of bold / italic / link, the
+    /// paragraph's outer whitespace trimmed and empty runs dropped. A link
+    /// the Markdown would not print (#860) is no hyperlink here either.
+    fn runs(&self) -> Vec<docling_core::InlineRun> {
+        let mut runs: Vec<docling_core::InlineRun> = Vec::new();
+        for (text, fmt) in &self.segments {
+            let hyperlink = fmt
+                .link
+                .and_then(|i| self.links.get(i as usize))
+                .filter(|u| docling_core::hyperlink::is_safe_hyperlink(u))
+                .cloned();
+            match runs.last_mut() {
+                Some(last)
+                    if last.bold == fmt.bold
+                        && last.italic == fmt.italic
+                        && last.hyperlink == hyperlink =>
+                {
+                    last.text.push_str(text);
+                }
+                _ => runs.push(docling_core::InlineRun {
+                    text: text.clone(),
+                    bold: fmt.bold,
+                    italic: fmt.italic,
+                    hyperlink,
+                    ..Default::default()
+                }),
+            }
+        }
+        if let Some(first) = runs.first_mut() {
+            first.text = first.text.trim_start().to_string();
+        }
+        if let Some(last) = runs.last_mut() {
+            last.text = last.text.trim_end().to_string();
+        }
+        runs.retain(|r| !r.text.is_empty());
+        runs
+    }
+
     fn finish(
         &mut self,
         mark: char,
@@ -3433,8 +3620,16 @@ impl ParaAccum {
                 same
             });
         }
+        let hidden = self.settle_hidden(stis, props.istd);
+        if hidden && props.in_table {
+            // A fully hidden paragraph of a cell is cut out (docling's rich
+            // cell has no layer per paragraph); its mark still closes the
+            // cell.
+            self.segments.clear();
+        }
         let plain = self.plain();
         let markdown = self.markdown();
+        let runs = self.runs();
         let pictures = std::mem::take(&mut self.pictures);
         let textboxes = std::mem::take(&mut self.textboxes);
         let comments = std::mem::take(&mut self.comments);
@@ -3442,9 +3637,42 @@ impl ParaAccum {
         self.segments.clear();
         self.field_stack.clear();
         self.links.clear();
+        let layered = hidden && !props.in_table;
+        if layered {
+            // What came before (a pending table) stays on the body.
+            builder.flush(doc);
+        }
+        let start = doc.nodes.len();
         builder.paragraph(
-            plain, markdown, pictures, textboxes, comments, anchors, mark, props, stis, doc,
+            plain, markdown, runs, pictures, textboxes, comments, anchors, mark, props, stis, doc,
         );
+        if layered {
+            hide_nodes(&mut doc.nodes[start..]);
+        }
+    }
+}
+
+/// Put a fully hidden paragraph's nodes on the `invisible` layer (#1348) —
+/// kept, out of the default exports, as the DOCX and ODT backends do: a list
+/// item through its own layer (so its list stays one list), a bookmark
+/// anchor left as it is, any other node wrapped.
+fn hide_nodes(nodes: &mut [Node]) {
+    for node in nodes {
+        match node {
+            Node::Furniture { .. } | Node::Anchor { .. } => {}
+            Node::ListItem { layer, .. } => {
+                if layer.is_none() {
+                    *layer = Some(docling_core::ContentLayer::Invisible);
+                }
+            }
+            _ => {
+                let inner = std::mem::replace(node, Node::PageBreak);
+                *node = Node::Furniture {
+                    layer: docling_core::ContentLayer::Invisible,
+                    inner: Box::new(inner),
+                };
+            }
+        }
     }
 }
 
@@ -3577,6 +3805,7 @@ impl NodeBuilder {
         &mut self,
         plain: String,
         markdown: String,
+        runs: Vec<docling_core::InlineRun>,
         pictures: Vec<(bool, Option<PictureImage>)>,
         textboxes: Vec<Vec<Node>>,
         comments: Vec<usize>,
@@ -3900,7 +4129,23 @@ impl NodeBuilder {
             }
             self.last_ilfo = None;
         } else {
-            doc.push(Node::Paragraph { text });
+            // A body paragraph of mixed formatting or with a link is
+            // docling's inline group of formatted text items (#1347) — the
+            // JSON writes its runs ([`DoclingDocument::inline_run_items`]);
+            // the Markdown prints the same `text` either way.
+            let structured = runs.len() > 1
+                || runs
+                    .iter()
+                    .any(|r| r.bold || r.italic || r.hyperlink.is_some());
+            if structured {
+                doc.push(Node::InlineGroup {
+                    unwrapped: false,
+                    runs,
+                    md_text: text,
+                });
+            } else {
+                doc.push(Node::Paragraph { text });
+            }
             self.last_ilfo = None;
             self.run_base = None;
         }
@@ -4408,6 +4653,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 '\r',
                 props,
                 &stis,
@@ -4472,6 +4718,7 @@ mod tests {
                 builder.paragraph(
                     text.into(),
                     text.into(),
+                    Vec::new(),
                     pictures,
                     Vec::new(),
                     Vec::new(),
@@ -5138,6 +5385,7 @@ mod tests {
                 builder.paragraph(
                     text.into(),
                     text.into(),
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),

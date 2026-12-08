@@ -66,6 +66,7 @@ impl Fmt {
             },
             code: false,
             formula: false,
+            hyperlink: None,
         }
     }
 }

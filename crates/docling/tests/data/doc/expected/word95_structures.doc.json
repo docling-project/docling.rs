@@ -154,8 +154,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Charlie D\t\t\tEcho Fox**",
-      "text": "**Charlie D\t\t\tEcho Fox**"
+      "orig": "Charlie D\t\t\tEcho Fox",
+      "text": "Charlie D\t\t\tEcho Fox",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/3",
@@ -178,8 +185,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Echo Foxt\t\t\tGolf Hot**",
-      "text": "**Echo Foxt\t\t\tGolf Hot**"
+      "orig": "Echo Foxt\t\t\tGolf Hot",
+      "text": "Echo Foxt\t\t\tGolf Hot",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/5",
@@ -202,8 +216,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Golf Hot\t\t\tAlpha**",
-      "text": "**Golf Hot\t\t\tAlpha**"
+      "orig": "Golf Hot\t\t\tAlpha",
+      "text": "Golf Hot\t\t\tAlpha",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/7",

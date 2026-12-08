@@ -120,8 +120,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**BOLD TEXT**",
-      "text": "**BOLD TEXT**"
+      "orig": "BOLD TEXT",
+      "text": "BOLD TEXT",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/6",
@@ -132,8 +139,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***Italic text***",
-      "text": "***Italic text***"
+      "orig": "Italic text",
+      "text": "Italic text",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/7",
@@ -144,8 +158,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***Underligned***",
-      "text": "***Underligned***"
+      "orig": "Underligned",
+      "text": "Underligned",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     }
   ],
   "pictures": [],

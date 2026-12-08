@@ -355,6 +355,7 @@ fn runs_inline(runs: &[Run]) -> Vec<InlineRun> {
             },
             code: false,
             formula: false,
+            hyperlink: None,
         })
         .collect()
 }

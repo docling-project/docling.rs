@@ -1900,6 +1900,7 @@ impl Fmt {
             script: self.script,
             code: self.code,
             formula: false,
+            hyperlink: None,
         }
     }
 }
