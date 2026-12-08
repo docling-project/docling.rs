@@ -1418,7 +1418,136 @@ fn math_symbol(name: &str) -> Option<&'static str> {
     })
 }
 
+/// A plain delimiter pair's kind: `( )`, `[ ]`, `\{ \}`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delim {
+    Paren,
+    Bracket,
+    Brace,
+}
+
+impl Delim {
+    /// The Typst spellings of the pair, escaped like a literal delimiter.
+    fn typst(self) -> (&'static str, &'static str) {
+        match self {
+            Delim::Paren => ("\\(", "\\)"),
+            Delim::Bracket => ("\\[", "\\]"),
+            Delim::Brace => ("\\{", "\\}"),
+        }
+    }
+}
+
 impl MathParser {
+    /// #1345: a plain delimiter pair — `(…)`, `[…]`, `\{…\}`, the opener
+    /// just read — around its matching closer becomes Typst's scaling
+    /// `lr(…)`, as `\left…\right` does (#1273). TeX never stretches a plain
+    /// delimiter, but Typst does stretch a matched pair, and only an escaped
+    /// glyph keeps it small — so `(\frac{-12}{65})` printed small
+    /// parentheses next to a full-height fraction. `None` (the opener stays
+    /// an escaped literal) when the closer is not found at this group level
+    /// before a `}` closing the group, an alignment `&` or a row break
+    /// `\\`, when the pairs interleave (`[a, b)`), or when the body is
+    /// empty or outside the subset. A `\left`/`\right`/`\big…` delimiter is
+    /// part of its own command, never one end of a plain pair.
+    fn delimited(&mut self, kind: Delim) -> Option<String> {
+        let (close_at, close_len) = self.plain_closer(kind)?;
+        let body: String = self.chars[self.pos..close_at].iter().collect();
+        let body = math_cell(&body)?;
+        if body.is_empty() {
+            return None;
+        }
+        self.pos = close_at + close_len;
+        let (open, close) = kind.typst();
+        Some(format!("lr({open} {} {close})", call_arg(&body)))
+    }
+
+    /// The index and length of the closer matching the plain opener just
+    /// read (see [`Self::delimited`]).
+    fn plain_closer(&self, kind: Delim) -> Option<(usize, usize)> {
+        let chars = &self.chars;
+        let mut stack: Vec<Delim> = Vec::new();
+        let mut braces = 0usize;
+        let mut k = self.pos;
+        // Close `d` at `k` (`len` chars): the pair's end, a nested pair's,
+        // or a mismatch.
+        let close = |stack: &mut Vec<Delim>, d: Delim, k: usize, len: usize| match stack.last() {
+            None if d == kind => Some(Some((k, len))),
+            Some(&top) if top == d => {
+                stack.pop();
+                Some(None)
+            }
+            _ => None,
+        };
+        while k < chars.len() {
+            let c = chars[k];
+            if c == '\\' {
+                let start = k + 1;
+                let mut e = start;
+                while e < chars.len() && chars[e].is_ascii_alphabetic() {
+                    e += 1;
+                }
+                if e == start {
+                    e = (start + 1).min(chars.len());
+                }
+                let name: String = chars[start..e].iter().collect();
+                k = e;
+                match name.as_str() {
+                    "\\" | "cr" if braces == 0 => return None,
+                    "{" | "lbrace" if braces == 0 => stack.push(Delim::Brace),
+                    "}" | "rbrace" if braces == 0 => {
+                        if let Some(found) =
+                            close(&mut stack, Delim::Brace, start - 1, e - start + 1)?
+                        {
+                            return Some(found);
+                        }
+                    }
+                    // The delimiter after these belongs to the command.
+                    "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr"
+                    | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" => {
+                        while k < chars.len() && chars[k].is_whitespace() {
+                            k += 1;
+                        }
+                        if chars.get(k) == Some(&'\\') {
+                            k += 1;
+                            let s = k;
+                            while k < chars.len() && chars[k].is_ascii_alphabetic() {
+                                k += 1;
+                            }
+                            if k == s {
+                                k += 1;
+                            }
+                        } else {
+                            k += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '{' => braces += 1,
+                '}' if braces == 0 => return None,
+                '}' => braces -= 1,
+                '&' if braces == 0 => return None,
+                '(' if braces == 0 => stack.push(Delim::Paren),
+                '[' if braces == 0 => stack.push(Delim::Bracket),
+                ')' | ']' if braces == 0 => {
+                    let d = if c == ')' {
+                        Delim::Paren
+                    } else {
+                        Delim::Bracket
+                    };
+                    if let Some(found) = close(&mut stack, d, k, 1)? {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        None
+    }
+
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
     }
@@ -1575,7 +1704,18 @@ impl MathParser {
             c if c.is_alphabetic() => c.to_string(),
             '+' | '-' | '=' | '<' | '>' | ',' | ';' | ':' | '!' | '|' | '?' | '.' => c.to_string(),
             '*' => "∗".to_string(),
-            '(' | ')' | '[' | ']' | '/' => format!("\\{c}"),
+            '(' | '[' => {
+                let kind = if c == '(' {
+                    Delim::Paren
+                } else {
+                    Delim::Bracket
+                };
+                match self.delimited(kind) {
+                    Some(pair) => pair,
+                    None => format!("\\{c}"),
+                }
+            }
+            ')' | ']' | '/' => format!("\\{c}"),
             '~' => String::new(),
             c if !c.is_ascii() && !c.is_control() => c.to_string(),
             _ => return None,
@@ -1782,10 +1922,21 @@ impl MathParser {
             // in math keeps the body math, named arguments take `#` values.
             // Common in worked answers, so unsupported it sent the whole
             // formula back to raw LaTeX (#1255).
-            "boxed" => format!(
-                "box(stroke: #0.5pt, inset: #3pt, {})",
-                self.call_argument()?
-            ),
+            //
+            // #1345: math mode has no `box` (`unknown variable: box`), so
+            // the frame is the code-mode call, embedded with `#`, its body a
+            // nested block equation (`$ … $`, spaced): display style, as the
+            // worked answers it frames are display formulas, and a frame
+            // that encloses a fraction (an inline `$…$` would shrink it and
+            // `display(…)` overflows the frame). Commas inside are the
+            // equation's own, so the body needs no escaping.
+            "boxed" => {
+                let body = self.argument()?;
+                if body.is_empty() {
+                    return None;
+                }
+                format!("#box(stroke: 0.5pt, inset: 3pt, $ {body} $)")
+            }
             "dot" => format!("dot({})", self.call_argument()?),
             "ddot" => format!("dot.double({})", self.call_argument()?),
             // `\left X … \right Y`: Typst's `lr` scales its first and last
@@ -1823,7 +1974,12 @@ impl MathParser {
             " " => "space".to_string(),
             "quad" => "quad".to_string(),
             "qquad" => "wide".to_string(),
-            "{" | "}" | "%" | "&" | "#" | "$" | "_" => format!("\\{name}"),
+            "{" | "lbrace" => match self.delimited(Delim::Brace) {
+                Some(pair) => pair,
+                None => "\\{".to_string(),
+            },
+            "rbrace" => "\\}".to_string(),
+            "}" | "%" | "&" | "#" | "$" | "_" => format!("\\{name}"),
             "|" => "‖".to_string(),
             _ => return None,
         })
@@ -2058,7 +2214,7 @@ mod tests {
         );
         assert_eq!(
             latex_to_typst_math(r"\mathrm{d}x \text{ if } f'(x)").as_deref(),
-            Some("\"d\" x \" if \" f' \\( x \\)")
+            Some("\"d\" x \" if \" f' lr(\\( x \\))")
         );
         // Outside the subset → verbatim LaTeX.
         assert_eq!(latex_to_typst_math(r"\begin{weird}a&b\end{weird}"), None);
@@ -2086,14 +2242,17 @@ mod tests {
         assert_eq!(t(r"x_{12}^3.5").as_deref(), Some("x_(12)^(3) . 5"));
         assert_eq!(
             t(r"x=\boxed{3}").as_deref(),
-            Some("x = box(stroke: #0.5pt, inset: #3pt, 3)")
+            Some("x = #box(stroke: 0.5pt, inset: 3pt, $ 3 $)")
         );
         assert_eq!(
             t(r"\boxed{-\frac5{21}}").as_deref(),
-            Some("box(stroke: #0.5pt, inset: #3pt, - frac(5, 21))")
+            Some("#box(stroke: 0.5pt, inset: 3pt, $ - frac(5, 21) $)")
         );
-        // A top-level `,` would split the call's arguments.
-        assert_eq!(t(r"\boxed{a,b}"), None);
+        // A top-level `,` is escaped, not an argument separator (#1345).
+        assert_eq!(
+            t(r"\boxed{a,b}").as_deref(),
+            Some(r"#box(stroke: 0.5pt, inset: 3pt, $ a , b $)")
+        );
         let out = typ(vec![
             para("$$E = mc^2$$"),
             para(r"Inline $\alpha$ and $\weird$ and $5 apples."),
@@ -2112,6 +2271,56 @@ mod tests {
 
     /// #1273: row environments, `cases`, matrices, `array` and scaling
     /// `\left…\right` delimiters.
+    /// #1345: `\boxed` is the code-mode `#box` around a nested equation
+    /// (math mode has no `box`), and a balanced plain pair scales as `lr`
+    /// — never across `&` / `\\`, never an unmatched or interleaved one, and
+    /// never a parenthesis inside `\text{}` or a `\left…\right` twice.
+    #[test]
+    fn boxed_compiles_and_plain_pairs_scale() {
+        let t = |s: &str| latex_to_typst_math(s);
+        assert_eq!(
+            t(r"\boxed{x = \frac{1}{2}}").as_deref(),
+            Some("#box(stroke: 0.5pt, inset: 3pt, $ x = frac(1, 2) $)")
+        );
+        assert_eq!(
+            t(r"A = \left(\frac{-12}{65}\right) = (\frac{-12}{65}) + \{\frac{a}{b}\} + [\frac{c}{d}]")
+                .as_deref(),
+            Some(
+                r"A = lr(\( frac(- 12, 65) \)) = lr(\( frac(- 12, 65) \)) + lr(\{ frac(a, b) \}) + lr(\[ frac(c, d) \])"
+            )
+        );
+        // Nested pairs, each its own `lr`; a comma inside is escaped.
+        assert_eq!(
+            t(r"((a+b)[c, d])").as_deref(),
+            Some(r"lr(\( lr(\( a + b \)) lr(\[ c \, d \]) \))")
+        );
+        // Unmatched, interleaved and empty pairs stay escaped literals.
+        assert_eq!(t(r"(a").as_deref(), Some(r"\( a"));
+        assert_eq!(t(r"a)").as_deref(), Some(r"a \)"));
+        assert_eq!(t(r"[a, b)").as_deref(), Some(r"\[ a , b \)"));
+        assert_eq!(t(r"f()").as_deref(), Some(r"f \( \)"));
+        // A pair split by `&` or `\\` is not paired; a parenthesis in
+        // `\text{}` is text; `\left(…\right)` is one `lr`.
+        assert_eq!(
+            t(r"\begin{aligned} f(x) &= (a & b) \\ g &= \text{(} \end{aligned}").as_deref(),
+            Some(r#"f lr(\( x \)) & = \( a & b \) \ g & = "(""#)
+        );
+        assert_eq!(
+            t(r"\left(\frac{a}{b}\right)").as_deref(),
+            Some(r"lr(\( frac(a, b) \))")
+        );
+        assert_eq!(t(r"\bigl( x \bigr)").as_deref(), Some(r"\( x \)"));
+        assert_eq!(
+            t(r"(\left[ x \right))").as_deref(),
+            Some(r"lr(\( lr(\[ x \)) \))")
+        );
+        // Inside `\boxed` in an aligned row.
+        assert_eq!(
+            t(r"\begin{aligned} x &= \boxed{(\frac37)} \end{aligned}").as_deref(),
+            Some(r"x & = #box(stroke: 0.5pt, inset: 3pt, $ lr(\( frac(3, 7) \)) $)")
+        );
+    }
+
     #[test]
     fn environments_and_scaling_delimiters() {
         let t = |s: &str| latex_to_typst_math(s);
@@ -2121,7 +2330,7 @@ mod tests {
             t("\\begin{aligned}\n213 \\times 4 &= (200 \\times 4) + (10 \\times 4) + (3 \\times 4)\\\\\n&= 800 + 40 + 12\\\\[2pt]\n&= 852\n\\end{aligned}")
                 .as_deref(),
             Some(
-                "213 × 4 & = \\( 200 × 4 \\) + \\( 10 × 4 \\) + \\( 3 × 4 \\) \\ \
+                "213 × 4 & = lr(\\( 200 × 4 \\)) + lr(\\( 10 × 4 \\)) + lr(\\( 3 × 4 \\)) \\ \
                  & = 800 + 40 + 12 \\ & = 852"
             )
         );
@@ -2216,7 +2425,7 @@ mod tests {
         // `\boxed` next to multiline math and inside a cell (#1255).
         assert_eq!(
             t(r"\begin{aligned} x &= \boxed{\frac37} \end{aligned}").as_deref(),
-            Some("x & = box(stroke: #0.5pt, inset: #3pt, frac(3, 7))")
+            Some("x & = #box(stroke: 0.5pt, inset: 3pt, $ frac(3, 7) $)")
         );
         // Multiline rows are a display; inline they stay LaTeX.
         let out = typ(vec![
