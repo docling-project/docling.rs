@@ -26,6 +26,72 @@ use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
 
+/// An image [`MarkdownBackend::collect_inline`] met inside a paragraph or a
+/// table cell (#1346): its destination and title, resolved by the caller,
+/// which holds the image policy.
+struct InlineImage {
+    dest: String,
+    title: String,
+}
+
+thread_local! {
+    /// The images of the paragraph or table cell being collected — `None`
+    /// outside [`collect_images`], where an inline image keeps its source
+    /// syntax (a heading, a list item).
+    static INLINE_IMAGES: std::cell::RefCell<Option<Vec<InlineImage>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with the inline-image collector on, returning what it gathered.
+/// The previous collector is restored afterwards, so a nested collection
+/// (none today) could not steal the outer one's images.
+fn collect_images<R>(f: impl FnOnce() -> R) -> (R, Vec<InlineImage>) {
+    let outer = INLINE_IMAGES.with(|c| c.replace(Some(Vec::new())));
+    let r = f();
+    let got = INLINE_IMAGES.with(|c| c.replace(outer)).unwrap_or_default();
+    (r, got)
+}
+
+/// Record an inline image with the active collector; `false` when none is on.
+fn record_image(dest: &str, title: &str) -> bool {
+    INLINE_IMAGES.with(|c| match c.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push(InlineImage {
+                dest: dest.to_string(),
+                title: title.to_string(),
+            });
+            true
+        }
+        None => false,
+    })
+}
+
+/// A picture's text in a table cell (#760, docling#4777): docling's rich
+/// cell prints it with its title caption ahead of the placeholder; the alt
+/// text is not part of it.
+fn cell_image_text(title: &str) -> String {
+    if title.is_empty() {
+        "<!-- image -->".to_string()
+    } else {
+        format!("{title}  <!-- image -->")
+    }
+}
+
+/// The picture of an inline image, as [`MarkdownBackend::lone_image_picture`]
+/// builds a lone one's: the title its caption, the bytes when the policy
+/// resolves the destination (#646, #1276's in-memory assets).
+fn inline_picture(img: &InlineImage, images: &dyn ImageResolver) -> Node {
+    Node::Picture {
+        caption: Some(escape_text(&img.title)).filter(|t| !t.is_empty()),
+        caption_href: None,
+        image: images.resolve(&img.dest),
+        classification: None,
+        description: None,
+        caption_parent: docling_core::CaptionParent::Container,
+        caption_location: None,
+    }
+}
+
 #[derive(Default)]
 pub struct MarkdownBackend {
     /// Emit cleaner, more conformant Markdown rather than docling-legacy output.
@@ -1476,12 +1542,21 @@ impl MarkdownBackend {
                         out.extend(nodes);
                         continue;
                     }
-                    let runs = self.collect_inline(events, i, false);
+                    // An image among other inline content (#1346) is a
+                    // picture too: its alt text stays in the sentence where
+                    // the image stood and the picture follows the paragraph —
+                    // the HTML flat walk's rule for a `<p>`'s `<img>` (#1177).
+                    // The item tree nests it in the paragraph's inline group,
+                    // as docling 2.157's Markdown backend does; the flat
+                    // nodes have no inline picture, and cutting the sentence
+                    // around it would break the formatting markers it sits in.
+                    let (runs, pictures) = collect_images(|| self.collect_inline(events, i, false));
                     consume_end(events, i);
                     let text = self.block_text(&runs);
                     if !text.is_empty() {
                         out.push(Node::Paragraph { text });
                     }
+                    out.extend(pictures.iter().map(|p| inline_picture(p, images)));
                 }
                 Event::Start(Tag::Heading { level, .. }) => {
                     let lvl = heading_level(*level);
@@ -1544,7 +1619,7 @@ impl MarkdownBackend {
                 }
                 Event::Start(Tag::Table(_)) => {
                     *i += 1;
-                    self.parse_table(events, i, out);
+                    self.parse_table(events, i, out, images);
                 }
                 _ => {
                     *i += 1;
@@ -1714,13 +1789,22 @@ impl MarkdownBackend {
         }
     }
 
-    fn parse_table(&self, events: &[Event], i: &mut usize, out: &mut Vec<Node>) {
+    fn parse_table(
+        &self,
+        events: &[Event],
+        i: &mut usize,
+        out: &mut Vec<Node>,
+        images: &dyn ImageResolver,
+    ) {
         let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut blocks: Vec<Vec<Vec<Node>>> = Vec::new();
         while *i < events.len() {
             match &events[*i] {
                 Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
                     *i += 1;
-                    rows.push(self.parse_table_row(events, i));
+                    let (cells, cell_blocks) = self.parse_table_row(events, i, images);
+                    rows.push(cells);
+                    blocks.push(cell_blocks);
                 }
                 Event::End(TagEnd::Table) => {
                     *i += 1;
@@ -1732,13 +1816,22 @@ impl MarkdownBackend {
             }
         }
         if !rows.is_empty() {
+            // A cell with an image is rich (#1346): its picture is a block of
+            // the cell, as docling's `RichTableCell` holds it, so the exports
+            // that render a cell's blocks (Typst, LaTeX, DocLang) carry the
+            // image; the Markdown keeps the cell's `<!-- image -->` text.
+            let cell_blocks = blocks
+                .iter()
+                .flatten()
+                .any(|b| !b.is_empty())
+                .then_some(blocks);
             out.push(Node::Table(Table {
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,
                 location: None,
                 structure: None,
-                cell_blocks: None,
+                cell_blocks,
                 cells: None,
                 caption: None,
                 caption_parent: Default::default(),
@@ -1748,15 +1841,47 @@ impl MarkdownBackend {
         }
     }
 
-    fn parse_table_row(&self, events: &[Event], i: &mut usize) -> Vec<String> {
+    /// One row's cell texts, and each cell's blocks: a
+    /// [`docling_core::rich_cell_group`] of its text and pictures when it
+    /// holds an image, else none.
+    fn parse_table_row(
+        &self,
+        events: &[Event],
+        i: &mut usize,
+        images: &dyn ImageResolver,
+    ) -> (Vec<String>, Vec<Vec<Node>>) {
         let mut cells = Vec::new();
+        let mut blocks = Vec::new();
         while *i < events.len() {
             match &events[*i] {
                 Event::Start(Tag::TableCell) => {
                     *i += 1;
-                    let runs = self.collect_inline(events, i, true);
+                    let (runs, pictures) = collect_images(|| self.collect_inline(events, i, true));
                     consume_end(events, i);
-                    cells.push(self.join_runs(&runs, true));
+                    let text = self.join_runs(&runs, true);
+                    blocks.push(if pictures.is_empty() {
+                        Vec::new()
+                    } else {
+                        // The cell's text without its image placeholders,
+                        // then its pictures.
+                        let mut stripped = text.clone();
+                        for p in &pictures {
+                            stripped = stripped.replacen(&cell_image_text(&p.title), "\0", 1);
+                        }
+                        let rest = stripped
+                            .split('\0')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let mut children = Vec::new();
+                        if !rest.is_empty() {
+                            children.push(Node::Paragraph { text: rest });
+                        }
+                        children.extend(pictures.iter().map(|p| inline_picture(p, images)));
+                        vec![docling_core::rich_cell_group(children)]
+                    });
+                    cells.push(text);
                 }
                 Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
                     *i += 1;
@@ -1767,7 +1892,7 @@ impl MarkdownBackend {
                 }
             }
         }
-        cells
+        (cells, blocks)
     }
 
     // -----------------------------------------------------------------------
@@ -1881,16 +2006,18 @@ impl MarkdownBackend {
                     *i += 1;
                     let alt = self.join_runs(&self.collect_inline(events, i, table), table);
                     consume_end(events, i);
-                    runs.push(if table {
-                        // A picture in a table cell (#760, docling#4777):
-                        // docling's rich cell prints it with its title
-                        // caption ahead of the placeholder; the alt text is
-                        // not part of it.
-                        if title.is_empty() {
-                            "<!-- image -->".to_string()
-                        } else {
-                            format!("{title}  <!-- image -->")
+                    // Under a paragraph's or cell's collector the image is a
+                    // picture the caller emits (#1346); a paragraph keeps the
+                    // alt text in its place.
+                    let collected = record_image(&url, title);
+                    if collected && !table {
+                        if !alt.is_empty() {
+                            runs.push(alt);
                         }
+                        continue;
+                    }
+                    runs.push(if table {
+                        cell_image_text(title)
                     } else {
                         format!("![{alt}]({url})")
                     });
