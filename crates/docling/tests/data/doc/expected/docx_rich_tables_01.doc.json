@@ -95,8 +95,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Changes to the DOCLANG Core Spec**",
-      "text": "**Changes to the DOCLANG Core Spec**"
+      "orig": "Changes to the DOCLANG Core Spec",
+      "text": "Changes to the DOCLANG Core Spec",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/1",
@@ -171,8 +178,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Phase 1**",
-      "text": "**Phase 1**"
+      "orig": "Phase 1",
+      "text": "Phase 1",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/7",
@@ -183,8 +197,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Phase 2**",
-      "text": "**Phase 2**"
+      "orig": "Phase 2",
+      "text": "Phase 2",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/8",

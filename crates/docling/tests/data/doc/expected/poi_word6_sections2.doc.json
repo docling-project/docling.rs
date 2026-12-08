@@ -33,10 +33,7 @@
         "$ref": "#/texts/4"
       },
       {
-        "$ref": "#/texts/5"
-      },
-      {
-        "$ref": "#/texts/6"
+        "$ref": "#/groups/0"
       },
       {
         "$ref": "#/texts/7"
@@ -51,10 +48,7 @@
         "$ref": "#/texts/10"
       },
       {
-        "$ref": "#/texts/11"
-      },
-      {
-        "$ref": "#/texts/12"
+        "$ref": "#/groups/1"
       },
       {
         "$ref": "#/texts/13"
@@ -66,7 +60,13 @@
         "$ref": "#/texts/15"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/texts/16"
+      },
+      {
+        "$ref": "#/texts/17"
+      },
+      {
+        "$ref": "#/groups/2"
       }
     ],
     "content_layer": "body",
@@ -81,7 +81,41 @@
       },
       "children": [
         {
-          "$ref": "#/texts/16"
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/texts/6"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/11"
+        },
+        {
+          "$ref": "#/texts/12"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/18"
         }
       ],
       "content_layer": "furniture",
@@ -99,8 +133,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**STATEMENT  OF  INSOLVENCY  PRACTICE  10  (SCOTLAND)**",
-      "text": "**STATEMENT  OF  INSOLVENCY  PRACTICE  10  (SCOTLAND)**"
+      "orig": "STATEMENT  OF  INSOLVENCY  PRACTICE  10  (SCOTLAND)",
+      "text": "STATEMENT  OF  INSOLVENCY  PRACTICE  10  (SCOTLAND)",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/1",
@@ -111,8 +152,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**PROXY  FORMS**",
-      "text": "**PROXY  FORMS**"
+      "orig": "PROXY  FORMS",
+      "text": "PROXY  FORMS",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/2",
@@ -123,8 +171,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**SCOTLAND**",
-      "text": "**SCOTLAND**"
+      "orig": "SCOTLAND",
+      "text": "SCOTLAND",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/3",
@@ -153,17 +208,43 @@
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "3\t**Corporate Insolvency - Proxies**",
-      "text": "3\t**Corporate Insolvency - Proxies**"
+      "orig": "3",
+      "text": "3",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/6",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "\tCorporate Insolvency - Proxies",
+      "text": "\tCorporate Insolvency - Proxies",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/7",
       "parent": {
         "$ref": "#/body"
       },
@@ -175,7 +256,7 @@
       "text": "3.1\tRule 7.15(2) of the Insolvency (Scotland) Rules 1986 (“the Rules”) stipulates that, when notice is given of a meeting to be held in corporate insolvency proceedings and forms of proxy are sent out with the notice, no form so sent out shall have inserted in it the name or description of any person.  No proxy form, therefore, should have inserted in it the name or description of any person for appointment as an insolvency office holder, either solely or jointly, or for appointment as a member of a committee, or as proxy holder."
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/8",
       "parent": {
         "$ref": "#/body"
       },
@@ -187,7 +268,7 @@
       "text": "3.2\tMembers who send out proxy forms should ensure that no part of the form is pre-completed with the name or description of any person (except for the title of the proceedings, which may be inserted for the convenience of the person completing the form)."
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/9",
       "parent": {
         "$ref": "#/body"
       },
@@ -199,7 +280,7 @@
       "text": "3.3\tWhen a member advises on the sending out of proxy forms he is required to take all reasonable steps to ensure that no part of the form is pre-completed with the name or description of any person.  If the person whom a member is advising refuses to accept the member’s advice in this regard the member should ensure that he has put his advice in writing so that he can demonstrate that he has given advice consistent with the law."
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },
@@ -211,19 +292,45 @@
       "text": "3.4\tRule 7.16(2) of the Rules stipulates that a proxy may be lodged at or before the meeting at which it is to be used."
     },
     {
-      "self_ref": "#/texts/10",
+      "self_ref": "#/texts/11",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "4\t**Individual Insolvency - Mandates**",
-      "text": "4\t**Individual Insolvency - Mandates**"
+      "orig": "4\t",
+      "text": "4\t",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
-      "self_ref": "#/texts/11",
+      "self_ref": "#/texts/12",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Individual Insolvency - Mandates",
+      "text": "Individual Insolvency - Mandates",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/13",
       "parent": {
         "$ref": "#/body"
       },
@@ -235,7 +342,7 @@
       "text": "4.1\tParagraph 11 of Schedule 6 to the Bankruptcy (Scotland) Act 1985 provides that a creditor may authorise in writing any person to represent him at a meeting and such authorisation must be lodged with the interim trustee or, as the case may be, the permanent trustee before the commencement of the meeting.  There is no form of mandate prescribed by legislation.  It should be noted that although the prescribed form of statement of claim provides for the insertion of the name and address of the authorised person, this does not amount to a mandate.  There is no legal requirement for members to send mandate forms to creditors (or, indeed, statement of claim forms except where obliged to do so in agency cases by the contract entered into with the Accountant in Bankruptcy)."
     },
     {
-      "self_ref": "#/texts/12",
+      "self_ref": "#/texts/14",
       "parent": {
         "$ref": "#/body"
       },
@@ -247,7 +354,7 @@
       "text": "4.2\tMembers who chose to send out mandate forms should ensure that no part of the form is pre-completed with the name or description of any person (except for the title of the proceedings, which may be inserted for the convenience of the person completing the form)."
     },
     {
-      "self_ref": "#/texts/13",
+      "self_ref": "#/texts/15",
       "parent": {
         "$ref": "#/body"
       },
@@ -259,7 +366,7 @@
       "text": "4.3\tWhen a member advises on the sending out of mandate forms, he should take all reasonable steps to ensure that no part of the form is pre-completed with the name or description of any person.  If the person whom a member is advising refuses to accept the member’s advice in this regard, the member should ensure that he has put his advice in writing."
     },
     {
-      "self_ref": "#/texts/14",
+      "self_ref": "#/texts/16",
       "parent": {
         "$ref": "#/body"
       },
@@ -271,7 +378,7 @@
       "text": "4.4\tAlthough the statutory provision referred to in paragraph 4.1 does not apply to trust deeds, the statements of practice set out in paragraphs 4.2 and 4.3 should be followed in trust deed cases."
     },
     {
-      "self_ref": "#/texts/15",
+      "self_ref": "#/texts/17",
       "parent": {
         "$ref": "#/body"
       },
@@ -283,9 +390,9 @@
       "text": "Issued August 1997"
     },
     {
-      "self_ref": "#/texts/16",
+      "self_ref": "#/texts/18",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "furniture",

@@ -144,6 +144,7 @@ impl Para {
                 script: s.script,
                 code: false,
                 formula: false,
+                hyperlink: None,
             })
             .collect();
         Some(inline_paragraph_node(md, runs, false))

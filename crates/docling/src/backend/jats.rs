@@ -90,6 +90,7 @@ impl Fmt {
             script: self.script,
             code: false,
             formula: false,
+            hyperlink: None,
         }
     }
 }

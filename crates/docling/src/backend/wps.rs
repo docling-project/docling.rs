@@ -236,6 +236,7 @@ fn runs_inline(runs: &[Run]) -> Vec<InlineRun> {
             script: r.fmt.script,
             code: false,
             formula: false,
+            hyperlink: None,
         })
         .collect()
 }

@@ -708,6 +708,7 @@ fn inline_run(text: &str, fmt: Option<Formatting>) -> InlineRun {
         script: f.script,
         code: false,
         formula: false,
+        hyperlink: None,
     }
 }
 

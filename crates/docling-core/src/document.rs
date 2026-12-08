@@ -41,6 +41,13 @@ pub struct DoclingDocument {
     /// is written in Pandoc's own syntax; every other source keeps such text
     /// literal. Only the Pandoc export reads it.
     pub pandoc_citations: bool,
+    /// The JSON export writes a [`Node::InlineGroup`] as docling's `inline`
+    /// group of text items, one per run with its `formatting` and
+    /// `hyperlink` — a lone run as one formatted text item — instead of one
+    /// text item over the Markdown `md_text` (#1347). Set by the backends
+    /// without an item tree whose runs are the source's own (the legacy
+    /// `.doc` reader), where docling reads the document's `.docx` save.
+    pub inline_run_items: bool,
     /// What the file says about itself (#679): an EPUB's Dublin Core, an
     /// Office package's properties, a photo's EXIF, an audio file's tags —
     /// see [`crate::metadata`]. Read by the converter when
@@ -640,8 +647,8 @@ pub enum Script {
 /// One styled segment of a [`Node::InlineGroup`] — the docling.rs analogue of a
 /// `TextItem` inside an `InlineGroup`, carrying the ancestor formatting docling
 /// tracks. `text` is already whitespace-normalized/trimmed (one segment per
-/// source text node). A hyperlink is intentionally not stored: DocLang drops the
-/// target inside inline scope, keeping only the anchor text.
+/// source text node). DocLang drops a [`Self::hyperlink`] target inside
+/// inline scope, keeping only the anchor text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InlineRun {
     pub text: String,
@@ -654,6 +661,11 @@ pub struct InlineRun {
     /// An inline equation (`text` holds LaTeX): DocLang renders `<formula>…`,
     /// Markdown/JSON keep the `$…$` already baked into the group's `md_text`.
     pub formula: bool,
+    /// The run's link target — docling's `hyperlink` on the run's text item.
+    /// Only the JSON export reads it, and only under
+    /// [`DoclingDocument::inline_run_items`] (#1347); the Markdown link is
+    /// already in the group's `md_text`.
+    pub hyperlink: Option<String>,
 }
 
 /// A DocLang content layer other than the default `body` (see [`Node::Furniture`]).
@@ -1772,6 +1784,7 @@ impl DoclingDocument {
             compact_tables: false,
             picture_alt_text: false,
             pandoc_citations: false,
+            inline_run_items: false,
             metadata: Default::default(),
             metadata_output: Default::default(),
             page_break_placeholder: None,

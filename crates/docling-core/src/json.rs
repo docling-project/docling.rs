@@ -297,6 +297,7 @@ pub(crate) fn to_json_with_notes(doc: &DoclingDocument) -> (Value, Vec<TableData
 fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
     let mut b = Builder {
         note_keys,
+        inline_run_items: doc.inline_run_items,
         ..Builder::default()
     };
     // A backend that built docling's item tree ([`crate::tree`]) has already
@@ -1535,6 +1536,8 @@ struct Builder {
     /// ([`crate::tree::TreeItem::notes`]) — for the Pandoc writer only
     /// ([`to_json_with_notes`]); docling's JSON has no such fields.
     note_keys: bool,
+    /// [`DoclingDocument::inline_run_items`] (#1347).
+    inline_run_items: bool,
     texts: Vec<Item>,
     groups: Vec<Value>,
     tables: Vec<TableItem>,
@@ -2585,6 +2588,9 @@ impl Builder {
             }
             // A rich inline group is a text item over its Markdown text; the
             // structured runs are DocLang-only, so the JSON matches a paragraph.
+            Node::InlineGroup { runs, .. } if self.inline_run_items && !runs.is_empty() => {
+                Some(self.add_inline_runs(runs, parent))
+            }
             Node::InlineGroup { md_text, .. } => {
                 Some(self.add_text("text", md_text, parent, json!({})))
             }
@@ -2601,6 +2607,28 @@ impl Builder {
             } => {
                 let item = self.add_node(inner, parent)?;
                 self.set_layer(&item, "notes");
+                Some(item)
+            }
+            // A fully hidden paragraph (#1348): docling keeps it on the
+            // `invisible` layer, the item and everything under it.
+            Node::Furniture {
+                layer: ContentLayer::Invisible,
+                inner,
+            } if self.inline_run_items => {
+                let mark = (self.texts.len(), self.groups.len());
+                let item = self.add_node(inner, parent)?;
+                let (t, g) = mark;
+                for (k, text) in self.texts[t..].iter_mut().enumerate() {
+                    if let Some(obj) = text.value_mut(t + k).as_object_mut() {
+                        obj.insert("content_layer".into(), json!("invisible"));
+                    }
+                }
+                for group in &mut self.groups[g..] {
+                    if let Some(obj) = group.as_object_mut() {
+                        obj.insert("content_layer".into(), json!("invisible"));
+                    }
+                }
+                self.set_layer(&item, "invisible");
                 Some(item)
             }
             Node::Furniture { .. } => None,
@@ -2868,6 +2896,60 @@ impl Builder {
     /// Move an already-emitted item onto a content layer. Notes are single
     /// text items today; a deeper notes subtree would need its children moved
     /// too, and no backend builds one.
+    /// A [`Node::InlineGroup`]'s runs as docling writes a paragraph of mixed
+    /// formatting (#1347): an `inline` group of `text` items, each with its
+    /// `formatting` and `hyperlink`; a lone run is one such text item.
+    fn add_inline_runs(&mut self, runs: &[crate::InlineRun], parent: &str) -> String {
+        let extra = |run: &crate::InlineRun| {
+            let mut m = serde_json::Map::new();
+            m.insert(
+                "formatting".into(),
+                formatting_json(&crate::tree::Formatting {
+                    bold: run.bold,
+                    italic: run.italic,
+                    underline: run.underline,
+                    strikethrough: run.strike,
+                    script: run.script,
+                }),
+            );
+            if let Some(url) = &run.hyperlink {
+                m.insert("hyperlink".into(), json!(url));
+            }
+            Value::Object(m)
+        };
+        // The runs hold raw text; `add_text` takes the Markdown-escaped
+        // form ([`unescape_text`]'s inverse), so a literal `&lt;` or `\_`
+        // survives.
+        let escaped = |run: &crate::InlineRun| {
+            run.text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('_', "\\_")
+        };
+        if let [run] = runs {
+            return self.add_text("text", &escaped(run), parent, extra(run));
+        }
+        let self_ref = format!("#/groups/{}", self.groups.len());
+        self.groups.push(Value::Null);
+        let children: Vec<Value> = runs
+            .iter()
+            .map(|run| {
+                let r = self.add_text("text", &escaped(run), &self_ref, extra(run));
+                ref_value(&r)
+            })
+            .collect();
+        self.groups[group_index(&self_ref)] = json!({
+            "self_ref": self_ref,
+            "parent": { "$ref": parent },
+            "children": children,
+            "content_layer": "body",
+            "name": "group",
+            "label": "inline",
+        });
+        self_ref
+    }
+
     fn set_layer(&mut self, self_ref: &str, layer: &str) {
         if let Some(item) = self.item_mut(self_ref) {
             item["content_layer"] = json!(layer);

@@ -1131,8 +1131,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "*Docling should extract the list format when the formatting comes from the styles:*",
-      "text": "*Docling should extract the list format when the formatting comes from the styles:*"
+      "orig": "Docling should extract the list format when the formatting comes from the styles:",
+      "text": "Docling should extract the list format when the formatting comes from the styles:",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/43",

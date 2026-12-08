@@ -811,8 +811,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxxxxxxxxx xxxxxxxxxx***",
-      "text": "***xxxxxxxxxxxxxxxxx xxxxxxxxxx***"
+      "orig": "xxxxxxxxxxxxxxxxx xxxxxxxxxx",
+      "text": "xxxxxxxxxxxxxxxxx xxxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/17",
@@ -823,8 +830,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/18",
@@ -847,8 +861,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/20",
@@ -871,8 +892,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/22",
@@ -919,8 +947,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/26",
@@ -943,8 +978,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/28",
@@ -979,8 +1021,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/31",
@@ -1003,8 +1052,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\txx xxxxxxxx xx**",
-      "text": "**xxxxxxxxx\txx xxxxxxxx xx**"
+      "orig": "xxxxxxxxx\txx xxxxxxxx xx",
+      "text": "xxxxxxxxx\txx xxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/33",
@@ -1027,8 +1083,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx  \txx x xxxxxxxxx xx**",
-      "text": "**xxxxxxxxx  \txx x xxxxxxxxx xx**"
+      "orig": "xxxxxxxxx  \txx x xxxxxxxxx xx",
+      "text": "xxxxxxxxx  \txx x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/35",
@@ -1051,8 +1114,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xx xxx xxxxxxxxxxxxx xx**",
-      "text": "**xx xxx xxxxxxxxxxxxx xx**"
+      "orig": "xx xxx xxxxxxxxxxxxx xx",
+      "text": "xx xxx xxxxxxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/37",
@@ -1099,8 +1169,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xx xxx xxxxxxxxxxxxx xx**",
-      "text": "**xx xxx xxxxxxxxxxxxx xx**"
+      "orig": "xx xxx xxxxxxxxxxxxx xx",
+      "text": "xx xxx xxxxxxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/41",
@@ -1135,8 +1212,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxxxxxxxxxxxx xx**",
-      "text": "**xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxxxxxxxxxxxx xx**"
+      "orig": "xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxxxxxxxxxxxx xx",
+      "text": "xxxxxxxxxx xxxxxxxxxxx xxxxxxxxxxxxxxxxxx xxxx xxxxxxxxxxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/44",
@@ -1147,8 +1231,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxx xxxxxxxxxxxxx xx xxxxxxxx***",
-      "text": "***xxxxxx xxxxxxxxxxxxx xx xxxxxxxx***"
+      "orig": "xxxxxx xxxxxxxxxxxxx xx xxxxxxxx",
+      "text": "xxxxxx xxxxxxxxxxxxx xx xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/45",
@@ -1159,8 +1250,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/46",
@@ -1195,8 +1293,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/49",
@@ -1351,8 +1456,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/62",
@@ -1399,8 +1511,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/66",
@@ -1459,8 +1578,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/71",
@@ -1507,8 +1633,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxx xxxxxxx xxx xxxxxxxxxxxxxx***",
-      "text": "***xxxxxxxxxx xxxxxxx xxx xxxxxxxxxxxxxx***"
+      "orig": "xxxxxxxxxx xxxxxxx xxx xxxxxxxxxxxxxx",
+      "text": "xxxxxxxxxx xxxxxxx xxx xxxxxxxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/75",
@@ -1519,8 +1652,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/76",
@@ -1555,8 +1695,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/79",
@@ -1591,8 +1738,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/82",
@@ -1627,8 +1781,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxxx xxxxxxxx xxxxx xx xxxxxxx xxxxxxx x xxxxxxxx***",
-      "text": "***xxxxxxxxxxx xxxxxxxx xxxxx xx xxxxxxx xxxxxxx x xxxxxxxx***"
+      "orig": "xxxxxxxxxxx xxxxxxxx xxxxx xx xxxxxxx xxxxxxx x xxxxxxxx",
+      "text": "xxxxxxxxxxx xxxxxxxx xxxxx xx xxxxxxx xxxxxxx x xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/85",
@@ -1639,8 +1800,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/86",
@@ -1687,8 +1855,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/90",
@@ -1735,8 +1910,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxxxx xx xxxxxxx xxxxxxxx xxxx xxx xxxxxxxxxxx xxxxxxxxxxxx***",
-      "text": "***xxxxxxxxxxxx xx xxxxxxx xxxxxxxx xxxx xxx xxxxxxxxxxx xxxxxxxxxxxx***"
+      "orig": "xxxxxxxxxxxx xx xxxxxxx xxxxxxxx xxxx xxx xxxxxxxxxxx xxxxxxxxxxxx",
+      "text": "xxxxxxxxxxxx xx xxxxxxx xxxxxxxx xxxx xxx xxxxxxxxxxx xxxxxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/94",
@@ -1747,8 +1929,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxx xxxxxxxxxxx xx xxxx xxx xxxxxxx xx xxxxxx xx xx xxxxxxxx xx xxxxxxxx**",
-      "text": "**xxx xxxxxxxxxxx xx xxxx xxx xxxxxxx xx xxxxxx xx xx xxxxxxxx xx xxxxxxxx**"
+      "orig": "xxx xxxxxxxxxxx xx xxxx xxx xxxxxxx xx xxxxxx xx xx xxxxxxxx xx xxxxxxxx",
+      "text": "xxx xxxxxxxxxxx xx xxxx xxx xxxxxxx xx xxxxxx xx xx xxxxxxxx xx xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/95",
@@ -1759,8 +1948,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/96",
@@ -1819,8 +2015,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/101",
@@ -1867,8 +2070,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/105",
@@ -1927,8 +2137,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/110",
@@ -1975,8 +2192,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxx xxxxxxx xxxxxxx***",
-      "text": "***xxxxxxxxxx xxxxxxx xxxxxxx***"
+      "orig": "\t\t\t\txxxxxxxxxx xxxxxxx xxxxxxx",
+      "text": "\t\t\t\txxxxxxxxxx xxxxxxx xxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/114",
@@ -1987,8 +2211,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/115",
@@ -2023,8 +2254,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\txx xxxxxxxxxxxxx x xxxxxxxx xx**",
-      "text": "**xxxxxxxxx\txx xxxxxxxxxxxxx x xxxxxxxx xx**"
+      "orig": "xxxxxxxxx\txx xxxxxxxxxxxxx x xxxxxxxx xx",
+      "text": "xxxxxxxxx\txx xxxxxxxxxxxxx x xxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/118",
@@ -2047,8 +2285,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\txx xxxxxxxxxxxx x xxxxxxxx xxx x xxx xx xxxxxxxx xx**",
-      "text": "**xxxxxxxxx\txx xxxxxxxxxxxx x xxxxxxxx xxx x xxx xx xxxxxxxx xx**"
+      "orig": "xxxxxxxxx\txx xxxxxxxxxxxx x xxxxxxxx xxx x xxx xx xxxxxxxx xx",
+      "text": "xxxxxxxxx\txx xxxxxxxxxxxx x xxxxxxxx xxx x xxx xx xxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/120",
@@ -2095,8 +2340,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxx xxxxxxxxxxx xxxxxxx***",
-      "text": "***xxxxx xxxxxxxxxxx xxxxxxx***"
+      "orig": "xxxxx xxxxxxxxxxx xxxxxxx",
+      "text": "xxxxx xxxxxxxxxxx xxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/124",
@@ -2107,8 +2359,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/125",
@@ -2131,8 +2390,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/127",
@@ -2155,8 +2421,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/129",
@@ -2179,8 +2452,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/131",
@@ -2227,8 +2507,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/135",
@@ -2251,8 +2538,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/137",
@@ -2275,8 +2569,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxxxxxxxxx xx xxxxxxxx***",
-      "text": "***xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxxxxxxxxx xx xxxxxxxx***"
+      "orig": "\t\t\txxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxxxxxxxxx xx xxxxxxxx",
+      "text": "\t\t\txxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxxxxxxxxx xx xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/139",
@@ -2287,8 +2588,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**",
-      "text": "**xxxxxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**"
+      "orig": "xxxxxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "text": "xxxxxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/140",
@@ -2323,8 +2631,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**",
-      "text": "**xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**"
+      "orig": "xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "text": "xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/143",
@@ -2359,8 +2674,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "***xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxx xxxxxxxxx xxxxxxxxxx xxx xxx xxxxxxxx***",
-      "text": "***xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxx xxxxxxxxx xxxxxxxxxx xxx xxx xxxxxxxx***"
+      "orig": "xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxx xxxxxxxxx xxxxxxxxxx xxx xxx xxxxxxxx",
+      "text": "xxxxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxx xxx xxx xxxxxxxxx xxxxxxxxxx xxx xxx xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/146",
@@ -2371,8 +2693,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**",
-      "text": "**xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**"
+      "orig": "xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "text": "xxxxxx\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/147",
@@ -2419,8 +2748,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**",
-      "text": "**xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**"
+      "orig": "xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "text": "xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/151",
@@ -2479,8 +2815,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**",
-      "text": "**xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx**"
+      "orig": "xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "text": "xxxxxxxxx\t\txx xxxxxxxx xx xxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxxx xx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/156",
@@ -2552,8 +2895,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxxx xxx xxxxxxx xxxx xxxxxxxx xxxxx xx xxxxxxxxxx xxxx xxxx xxxxx x xxxx xxxx xxxx xxxxxx xx xxxx xxxxxxxxx xx xxxxxxxxx xx xxxxxxxx**",
-      "text": "**xxxxxxxxxx xxx xxxxxxx xxxx xxxxxxxx xxxxx xx xxxxxxxxxx xxxx xxxx xxxxx x xxxx xxxx xxxx xxxxxx xx xxxx xxxxxxxxx xx xxxxxxxxx xx xxxxxxxx**"
+      "orig": "xxxxxxxxxx xxx xxxxxxx xxxx xxxxxxxx xxxxx xx xxxxxxxxxx xxxx xxxx xxxxx x xxxx xxxx xxxx xxxxxx xx xxxx xxxxxxxxx xx xxxxxxxxx xx xxxxxxxx",
+      "text": "xxxxxxxxxx xxx xxxxxxx xxxx xxxxxxxx xxxxx xx xxxxxxxxxx xxxx xxxx xxxxx x xxxx xxxx xxxx xxxxxx xx xxxx xxxxxxxxx xx xxxxxxxxx xx xxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/162",
@@ -2564,8 +2914,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxx xx xx xxxxxxxx xxxx xxxxxxxx xx xxxx xxxxx xxx xxxx xxxx xxxxxxxxx x xxxxxxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxx xx xxxxxx x xxxxxxx**",
-      "text": "**xxxx xx xx xxxxxxxx xxxx xxxxxxxx xx xxxx xxxxx xxx xxxx xxxx xxxxxxxxx x xxxxxxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxx xx xxxxxx x xxxxxxx**"
+      "orig": "xxxx xx xx xxxxxxxx xxxx xxxxxxxx xx xxxx xxxxx xxx xxxx xxxx xxxxxxxxx x xxxxxxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxx xx xxxxxx x xxxxxxx",
+      "text": "xxxx xx xx xxxxxxxx xxxx xxxxxxxx xx xxxx xxxxx xxx xxxx xxxx xxxxxxxxx x xxxxxxxxxxxxxxxxxxx xxxxxxxxx x x xxxxxxxx xx xxxxxx x xxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/163",
@@ -2576,8 +2933,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/164",
@@ -2600,8 +2964,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/166",
@@ -2636,8 +3007,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/169",
@@ -2672,8 +3050,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/172",
@@ -2708,8 +3093,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/175",
@@ -2768,8 +3160,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/180",
@@ -2804,8 +3203,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx**",
-      "text": "**xxxxxxxxx**"
+      "orig": "xxxxxxxxx",
+      "text": "xxxxxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/183",
@@ -2828,8 +3234,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxx**",
-      "text": "**xxxxxx**"
+      "orig": "xxxxxx",
+      "text": "xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/185",
@@ -2852,8 +3265,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxx xx xxxxxx**",
-      "text": "**xxxxxxxxx xx xxxxxx**"
+      "orig": "xxxxxxxxx xx xxxxxx",
+      "text": "xxxxxxxxx xx xxxxxx",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/187",
@@ -2876,8 +3296,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**xxxxxxxxxx xxxxxxxxxxxxxxxxx x**",
-      "text": "**xxxxxxxxxx xxxxxxxxxxxxxxxxx x**"
+      "orig": "xxxxxxxxxx xxxxxxxxxxxxxxxxx x",
+      "text": "xxxxxxxxxx xxxxxxxxxxxxxxxxx x",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/189",
