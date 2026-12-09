@@ -25,7 +25,7 @@ use docling_core::{ContentLayer, PictureImage, Script, Table, TableCell};
 
 /// docling-core's `DOCLANG_DFLT_RESOLUTION`: the square page every DocLang
 /// document is laid out on.
-pub(super) const PAGE_SIZE: f32 = 512.0;
+pub(crate) const PAGE_SIZE: f32 = 512.0;
 
 /// `_ELEMENT_HEAD_TAGS`: the property tokens an element head may hold.
 pub(super) fn is_head_tag(name: &str) -> bool {

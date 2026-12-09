@@ -135,6 +135,8 @@ mod wps;
 pub(crate) mod xbrl;
 mod xbrl_dts;
 mod xbrl_inline;
+#[cfg(feature = "vlm")]
+pub(crate) use doclang_tree::PAGE_SIZE as DOCLANG_PAGE_SIZE;
 pub(crate) use xbrl_inline::is_ixbrl;
 mod xls;
 mod xlsx;
