@@ -499,9 +499,18 @@ struct PageAnswer {
 /// The pages parsed one by one (`parse`) and concatenated, each behind a
 /// [`Node::PageInfo`] with its number and size (#1146). A parser's own page
 /// markers — the DocLang reader lays a document out on synthetic 512 × 512
-/// pages — give way to the real one, and its item tree to the flat nodes,
-/// which concatenate. `page_breaks` keeps the [`Node::PageBreak`] the
-/// DocTags path put between pages.
+/// pages — give way to the real one. `page_breaks` keeps the
+/// [`Node::PageBreak`] the DocTags path put between pages.
+///
+/// The DocLang reader also builds docling's item tree, which is what the JSON
+/// export serializes and the only place its `<location>` boxes and per-cell
+/// header flags live (the flat walk keeps neither). When every page came
+/// with one, the trees are concatenated too, each page's boxes moved from
+/// the reader's 512-unit grid onto its real page and size — docling's
+/// `_concatenate_page_documents` over pages whose provenance the VLM
+/// pipeline scaled to the page (#1353). A page without a tree (a DocLang
+/// answer that only the tolerant DocTags salvage could read) leaves the
+/// whole document on the flat nodes, as before.
 fn assemble_pages(
     name: &str,
     pages: &[PageAnswer],
@@ -509,6 +518,8 @@ fn assemble_pages(
     parse: impl Fn(&str) -> DoclingDocument,
 ) -> DoclingDocument {
     let mut doc = DoclingDocument::new(name);
+    let mut tree: Option<docling_core::tree::ItemTree> = None;
+    let mut all_trees = !pages.is_empty();
     for (i, page) in pages.iter().enumerate() {
         if i > 0 && page_breaks {
             doc.nodes.push(Node::PageBreak);
@@ -518,7 +529,19 @@ fn assemble_pages(
             width: page.width,
             height: page.height,
         });
-        let part = parse(&page.text);
+        let mut part = parse(&page.text);
+        match part.tree.take() {
+            Some(mut t) if all_trees => {
+                place_tree_on_page(&mut t, page);
+                let merged = tree.get_or_insert_with(|| docling_core::tree::ItemTree {
+                    inline_whitespace: t.inline_whitespace,
+                    doclang_nodes: t.doclang_nodes,
+                    ..Default::default()
+                });
+                merged.append(t);
+            }
+            _ => all_trees = false,
+        }
         doc.nodes.extend(
             part.nodes
                 .into_iter()
@@ -526,7 +549,28 @@ fn assemble_pages(
         );
         doc.links.extend(part.links);
     }
+    if all_trees {
+        doc.tree = tree;
+    }
     doc
+}
+
+/// Move one page's tree provenance from the DocLang reader's synthetic
+/// 512 × 512 page onto the real page: its source page number and a box
+/// scaled into the page's size (PDF points; an image's pixels), still
+/// top-left based — what docling's VLM pipeline writes for a DocLang answer
+/// (#1353). A `<page_break>` inside one answer is model misbehavior; its
+/// items stay on the page the answer came from.
+fn place_tree_on_page(tree: &mut docling_core::tree::ItemTree, page: &PageAnswer) {
+    let grid = f64::from(crate::backend::DOCLANG_PAGE_SIZE);
+    let (sx, sy) = (f64::from(page.width) / grid, f64::from(page.height) / grid);
+    for item in &mut tree.items {
+        for prov in item.prov.iter_mut().chain(item.more_prov.iter_mut()) {
+            prov.page_no = page.page_no;
+            let [l, t, r, b] = prov.bbox;
+            prov.bbox = [l * sx, t * sy, r * sx, b * sy];
+        }
+    }
 }
 
 /// Move DocTags' `loc_` boxes (a 0–500 grid) onto the 0–511 grid
@@ -991,11 +1035,14 @@ fn encode_png(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
+        assemble_pages, looks_like_doctags, parse_doclang_fragments, prose_fallback,
+        strip_wrappers, PageAnswer,
+    };
+    use super::{
         default_prompt_for, page_request, request_body, take_page, Completion, VlmOptions,
         CHANDRA_PROMPT, DEFAULT_VLM_PROMPT, DOCLANG_PAGE_PROMPT, STRIPPED_TAGS_ERROR,
         UNLIMITED_OCR_PROMPT,
     };
-    use super::{looks_like_doctags, parse_doclang_fragments, prose_fallback, strip_wrappers};
 
     /// A misbehaving model can emit malformed DocLang — here an unclosed
     /// `<heading>` — that the strict XML reader rejects with
@@ -1020,6 +1067,68 @@ mod tests {
         let md = parse_doclang_fragments("d.pdf", &[frag]).export_to_markdown();
         assert!(md.contains("## Sec"), "md: {md:?}");
         assert!(md.contains("Para."), "md: {md:?}");
+    }
+
+    /// #1353: a DocLang page answer keeps its items' `<location>` boxes and
+    /// every authored `<ched/>` through the page assembly — the item tree,
+    /// with the boxes on the real page scaled to its size (docling 2.157.0's
+    /// VLM output for this response: heading TOPLEFT `[59.765625,
+    /// 54.140625, 319.1484375, 77.34375]` on 612 × 792), as reading the same
+    /// response as a `.dclg` keeps them.
+    #[test]
+    fn doclang_page_keeps_provenance_and_header_rows() {
+        let answer = concat!(
+            r#"<doclang><heading level="2"><location value="50"/><location value="35"/>"#,
+            r#"<location value="267"/><location value="50"/>Quarterly operating results</heading>"#,
+            r#"<text><location value="50"/><location value="69"/><location value="247"/>"#,
+            r#"<location value="78"/>The figures cover two reporting years.</text>"#,
+            r#"<table><location value="49"/><location value="111"/><location value="452"/>"#,
+            r#"<location value="189"/><ched/>FY2024<lcel/><ched/>FY2025<lcel/><nl/>"#,
+            r#"<ched/>Revenue<ched/>Margin<ched/>Revenue<ched/>Margin<nl/>"#,
+            r#"<fcel/>128.0<fcel/>10.8%<fcel/>143.0<fcel/>12.4%<nl/></table></doclang>"#,
+        );
+        let page = |page_no| PageAnswer {
+            page_no,
+            width: 612.0,
+            height: 792.0,
+            text: strip_wrappers(answer),
+        };
+        // Page 3 of a `--pages 3-4` window: numbers and boxes per page.
+        let doc = assemble_pages("p.pdf", &[page(3), page(4)], false, |text| {
+            parse_doclang_fragments("p.pdf", &[text.to_string()])
+        });
+        let v = doc.export_to_json_value();
+        let items: Vec<&serde_json::Value> = v["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(v["tables"].as_array().unwrap())
+            .collect();
+        assert_eq!(items.len(), 6, "{v:#}");
+        for item in &items {
+            assert_eq!(item["prov"].as_array().unwrap().len(), 1, "{item:#}");
+        }
+        let heading = &v["texts"][0]["prov"][0];
+        assert_eq!(heading["page_no"], 3);
+        assert_eq!(heading["bbox"]["coord_origin"], "TOPLEFT");
+        // docling's box to the 2 decimals every exported box is rounded to.
+        assert_eq!(heading["bbox"]["l"], 59.77);
+        assert_eq!(heading["bbox"]["t"], 54.14);
+        assert_eq!(heading["bbox"]["r"], 319.15);
+        assert_eq!(heading["bbox"]["b"], 77.34);
+        assert_eq!(v["texts"][2]["prov"][0]["page_no"], 4);
+        for table in v["tables"].as_array().unwrap() {
+            let headers = table["data"]["table_cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["column_header"] == true)
+                .count();
+            assert_eq!(headers, 6, "{table:#}");
+        }
+        let pages = v["pages"].as_object().unwrap();
+        assert_eq!(pages.keys().collect::<Vec<_>>(), ["3", "4"]);
+        assert_eq!(pages["3"]["size"]["width"], 612.0);
     }
 
     #[test]

@@ -3276,8 +3276,13 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   → 3 and 4; a failed page leaves the numbers after it unchanged) and a
   DocTags `loc_` box becomes the item's `prov` on its page (the 0–500 grid
   rescaled to the 0–511 one the export denormalizes). Markdown is
-  unchanged. A DocLang answer's JSON now comes from its flat nodes, not the
-  reader's item tree (one tree per page does not concatenate). Not ported:
+  unchanged. A DocLang answer's JSON comes from the reader's item tree,
+  one per page concatenated (#1353): each `<location>` quartet is the
+  item's `prov` on its source page, scaled from the reader's 512-unit grid
+  into the page size (TOPLEFT), and every authored `<ched/>` stays a column
+  header — as reading the same answer as a `.dclg` does. A page only the
+  tolerant DocTags salvage could read leaves the document on its flat
+  nodes (no DocLang boxes). Not ported:
   a DocTags `key_value_region` is flat `field_key` / `field_value` text
   here, where docling-core builds a `KeyValueItem` with graph cells.
   (**Audio/ASR is now done** — see §2; Opus and AVI,
