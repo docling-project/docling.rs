@@ -2555,6 +2555,9 @@ fn split_after_preceder(text: &str, preceder: &str) -> Option<(String, Vec<Strin
 #[cfg(feature = "chunking")]
 mod hf {
     use super::ChunkTokenizer;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::SystemTime;
 
     /// Where `scripts/install/download_dependencies.sh` puts the hybrid
     /// chunker's default tokenizer (all-MiniLM-L6-v2's `tokenizer.json`),
@@ -2590,8 +2593,70 @@ mod hf {
     /// analogue of docling's `HuggingFaceTokenizer` (whose default is
     /// `sentence-transformers/all-MiniLM-L6-v2` with `max_tokens` 256).
     pub struct HuggingFaceTokenizer {
-        tok: tokenizers::Tokenizer,
+        /// Shared with every other `HuggingFaceTokenizer` loaded from the
+        /// same file — see [`load_cached`].
+        tok: Arc<tokenizers::Tokenizer>,
         max_tokens: usize,
+    }
+
+    /// How many distinct `tokenizer.json` files [`load_cached`] keeps
+    /// parsed. A process chunks with one or two tokenizers in practice; the
+    /// bound only keeps a caller cycling through many from holding them all
+    /// (a large vocabulary — Qwen3's 151k entries — is tens of MB parsed).
+    const TOKENIZER_CACHE_CAP: usize = 4;
+
+    /// The cache key: the canonical path plus the file's length and mtime,
+    /// so a `tokenizer.json` replaced on disk is parsed again rather than
+    /// served stale.
+    type CacheKey = (PathBuf, u64, Option<SystemTime>);
+
+    type TokenizerCache = Mutex<Vec<(CacheKey, Arc<tokenizers::Tokenizer>)>>;
+
+    /// Parse `path` once per process (#1355). The bindings' `chunk()` builds
+    /// a fresh [`HuggingFaceTokenizer`] for every document — the Python and
+    /// Node chunker objects only keep the path — and parsing dominates the
+    /// chunking itself for a modern tokenizer (Qwen3-Embedding's 11 MB
+    /// `tokenizer.json` takes ~100 ms against a few ms of chunking).
+    /// docling's Python `HybridChunker` holds its loaded tokenizer for the
+    /// chunker's lifetime; this cache gives every caller of
+    /// [`HuggingFaceTokenizer::from_file`] the same, without an API change.
+    /// The cached tokenizer is already configured for counting (no
+    /// truncation, no padding), which is all a `HuggingFaceTokenizer` uses
+    /// it for, so sharing it is safe.
+    fn load_cached(path: &Path) -> Result<Arc<tokenizers::Tokenizer>, String> {
+        static CACHE: OnceLock<TokenizerCache> = OnceLock::new();
+        let key: Option<CacheKey> = std::fs::metadata(path).ok().map(|m| {
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            (canon, m.len(), m.modified().ok())
+        });
+        let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+        if let Some(key) = &key {
+            let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, tok)) = entries.iter().find(|(k, _)| k == key) {
+                return Ok(Arc::clone(tok));
+            }
+        }
+        // Parse outside the lock: a slow load must not block chunkers
+        // that use another, already cached tokenizer.
+        let mut tok = tokenizers::Tokenizer::from_file(path)
+            .map_err(|e| format!("failed to load tokenizer: {e}"))?;
+        // Counting must see the full text (docling tokenizes without
+        // truncation, padding, or special tokens — MiniLM's tokenizer.json
+        // ships with fixed-length padding enabled, which would make every
+        // short string count as the padded length).
+        let _ = tok.with_truncation(None);
+        tok.with_padding(None);
+        let tok = Arc::new(tok);
+        if let Some(key) = key {
+            let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+            // Same file, older version: drop it.
+            entries.retain(|(k, _)| k.0 != key.0);
+            if entries.len() >= TOKENIZER_CACHE_CAP {
+                entries.remove(0);
+            }
+            entries.push((key, Arc::clone(&tok)));
+        }
+        Ok(tok)
     }
 
     impl HuggingFaceTokenizer {
@@ -2604,19 +2669,14 @@ mod hf {
 
         /// Load a `tokenizer.json`. `max_tokens` is the chunk budget (docling
         /// resolves it from the model's `sentence_bert_config.json`; for the
-        /// default MiniLM model that is 256).
+        /// default MiniLM model that is 256). The parsed file is cached for
+        /// the process (keyed by path, length and mtime), so building one
+        /// per document costs the parse once.
         pub fn from_file(
             path: impl AsRef<std::path::Path>,
             max_tokens: usize,
         ) -> Result<Self, String> {
-            let mut tok = tokenizers::Tokenizer::from_file(path.as_ref())
-                .map_err(|e| format!("failed to load tokenizer: {e}"))?;
-            // Counting must see the full text (docling tokenizes without
-            // truncation, padding, or special tokens — MiniLM's tokenizer.json
-            // ships with fixed-length padding enabled, which would make every
-            // short string count as the padded length).
-            let _ = tok.with_truncation(None);
-            tok.with_padding(None);
+            let tok = load_cached(path.as_ref())?;
             Ok(Self { tok, max_tokens })
         }
 
@@ -2693,6 +2753,34 @@ mod hf {
                 let explicit = HuggingFaceTokenizer::from_file(&path, 256).unwrap();
                 assert_eq!(explicit.max_tokens(), 256);
             }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// #1355: loading the same `tokenizer.json` again reuses the parsed
+        /// tokenizer (each binding `chunk()` call builds a fresh
+        /// `HuggingFaceTokenizer`), keeps each caller's own budget, and a
+        /// file rewritten on disk is parsed again.
+        #[test]
+        fn same_file_reuses_parsed_tokenizer() {
+            let dir =
+                std::env::temp_dir().join(format!("docling-tok-cache-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("tokenizer.json");
+            std::fs::write(&path, tokenizer_json(true)).unwrap();
+            let a = HuggingFaceTokenizer::from_file(&path, 512).unwrap();
+            let b = HuggingFaceTokenizer::from_file_auto(&path).unwrap();
+            assert!(
+                Arc::ptr_eq(&a.tok, &b.tok),
+                "second load re-parsed the file"
+            );
+            assert_eq!((a.max_tokens(), b.max_tokens()), (512, 254));
+            assert_eq!(b.count_tokens("a a a"), 3);
+            // Rewritten (different length → different key): parsed afresh,
+            // and the new template is what counts.
+            std::fs::write(&path, tokenizer_json(false)).unwrap();
+            let c = HuggingFaceTokenizer::from_file_auto(&path).unwrap();
+            assert!(!Arc::ptr_eq(&a.tok, &c.tok), "stale tokenizer served");
+            assert_eq!(c.max_tokens(), 256);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
