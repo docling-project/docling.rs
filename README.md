@@ -410,6 +410,26 @@ torch even for them) and finish 200–890× sooner end to end; the PDF peaks at
 goes, and what was measured not to help:
 [`docs/PERFORMANCE.md`](./docs/PERFORMANCE.md#where-the-time-goes).
 
+### Independent benchmark: EvalMatch
+
+[EvalMatch](https://evalmatch.com/tasks/parse) measured docling.rs v2.100.1 on
+its 9-document Parse suite: a warm process, CPU only, with the default layout,
+table and OCR models. Its p50 of 247 ms is the lowest of every engine passing
+8/9 or more.
+
+| Engine (EvalMatch Parse, 9 docs) | Checks passed | p50 | p95 | $/1k |
+|---|---|---|---|---|
+| **docling.rs v2.100.1, CPU** | **8/9** | **247 ms** | **829 ms** | 0.00 |
+| strictparse v1.2 | 9/9 | 2,041 ms | 7,542 ms | 2.00 |
+| PyMuPDF4LLM, CPU | 8/9 | 503 ms | 1,572 ms | 0.00 |
+| Reducto extract | 8/9 | 2,360 ms | 3,993 ms | 15.00 |
+| Datalab Marker (cloud) | 8/9 | 4,549 ms | 8,732 ms | 5.50 |
+| LlamaParse agentic | 8/9 | 4,629 ms | 16,797 ms | 22.50 |
+
+With the page-header layer included the same run passes 9/9. These are
+EvalMatch's numbers on their hardware; the setup and the details are in
+[`docs/PERFORMANCE.md`](./docs/PERFORMANCE.md#independent-benchmark-evalmatch-parse-dec-2026).
+
 ## Integration — using docling.rs from your language
 
 One engine, several front doors, the same options and outputs everywhere.

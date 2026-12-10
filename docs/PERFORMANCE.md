@@ -84,6 +84,42 @@ now visible in `DOCLING_RS_TIMING` profiles.
 Measured on a 4-core AVX-512(+VNNI/AMX) Xeon, release build (`lto = "thin"`),
 models from `scripts/install/download_dependencies.sh`, `DOCLING_RS_TIMING=1`.
 
+### Independent benchmark: EvalMatch Parse (Dec 2026)
+
+[EvalMatch](https://evalmatch.com/tasks/parse) runs PDF parsers through one
+9-document Parse suite with deterministic checks: a two-column arXiv paper,
+a zoning report, a KPI table, a drug label, an IRS form, a statute, a
+research abstract, a scanned lease and a scanned memo. They measured
+docling.rs themselves, as
+[`docling-rs/cpu`](https://evalmatch.com/solvers/docling-rs-cpu): v2.100.1 in
+one warm process, CPU only (AMD Ryzen Threadripper PRO 9955WX, 16 cores / 32
+threads), ONNX Runtime 1.31, the runtime defaults — `layout_heron_int8`,
+TableFormer, PP-OCRv6 — with OCR and table structure on.
+
+| Engine (EvalMatch Parse, 9 docs) | Checks passed | p50 | p95 | $/1k |
+|---|---|---|---|---|
+| **docling.rs v2.100.1, CPU** | **8/9** | **247 ms** | **829 ms** | 0.00 |
+| strictparse v1.2 | 9/9 | 2,041 ms | 7,542 ms | 2.00 |
+| PyMuPDF4LLM, CPU | 8/9 | 503 ms | 1,572 ms | 0.00 |
+| Reducto extract | 8/9 | 2,360 ms | 3,993 ms | 15.00 |
+| Datalab Marker (cloud) | 8/9 | 4,549 ms | 8,732 ms | 5.50 |
+| LlamaParse agentic | 8/9 | 4,629 ms | 16,797 ms | 22.50 |
+
+Its 247 ms p50 is the lowest latency of every engine that passes 8/9 or
+more; the engines faster than it score lower. That is about 2× faster than
+PyMuPDF4LLM and 8–18× faster than the cloud APIs, on CPU, with the layout,
+table and OCR models running.
+
+The one check missed is the statute's running citation `132 STAT. 1483`.
+The layout model classifies it as a page header, and docling's default
+export leaves the furniture layer out by design. With the furniture layer
+included (`layers=body,furniture`) the same run passes 9/9. EvalMatch
+publishes the default (8/9) as the score, with that note.
+
+These are EvalMatch's numbers on their hardware, as published on
+2026-12-10, not ours. Their solver page has a live playground and a REST
+API (`POST https://evalmatch.com/v1/parse`, `"model": "docling-rs/cpu"`).
+
 ### Where the time goes
 
 Per-stage wall-clock share (summed across workers):
