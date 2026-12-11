@@ -66,6 +66,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Entry>) {
             size: md.len(),
             modified: modified.map(|d| d.as_secs()),
             url: None,
+            extra: Default::default(),
         });
     }
 }

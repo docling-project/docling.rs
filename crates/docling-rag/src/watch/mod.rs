@@ -15,9 +15,12 @@
 //! - records a file that fails to convert, and retries it only once its
 //!   version changes.
 //!
-//! Every step is published on the event bus ([`crate::events`]). A source
-//! with a change feed (Google Drive's `changes.list`, #1358) will return
-//! deltas from a stored cursor; the local folder lists in full.
+//! A file whose path changed while its id and version did not (a Drive
+//! file renamed or moved) keeps its document, which takes the new path.
+//!
+//! Every step is published on the event bus ([`crate::events`]). The local
+//! folder lists in full; Google Drive keeps a copy of its tree current from
+//! its change feed and lists from it ([`gdrive`]).
 //!
 //! The [`Scheduler`] runs one task per enabled collection: a sync, then a
 //! wait of the collection's poll interval or until a sync is requested.
@@ -25,6 +28,7 @@
 //! permits (`RAG_INGEST_CONCURRENCY`).
 
 pub mod folder;
+pub mod gdrive;
 
 use crate::app::App;
 use crate::collections::{self, Collection, CollectionStatus};
@@ -38,6 +42,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -60,6 +65,10 @@ pub struct Entry {
     pub modified: Option<u64>,
     /// A link that opens the original, when the source has one.
     pub url: Option<String>,
+    /// More facts to store on the document (Drive: owner, MIME type,
+    /// modification time).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// What a source returns from a listing.
@@ -78,9 +87,10 @@ pub trait WatchedSource: Send + Sync {
 }
 
 /// The source of a collection.
-pub fn source_for(c: &Collection) -> Result<Arc<dyn WatchedSource>> {
+pub async fn source_for(app: &Arc<App>, c: &Collection) -> Result<Arc<dyn WatchedSource>> {
     match c.kind.as_str() {
         "folder" => Ok(Arc::new(folder::FolderWatch::new(&c.root))),
+        "gdrive" => Ok(Arc::new(gdrive::DriveWatch::new(app, c).await?)),
         other => Err(RagError::config(format!(
             "unknown collection kind '{other}'"
         ))),
@@ -184,7 +194,7 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         Ok(n) => tracing::info!(documents = n, "retried pending vector deletes"),
         Err(e) => tracing::warn!(error = %e, "pending vector deletes still fail"),
     }
-    let source = source_for(c)?;
+    let source = source_for(app, c).await?;
     let filter = c.filter()?;
     let kind = files_kind(&c.id);
     let Listing::Full(entries) = source.list().await?;
@@ -206,17 +216,26 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         .filter(|uri| !listed.contains_key(*uri))
         .cloned()
         .collect();
-    let (mut added, mut changed) = (Vec::new(), Vec::new());
+    let (mut added, mut changed, mut moved) = (Vec::new(), Vec::new(), Vec::new());
     for (uri, e) in &listed {
         match index.get(uri) {
             None => added.push(e.clone()),
             Some(s) if s.version != e.version => changed.push(e.clone()),
+            Some(s) if s.rel_path != e.rel_path => moved.push(e.clone()),
             Some(_) => {}
         }
     }
     let mut report = SyncReport::default();
-    if added.is_empty() && changed.is_empty() && gone.is_empty() {
+    if added.is_empty() && changed.is_empty() && gone.is_empty() && moved.is_empty() {
         return Ok(report);
+    }
+    // Renamed or moved, content as it was: the document takes the new path.
+    for e in &moved {
+        if let Some(previous) = index.get(&e.uri).cloned() {
+            let s = relocate(app, c, e, &previous).await?;
+            index.insert(e.uri.clone(), s);
+            report.renamed += 1;
+        }
     }
     app.bus.publish(
         Event::new(
@@ -355,13 +374,12 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
         }
     };
     let hash = content_hash(&bytes);
-    if let Some(mut s) = previous
+    if let Some(p) = previous
         .clone()
         .filter(|p| p.status == "indexed" && p.hash.as_ref() == Some(&hash))
     {
-        // Touched, not changed.
-        s.version = e.version.clone();
-        meta::put_typed(app.meta.as_ref(), &job.kind, &e.uri, &s).await?;
+        // Touched, not changed (perhaps renamed on the way).
+        let s = relocate(app, c, &e, &p).await?;
         job.index.lock().await.insert(e.uri.clone(), s);
         return Ok(Outcome::Unchanged);
     }
@@ -431,7 +449,7 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
 }
 
 fn ingest_context(app: &Arc<App>, c: &Collection, e: &Entry) -> IngestContext {
-    let mut extra = serde_json::Map::new();
+    let mut extra = e.extra.clone();
     extra.insert("size".into(), json!(e.size));
     if let Some(m) = e.modified {
         extra.insert("modified".into(), json!(m));
@@ -479,6 +497,63 @@ async fn fail(
         .collection(&c.id)
         .uri(&e.uri),
     );
+    Ok(s)
+}
+
+/// A file at a new path with its content unchanged (same uri): its
+/// document takes the path (and link), and its entry the new version.
+async fn relocate(
+    app: &Arc<App>,
+    c: &Collection,
+    e: &Entry,
+    previous: &FileState,
+) -> Result<FileState> {
+    let mut s = previous.clone();
+    s.version = e.version.clone();
+    let moved = previous.rel_path != e.rel_path;
+    s.rel_path = e.rel_path.clone();
+    if moved {
+        if let Some(id) = &previous.doc_id {
+            let store = app.pipeline().store().clone();
+            if let Some(mut doc) = store.get_document(id).await? {
+                // A title taken from the file name follows it; one from
+                // the document's heading stays.
+                let stem = |p: &str| {
+                    Path::new(p)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                };
+                if stem(&previous.rel_path).as_deref() == Some(doc.title.as_str()) {
+                    if let Some(t) = stem(&e.rel_path) {
+                        doc.title = t;
+                    }
+                }
+                if let Some(m) = doc.metadata.as_object_mut() {
+                    m.insert("path".into(), json!(e.rel_path));
+                    if let Some(u) = &e.url {
+                        m.insert("source_url".into(), json!(u));
+                    }
+                    for (k, v) in &e.extra {
+                        m.insert(k.clone(), v.clone());
+                    }
+                }
+                store.upsert_document(&doc).await?;
+            }
+        }
+    }
+    meta::put_typed(app.meta.as_ref(), &files_kind(&c.id), &e.uri, &s).await?;
+    if moved {
+        let mut ev = Event::new(
+            "document.indexed",
+            json!({ "path": e.rel_path, "moved_from": previous.rel_path }),
+        )
+        .collection(&c.id)
+        .uri(&e.uri);
+        if let Some(id) = &previous.doc_id {
+            ev = ev.document(id);
+        }
+        app.bus.publish(ev);
+    }
     Ok(s)
 }
 
@@ -550,6 +625,7 @@ pub async fn purge(app: &Arc<App>, collection_id: &str) -> Result<usize> {
     app.meta
         .meta_delete(collections::STATUS_KIND, collection_id)
         .await?;
+    gdrive::forget(app.meta.as_ref(), collection_id).await?;
     pipeline.invalidate_keyword_index();
     Ok(ids.len())
 }

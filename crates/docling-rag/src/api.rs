@@ -28,6 +28,11 @@
 //! | GET, PUT, DELETE | `/api/webhooks/{id}` | one webhook; update; delete |
 //! | GET | `/api/webhooks/{id}/deliveries` | its recent deliveries |
 //! | GET | `/api/events` | WebSocket: the event stream (`?collection=`, `?types=`) |
+//! | GET, POST | `/api/connections` | accounts collections read through; POST a service account |
+//! | GET, DELETE | `/api/connections/{id}` | one connection; delete (refused while a collection uses it) |
+//! | GET | `/api/oauth/google/start` | `?name=`: the Google consent URL to open (`auth_url`) |
+//! | GET | `/oauth/callback` | Google's redirect back (public; the `state` authorizes it) |
+//! | GET | `/api/sources/gdrive/{connection}/folders` | the folder picker (`?parent=`; top: folders + shared drives) |
 //!
 //! Search modes: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde`. With
 //! `answer=true` the LLM synthesizes a grounded answer (needs an LLM:
@@ -112,6 +117,19 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         )
         .route("/api/webhooks/{id}/deliveries", get(webhook_deliveries))
         .route("/api/events", get(events_ws))
+        .route(
+            "/api/connections",
+            get(list_connections).post(create_connection),
+        )
+        .route(
+            "/api/connections/{id}",
+            get(get_connection).delete(delete_connection),
+        )
+        .route("/api/oauth/google/start", get(oauth_google_start))
+        .route(
+            "/api/sources/gdrive/{connection}/folders",
+            get(gdrive_folders),
+        )
         // Uploads are raw document bytes; axum's 2 MB default would reject
         // any real PDF. 256 MiB comfortably covers the corpus' heaviest docs.
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
@@ -123,6 +141,10 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         // it makes carries the key the user stored in localStorage.
         .route("/", get(|| async { Html(include_str!("ui.html")) }))
         .route("/health", get(health))
+        // Google's redirect after consent: a browser navigation that carries
+        // no API key; the one-time `state` of a started authorization is
+        // what admits it.
+        .route("/oauth/callback", get(oauth_callback))
         .merge(protected)
         .with_state(state))
 }
@@ -733,11 +755,37 @@ async fn load_collection(
         .ok_or_else(|| not_found("collection", id))
 }
 
+/// A `gdrive` collection's connection must exist and be a Drive one.
+async fn check_connection(
+    state: &AppState,
+    c: &Collection,
+) -> std::result::Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if c.kind != "gdrive" {
+        return Ok(());
+    }
+    let id = c.connection.as_deref().unwrap_or_default();
+    match crate::connections::get(state.app.meta.as_ref(), id)
+        .await
+        .map_err(internal)?
+    {
+        Some(conn) if conn.kind == "gdrive" => Ok(()),
+        Some(_) => Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("connection '{id}' is not a Google Drive connection"),
+        )),
+        None => Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("no connection '{id}'"),
+        )),
+    }
+}
+
 async fn create_collection(
     State(state): State<Arc<AppState>>,
     Json(input): Json<CollectionInput>,
 ) -> ApiResult {
     let c = Collection::create(input).map_err(bad_or_internal)?;
+    check_connection(&state, &c).await?;
     collections::put(state.app.meta.as_ref(), &c)
         .await
         .map_err(internal)?;
@@ -765,6 +813,7 @@ async fn update_collection(
 ) -> ApiResult {
     let mut c = load_collection(&state, &id).await?;
     c.update(input).map_err(bad_or_internal)?;
+    check_connection(&state, &c).await?;
     collections::put(state.app.meta.as_ref(), &c)
         .await
         .map_err(internal)?;
@@ -1025,5 +1074,307 @@ async fn stream_events(
                 Some(Ok(_)) => {} // pings are answered by axum; other frames ignored
             },
         }
+    }
+}
+
+// ------------------------------------------------------------- connections
+
+async fn list_connections(State(state): State<Arc<AppState>>) -> ApiResult {
+    let list = crate::connections::list(state.app.meta.as_ref())
+        .await
+        .map_err(internal)?;
+    Ok(Json(json!({ "connections": list })).into_response())
+}
+
+async fn get_connection(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    match crate::connections::get(state.app.meta.as_ref(), &id)
+        .await
+        .map_err(internal)?
+    {
+        Some(c) => Ok(Json(c).into_response()),
+        None => Err(not_found("connection", &id)),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ConnectionInput {
+    name: String,
+    #[serde(default = "gdrive_kind")]
+    kind: String,
+    /// A service account's JSON key, as downloaded.
+    service_account: serde_json::Value,
+    /// Domain-wide delegation: the user the service account acts as.
+    #[serde(default)]
+    subject: Option<String>,
+}
+
+fn gdrive_kind() -> String {
+    "gdrive".into()
+}
+
+/// `POST /api/connections`: a service-account connection. Its key is tried
+/// (a token and the account it gets) before it is stored.
+async fn create_connection(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<ConnectionInput>,
+) -> ApiResult {
+    if input.kind != "gdrive" {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown connection kind '{}' (expected one of: {})",
+                input.kind,
+                crate::connections::KINDS.join(", ")
+            ),
+        ));
+    }
+    if input.name.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "connection name must not be empty",
+        ));
+    }
+    if state.app.settings.cipher().is_none() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "RAG_MASTER_KEY is not set: connection credentials are stored sealed under it",
+        ));
+    }
+    let creds =
+        crate::gdrive::auth::Credentials::service_account(&input.service_account, input.subject)
+            .map_err(bad_or_internal)?;
+    let cfg = state.app.pipeline().config().clone();
+    let client = crate::gdrive::DriveClient::new(
+        creds.clone(),
+        crate::gdrive::auth::OAuthClient::from_config(&cfg),
+        &cfg.google_api_url,
+    )
+    .map_err(internal)?;
+    let account = match client.about().await {
+        Ok((email, _)) => email,
+        Err(e @ RagError::Auth(_)) => return Err(err(StatusCode::BAD_REQUEST, e)),
+        Err(e) => return Err(err(StatusCode::BAD_GATEWAY, e)),
+    };
+    let conn = crate::connections::Connection::new(&input.name, &creds, account);
+    crate::connections::create(
+        state.app.meta.as_ref(),
+        state.app.settings.cipher(),
+        &conn,
+        &creds,
+    )
+    .await
+    .map_err(bad_or_internal)?;
+    state.app.bus.publish(events::Event::new(
+        "connection.created",
+        json!({ "connection": conn.id, "auth": conn.auth, "account": conn.account }),
+    ));
+    Ok((StatusCode::CREATED, Json(conn)).into_response())
+}
+
+/// `DELETE /api/connections/{id}`: refused (409) while a collection reads
+/// through it — delete or move those first.
+async fn delete_connection(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let meta = state.app.meta.as_ref();
+    if crate::connections::get(meta, &id)
+        .await
+        .map_err(internal)?
+        .is_none()
+    {
+        return Err(not_found("connection", &id));
+    }
+    let users: Vec<String> = collections::list(meta)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter(|c| c.connection.as_deref() == Some(id.as_str()))
+        .map(|c| c.id)
+        .collect();
+    if !users.is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "collections still read through this connection",
+                "collections": users,
+            })),
+        ));
+    }
+    crate::connections::delete(meta, &id)
+        .await
+        .map_err(internal)?;
+    state.app.bus.publish(events::Event::new(
+        "connection.deleted",
+        json!({ "connection": id }),
+    ));
+    Ok(Json(json!({ "deleted": id })).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OAuthStartParams {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `GET /api/oauth/google/start?name=…`: begin connecting a Google account.
+/// The answer's `auth_url` is Google's consent page (open it in the
+/// browser); Google sends the browser back to `/oauth/callback`, which
+/// stores the connection.
+async fn oauth_google_start(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<OAuthStartParams>,
+) -> ApiResult {
+    if state.app.settings.cipher().is_none() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "RAG_MASTER_KEY is not set: connection credentials are stored sealed under it",
+        ));
+    }
+    let cfg = state.app.pipeline().config().clone();
+    let client = crate::gdrive::auth::OAuthClient::from_config(&cfg);
+    let name = q
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Google Drive".into());
+    let (st, challenge) = state.app.oauth.start(name);
+    let url = client
+        .consent_url(&st, &challenge)
+        .map_err(bad_or_internal)?;
+    Ok(Json(json!({ "auth_url": url, "redirect_uri": client.redirect_uri })).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct OAuthCallback {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// A small page for the browser tab the consent flow ends in.
+fn callback_page(code: StatusCode, title: &str, detail: &str) -> Response {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><title>{t}</title>\
+         <body style=\"font-family:system-ui,sans-serif;max-width:36em;margin:4em auto;padding:0 1em\">\
+         <h1>{t}</h1><p>{d}</p><p><a href=\"/\">Back to docling-rag</a></p>",
+        t = esc(title),
+        d = esc(detail)
+    );
+    (code, Html(html)).into_response()
+}
+
+/// `GET /oauth/callback`: Google's redirect after consent. Exchanges the
+/// code (with the PKCE verifier of the authorization its `state` names),
+/// asks Drive which account it is, and stores the connection.
+async fn oauth_callback(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<OAuthCallback>,
+) -> Response {
+    let Some(pending) = q.state.as_deref().and_then(|s| state.app.oauth.take(s)) else {
+        return callback_page(
+            StatusCode::BAD_REQUEST,
+            "Unknown or expired authorization",
+            "Start connecting Google Drive again from docling-rag.",
+        );
+    };
+    if let Some(e) = q.error {
+        return callback_page(
+            StatusCode::BAD_REQUEST,
+            "Google Drive was not connected",
+            &format!("Google answered: {e}."),
+        );
+    }
+    let Some(code) = q.code else {
+        return callback_page(StatusCode::BAD_REQUEST, "No authorization code", "");
+    };
+    let cfg = state.app.pipeline().config().clone();
+    let client = crate::gdrive::auth::OAuthClient::from_config(&cfg);
+    let http = reqwest::Client::new();
+    let creds = match client.exchange(&http, &code, &pending.verifier).await {
+        Ok(c) => c,
+        Err(e) => {
+            return callback_page(
+                StatusCode::BAD_GATEWAY,
+                "Google Drive was not connected",
+                &e.to_string(),
+            )
+        }
+    };
+    let account =
+        match crate::gdrive::DriveClient::new(creds.clone(), client.clone(), &cfg.google_api_url) {
+            Ok(d) => d.about().await.ok().and_then(|(email, _)| email),
+            Err(_) => None,
+        };
+    let conn = crate::connections::Connection::new(&pending.name, &creds, account);
+    if let Err(e) = crate::connections::create(
+        state.app.meta.as_ref(),
+        state.app.settings.cipher(),
+        &conn,
+        &creds,
+    )
+    .await
+    {
+        return callback_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Google Drive was not connected",
+            &e.to_string(),
+        );
+    }
+    state.app.bus.publish(events::Event::new(
+        "connection.created",
+        json!({ "connection": conn.id, "auth": conn.auth, "account": conn.account }),
+    ));
+    callback_page(
+        StatusCode::OK,
+        "Google Drive connected",
+        &format!(
+            "{} is connected as \u{201c}{}\u{201d} (connection {}). You can close this tab.",
+            conn.account.as_deref().unwrap_or("The account"),
+            conn.name,
+            conn.id
+        ),
+    )
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FolderParams {
+    #[serde(default)]
+    parent: Option<String>,
+}
+
+/// `GET /api/sources/gdrive/{connection}/folders?parent=…`: the folder
+/// picker. Without `parent`: My Drive's folders and the shared drives.
+async fn gdrive_folders(
+    State(state): State<Arc<AppState>>,
+    Path(connection): Path<String>,
+    Query(q): Query<FolderParams>,
+) -> ApiResult {
+    if crate::connections::get(state.app.meta.as_ref(), &connection)
+        .await
+        .map_err(internal)?
+        .is_none()
+    {
+        return Err(not_found("connection", &connection));
+    }
+    let client = crate::connections::drive_client(&state.app, &connection)
+        .await
+        .map_err(bad_or_internal)?;
+    let parent = q.parent.as_deref().filter(|p| !p.is_empty());
+    let r = client.folders(parent).await;
+    crate::connections::record(&state.app, &connection, &r).await;
+    match r {
+        Ok(folders) => Ok(Json(json!({ "parent": parent, "folders": folders })).into_response()),
+        Err(e @ RagError::Auth(_)) => Err(err(StatusCode::UNAUTHORIZED, e)),
+        Err(e) => Err(err(StatusCode::BAD_GATEWAY, e)),
     }
 }

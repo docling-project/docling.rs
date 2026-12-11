@@ -96,6 +96,10 @@ aes-gcm = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 globset = "0.4"
+# Google Drive collections (#1361): service-account assertions are RS256
+# JWTs, and PKCE / OAuth state need a CSPRNG. `ring` is already linked as
+# rustls' crypto provider (reqwest, sqlx), so this adds no build.
+ring = "0.17"
 # MongoDB document store / Atlas Vector Search (#1360, `mongodb` feature).
 mongodb = { version = "3", optional = true }
 futures-util = { version = "0.3", optional = true }

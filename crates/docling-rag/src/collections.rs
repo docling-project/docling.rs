@@ -3,8 +3,10 @@
 //! indexed from it ([`crate::model::Document::collection_id`]). The scheduler
 //! in [`crate::watch`] keeps each enabled collection in step with its source.
 //!
-//! Connectors: `folder` (a directory on the server, or any mount). Google
-//! Drive, S3, OneDrive and Dropbox follow on the same model (#1358).
+//! Connectors: `folder` (a directory on the server, or any mount) and
+//! `gdrive` (a Google Drive folder, read through a stored
+//! [`crate::connections::Connection`], #1361). S3, OneDrive and Dropbox
+//! follow on the same model (#1358).
 
 use crate::meta::{self, MetaStore};
 use crate::{RagError, Result};
@@ -27,10 +29,19 @@ pub const DEFAULT_POLL_SECS: u64 = 300;
 pub struct Collection {
     pub id: String,
     pub name: String,
-    /// The connector: `folder`.
+    /// The connector: `folder` or `gdrive`.
     pub kind: String,
-    /// Where the collection is rooted: a directory for `folder`.
+    /// Where the collection is rooted: a directory for `folder`, a folder
+    /// or shared-drive id for `gdrive` (`root` = My Drive), its subfolders
+    /// included.
     pub root: String,
+    /// The connection a `gdrive` collection reads through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// MIME types a file must have (any; `type/*` matches a family), for a
+    /// source that knows them (`gdrive`); empty = every type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mime_types: Vec<String>,
     /// Globs over the path relative to `root` a file must match (any);
     /// empty = every file.
     #[serde(default)]
@@ -52,6 +63,8 @@ pub struct CollectionInput {
     pub name: Option<String>,
     pub kind: Option<String>,
     pub root: Option<String>,
+    pub connection: Option<String>,
+    pub mime_types: Option<Vec<String>>,
     pub include: Option<Vec<String>>,
     pub exclude: Option<Vec<String>>,
     pub poll_secs: Option<u64>,
@@ -78,7 +91,7 @@ pub struct CollectionStatus {
 }
 
 /// The connectors a collection may use.
-pub const KINDS: &[&str] = &["folder"];
+pub const KINDS: &[&str] = &["folder", "gdrive"];
 
 /// `RAG_FOLDER_ROOTS`: when set, `folder` collections must be rooted inside
 /// one of these comma-separated directories.
@@ -115,11 +128,53 @@ fn validate_root(kind: &str, root: &str) -> Result<String> {
             }
             Ok(canonical.to_string_lossy().into_owned())
         }
+        // A Drive id: letters, digits, `-` and `_` (or the alias `root`).
+        "gdrive" => {
+            if root
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                Ok(root.to_string())
+            } else {
+                Err(RagError::config(format!(
+                    "'{root}' is not a Google Drive folder id (pick one with \
+                     GET /api/sources/gdrive/{{connection}}/folders)"
+                )))
+            }
+        }
         other => Err(RagError::config(format!(
             "unknown collection kind '{other}' (expected one of: {})",
             KINDS.join(", ")
         ))),
     }
+}
+
+fn validate_mime_types(types: Vec<String>) -> Result<Vec<String>> {
+    let types: Vec<String> = types
+        .into_iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for t in &types {
+        if !t.contains('/') {
+            return Err(RagError::config(format!(
+                "'{t}' is not a MIME type (type/subtype, or type/*)"
+            )));
+        }
+    }
+    Ok(types)
+}
+
+/// Whether `mime` is among `accepted` (`type/*` matching a family); every
+/// type when `accepted` is empty.
+pub fn mime_accepted(accepted: &[String], mime: &str) -> bool {
+    accepted.is_empty()
+        || accepted.iter().any(|a| match a.strip_suffix("/*") {
+            Some(family) => mime
+                .split_once('/')
+                .is_some_and(|(f, _)| f.eq_ignore_ascii_case(family)),
+            None => a.eq_ignore_ascii_case(mime),
+        })
 }
 
 fn validate_globs(globs: Vec<String>) -> Result<Vec<String>> {
@@ -149,12 +204,24 @@ impl Collection {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| root.clone())
             });
+        let connection = input
+            .connection
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty());
+        if kind == "gdrive" && connection.is_none() {
+            return Err(RagError::config(
+                "a gdrive collection needs a connection (POST /api/connections, or \
+                 GET /api/oauth/google/start)",
+            ));
+        }
         let now = crate::model::now_rfc3339();
         Ok(Collection {
             id: crate::model::new_id(),
             name,
             kind,
             root,
+            connection,
+            mime_types: validate_mime_types(input.mime_types.unwrap_or_default())?,
             include: validate_globs(input.include.unwrap_or_default())?,
             exclude: validate_globs(input.exclude.unwrap_or_default())?,
             poll_secs: input
@@ -185,6 +252,15 @@ impl Collection {
                 return Err(RagError::config("collection name must not be empty"));
             }
             self.name = name;
+        }
+        if let Some(c) = input.connection.map(|c| c.trim().to_string()) {
+            if c.is_empty() && self.kind == "gdrive" {
+                return Err(RagError::config("a gdrive collection needs a connection"));
+            }
+            self.connection = (!c.is_empty()).then_some(c);
+        }
+        if let Some(m) = input.mime_types {
+            self.mime_types = validate_mime_types(m)?;
         }
         if let Some(include) = input.include {
             self.include = validate_globs(include)?;
@@ -283,6 +359,33 @@ mod tests {
         let all = PathFilter::new(&[], &["*.tmp".into()]).unwrap();
         assert!(all.accepts("anything.docx"));
         assert!(!all.accepts("x.tmp"));
+    }
+
+    #[test]
+    fn mime_filters_take_families() {
+        let types = vec!["application/pdf".to_string(), "image/*".to_string()];
+        assert!(mime_accepted(&types, "application/pdf"));
+        assert!(mime_accepted(&types, "image/png"));
+        assert!(!mime_accepted(&types, "text/markdown"));
+        assert!(mime_accepted(&[], "text/markdown"));
+        assert!(validate_mime_types(vec!["pdf".into()]).is_err());
+    }
+
+    #[test]
+    fn a_gdrive_collection_needs_a_connection_and_a_drive_id() {
+        let input = |root: &str, connection: Option<&str>| CollectionInput {
+            kind: Some("gdrive".into()),
+            root: Some(root.into()),
+            connection: connection.map(str::to_string),
+            ..Default::default()
+        };
+        assert!(Collection::create(input("1AbC-d_e", None)).is_err());
+        assert!(Collection::create(input("../etc", Some("c1"))).is_err());
+        let c = Collection::create(input("1AbC-d_e", Some("c1"))).unwrap();
+        assert_eq!(
+            (c.root.as_str(), c.connection.as_deref()),
+            ("1AbC-d_e", Some("c1"))
+        );
     }
 
     #[test]
