@@ -381,19 +381,32 @@ impl DocStore for PgDocs {
         if terms.is_empty() || k == 0 || collections.is_some_and(|c| c.is_empty()) {
             return Ok(Some(Vec::new()));
         }
-        let rows = sqlx::query(&format!(
-            "SELECT {CHUNK_COLUMNS}, ts_rank_cd(c.tsv, q)::float8 AS score
-             FROM chunks c
-             CROSS JOIN to_tsquery('simple', $1) q
-             LEFT JOIN documents d ON d.id = c.doc_id
-             WHERE c.tsv @@ q AND ($3::text[] IS NULL OR d.collection_id = ANY($3))
-             ORDER BY score DESC, c.id LIMIT $2"
-        ))
-        .bind(ts_query(&terms))
-        .bind(k as i64)
-        .bind(collections)
-        .fetch_all(&self.pool)
-        .await?;
+        // Every match is ranked before the top k are known, so the ranking
+        // pass stays lean: `ts_rank` (a third of `ts_rank_cd`'s cost — cover
+        // density needs the positions walked; neither is BM25, so nothing is
+        // lost), only ids and scores, the collection filter as a semi-join
+        // present only when asked for; the k winners' rows are read after.
+        let filter = if collections.is_some() {
+            "AND c.doc_id IN (SELECT id FROM documents WHERE collection_id = ANY($3))"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "WITH top AS (
+                SELECT c.id, ts_rank(c.tsv, q)::float8 AS score
+                FROM chunks c, to_tsquery('simple', $1) q
+                WHERE c.tsv @@ q {filter}
+                ORDER BY score DESC, c.id LIMIT $2
+             )
+             SELECT {CHUNK_COLUMNS}, top.score
+             FROM top JOIN chunks c ON c.id = top.id
+             ORDER BY top.score DESC, c.id"
+        );
+        let mut q = sqlx::query(&sql).bind(ts_query(&terms)).bind(k as i64);
+        if let Some(c) = collections {
+            q = q.bind(c);
+        }
+        let rows = q.fetch_all(&self.pool).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             let score: f64 = row.try_get("score")?;
