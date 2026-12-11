@@ -328,7 +328,7 @@ impl DocStore for SqliteDocs {
     async fn delete_documents(&self, ids: &[String]) -> Result<()> {
         for batch in ids.chunks(IN_BATCH) {
             let list = placeholders(batch.len());
-            let mut tx = self.pool.begin().await?;
+            let mut tx = write_tx(&self.pool).await?;
             for sql in [
                 format!(
                     "DELETE FROM chunks_fts WHERE rowid IN \
@@ -349,18 +349,20 @@ impl DocStore for SqliteDocs {
     }
 
     async fn clear(&self) -> Result<()> {
+        let mut tx = write_tx(&self.pool).await?;
         for sql in [
             "DELETE FROM chunks_fts",
             "DELETE FROM chunks",
             "DELETE FROM documents",
         ] {
-            sqlx::query(sql).execute(&self.pool).await?;
+            sqlx::query(sql).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
     async fn insert_chunks(&self, chunks: &[Chunk]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = write_tx(&self.pool).await?;
         for c in chunks {
             let rowid: i64 = sqlx::query_scalar(
                 "INSERT INTO chunks (id, doc_id, ordinal, text, token_count, metadata)
@@ -503,6 +505,19 @@ impl SqliteVec {
     }
 }
 
+/// A write transaction holding the write lock from its first statement.
+///
+/// A deferred `BEGIN` takes the lock at the first write, and a statement on
+/// a virtual table (FTS5, vec0) writes only through the module's nested
+/// statements, after its own read: if another connection commits in
+/// between (the event log, a meta write), SQLite refuses the write at once
+/// with `SQLITE_BUSY_SNAPSHOT` instead of waiting out the busy timeout. CI
+/// lost a re-indexed file to it (a `DELETE FROM chunks_fts …` opening the
+/// delete). `BEGIN IMMEDIATE` waits for the lock up front.
+async fn write_tx(pool: &SqlitePool) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+    Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
+}
+
 /// The dimension a `vec0` table was created with, from its schema.
 fn declared_dim(sql: &str) -> Option<usize> {
     let start = sql.find("float[")? + "float[".len();
@@ -580,7 +595,7 @@ impl VectorIndex for SqliteVec {
     }
 
     async fn upsert(&self, records: &[VectorRecord]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = write_tx(&self.pool).await?;
         for r in records {
             if r.embedding.len() != self.dim {
                 return Err(RagError::Store(format!(
@@ -590,10 +605,9 @@ impl VectorIndex for SqliteVec {
                     self.dim
                 )));
             }
-            // Writes only, the first one taking the write lock: a
-            // transaction that reads first and writes later cannot wait for
-            // another writer in WAL mode (SQLite answers SQLITE_BUSY at
-            // once), and parallel ingests lost documents to it.
+            // The transaction holds the write lock (`write_tx`): one that
+            // read first and wrote later could not wait for another writer
+            // in WAL mode, and parallel ingests lost documents to it.
             let collection = r.collection_id.as_deref().unwrap_or("");
             sqlx::query("INSERT OR IGNORE INTO vector_collections (id) VALUES (?1)")
                 .bind(collection)
@@ -697,9 +711,7 @@ impl VectorIndex for SqliteVec {
 
     async fn delete_documents(&self, doc_ids: &[String]) -> Result<()> {
         // The rowids first, then one point delete each: vec0 scans the
-        // whole table for `rowid IN (…)` (see `upsert`). The read stays
-        // outside the write transaction (WAL: a read→write upgrade is
-        // refused, not waited for).
+        // whole table for `rowid IN (…)` (see `upsert`).
         for batch in doc_ids.chunks(IN_BATCH) {
             let sql = format!(
                 "SELECT rowid FROM chunks WHERE doc_id IN ({})",
@@ -710,7 +722,7 @@ impl VectorIndex for SqliteVec {
                 q = q.bind(id);
             }
             let rowids: Vec<i64> = q.fetch_all(&self.pool).await?;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = write_tx(&self.pool).await?;
             for rowid in rowids {
                 sqlx::query("DELETE FROM chunk_vectors WHERE rowid = ?1")
                     .bind(rowid)
@@ -730,12 +742,14 @@ impl VectorIndex for SqliteVec {
     }
 
     async fn clear(&self) -> Result<()> {
+        let mut tx = write_tx(&self.pool).await?;
         sqlx::query("DELETE FROM chunk_vectors")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM vector_collections")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -850,6 +864,27 @@ mod tests {
         }
         store.insert_chunks(&chunks).await.unwrap();
         doc.id
+    }
+
+    /// A document re-ingested right after its delete gets the deleted
+    /// chunks' rowids back (SQLite hands out max(rowid) + 1), and the
+    /// vectors must take them again (#1360: CI's watch test re-indexed a
+    /// changed file that happened to hold the highest rowids).
+    #[tokio::test]
+    async fn a_re_ingested_document_reuses_its_rowids() {
+        let store = store("sqlite::memory:", 64).await;
+        seed(store.as_ref(), Some("a"), &["kept document"]).await;
+        for round in 0..3 {
+            let id = seed(
+                store.as_ref(),
+                Some("a"),
+                &["first chunk of the latest", "second chunk of the latest"],
+            )
+            .await;
+            assert_eq!(store.count_chunks().await.unwrap(), 3, "round {round}");
+            store.delete_document(&id).await.unwrap();
+            assert_eq!(store.count_chunks().await.unwrap(), 1, "round {round}");
+        }
     }
 
     #[tokio::test]

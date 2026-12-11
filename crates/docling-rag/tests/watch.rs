@@ -232,7 +232,17 @@ async fn scenario(db: DbBackend, url: String) {
     )
     .unwrap();
     let r = sync(&client, &base, &id).await;
-    assert_eq!(r["indexed"], 1, "{r}");
+    if r["indexed"] != 1 {
+        // The file entries carry each failure's error.
+        let (_, files) = call(
+            &client,
+            reqwest::Method::GET,
+            format!("{base}/api/collections/{id}/files"),
+            None,
+        )
+        .await;
+        panic!("re-index of the changed file: {r}\nfiles: {files}");
+    }
     assert!(!search(&client, &base, "HNSW neighbour", &id)
         .await
         .is_empty());
