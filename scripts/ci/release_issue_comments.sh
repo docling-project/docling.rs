@@ -63,7 +63,11 @@ warn() {
 # this one (the release chore commit at the tip references nothing).
 prev="${PREV_TAG:-}"
 if [[ -z "$prev" ]]; then
-  prev="$(git tag --list 'v*' --sort=-version:refname | awk -v t="$tag" 'found { print; exit } $0 == t { found = 1 }')"
+  # awk reads the whole list instead of exiting at the match: an early
+  # exit closes the pipe while `git tag` may still be writing, and under
+  # `pipefail` its SIGPIPE (141) failed the assignment — and the script —
+  # whenever the new tag came first (v2.105.0's release job).
+  prev="$(git tag --list 'v*' --sort=-version:refname | awk -v t="$tag" 'found && !done { print; done = 1 } $0 == t { found = 1 }')"
 fi
 if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   echo "tag $tag does not exist locally" >&2
@@ -149,7 +153,10 @@ for n in $(printf '%s\n' "${!issues[@]}" | sort -n); do
     echo "   #$n ($why): is a pull request — skipped"
     continue
   fi
-  if gh api --paginate "repos/$repo/issues/$n/comments" --jq '.[].body' 2>/dev/null | grep -qF "$marker"; then
+  # `grep -F … >/dev/null`, not `grep -q`: -q stops at the first match, gh
+  # gets SIGPIPE on its next page, and `pipefail` turns the found marker
+  # into "not found" — a second comment for the same tag.
+  if gh api --paginate "repos/$repo/issues/$n/comments" --jq '.[].body' 2>/dev/null | grep -F "$marker" >/dev/null; then
     echo "   #$n ($why): already announced"
     continue
   fi
