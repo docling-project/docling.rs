@@ -11,6 +11,7 @@ mod onnx;
 
 pub mod gemini;
 pub mod ollama;
+pub mod openai;
 
 pub use hash::HashEmbedder;
 
@@ -46,6 +47,7 @@ pub fn from_config(cfg: &RagConfig) -> Result<Arc<dyn Embedder>> {
         EmbedProvider::Ollama => Ok(Arc::new(ollama::OllamaEmbedder::from_config(cfg))),
         EmbedProvider::Gemini => Ok(Arc::new(gemini::GeminiEmbedder::from_config(cfg)?)),
         EmbedProvider::Hash => Ok(Arc::new(HashEmbedder::new(cfg.embed_dim))),
+        EmbedProvider::OpenAi => Ok(Arc::new(openai::OpenAiEmbedder::from_config(cfg))),
         EmbedProvider::Onnx => {
             #[cfg(feature = "onnx-embed")]
             {

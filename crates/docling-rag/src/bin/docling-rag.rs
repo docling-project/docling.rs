@@ -490,6 +490,7 @@ fn backend_name(b: DbBackend) -> &'static str {
         DbBackend::Sqlite => "sqlite",
         DbBackend::Postgres => "postgres",
         DbBackend::Memory => "memory",
+        DbBackend::Mongodb => "mongodb",
     }
 }
 

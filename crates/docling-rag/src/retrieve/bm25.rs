@@ -422,10 +422,9 @@ mod tests {
 
     mod cache {
         use super::*;
-        use crate::store::memory::MemoryStore;
 
         async fn store_with(texts: &[&str]) -> Arc<dyn VectorStore> {
-            let store: Arc<dyn VectorStore> = Arc::new(MemoryStore::new());
+            let store: Arc<dyn VectorStore> = crate::store::memory::store(4);
             let doc = crate::model::Document::new("mem://t", "T", "h");
             store.upsert_document(&doc).await.unwrap();
             add_chunks(&store, &doc.id, texts).await;

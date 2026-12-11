@@ -26,15 +26,10 @@ pub struct Retriever {
     /// The keyword index, built once and reused across queries. Private to this
     /// retriever unless [`Retriever::with_bm25_cache`] shares one.
     bm25_cache: Arc<Bm25Cache>,
-    /// When set, only chunks of these documents are returned (the collection
-    /// filter, #1359).
-    filter: Option<Arc<HashSet<String>>>,
+    /// When set, only chunks of these collections are returned (#1359); the
+    /// stores filter in the database (#1360).
+    collections: Option<Vec<String>>,
 }
-
-/// The largest number of vector candidates a filtered search asks the store
-/// for before giving up on filling `k` (the store returns nearest first, so
-/// a filter that matches few documents needs a deeper fetch).
-const MAX_FILTERED_DEPTH: usize = 4096;
 
 impl Retriever {
     /// Build a retriever. Pass `chat = None` to run without an LLM (vector/bm25/hybrid only).
@@ -51,13 +46,13 @@ impl Retriever {
             multiquery_n: 4,
             bm25_params: Bm25Params::default(),
             bm25_cache: Arc::new(Bm25Cache::new()),
-            filter: None,
+            collections: None,
         }
     }
 
-    /// Restrict results to the chunks of these documents (`None` = all).
-    pub fn with_filter(mut self, filter: Option<Arc<HashSet<String>>>) -> Self {
-        self.filter = filter;
+    /// Restrict results to the chunks of these collections (`None` = all).
+    pub fn with_collections(mut self, collections: Option<Vec<String>>) -> Self {
+        self.collections = collections;
         self
     }
 
@@ -109,38 +104,36 @@ impl Retriever {
         self.search_embedding(&emb, k).await
     }
 
-    /// The `k` nearest chunks to an embedding, under the filter: a filtered
-    /// search fetches deeper (×4 per round, up to [`MAX_FILTERED_DEPTH`])
-    /// until `k` hits pass or the store has no more.
+    /// The `k` nearest chunks to an embedding, within the collections.
     async fn search_embedding(&self, emb: &[f32], k: usize) -> Result<Vec<Scored>> {
-        let Some(filter) = &self.filter else {
-            return self.store.vector_search(emb, k).await;
-        };
-        if filter.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut depth = (k * 8).max(64);
-        loop {
-            let hits = self.store.vector_search(emb, depth).await?;
-            let exhausted = hits.len() < depth || depth >= MAX_FILTERED_DEPTH;
-            let kept: Vec<Scored> = hits
-                .into_iter()
-                .filter(|h| filter.contains(&h.chunk.doc_id))
-                .take(k)
-                .collect();
-            if kept.len() >= k || exhausted {
-                return Ok(kept);
-            }
-            depth = (depth * 4).min(MAX_FILTERED_DEPTH);
-        }
+        self.store
+            .vector_search_in(emb, k, self.collections.as_deref())
+            .await
     }
 
-    /// Sparse BM25 keyword search over the whole chunk corpus. The index is
-    /// built on first use and reused while the corpus is unchanged.
+    /// Keyword search: in the database when the store has it (FTS5,
+    /// `tsvector`, a text index — nothing held in memory), else Okapi BM25
+    /// over an in-memory index built on first use and reused while the corpus
+    /// is unchanged.
     pub async fn bm25(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
+        if let Some(hits) = self
+            .store
+            .keyword_search(query, k, self.collections.as_deref())
+            .await?
+        {
+            return Ok(hits);
+        }
         let index = self.bm25_cache.index(&self.store, self.bm25_params).await?;
-        Ok(match &self.filter {
-            Some(f) => index.search_where(query, k, |c| f.contains(&c.doc_id)),
+        Ok(match &self.collections {
+            Some(c) => {
+                let docs: HashSet<String> = self
+                    .store
+                    .document_ids_in_collections(c)
+                    .await?
+                    .into_iter()
+                    .collect();
+                index.search_where(query, k, |chunk| docs.contains(&chunk.doc_id))
+            }
             None => index.search(query, k),
         })
     }
@@ -224,11 +217,10 @@ mod tests {
     use crate::embed::HashEmbedder;
     use crate::llm::Message;
     use crate::model::{Chunk, Document};
-    use crate::store::memory::MemoryStore;
     use async_trait::async_trait;
 
     async fn seeded_store() -> Arc<dyn VectorStore> {
-        let store = Arc::new(MemoryStore::new());
+        let store = crate::store::memory::store(512);
         let embedder = HashEmbedder::new(512);
         let doc = Document::new("mem://t", "T", "h");
         store.upsert_document(&doc).await.unwrap();

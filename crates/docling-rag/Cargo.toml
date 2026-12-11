@@ -20,6 +20,10 @@ path = "src/bin/docling-rag.rs"
 default = ["sqlite", "ollama"]
 sqlite = ["sqlx/sqlite", "dep:sqlite-vec", "dep:libsqlite3-sys"]
 postgres = ["sqlx/postgres"]
+# Pinecone as the vector index (#1360) — its REST API through reqwest.
+pinecone = []
+# MongoDB as the document store, Atlas Vector Search as the index (#1360).
+mongodb = ["dep:mongodb", "dep:futures-util"]
 # HTTP-only backends ride on reqwest (no native deps) and always compile; the
 # feature flags below just gate the small amount of provider-specific code.
 ollama = []
@@ -92,6 +96,9 @@ aes-gcm = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 globset = "0.4"
+# MongoDB document store / Atlas Vector Search (#1360, `mongodb` feature).
+mongodb = { version = "3", optional = true }
+futures-util = { version = "0.3", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

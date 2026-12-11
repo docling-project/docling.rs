@@ -20,6 +20,67 @@ pub enum DbBackend {
     Postgres,
     /// Pure in-memory store — never persisted; used by tests and quick evals.
     Memory,
+    /// MongoDB (documents, chunks, server state; a text index for keyword
+    /// search). Requires the `mongodb` cargo feature.
+    Mongodb,
+}
+
+/// Where embeddings live (`RAG_VECTOR_BACKEND`, #1360).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorBackend {
+    /// The document store's own: sqlite-vec for SQLite, pgvector for
+    /// Postgres, Atlas Vector Search for MongoDB, memory for memory.
+    Auto,
+    /// sqlite-vec, in the SQLite database.
+    SqliteVec,
+    /// pgvector, in the Postgres database.
+    PgVector,
+    /// MongoDB Atlas Vector Search, in the MongoDB database.
+    MongoAtlas,
+    /// Pinecone (`PINECONE_API_KEY`, `PINECONE_INDEX_HOST`). Requires the
+    /// `pinecone` cargo feature.
+    Pinecone,
+    /// In process memory, never persisted.
+    Memory,
+}
+
+impl VectorBackend {
+    /// The concrete backend for a document store.
+    pub fn resolve(self, db: DbBackend) -> Result<VectorBackend> {
+        Ok(match self {
+            VectorBackend::Auto => match db {
+                DbBackend::Sqlite => VectorBackend::SqliteVec,
+                DbBackend::Postgres => VectorBackend::PgVector,
+                DbBackend::Mongodb => VectorBackend::MongoAtlas,
+                DbBackend::Memory => VectorBackend::Memory,
+            },
+            other => other,
+        })
+    }
+
+    /// The `RAG_VECTOR_BACKEND` spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            VectorBackend::Auto => "auto",
+            VectorBackend::SqliteVec => "sqlite-vec",
+            VectorBackend::PgVector => "pgvector",
+            VectorBackend::MongoAtlas => "atlas",
+            VectorBackend::Pinecone => "pinecone",
+            VectorBackend::Memory => "memory",
+        }
+    }
+}
+
+/// Where keyword search runs (`RAG_KEYWORD_SEARCH`, #1360).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeywordSearch {
+    /// In the document store (SQLite FTS5, Postgres `tsvector`, a MongoDB
+    /// text index): nothing held in memory, scales with the database.
+    /// The default; the memory store falls back to the in-memory index.
+    Database,
+    /// Okapi BM25 over an index of every chunk held in memory — identical
+    /// scores on every backend, for small corpora and evaluation.
+    Memory,
 }
 
 /// Which embedding provider produces vectors.
@@ -31,6 +92,9 @@ pub enum EmbedProvider {
     Gemini,
     /// Local ONNX model. Requires the `onnx-embed` cargo feature.
     Onnx,
+    /// Any OpenAI-compatible `/v1/embeddings` endpoint: OpenAI, Ollama's
+    /// `/v1`, vLLM, Text Embeddings Inference, LM Studio, … (#1360).
+    OpenAi,
     /// Deterministic hashing embedder — no network, used for offline tests/eval.
     Hash,
 }
@@ -63,6 +127,21 @@ pub struct RagConfig {
     // --- database ---
     pub db_backend: DbBackend,
     pub database_url: String,
+    /// Where embeddings live (`RAG_VECTOR_BACKEND`, default the database's own).
+    pub vector_backend: VectorBackend,
+    /// Where keyword search runs (`RAG_KEYWORD_SEARCH`, default the database).
+    pub keyword_search: KeywordSearch,
+    /// MongoDB database name (`RAG_MONGODB_DATABASE`, default `docling_rag`).
+    pub mongodb_database: String,
+    /// Atlas Vector Search index name (`RAG_ATLAS_INDEX`, default `chunk_vectors`).
+    pub atlas_index: String,
+    /// `PINECONE_API_KEY`.
+    pub pinecone_api_key: Option<String>,
+    /// `PINECONE_INDEX_HOST`: the index's data-plane host
+    /// (`https://<index>-<project>.svc.<region>.pinecone.io`).
+    pub pinecone_host: Option<String>,
+    /// `PINECONE_NAMESPACE` (default `docling-rag`).
+    pub pinecone_namespace: String,
 
     // --- embedding ---
     pub embed_provider: EmbedProvider,
@@ -73,6 +152,14 @@ pub struct RagConfig {
     pub gemini_model: String,
     pub embed_onnx_path: String,
     pub embed_tokenizer_path: String,
+    /// The OpenAI-compatible embeddings endpoint (`RAG_EMBED_BASE_URL`,
+    /// default `https://api.openai.com/v1`).
+    pub embed_base_url: String,
+    /// Its key (`RAG_EMBED_API_KEY`, or `OPENAI_API_KEY`); none for a local
+    /// server.
+    pub embed_api_key: Option<String>,
+    /// Texts per embeddings request (`RAG_EMBED_BATCH`, default 64).
+    pub embed_batch: usize,
 
     // --- llm (any OpenAI-compatible `/chat/completions`) ---
     /// `RAG_LLM_API_KEY` (or `OPENROUTER_API_KEY`). A local server (Ollama,
@@ -187,6 +274,13 @@ impl Default for RagConfig {
         RagConfig {
             db_backend: DbBackend::Sqlite,
             database_url: "sqlite://data/rag.db".to_string(),
+            vector_backend: VectorBackend::Auto,
+            keyword_search: KeywordSearch::Database,
+            mongodb_database: "docling_rag".to_string(),
+            atlas_index: "chunk_vectors".to_string(),
+            pinecone_api_key: None,
+            pinecone_host: None,
+            pinecone_namespace: "docling-rag".to_string(),
             embed_provider: EmbedProvider::Ollama,
             embed_model: "bge-m3".to_string(),
             embed_dim: 1024,
@@ -195,6 +289,9 @@ impl Default for RagConfig {
             gemini_model: "gemini-embedding-001".to_string(),
             embed_onnx_path: ".models/embed/bge-m3.onnx".to_string(),
             embed_tokenizer_path: ".models/embed/tokenizer.json".to_string(),
+            embed_base_url: "https://api.openai.com/v1".to_string(),
+            embed_api_key: None,
+            embed_batch: 64,
             openrouter_api_key: None,
             openrouter_base_url: DEFAULT_LLM_BASE_URL.to_string(),
             llm_model: "deepseek/deepseek-chat".to_string(),
@@ -245,6 +342,19 @@ impl RagConfig {
                 None => d.db_backend,
             },
             database_url: env_str("RAG_DATABASE_URL").unwrap_or(d.database_url),
+            vector_backend: match env_str("RAG_VECTOR_BACKEND") {
+                Some(s) => parse_vector_backend(&s)?,
+                None => d.vector_backend,
+            },
+            keyword_search: match env_str("RAG_KEYWORD_SEARCH") {
+                Some(s) => parse_keyword_search(&s)?,
+                None => d.keyword_search,
+            },
+            mongodb_database: env_str("RAG_MONGODB_DATABASE").unwrap_or(d.mongodb_database),
+            atlas_index: env_str("RAG_ATLAS_INDEX").unwrap_or(d.atlas_index),
+            pinecone_api_key: env_str("PINECONE_API_KEY"),
+            pinecone_host: env_str("PINECONE_INDEX_HOST"),
+            pinecone_namespace: env_str("PINECONE_NAMESPACE").unwrap_or(d.pinecone_namespace),
             embed_provider: match env_str("RAG_EMBED_PROVIDER") {
                 Some(s) => parse_embed_provider(&s)?,
                 None => d.embed_provider,
@@ -256,6 +366,9 @@ impl RagConfig {
             gemini_model: env_str("RAG_GEMINI_MODEL").unwrap_or(d.gemini_model),
             embed_onnx_path: env_str("RAG_EMBED_ONNX_PATH").unwrap_or(d.embed_onnx_path),
             embed_tokenizer_path: env_str("RAG_EMBED_TOKENIZER").unwrap_or(d.embed_tokenizer_path),
+            embed_base_url: env_str("RAG_EMBED_BASE_URL").unwrap_or(d.embed_base_url),
+            embed_api_key: env_str("RAG_EMBED_API_KEY").or_else(|| env_str("OPENAI_API_KEY")),
+            embed_batch: env_parse("RAG_EMBED_BATCH", d.embed_batch)?,
             openrouter_api_key: env_str("RAG_LLM_API_KEY")
                 .or_else(|| env_str("OPENROUTER_API_KEY")),
             openrouter_base_url: env_str("RAG_LLM_BASE_URL")
@@ -347,6 +460,9 @@ impl RagConfig {
         if self.top_k == 0 {
             return Err(RagError::config("RAG_TOP_K must be > 0"));
         }
+        if self.embed_batch == 0 {
+            return Err(RagError::config("RAG_EMBED_BATCH must be > 0"));
+        }
         Ok(())
     }
 }
@@ -371,6 +487,7 @@ fn parse_db_backend(s: &str) -> Result<DbBackend> {
         "sqlite" => Ok(DbBackend::Sqlite),
         "postgres" | "postgresql" | "pg" => Ok(DbBackend::Postgres),
         "memory" | "mem" | "inmemory" => Ok(DbBackend::Memory),
+        "mongodb" | "mongo" => Ok(DbBackend::Mongodb),
         other => Err(RagError::config(format!(
             "unknown RAG_DB_BACKEND '{other}'"
         ))),
@@ -383,8 +500,33 @@ fn parse_embed_provider(s: &str) -> Result<EmbedProvider> {
         "gemini" | "google" => Ok(EmbedProvider::Gemini),
         "onnx" | "local" => Ok(EmbedProvider::Onnx),
         "hash" | "test" | "fake" => Ok(EmbedProvider::Hash),
+        "openai" | "openai-compatible" | "oai" => Ok(EmbedProvider::OpenAi),
         other => Err(RagError::config(format!(
             "unknown RAG_EMBED_PROVIDER '{other}'"
+        ))),
+    }
+}
+
+fn parse_vector_backend(s: &str) -> Result<VectorBackend> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" | "" => Ok(VectorBackend::Auto),
+        "sqlite-vec" | "sqlite_vec" | "sqlite" => Ok(VectorBackend::SqliteVec),
+        "pgvector" | "postgres" | "pg" => Ok(VectorBackend::PgVector),
+        "atlas" | "mongodb" | "mongo" | "mongodb-atlas" => Ok(VectorBackend::MongoAtlas),
+        "pinecone" => Ok(VectorBackend::Pinecone),
+        "memory" | "mem" => Ok(VectorBackend::Memory),
+        other => Err(RagError::config(format!(
+            "unknown RAG_VECTOR_BACKEND '{other}' (auto, sqlite-vec, pgvector, atlas, pinecone, memory)"
+        ))),
+    }
+}
+
+fn parse_keyword_search(s: &str) -> Result<KeywordSearch> {
+    match s.to_ascii_lowercase().as_str() {
+        "database" | "db" | "auto" => Ok(KeywordSearch::Database),
+        "memory" | "bm25" | "mem" => Ok(KeywordSearch::Memory),
+        other => Err(RagError::config(format!(
+            "unknown RAG_KEYWORD_SEARCH '{other}' (database, memory)"
         ))),
     }
 }

@@ -245,16 +245,49 @@ async fn stats(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({"documents": documents, "chunks": chunks})).into_response())
 }
 
-async fn list_documents(State(state): State<Arc<AppState>>) -> ApiResult {
-    let docs = state
-        .app
-        .pipeline()
+/// Paging for `GET /api/documents`.
+#[derive(Debug, Default, Deserialize)]
+struct PageParams {
+    offset: Option<usize>,
+    limit: Option<usize>,
+    collection: Option<String>,
+}
+
+/// The largest page `GET /api/documents` returns.
+const MAX_PAGE: usize = 1000;
+
+/// `GET /api/documents`: with `offset`, `limit` or `collection`, one page
+/// (newest first, at most [`MAX_PAGE`]) and the `total` — the parsed
+/// Markdown never leaves the database for it, so a corpus of any size pages
+/// in constant memory. Without them, every document (the pre-#1360 shape,
+/// for small stores).
+async fn list_documents(
+    State(state): State<Arc<AppState>>,
+    Query(page): Query<PageParams>,
+) -> ApiResult {
+    let pipeline = state.app.pipeline();
+    if page.offset.is_none() && page.limit.is_none() && page.collection.is_none() {
+        let docs = pipeline.store().list_documents().await.map_err(internal)?;
+        let docs: Vec<serde_json::Value> = docs.iter().map(doc_json).collect();
+        return Ok(Json(json!({"documents": docs})).into_response());
+    }
+    let (offset, limit) = (
+        page.offset.unwrap_or(0),
+        page.limit.unwrap_or(100).clamp(1, MAX_PAGE),
+    );
+    let (docs, total) = pipeline
         .store()
-        .list_documents()
+        .list_documents_page(offset, limit, page.collection.as_deref())
         .await
         .map_err(internal)?;
     let docs: Vec<serde_json::Value> = docs.iter().map(doc_json).collect();
-    Ok(Json(json!({"documents": docs})).into_response())
+    Ok(Json(json!({
+        "documents": docs,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }))
+    .into_response())
 }
 
 /// A document as the JSON API exposes it: metadata minus the full parsed
@@ -609,7 +642,23 @@ fn not_found(what: &str, id: &str) -> (StatusCode, Json<serde_json::Value>) {
 // ---------------------------------------------------------------- settings
 
 async fn get_settings(State(state): State<Arc<AppState>>) -> ApiResult {
-    Ok(Json(state.app.settings.view()).into_response())
+    Ok(Json(settings_view(&state)).into_response())
+}
+
+/// The settings view with the storage in force (#1360).
+fn settings_view(state: &AppState) -> serde_json::Value {
+    let mut view = state.app.settings.view();
+    let pipeline = state.app.pipeline();
+    let store = pipeline.store();
+    let (docs, vectors) = store.backends();
+    view["read_only"]["store.documents"] = json!(docs);
+    view["read_only"]["store.vectors"] = json!(vectors);
+    view["read_only"]["keyword_search"] = json!(if store.has_db_keyword_search() {
+        "database"
+    } else {
+        "memory"
+    });
+    view
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -642,7 +691,7 @@ async fn put_settings(
         SettingsUpdate::Applied { keys, reindexed } => Ok(Json(json!({
             "updated": keys,
             "reindexed": reindexed,
-            "settings": state.app.settings.view(),
+            "settings": settings_view(&state),
         }))
         .into_response()),
         SettingsUpdate::NeedsReindex { keys, chunks } => Err(err(
