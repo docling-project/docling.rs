@@ -236,7 +236,11 @@ the documents (newest first, the parsed Markdown left in the database);
 keyword search, vector search and the collection filter all run in the
 database; a collection's files are indexed in parallel up to
 `RAG_INGEST_CONCURRENCY`, each file's state stored as it finishes, so an
-interrupted sync resumes where it stopped. Measured numbers are in
+interrupted sync resumes where it stopped. At 100 000 documents every
+search mode answers in 100–200 ms on SQLite and ~110 ms on PostgreSQL
+(vector search alone: 40 ms vs 2 ms — sqlite-vec compares every vector,
+pgvector walks an HNSW index, so a corpus past a few hundred thousand
+chunks wants pgvector, Atlas or Pinecone); the numbers are in
 [`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md#rag-at-scale).
 
 ## Watched collections, settings, events and webhooks

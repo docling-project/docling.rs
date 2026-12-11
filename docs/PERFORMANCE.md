@@ -2,7 +2,8 @@
 
 Where the PDF pipeline's time goes, what was measured, which optimizations are
 validated (INT8, the TableFormer rounds, GPU execution providers) and the
-backlog. Split out of [`PDF_CONFORMANCE.md`](PDF_CONFORMANCE.md), which keeps
+backlog; the RAG store at a hundred thousand documents is
+[at the end](#rag-at-scale). Split out of [`PDF_CONFORMANCE.md`](PDF_CONFORMANCE.md), which keeps
 the conformance numbers; nothing here changes the output (every optimization
 is byte-identical or conformance-gated).
 
@@ -962,3 +963,65 @@ optimized (the #517 cap only fires under `ort-load-dynamic` with an older
 library) and matches docling on the enrichment fixtures; the ASR tests
 pass on the Whisper tiny fixtures (the Parakeet int8 preset was not
 re-measured here).
+
+## RAG at scale
+
+`crates/docling-rag/tests/scale.rs` (#1360, `#[ignore]`d) writes
+`RAG_SCALE_DOCS` Markdown files (100 000; ~120 words each, one chunk per
+file) into 1 000 folders, indexes them as one watched collection through
+the whole sync path, then times 200 queries per search mode (top 10) and
+a page of the document list:
+
+```bash
+RAG_SCALE_DOCS=100000 RAG_INGEST_CONCURRENCY=4 \
+  cargo test --release -p docling-rag --test scale -- --ignored --nocapture
+RAG_SCALE_DB=postgres://… RAG_SCALE_DOCS=100000 RAG_INGEST_CONCURRENCY=4 \
+  cargo test --release -p docling-rag --features postgres --test scale -- --ignored --nocapture
+```
+
+The embedder is the hashing one (256 dimensions), so this measures the
+storage, the sync and the search, not an embedding model — a real one
+sets the ingest rate. The queries are a worst case for keyword ranking:
+two topic words plus one of 28 filler words, each of which is in nearly
+every chunk, so every query matches almost the whole corpus and all of it
+is ranked. 4-vCPU Xeon @ 2.3 GHz, 15 GB, local PostgreSQL 16 with
+pgvector 0.6.0, SQLite in WAL mode (Dec 2026):
+
+| 100 000 documents | SQLite + sqlite-vec | PostgreSQL + pgvector |
+| --- | --- | --- |
+| ingest | 427 docs/s | 334–401 docs/s |
+| process RSS after the sync / peak | 299 / 431 MB | 279 / 358 MB |
+| re-sync, nothing changed | 1.5 s | 1.2 s |
+| vector p50 / p95 | 39.6 / 53.9 ms | 1.6 / 2.5 ms |
+| keyword p50 / p95 | 85.3 / 158.4 ms | 104.4 / 127.7 ms |
+| hybrid p50 / p95 | 182.9 / 215.0 ms | 115.4 / 133.7 ms |
+| vector, collection filter | 43.5 / 53.2 ms | 1.7 / 2.8 ms |
+| keyword, collection filter | 152.9 / 190.4 ms | 111.6 / 128.7 ms |
+| hybrid, collection filter | 137.3 / 197.0 ms | 111.1 / 134.7 ms |
+| document page at offset 50 000 | 6.4 ms | 134.1 ms |
+
+- **sqlite-vec has no ANN index**: a KNN query compares every vector, so
+  its time grows with chunks × dimensions (≈ 40 ms here; a 768-d model
+  triples it). Past a few hundred thousand chunks, or with a large model,
+  pair the documents with pgvector (HNSW), MongoDB Atlas or Pinecone —
+  `RAG_VECTOR_BACKEND`, see the
+  [docling-rag README](../crates/docling-rag/README.md#storage-document-store-and-vector-index).
+- **The document list pages with `OFFSET`**, which walks the skipped rows:
+  cheap on SQLite, 134 ms at offset 50 000 on PostgreSQL.
+
+What the first 100 000-document runs found, fixed in the same change:
+
+| | before | after |
+| --- | --- | --- |
+| SQLite ingest (vec0 served `rowid IN (…)` outside a KNN query as a full scan, so every upsert and delete scanned the table; now point lookups) | 75 docs/s | 427 docs/s |
+| sqlite-vec, collection filter at 20 000 (the 36-byte collection id was vec0 text metadata stored out of line, one lookup per row compared; now an integer key) | 47.4 ms | 9.0 ms |
+| SQLite keyword at 20 000 (FTS5 `rank` order with the FTS table as the outer loop) | 29.6 ms | 15.7 ms |
+| PostgreSQL keyword (rank ids with `ts_rank` first, rows after; `ts_rank_cd` cost 3.4×) | 672.7 ms | 104.4 ms |
+| PostgreSQL keyword, collection filter (the chunk carries its collection; no join per match) | 670.6 ms | 111.6 ms |
+| SQLite hybrid, collection filter | 583.2 ms | 137.3 ms |
+
+pgvector's HNSW scan looks at `hnsw.ef_search` candidates and filters
+afterwards, so a filtered or deep query could come back short: the
+candidate list is widened to k, a filtered query scans on until k rows
+pass on pgvector ≥ 0.8 (`hnsw.iterative_scan`), and an older pgvector
+answers a short filtered result exactly, without the index.
