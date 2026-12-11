@@ -15,7 +15,6 @@ use crate::embed::Embedder;
 use crate::llm::ChatModel;
 use crate::model::{Chunk, Document, RetrievalMode};
 use crate::retrieve::Retriever;
-use crate::store::memory::MemoryStore;
 use crate::store::VectorStore;
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -187,7 +186,7 @@ impl Harness {
         size: usize,
         overlap: f32,
     ) -> Result<Arc<dyn VectorStore>> {
-        let store: Arc<dyn VectorStore> = Arc::new(MemoryStore::new());
+        let store: Arc<dyn VectorStore> = crate::store::memory::store(self.embedder.dim());
         let chunker = Chunker {
             size,
             overlap,

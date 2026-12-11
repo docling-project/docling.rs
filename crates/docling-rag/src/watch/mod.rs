@@ -178,6 +178,12 @@ pub async fn sync(app: &Arc<App>, collection_id: &str, trigger: &str) -> Result<
 }
 
 async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
+    // Vector deletes that failed earlier (an index outage) go first.
+    match app.pipeline().store().retry_tombstones().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(documents = n, "retried pending vector deletes"),
+        Err(e) => tracing::warn!(error = %e, "pending vector deletes still fail"),
+    }
     let source = source_for(c)?;
     let filter = c.filter()?;
     let kind = files_kind(&c.id);

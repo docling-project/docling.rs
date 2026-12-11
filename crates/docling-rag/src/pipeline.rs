@@ -11,7 +11,6 @@ use crate::source::{self, DocumentSource, SourceRef};
 use crate::store::{self, VectorStore};
 use crate::{RagConfig, RagError, Result};
 use docling::{DocumentConverter, InputFormat, SourceDocument};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 /// A fully-wired RAG pipeline built from a [`RagConfig`].
@@ -661,28 +660,10 @@ impl Pipeline {
         k: usize,
         collections: Option<&[String]>,
     ) -> Result<Vec<Scored>> {
-        let filter = self.collection_filter(collections).await?;
         self.retriever()
-            .with_filter(filter)
+            .with_collections(collections.map(<[String]>::to_vec))
             .retrieve(mode, query, k)
             .await
-    }
-
-    /// The document-id filter for a collection list (`None` = no filter).
-    async fn collection_filter(
-        &self,
-        collections: Option<&[String]>,
-    ) -> Result<Option<Arc<HashSet<String>>>> {
-        match collections {
-            Some(c) => Ok(Some(Arc::new(
-                self.store
-                    .document_ids_in_collections(c)
-                    .await?
-                    .into_iter()
-                    .collect(),
-            ))),
-            None => Ok(None),
-        }
     }
 
     /// Retrieve, then ask the LLM to answer grounded in the retrieved chunks.

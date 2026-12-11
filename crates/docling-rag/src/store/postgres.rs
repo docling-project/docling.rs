@@ -1,30 +1,44 @@
-//! PostgreSQL vector store (feature `postgres`).
+//! PostgreSQL storage (feature `postgres`):
 //!
-//! Uses the `pgvector` extension: embeddings live in a `vector(dim)` column and
-//! search is delegated to the `<=>` cosine-distance operator, so it is ANN-ready
-//! (add an `ivfflat`/`hnsw` index for scale). Vectors are passed as text literals
-//! and cast in SQL, so no extra Rust crate is required.
+//! - [`PgDocs`]: documents, chunks, keyword search over a generated
+//!   `tsvector` column with a GIN index (the `simple` configuration — no
+//!   language's stemming or stop words, so any corpus works; ranked by
+//!   `ts_rank_cd`), and the server-state table;
+//! - [`PgVector`]: embeddings in a `chunk_vectors` table (`vector(dim)`,
+//!   pgvector's `<=>` cosine distance, an HNSW index), with the document and
+//!   collection beside each one for filtering.
 //!
-//! Compile-checked here; exercised only against a live Postgres with `pgvector`.
+//! A database written before #1360 — embeddings in a column of `chunks` —
+//! is migrated in place on open: the column moves to `chunk_vectors`. Vectors
+//! are passed as text literals and cast in SQL, so no extra crate is needed.
 
-use super::VectorStore;
+use super::{DocStore, VectorHit, VectorIndex, VectorRecord};
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagError, Result};
 use async_trait::async_trait;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::Row;
 
-/// Postgres-backed store.
-pub struct PostgresStore {
+/// pgvector indexes (HNSW, IVFFlat) take at most this many dimensions.
+const MAX_INDEXED_DIM: usize = 2000;
+
+/// Documents, chunks, keyword search and the server-state table.
+pub struct PgDocs {
     pool: PgPool,
+    /// The embedding dimension, for migrating a pre-#1360 database.
     dim: usize,
 }
 
-impl PostgresStore {
-    /// Connect to Postgres at `url`, expecting `dim`-dimensional embeddings.
+impl PgDocs {
+    /// Connect to Postgres at `url`.
     pub async fn connect(url: &str, dim: usize) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
-        Ok(PostgresStore { pool, dim })
+        Ok(PgDocs { pool, dim })
+    }
+
+    /// The connection pool, shared with [`PgVector`].
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 }
 
@@ -42,6 +56,9 @@ fn vector_literal(v: &[f32]) -> String {
     s
 }
 
+const DOC_COLUMNS: &str = "id, source_uri, title, hash, metadata, created_at, collection_id";
+const CHUNK_COLUMNS: &str = "c.id, c.doc_id, c.ordinal, c.text, c.token_count, c.metadata";
+
 fn row_to_document(row: &sqlx::postgres::PgRow) -> Result<Document> {
     Ok(Document {
         id: row.try_get("id")?,
@@ -55,25 +72,59 @@ fn row_to_document(row: &sqlx::postgres::PgRow) -> Result<Document> {
 }
 
 fn row_to_chunk(row: &sqlx::postgres::PgRow) -> Result<Chunk> {
-    let metadata: serde_json::Value = row.try_get("metadata")?;
     Ok(Chunk {
         id: row.try_get("id")?,
         doc_id: row.try_get("doc_id")?,
         ordinal: row.try_get("ordinal")?,
         text: row.try_get("text")?,
         token_count: row.try_get("token_count")?,
-        metadata,
+        metadata: row.try_get("metadata")?,
         embedding: None,
     })
 }
 
+async fn create_vector_table(pool: &PgPool, dim: usize) -> Result<()> {
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+        .execute(pool)
+        .await?;
+    sqlx::query(&format!(
+        "CREATE TABLE IF NOT EXISTS chunk_vectors (
+            chunk_id TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL,
+            collection_id TEXT,
+            embedding vector({dim}) NOT NULL
+        )"
+    ))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn column_exists(pool: &PgPool, table: &str, column: &str) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(pool)
+    .await?;
+    Ok(n > 0)
+}
+
+/// The `to_tsquery` text for keyword `terms`: each quoted, any matching.
+fn ts_query(terms: &[String]) -> String {
+    terms
+        .iter()
+        .map(|t| format!("'{}'", t.replace('\'', "''").replace('\\', "")))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 #[async_trait]
-impl VectorStore for PostgresStore {
+impl DocStore for PgDocs {
     async fn migrate(&self) -> Result<()> {
-        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
+        for ddl in [
             "CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY,
                 source_uri TEXT NOT NULL,
@@ -82,42 +133,47 @@ impl VectorStore for PostgresStore {
                 metadata JSONB NOT NULL DEFAULT 'null',
                 created_at TEXT NOT NULL
             )",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)")
-            .execute(&self.pool)
-            .await?;
-        // #1359: the watched collection a document came from.
-        sqlx::query("ALTER TABLE documents ADD COLUMN IF NOT EXISTS collection_id TEXT")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
+            // #1359: the watched collection a document came from.
+            "ALTER TABLE documents ADD COLUMN IF NOT EXISTS collection_id TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)",
             "CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection_id)",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)")
-            .execute(&self.pool)
-            .await?;
-        // The vector column dimension is fixed at migrate time.
-        sqlx::query(&format!(
+            "CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)",
+            "CREATE INDEX IF NOT EXISTS idx_documents_created ON documents(created_at)",
             "CREATE TABLE IF NOT EXISTS chunks (
                 id TEXT PRIMARY KEY,
                 doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
                 ordinal BIGINT NOT NULL,
                 text TEXT NOT NULL,
                 token_count BIGINT NOT NULL,
-                metadata JSONB NOT NULL DEFAULT 'null',
-                embedding vector({}) NOT NULL
+                metadata JSONB NOT NULL DEFAULT 'null'
             )",
-            self.dim
-        ))
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id)")
-            .execute(&self.pool)
+            "CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id, ordinal)",
+            // #1360: keyword search in the database.
+            "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS tsv tsvector
+                GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED",
+            "CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON chunks USING gin(tsv)",
+        ] {
+            sqlx::query(ddl).execute(&self.pool).await?;
+        }
+        // Before #1360 the embeddings were a column of `chunks`: move them to
+        // `chunk_vectors`, in one transaction, then drop the column (so a
+        // document store paired with another index can insert chunks).
+        if column_exists(&self.pool, "chunks", "embedding").await? {
+            create_vector_table(&self.pool, self.dim).await?;
+            let mut tx = self.pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO chunk_vectors (chunk_id, doc_id, collection_id, embedding)
+                 SELECT c.id, c.doc_id, d.collection_id, c.embedding
+                 FROM chunks c JOIN documents d ON d.id = c.doc_id
+                 ON CONFLICT (chunk_id) DO NOTHING",
+            )
+            .execute(&mut *tx)
             .await?;
+            sqlx::query("ALTER TABLE chunks DROP COLUMN embedding")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -153,113 +209,58 @@ impl VectorStore for PostgresStore {
         Ok(row.map(|r| r.get::<String, _>("id")))
     }
 
-    async fn insert_chunks(&self, chunks: &[Chunk]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        for c in chunks {
-            let emb = c
-                .embedding
-                .as_ref()
-                .ok_or_else(|| RagError::Store(format!("chunk {} has no embedding", c.id)))?;
-            sqlx::query(
-                "INSERT INTO chunks (id, doc_id, ordinal, text, token_count, metadata, embedding)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7::vector)",
-            )
-            .bind(&c.id)
-            .bind(&c.doc_id)
-            .bind(c.ordinal)
-            .bind(&c.text)
-            .bind(c.token_count)
-            .bind(&c.metadata)
-            .bind(vector_literal(emb))
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn vector_search(&self, query: &[f32], k: usize) -> Result<Vec<Scored>> {
-        // `<=>` is cosine distance in [0, 2]; similarity = 1 - distance.
-        let rows = sqlx::query(
-            "SELECT id, doc_id, ordinal, text, token_count, metadata,
-                    (embedding <=> $1::vector) AS distance
-             FROM chunks
-             ORDER BY embedding <=> $1::vector
-             LIMIT $2",
-        )
-        .bind(vector_literal(query))
-        .bind(k as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let distance: f64 = row.try_get("distance")?;
-            out.push(Scored::new(row_to_chunk(row)?, 1.0 - distance as f32));
-        }
-        Ok(out)
-    }
-
-    async fn all_chunks(&self) -> Result<Vec<Chunk>> {
-        let rows =
-            sqlx::query("SELECT id, doc_id, ordinal, text, token_count, metadata FROM chunks")
-                .fetch_all(&self.pool)
-                .await?;
-        rows.iter().map(row_to_chunk).collect()
-    }
-
-    async fn count_chunks(&self) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM chunks")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn count_chunks_for(&self, doc_id: &str) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = $1")
-            .bind(doc_id)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn chunk_neighborhood(&self, doc_id: &str, ordinal: i64) -> Result<Vec<Chunk>> {
-        let rows = sqlx::query(
-            "SELECT * FROM chunks WHERE doc_id = $1 AND ordinal BETWEEN $2 - 1 AND $2 + 1 \
-             ORDER BY ordinal",
-        )
-        .bind(doc_id)
-        .bind(ordinal)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(row_to_chunk).collect()
-    }
-
-    async fn count_documents(&self) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM documents")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn list_documents(&self) -> Result<Vec<Document>> {
-        let rows = sqlx::query(
-            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
-             FROM documents",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(row_to_document).collect()
-    }
-
     async fn get_document(&self, id: &str) -> Result<Option<Document>> {
-        let row = sqlx::query(
-            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
-             FROM documents WHERE id = $1",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {DOC_COLUMNS} FROM documents WHERE id = $1"
+        ))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(row_to_document).transpose()
+    }
+
+    async fn list_documents(&self) -> Result<Vec<Document>> {
+        let rows = sqlx::query(&format!("SELECT {DOC_COLUMNS} FROM documents"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_document).collect()
+    }
+
+    async fn list_documents_page(
+        &self,
+        offset: usize,
+        limit: usize,
+        collection: Option<&str>,
+    ) -> Result<(Vec<Document>, usize)> {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM documents WHERE $1::text IS NULL OR collection_id = $1",
+        )
+        .bind(collection)
+        .fetch_one(&self.pool)
+        .await?;
+        // The parsed Markdown stays in the database.
+        let rows = sqlx::query(
+            "SELECT id, source_uri, title, hash, created_at, collection_id,
+                    metadata - 'markdown' AS metadata
+             FROM documents WHERE $1::text IS NULL OR collection_id = $1
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(collection)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((
+            rows.iter().map(row_to_document).collect::<Result<_>>()?,
+            total as usize,
+        ))
+    }
+
+    async fn count_documents(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
     }
 
     async fn document_ids_in_collections(&self, collections: &[String]) -> Result<Vec<String>> {
@@ -270,32 +271,25 @@ impl VectorStore for PostgresStore {
         Ok(rows.iter().map(|r| r.get::<String, _>("id")).collect())
     }
 
-    async fn delete_document(&self, doc_id: &str) -> Result<()> {
-        // chunks reference documents ON DELETE CASCADE, but delete explicitly so
-        // behavior matches even if the FK was created without the cascade.
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM chunks WHERE doc_id = $1")
-            .bind(doc_id)
-            .execute(&mut *tx)
+    async fn document_ids_by_source(&self, source_uri: &str) -> Result<Vec<String>> {
+        let rows = sqlx::query("SELECT id FROM documents WHERE source_uri = $1")
+            .bind(source_uri)
+            .fetch_all(&self.pool)
             .await?;
-        sqlx::query("DELETE FROM documents WHERE id = $1")
-            .bind(doc_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        Ok(rows.iter().map(|r| r.get::<String, _>("id")).collect())
     }
 
-    async fn delete_documents_by_source(&self, source_uri: &str) -> Result<()> {
+    async fn delete_documents(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "DELETE FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE source_uri = $1)",
-        )
-        .bind(source_uri)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM documents WHERE source_uri = $1")
-            .bind(source_uri)
+        sqlx::query("DELETE FROM chunks WHERE doc_id = ANY($1)")
+            .bind(ids)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM documents WHERE id = ANY($1)")
+            .bind(ids)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -311,10 +305,253 @@ impl VectorStore for PostgresStore {
             .await?;
         Ok(())
     }
+
+    async fn insert_chunks(&self, chunks: &[Chunk]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for c in chunks {
+            sqlx::query(
+                "INSERT INTO chunks (id, doc_id, ordinal, text, token_count, metadata)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&c.id)
+            .bind(&c.doc_id)
+            .bind(c.ordinal)
+            .bind(&c.text)
+            .bind(c.token_count)
+            .bind(&c.metadata)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn get_chunks(&self, ids: &[String]) -> Result<Vec<Chunk>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {CHUNK_COLUMNS} FROM chunks c WHERE c.id = ANY($1)"
+        ))
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_chunk).collect()
+    }
+
+    async fn all_chunks(&self) -> Result<Vec<Chunk>> {
+        let rows = sqlx::query(&format!("SELECT {CHUNK_COLUMNS} FROM chunks c"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_chunk).collect()
+    }
+
+    async fn count_chunks(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn count_chunks_for(&self, doc_id: &str) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE doc_id = $1")
+            .bind(doc_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn chunk_neighborhood(&self, doc_id: &str, ordinal: i64) -> Result<Vec<Chunk>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {CHUNK_COLUMNS} FROM chunks c
+             WHERE c.doc_id = $1 AND c.ordinal BETWEEN $2 - 1 AND $2 + 1
+             ORDER BY c.ordinal"
+        ))
+        .bind(doc_id)
+        .bind(ordinal)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_chunk).collect()
+    }
+
+    async fn keyword_search(
+        &self,
+        query: &str,
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Option<Vec<Scored>>> {
+        let terms = super::query_terms(query);
+        if terms.is_empty() || k == 0 || collections.is_some_and(|c| c.is_empty()) {
+            return Ok(Some(Vec::new()));
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT {CHUNK_COLUMNS}, ts_rank_cd(c.tsv, q)::float8 AS score
+             FROM chunks c
+             CROSS JOIN to_tsquery('simple', $1) q
+             LEFT JOIN documents d ON d.id = c.doc_id
+             WHERE c.tsv @@ q AND ($3::text[] IS NULL OR d.collection_id = ANY($3))
+             ORDER BY score DESC, c.id LIMIT $2"
+        ))
+        .bind(ts_query(&terms))
+        .bind(k as i64)
+        .bind(collections)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let score: f64 = row.try_get("score")?;
+            out.push(Scored::new(row_to_chunk(row)?, score as f32));
+        }
+        Ok(Some(out))
+    }
+
+    fn name(&self) -> &'static str {
+        "postgres"
+    }
+}
+
+/// Embeddings in a pgvector table of the same database.
+pub struct PgVector {
+    pool: PgPool,
+    dim: usize,
+}
+
+impl PgVector {
+    /// The index in `pool`'s database, for `dim`-dimensional embeddings.
+    pub fn new(pool: PgPool, dim: usize) -> Self {
+        PgVector { pool, dim }
+    }
 }
 
 #[async_trait]
-impl crate::meta::MetaStore for PostgresStore {
+impl VectorIndex for PgVector {
+    async fn migrate(&self) -> Result<()> {
+        create_vector_table(&self.pool, self.dim).await?;
+        // The dimension the column was created with (atttypmod).
+        let declared: Option<i32> = sqlx::query_scalar(
+            "SELECT atttypmod FROM pg_attribute
+             WHERE attrelid = 'chunk_vectors'::regclass AND attname = 'embedding'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(d) = declared.filter(|&d| d > 0 && d as usize != self.dim) {
+            return Err(RagError::config(format!(
+                "RAG_EMBED_DIM is {} but the database holds {d}-dimensional embeddings: \
+                 set it back, or clear the index and re-ingest",
+                self.dim
+            )));
+        }
+        for ddl in [
+            "CREATE INDEX IF NOT EXISTS idx_chunk_vectors_doc ON chunk_vectors(doc_id)",
+            "CREATE INDEX IF NOT EXISTS idx_chunk_vectors_collection ON chunk_vectors(collection_id)",
+        ] {
+            sqlx::query(ddl).execute(&self.pool).await?;
+        }
+        if self.dim <= MAX_INDEXED_DIM {
+            sqlx::query(
+                "CREATE INDEX IF NOT EXISTS idx_chunk_vectors_hnsw ON chunk_vectors
+                 USING hnsw (embedding vector_cosine_ops)",
+            )
+            .execute(&self.pool)
+            .await?;
+        } else {
+            tracing::warn!(
+                dim = self.dim,
+                "pgvector indexes take at most {MAX_INDEXED_DIM} dimensions: \
+                 vector search scans the table"
+            );
+        }
+        Ok(())
+    }
+
+    async fn upsert(&self, records: &[VectorRecord]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for r in records {
+            if r.embedding.len() != self.dim {
+                return Err(RagError::Store(format!(
+                    "chunk {} embedding has dim {}, store expects {}",
+                    r.chunk_id,
+                    r.embedding.len(),
+                    self.dim
+                )));
+            }
+            sqlx::query(
+                "INSERT INTO chunk_vectors (chunk_id, doc_id, collection_id, embedding)
+                 VALUES ($1, $2, $3, $4::vector)
+                 ON CONFLICT (chunk_id) DO UPDATE SET
+                    doc_id = EXCLUDED.doc_id,
+                    collection_id = EXCLUDED.collection_id,
+                    embedding = EXCLUDED.embedding",
+            )
+            .bind(&r.chunk_id)
+            .bind(&r.doc_id)
+            .bind(&r.collection_id)
+            .bind(vector_literal(&r.embedding))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn search(
+        &self,
+        query: &[f32],
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Vec<VectorHit>> {
+        if k == 0 || collections.is_some_and(|c| c.is_empty()) {
+            return Ok(Vec::new());
+        }
+        // `<=>` is cosine distance in [0, 2]; similarity = 1 - distance.
+        let rows = sqlx::query(
+            "SELECT chunk_id, (embedding <=> $1::vector)::float8 AS distance
+             FROM chunk_vectors
+             WHERE $3::text[] IS NULL OR collection_id = ANY($3)
+             ORDER BY embedding <=> $1::vector
+             LIMIT $2",
+        )
+        .bind(vector_literal(query))
+        .bind(k as i64)
+        .bind(collections)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(VectorHit {
+                    chunk_id: r.try_get("chunk_id")?,
+                    score: 1.0 - r.try_get::<f64, _>("distance")? as f32,
+                })
+            })
+            .collect()
+    }
+
+    async fn delete_documents(&self, doc_ids: &[String]) -> Result<()> {
+        sqlx::query("DELETE FROM chunk_vectors WHERE doc_id = ANY($1)")
+            .bind(doc_ids)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn count(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunk_vectors")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn clear(&self) -> Result<()> {
+        sqlx::query("DELETE FROM chunk_vectors")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "pgvector"
+    }
+}
+
+#[async_trait]
+impl crate::meta::MetaStore for PgDocs {
     async fn meta_migrate(&self) -> Result<()> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS rag_meta (

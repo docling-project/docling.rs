@@ -1,13 +1,19 @@
-//! SQLite vector store (feature `sqlite`, on by default).
+//! SQLite storage (feature `sqlite`, on by default) — the bundled SQLite
+//! that ships with `sqlx`:
 //!
-//! Uses the bundled SQLite that ships with `sqlx`, plus the statically-compiled
-//! [`sqlite-vec`](https://github.com/asg017/sqlite-vec) extension: embeddings live
-//! in a `vec0` virtual table (`chunks_vec`, cosine metric) keyed by the `chunks`
-//! rowid, and `vector_search` is a real KNN `MATCH` query instead of a full-table
-//! scan. The extension is registered process-wide with `sqlite3_auto_extension`
-//! before the first connection, so every pooled connection sees `vec0`.
+//! - [`SqliteDocs`]: documents, chunks, keyword search over an FTS5 table
+//!   (`chunks_fts`, rowids shared with `chunks`; ranked by FTS5's BM25), and
+//!   the server-state table;
+//! - [`SqliteVec`]: embeddings in a [`sqlite-vec`](https://github.com/asg017/sqlite-vec)
+//!   `vec0` table (`chunk_vectors`, cosine), keyed by the `chunks` rowid,
+//!   with the collection as a metadata column, so a collection-filtered
+//!   search is one KNN query. The extension is registered process-wide with
+//!   `sqlite3_auto_extension` before the first connection.
+//!
+//! A database written before #1360 (embeddings in `chunks_vec`, no FTS
+//! table) is migrated in place on open.
 
-use super::VectorStore;
+use super::{DocStore, VectorHit, VectorIndex, VectorRecord};
 use crate::math;
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagError, Result};
@@ -31,21 +37,41 @@ fn register_sqlite_vec() {
     });
 }
 
-/// SQLite-backed store with sqlite-vec KNN search.
-pub struct SqliteStore {
-    pool: SqlitePool,
-    dim: usize,
+/// SQLite's limit on bound parameters is 32766 nowadays; keep `IN` lists
+/// well under any build's.
+const IN_BATCH: usize = 500;
+
+/// `?1, ?2, …` for `n` parameters. Numbered, never bare `?`: a bare `?`
+/// after a numbered one is numbered by SQLite, not by its position, and the
+/// binds land on the wrong parameters.
+fn placeholders(n: usize) -> String {
+    placeholders_from(1, n)
 }
 
-impl SqliteStore {
+/// `?start, ?start+1, …` for `n` parameters.
+fn placeholders_from(start: usize, n: usize) -> String {
+    (start..start + n)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Documents, chunks, keyword search and the server-state table.
+pub struct SqliteDocs {
+    pool: SqlitePool,
+}
+
+impl SqliteDocs {
     /// Connect to (creating if missing) the SQLite database at `url`
-    /// (e.g. `sqlite://data/rag.db` or `sqlite::memory:`), expecting
-    /// `dim`-dimensional embeddings.
-    pub async fn connect(url: &str, dim: usize) -> Result<Self> {
+    /// (e.g. `sqlite://data/rag.db` or `sqlite::memory:`).
+    pub async fn connect(url: &str) -> Result<Self> {
         register_sqlite_vec();
         let opts = SqliteConnectOptions::from_str(url)
             .map_err(|e| RagError::config(format!("invalid RAG_DATABASE_URL '{url}': {e}")))?
-            .create_if_missing(true);
+            .create_if_missing(true)
+            // Watchers write while the API reads: WAL lets them.
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(30));
         // SQLite won't create parent directories for the DB file; do it ourselves.
         let filename = opts.get_filename();
         if let Some(parent) = filename.parent() {
@@ -53,13 +79,24 @@ impl SqliteStore {
                 std::fs::create_dir_all(parent).ok();
             }
         }
+        // An in-memory database exists per connection: one connection keeps
+        // every query on the same one.
+        let max = if url.contains(":memory:") { 1 } else { 4 };
         let pool = SqlitePoolOptions::new()
-            .max_connections(4)
+            .max_connections(max)
             .connect_with(opts)
             .await?;
-        Ok(SqliteStore { pool, dim })
+        Ok(SqliteDocs { pool })
+    }
+
+    /// The connection pool, shared with [`SqliteVec`].
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 }
+
+const DOC_COLUMNS: &str = "id, source_uri, title, hash, metadata, created_at, collection_id";
+const CHUNK_COLUMNS: &str = "c.id, c.doc_id, c.ordinal, c.text, c.token_count, c.metadata";
 
 fn row_to_document(row: &sqlx::sqlite::SqliteRow) -> Result<Document> {
     let metadata: String = row.try_get("metadata")?;
@@ -87,8 +124,28 @@ fn row_to_chunk(row: &sqlx::sqlite::SqliteRow) -> Result<Chunk> {
     })
 }
 
+async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await?;
+    Ok(n > 0)
+}
+
+/// The FTS5 query for keyword `terms`: each quoted (so no term reads as an
+/// operator), any of them matching.
+fn fts_query(terms: &[String]) -> String {
+    terms
+        .iter()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
 #[async_trait]
-impl VectorStore for SqliteStore {
+impl DocStore for SqliteDocs {
     async fn migrate(&self) -> Result<()> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS documents (
@@ -102,9 +159,6 @@ impl VectorStore for SqliteStore {
         )
         .execute(&self.pool)
         .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)")
-            .execute(&self.pool)
-            .await?;
         // #1359: the watched collection a document came from. Added in place
         // to databases created before it.
         let has_collection: i64 = sqlx::query_scalar(
@@ -117,15 +171,10 @@ impl VectorStore for SqliteStore {
                 .execute(&self.pool)
                 .await?;
         }
-        sqlx::query(
+        for ddl in [
+            "CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)",
             "CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection_id)",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)",
             "CREATE TABLE IF NOT EXISTS chunks (
                 id TEXT PRIMARY KEY,
                 doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -134,22 +183,24 @@ impl VectorStore for SqliteStore {
                 token_count INTEGER NOT NULL,
                 metadata TEXT NOT NULL DEFAULT 'null'
             )",
-        )
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id)")
+            "CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id, ordinal)",
+        ] {
+            sqlx::query(ddl).execute(&self.pool).await?;
+        }
+        // #1360: keyword search in the database. The FTS rows share the
+        // chunks' rowids; a database from before gets its chunks indexed once.
+        if !table_exists(&self.pool, "chunks_fts").await? {
+            sqlx::query(
+                "CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                    text, tokenize = 'unicode61 remove_diacritics 2'
+                )",
+            )
             .execute(&self.pool)
             .await?;
-        // The vec0 virtual table holds one embedding per chunk, sharing the chunks
-        // table's rowid. Dimension and metric are fixed at creation time.
-        sqlx::query(&format!(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0(
-                embedding float[{}] distance_metric=cosine
-            )",
-            self.dim
-        ))
-        .execute(&self.pool)
-        .await?;
+            sqlx::query("INSERT INTO chunks_fts (rowid, text) SELECT rowid, text FROM chunks")
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(())
     }
 
@@ -185,21 +236,130 @@ impl VectorStore for SqliteStore {
         Ok(row.map(|r| r.get::<String, _>("id")))
     }
 
+    async fn get_document(&self, id: &str) -> Result<Option<Document>> {
+        let row = sqlx::query(&format!(
+            "SELECT {DOC_COLUMNS} FROM documents WHERE id = ?1"
+        ))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_document).transpose()
+    }
+
+    async fn list_documents(&self) -> Result<Vec<Document>> {
+        let rows = sqlx::query(&format!("SELECT {DOC_COLUMNS} FROM documents"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_document).collect()
+    }
+
+    async fn list_documents_page(
+        &self,
+        offset: usize,
+        limit: usize,
+        collection: Option<&str>,
+    ) -> Result<(Vec<Document>, usize)> {
+        let filter = if collection.is_some() {
+            "WHERE collection_id = ?1"
+        } else {
+            "WHERE ?1 IS NULL"
+        };
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM documents {filter}"))
+            .bind(collection)
+            .fetch_one(&self.pool)
+            .await?;
+        // The parsed Markdown stays in the database: a page of a large
+        // corpus would otherwise carry megabytes per document.
+        let rows = sqlx::query(&format!(
+            "SELECT id, source_uri, title, hash, created_at, collection_id,
+                    json_remove(metadata, '$.markdown') AS metadata
+             FROM documents {filter}
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2 OFFSET ?3"
+        ))
+        .bind(collection)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((
+            rows.iter().map(row_to_document).collect::<Result<_>>()?,
+            total as usize,
+        ))
+    }
+
+    async fn count_documents(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM documents")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn document_ids_in_collections(&self, collections: &[String]) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for batch in collections.chunks(IN_BATCH) {
+            let sql = format!(
+                "SELECT id FROM documents WHERE collection_id IN ({})",
+                placeholders(batch.len())
+            );
+            let mut q = sqlx::query(&sql);
+            for c in batch {
+                q = q.bind(c);
+            }
+            ids.extend(
+                q.fetch_all(&self.pool)
+                    .await?
+                    .iter()
+                    .map(|r| r.get::<String, _>("id")),
+            );
+        }
+        Ok(ids)
+    }
+
+    async fn document_ids_by_source(&self, source_uri: &str) -> Result<Vec<String>> {
+        let rows = sqlx::query("SELECT id FROM documents WHERE source_uri = ?1")
+            .bind(source_uri)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(|r| r.get::<String, _>("id")).collect())
+    }
+
+    async fn delete_documents(&self, ids: &[String]) -> Result<()> {
+        for batch in ids.chunks(IN_BATCH) {
+            let list = placeholders(batch.len());
+            let mut tx = self.pool.begin().await?;
+            for sql in [
+                format!(
+                    "DELETE FROM chunks_fts WHERE rowid IN \
+                     (SELECT rowid FROM chunks WHERE doc_id IN ({list}))"
+                ),
+                format!("DELETE FROM chunks WHERE doc_id IN ({list})"),
+                format!("DELETE FROM documents WHERE id IN ({list})"),
+            ] {
+                let mut q = sqlx::query(&sql);
+                for id in batch {
+                    q = q.bind(id);
+                }
+                q.execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    async fn clear(&self) -> Result<()> {
+        for sql in [
+            "DELETE FROM chunks_fts",
+            "DELETE FROM chunks",
+            "DELETE FROM documents",
+        ] {
+            sqlx::query(sql).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
     async fn insert_chunks(&self, chunks: &[Chunk]) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         for c in chunks {
-            let emb = c
-                .embedding
-                .as_ref()
-                .ok_or_else(|| RagError::Store(format!("chunk {} has no embedding", c.id)))?;
-            if emb.len() != self.dim {
-                return Err(RagError::Store(format!(
-                    "chunk {} embedding has dim {}, store expects {}",
-                    c.id,
-                    emb.len(),
-                    self.dim
-                )));
-            }
             let rowid: i64 = sqlx::query_scalar(
                 "INSERT INTO chunks (id, doc_id, ordinal, text, token_count, metadata)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING rowid",
@@ -212,10 +372,9 @@ impl VectorStore for SqliteStore {
             .bind(serde_json::to_string(&c.metadata)?)
             .fetch_one(&mut *tx)
             .await?;
-            // vec0 accepts a raw little-endian f32 blob as the vector value.
-            sqlx::query("INSERT INTO chunks_vec (rowid, embedding) VALUES (?1, ?2)")
+            sqlx::query("INSERT INTO chunks_fts (rowid, text) VALUES (?1, ?2)")
                 .bind(rowid)
-                .bind(math::to_bytes(emb))
+                .bind(&c.text)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -223,7 +382,218 @@ impl VectorStore for SqliteStore {
         Ok(())
     }
 
-    async fn vector_search(&self, query: &[f32], k: usize) -> Result<Vec<Scored>> {
+    async fn get_chunks(&self, ids: &[String]) -> Result<Vec<Chunk>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for batch in ids.chunks(IN_BATCH) {
+            let sql = format!(
+                "SELECT {CHUNK_COLUMNS} FROM chunks c WHERE c.id IN ({})",
+                placeholders(batch.len())
+            );
+            let mut q = sqlx::query(&sql);
+            for id in batch {
+                q = q.bind(id);
+            }
+            for row in q.fetch_all(&self.pool).await? {
+                out.push(row_to_chunk(&row)?);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn all_chunks(&self) -> Result<Vec<Chunk>> {
+        let rows = sqlx::query(&format!("SELECT {CHUNK_COLUMNS} FROM chunks c"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_to_chunk).collect()
+    }
+
+    async fn count_chunks(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn count_chunks_for(&self, doc_id: &str) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunks WHERE doc_id = ?1")
+            .bind(doc_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n as usize)
+    }
+
+    async fn chunk_neighborhood(&self, doc_id: &str, ordinal: i64) -> Result<Vec<Chunk>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {CHUNK_COLUMNS} FROM chunks c
+             WHERE c.doc_id = ?1 AND c.ordinal BETWEEN ?2 - 1 AND ?2 + 1
+             ORDER BY c.ordinal"
+        ))
+        .bind(doc_id)
+        .bind(ordinal)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_chunk).collect()
+    }
+
+    async fn keyword_search(
+        &self,
+        query: &str,
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Option<Vec<Scored>>> {
+        let terms = super::query_terms(query);
+        if terms.is_empty() || k == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let (join, filter) = match collections {
+            Some([]) => return Ok(Some(Vec::new())),
+            Some(c) => (
+                "JOIN documents d ON d.id = c.doc_id",
+                format!(
+                    "AND d.collection_id IN ({})",
+                    placeholders_from(2, c.len().min(IN_BATCH))
+                ),
+            ),
+            None => ("", String::new()),
+        };
+        // bm25() is lower-is-better (negative); the score reported is its
+        // negation, higher-is-better like every other mode.
+        let sql = format!(
+            "SELECT {CHUNK_COLUMNS}, -bm25(chunks_fts) AS score
+             FROM chunks_fts JOIN chunks c ON c.rowid = chunks_fts.rowid {join}
+             WHERE chunks_fts MATCH ?1 {filter}
+             ORDER BY bm25(chunks_fts) LIMIT {k}"
+        );
+        let mut q = sqlx::query(&sql).bind(fts_query(&terms));
+        if let Some(c) = collections {
+            for id in c.iter().take(IN_BATCH) {
+                q = q.bind(id);
+            }
+        }
+        let rows = q.fetch_all(&self.pool).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let score: f64 = row.try_get("score")?;
+            out.push(Scored::new(row_to_chunk(row)?, score as f32));
+        }
+        Ok(Some(out))
+    }
+
+    fn name(&self) -> &'static str {
+        "sqlite"
+    }
+}
+
+/// Embeddings in a sqlite-vec `vec0` table of the same database.
+pub struct SqliteVec {
+    pool: SqlitePool,
+    dim: usize,
+}
+
+impl SqliteVec {
+    /// The index in `pool`'s database, for `dim`-dimensional embeddings.
+    pub fn new(pool: SqlitePool, dim: usize) -> Self {
+        SqliteVec { pool, dim }
+    }
+}
+
+/// The dimension a `vec0` table was created with, from its schema.
+fn declared_dim(sql: &str) -> Option<usize> {
+    let start = sql.find("float[")? + "float[".len();
+    let end = sql[start..].find(']')? + start;
+    sql[start..end].trim().parse().ok()
+}
+
+#[async_trait]
+impl VectorIndex for SqliteVec {
+    async fn migrate(&self) -> Result<()> {
+        let existing: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'chunk_vectors'")
+                .fetch_optional(&self.pool)
+                .await?;
+        match existing {
+            Some(sql) => {
+                if let Some(dim) = declared_dim(&sql).filter(|&d| d != self.dim) {
+                    return Err(RagError::config(format!(
+                        "RAG_EMBED_DIM is {} but the database holds {dim}-dimensional \
+                         embeddings: set it back, or clear the index and re-ingest",
+                        self.dim
+                    )));
+                }
+            }
+            None => {
+                // The collection is a metadata column: KNN filters on it.
+                sqlx::query(&format!(
+                    "CREATE VIRTUAL TABLE chunk_vectors USING vec0(
+                        embedding float[{}] distance_metric=cosine,
+                        collection_id text
+                    )",
+                    self.dim
+                ))
+                .execute(&self.pool)
+                .await?;
+                // A database from before #1360 kept embeddings in
+                // `chunks_vec` (same rowids, no collection): move them.
+                if table_exists(&self.pool, "chunks_vec").await? {
+                    sqlx::query(
+                        "INSERT INTO chunk_vectors (rowid, embedding, collection_id)
+                         SELECT v.rowid, v.embedding, COALESCE(d.collection_id, '')
+                         FROM chunks_vec v
+                         JOIN chunks c ON c.rowid = v.rowid
+                         JOIN documents d ON d.id = c.doc_id",
+                    )
+                    .execute(&self.pool)
+                    .await?;
+                    sqlx::query("DROP TABLE chunks_vec")
+                        .execute(&self.pool)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn upsert(&self, records: &[VectorRecord]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for r in records {
+            if r.embedding.len() != self.dim {
+                return Err(RagError::Store(format!(
+                    "chunk {} embedding has dim {}, store expects {}",
+                    r.chunk_id,
+                    r.embedding.len(),
+                    self.dim
+                )));
+            }
+            let rowid: Option<i64> = sqlx::query_scalar("SELECT rowid FROM chunks WHERE id = ?1")
+                .bind(&r.chunk_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let rowid = rowid
+                .ok_or_else(|| RagError::Store(format!("chunk {} is not stored", r.chunk_id)))?;
+            sqlx::query("DELETE FROM chunk_vectors WHERE rowid = ?1")
+                .bind(rowid)
+                .execute(&mut *tx)
+                .await?;
+            // vec0 takes a raw little-endian f32 blob as the vector value.
+            sqlx::query(
+                "INSERT INTO chunk_vectors (rowid, embedding, collection_id) VALUES (?1, ?2, ?3)",
+            )
+            .bind(rowid)
+            .bind(math::to_bytes(&r.embedding))
+            .bind(r.collection_id.as_deref().unwrap_or(""))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn search(
+        &self,
+        query: &[f32],
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Vec<VectorHit>> {
         if query.len() != self.dim {
             return Err(RagError::Store(format!(
                 "query embedding has dim {}, store expects {}",
@@ -231,166 +601,79 @@ impl VectorStore for SqliteStore {
                 self.dim
             )));
         }
-        // KNN via the vec0 MATCH operator; distance is cosine distance in [0, 2],
-        // so similarity = 1 - distance.
-        let rows = sqlx::query(
-            "SELECT c.id, c.doc_id, c.ordinal, c.text, c.token_count, c.metadata, v.distance
-             FROM (SELECT rowid, distance FROM chunks_vec
-                   WHERE embedding MATCH ?1 AND k = ?2) v
+        if k == 0 || collections.is_some_and(|c| c.is_empty()) {
+            return Ok(Vec::new());
+        }
+        let filter = match collections {
+            Some(c) => format!(
+                "AND collection_id IN ({})",
+                placeholders_from(3, c.len().min(IN_BATCH))
+            ),
+            None => String::new(),
+        };
+        // KNN via MATCH; distance is cosine distance in [0, 2], so
+        // similarity = 1 - distance.
+        let sql = format!(
+            "SELECT c.id AS chunk_id, v.distance
+             FROM (SELECT rowid, distance FROM chunk_vectors
+                   WHERE embedding MATCH ?1 AND k = ?2 {filter}) v
              JOIN chunks c ON c.rowid = v.rowid
-             ORDER BY v.distance",
-        )
-        .bind(math::to_bytes(query))
-        .bind(k as i64)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let distance: f64 = row.try_get("distance")?;
-            out.push(Scored::new(row_to_chunk(row)?, 1.0 - distance as f32));
+             ORDER BY v.distance"
+        );
+        let mut q = sqlx::query(&sql).bind(math::to_bytes(query)).bind(k as i64);
+        if let Some(c) = collections {
+            for id in c.iter().take(IN_BATCH) {
+                q = q.bind(id);
+            }
         }
-        Ok(out)
+        let rows = q.fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|r| {
+                Ok(VectorHit {
+                    chunk_id: r.try_get("chunk_id")?,
+                    score: 1.0 - r.try_get::<f64, _>("distance")? as f32,
+                })
+            })
+            .collect()
     }
 
-    async fn all_chunks(&self) -> Result<Vec<Chunk>> {
-        let rows =
-            sqlx::query("SELECT id, doc_id, ordinal, text, token_count, metadata FROM chunks")
-                .fetch_all(&self.pool)
-                .await?;
-        rows.iter().map(row_to_chunk).collect()
-    }
-
-    async fn count_chunks(&self) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM chunks")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn count_chunks_for(&self, doc_id: &str) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM chunks WHERE doc_id = ?")
-            .bind(doc_id)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn chunk_neighborhood(&self, doc_id: &str, ordinal: i64) -> Result<Vec<Chunk>> {
-        let rows = sqlx::query(
-            "SELECT * FROM chunks WHERE doc_id = ? AND ordinal BETWEEN ? - 1 AND ? + 1 \
-             ORDER BY ordinal",
-        )
-        .bind(doc_id)
-        .bind(ordinal)
-        .bind(ordinal) // sqlite placeholders are positional: `?-1` and `?+1`
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(row_to_chunk).collect()
-    }
-
-    async fn count_documents(&self) -> Result<usize> {
-        let row = sqlx::query("SELECT COUNT(*) AS n FROM documents")
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(row.get::<i64, _>("n") as usize)
-    }
-
-    async fn list_documents(&self) -> Result<Vec<Document>> {
-        let rows = sqlx::query(
-            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
-             FROM documents",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(row_to_document).collect()
-    }
-
-    async fn get_document(&self, id: &str) -> Result<Option<Document>> {
-        let row = sqlx::query(
-            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
-             FROM documents WHERE id = ?1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(row_to_document).transpose()
-    }
-
-    async fn document_ids_in_collections(&self, collections: &[String]) -> Result<Vec<String>> {
-        let mut ids = Vec::new();
-        for c in collections {
-            let rows = sqlx::query("SELECT id FROM documents WHERE collection_id = ?1")
-                .bind(c)
-                .fetch_all(&self.pool)
-                .await?;
-            ids.extend(rows.iter().map(|r| r.get::<String, _>("id")));
+    async fn delete_documents(&self, doc_ids: &[String]) -> Result<()> {
+        for batch in doc_ids.chunks(IN_BATCH) {
+            let sql = format!(
+                "DELETE FROM chunk_vectors WHERE rowid IN \
+                 (SELECT rowid FROM chunks WHERE doc_id IN ({}))",
+                placeholders(batch.len())
+            );
+            let mut q = sqlx::query(&sql);
+            for id in batch {
+                q = q.bind(id);
+            }
+            q.execute(&self.pool).await?;
         }
-        Ok(ids)
-    }
-
-    async fn delete_document(&self, doc_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        // chunks_vec shares the chunks rowids; delete its rows first.
-        sqlx::query(
-            "DELETE FROM chunks_vec WHERE rowid IN (SELECT rowid FROM chunks WHERE doc_id = ?1)",
-        )
-        .bind(doc_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM chunks WHERE doc_id = ?1")
-            .bind(doc_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM documents WHERE id = ?1")
-            .bind(doc_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
         Ok(())
     }
 
-    async fn delete_documents_by_source(&self, source_uri: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "DELETE FROM chunks_vec WHERE rowid IN (
-                SELECT c.rowid FROM chunks c
-                JOIN documents d ON c.doc_id = d.id
-                WHERE d.source_uri = ?1
-            )",
-        )
-        .bind(source_uri)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "DELETE FROM chunks WHERE doc_id IN (SELECT id FROM documents WHERE source_uri = ?1)",
-        )
-        .bind(source_uri)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM documents WHERE source_uri = ?1")
-            .bind(source_uri)
-            .execute(&mut *tx)
+    async fn count(&self) -> Result<usize> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunk_vectors")
+            .fetch_one(&self.pool)
             .await?;
-        tx.commit().await?;
-        Ok(())
+        Ok(n as usize)
     }
 
     async fn clear(&self) -> Result<()> {
-        sqlx::query("DELETE FROM chunks_vec")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query("DELETE FROM chunks")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query("DELETE FROM documents")
+        sqlx::query("DELETE FROM chunk_vectors")
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "sqlite-vec"
     }
 }
 
 #[async_trait]
-impl crate::meta::MetaStore for SqliteStore {
+impl crate::meta::MetaStore for SqliteDocs {
     async fn meta_migrate(&self) -> Result<()> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS rag_meta (
@@ -469,23 +752,24 @@ impl crate::meta::MetaStore for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::RagConfig;
     use crate::embed::{Embedder, HashEmbedder};
-    use crate::model::Document;
+    use crate::store::VectorStore;
 
-    #[tokio::test]
-    async fn knn_search_via_sqlite_vec() {
-        let store = SqliteStore::connect("sqlite::memory:", 64).await.unwrap();
-        store.migrate().await.unwrap();
+    async fn store(url: &str, dim: usize) -> std::sync::Arc<dyn VectorStore> {
+        let cfg = RagConfig {
+            database_url: url.into(),
+            embed_dim: dim,
+            ..RagConfig::default()
+        };
+        crate::store::open(&cfg).await.unwrap().vectors
+    }
 
+    async fn seed(store: &dyn VectorStore, collection: Option<&str>, texts: &[&str]) -> String {
         let embedder = HashEmbedder::new(64);
-        let doc = Document::new("mem://t", "T", "h1");
+        let mut doc = Document::new(format!("mem://{}", crate::model::new_id()), "T", "h");
+        doc.collection_id = collection.map(str::to_string);
         store.upsert_document(&doc).await.unwrap();
-
-        let texts = [
-            "vector database semantic search",
-            "banana smoothie recipe",
-            "tokio async runtime",
-        ];
         let mut chunks = Vec::new();
         for (i, t) in texts.iter().enumerate() {
             let mut c = Chunk::new(&doc.id, i as i64, *t, 0);
@@ -493,35 +777,141 @@ mod tests {
             chunks.push(c);
         }
         store.insert_chunks(&chunks).await.unwrap();
-        assert_eq!(store.count_chunks().await.unwrap(), 3);
+        doc.id
+    }
 
+    #[tokio::test]
+    async fn knn_keyword_and_collection_filters_in_the_database() {
+        let store = store("sqlite::memory:", 64).await;
+        let a = seed(
+            store.as_ref(),
+            Some("a"),
+            &["vector database semantic search", "banana smoothie recipe"],
+        )
+        .await;
+        seed(
+            store.as_ref(),
+            Some("b"),
+            &["vector database for collection b"],
+        )
+        .await;
+        seed(store.as_ref(), None, &["tokio async runtime"]).await;
+        assert_eq!(store.count_chunks().await.unwrap(), 4);
+
+        let embedder = HashEmbedder::new(64);
         let q = embedder
             .embed_one("semantic search in a vector database")
             .await
             .unwrap();
         let hits = store.vector_search(&q, 2).await.unwrap();
         assert_eq!(hits.len(), 2);
-        assert!(
-            hits[0].chunk.text.contains("vector database"),
-            "got: {}",
-            hits[0].chunk.text
-        );
-        assert!(hits[0].score >= hits[1].score);
+        assert!(hits[0].chunk.text.contains("vector database"));
+        let in_a = store
+            .vector_search_in(&q, 5, Some(&["a".to_string()]))
+            .await
+            .unwrap();
+        assert!(in_a.iter().all(|h| h.chunk.doc_id == a), "{in_a:?}");
+        assert_eq!(in_a.len(), 2);
 
-        // Dedup lookup and clear.
-        assert_eq!(
-            store.find_document_by_hash("h1").await.unwrap(),
-            Some(doc.id.clone())
-        );
+        let kw = store
+            .keyword_search("Vector DATABASE", 5, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kw.len(), 2);
+        assert!(kw[0].score > 0.0);
+        let kw_b = store
+            .keyword_search("vector database", 5, Some(&["b".to_string()]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kw_b.len(), 1);
+        assert!(kw_b[0].chunk.text.contains("collection b"));
+        // Quotes and operators in a query are only terms.
+        let odd = store
+            .keyword_search("\"vector\" OR NOT( database*", 5, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(odd.len(), 2);
+
+        // Deleting a document takes its chunks, FTS rows and vectors.
+        store.delete_document(&a).await.unwrap();
+        assert_eq!(store.count_chunks().await.unwrap(), 2);
+        assert!(store
+            .vector_search_in(&q, 5, Some(&["a".to_string()]))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .keyword_search("smoothie", 5, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty());
         store.clear().await.unwrap();
-        assert_eq!(store.count_chunks().await.unwrap(), 0);
         assert!(store.vector_search(&q, 2).await.unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn rejects_wrong_dimension() {
-        let store = SqliteStore::connect("sqlite::memory:", 8).await.unwrap();
-        store.migrate().await.unwrap();
-        assert!(store.vector_search(&[0.0; 4], 1).await.is_err());
+    async fn a_database_from_before_the_split_is_migrated() {
+        let dir = std::env::temp_dir().join(format!("rag-sqlite-mig-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}", dir.join("old.db").display());
+        // The pre-#1360 layout: chunks_vec keyed by the chunks rowid.
+        {
+            register_sqlite_vec();
+            let pool = SqlitePool::connect_with(
+                SqliteConnectOptions::from_str(&url)
+                    .unwrap()
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+            for ddl in [
+                "CREATE TABLE documents (id TEXT PRIMARY KEY, source_uri TEXT NOT NULL,
+                    title TEXT NOT NULL, hash TEXT NOT NULL,
+                    metadata TEXT NOT NULL DEFAULT 'null', created_at TEXT NOT NULL)",
+                "CREATE TABLE chunks (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL, text TEXT NOT NULL,
+                    token_count INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT 'null')",
+                "CREATE VIRTUAL TABLE chunks_vec USING vec0(embedding float[64] distance_metric=cosine)",
+                "INSERT INTO documents VALUES ('d1', 'mem://x', 'X', 'h', 'null', 't')",
+                "INSERT INTO chunks VALUES ('c1', 'd1', 0, 'legacy vector database text', 0, 'null')",
+            ] {
+                sqlx::query(ddl).execute(&pool).await.unwrap();
+            }
+            let emb = HashEmbedder::new(64)
+                .embed_one("legacy vector database text")
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO chunks_vec (rowid, embedding) VALUES (1, ?1)")
+                .bind(math::to_bytes(&emb))
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+        let store = store(&url, 64).await;
+        let q = HashEmbedder::new(64)
+            .embed_one("legacy vector database")
+            .await
+            .unwrap();
+        let hits = store.vector_search(&q, 1).await.unwrap();
+        assert_eq!(hits[0].chunk.id, "c1");
+        let kw = store
+            .keyword_search("legacy", 3, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kw.len(), 1);
+        // Another dimension is refused, not silently mixed.
+        let other = RagConfig {
+            database_url: url.clone(),
+            embed_dim: 32,
+            ..RagConfig::default()
+        };
+        assert!(crate::store::open(&other).await.is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

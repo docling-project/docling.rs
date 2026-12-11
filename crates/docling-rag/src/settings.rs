@@ -66,7 +66,7 @@ pub const SETTINGS: &[SettingDef] = &[
         env: &["RAG_EMBED_PROVIDER"],
         secret: false,
         reindexes: true,
-        help: "ollama, gemini, onnx or hash",
+        help: "ollama, openai (any OpenAI-compatible /v1/embeddings), gemini, onnx or hash",
     },
     SettingDef {
         key: "embed.model",
@@ -77,17 +77,17 @@ pub const SETTINGS: &[SettingDef] = &[
     },
     SettingDef {
         key: "embed.base_url",
-        env: &["OLLAMA_BASE_URL"],
+        env: &["RAG_EMBED_BASE_URL", "OLLAMA_BASE_URL"],
         secret: false,
         reindexes: true,
-        help: "the embedding server (Ollama)",
+        help: "the embedding server (Ollama, or an OpenAI-compatible …/v1)",
     },
     SettingDef {
         key: "embed.api_key",
-        env: &["GEMINI_API_KEY"],
+        env: &["RAG_EMBED_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"],
         secret: true,
         reindexes: false,
-        help: "API key of the embedding provider (Gemini)",
+        help: "API key of the embedding provider (OpenAI-compatible, Gemini)",
     },
     SettingDef {
         key: "retrieval.mode",
@@ -122,7 +122,10 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
             if key == "llm.base_url" {
                 cfg.openrouter_base_url = v.to_string();
             } else {
+                // One setting for the provider in force: Ollama reads one
+                // field, the OpenAI-compatible provider the other.
                 cfg.ollama_base_url = v.to_string();
+                cfg.embed_base_url = v.to_string();
             }
         }
         "llm.api_key" => cfg.openrouter_api_key = Some(v.to_string()),
@@ -133,9 +136,10 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
                 "gemini" | "google" => EmbedProvider::Gemini,
                 "onnx" | "local" => EmbedProvider::Onnx,
                 "hash" => EmbedProvider::Hash,
+                "openai" | "openai-compatible" => EmbedProvider::OpenAi,
                 other => {
                     return Err(RagError::config(format!(
-                        "unknown embed.provider '{other}' (ollama, gemini, onnx, hash)"
+                        "unknown embed.provider '{other}' (ollama, openai, gemini, onnx, hash)"
                     )))
                 }
             }
@@ -146,7 +150,10 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
             cfg.embed_model = v.to_string();
             cfg.gemini_model = v.to_string();
         }
-        "embed.api_key" => cfg.gemini_api_key = Some(v.to_string()),
+        "embed.api_key" => {
+            cfg.gemini_api_key = Some(v.to_string());
+            cfg.embed_api_key = Some(v.to_string());
+        }
         "retrieval.mode" => cfg.retrieval_mode = RetrievalMode::from_str(v)?,
         "retrieval.top_k" => {
             cfg.top_k = v
@@ -384,6 +391,7 @@ impl Settings {
                     DbBackend::Sqlite => "sqlite",
                     DbBackend::Postgres => "postgres",
                     DbBackend::Memory => "memory",
+                    DbBackend::Mongodb => "mongodb",
                 },
                 "db.url": redact_url(&self.env.database_url),
                 "embed.dim": self.env.embed_dim,
@@ -412,12 +420,16 @@ fn plain_value(cfg: &RagConfig, key: &str) -> Value {
             EmbedProvider::Gemini => "gemini",
             EmbedProvider::Onnx => "onnx",
             EmbedProvider::Hash => "hash",
+            EmbedProvider::OpenAi => "openai",
         }),
         "embed.model" => json!(match cfg.embed_provider {
             EmbedProvider::Gemini => &cfg.gemini_model,
             _ => &cfg.embed_model,
         }),
-        "embed.base_url" => json!(cfg.ollama_base_url),
+        "embed.base_url" => json!(match cfg.embed_provider {
+            EmbedProvider::OpenAi => &cfg.embed_base_url,
+            _ => &cfg.ollama_base_url,
+        }),
         "retrieval.mode" => json!(cfg.retrieval_mode.to_string()),
         "retrieval.top_k" => json!(cfg.top_k),
         _ => Value::Null,
@@ -427,7 +439,10 @@ fn plain_value(cfg: &RagConfig, key: &str) -> Value {
 fn secret_value<'a>(cfg: &'a RagConfig, key: &str) -> Option<&'a str> {
     match key {
         "llm.api_key" => cfg.openrouter_api_key.as_deref(),
-        "embed.api_key" => cfg.gemini_api_key.as_deref(),
+        "embed.api_key" => match cfg.embed_provider {
+            EmbedProvider::OpenAi => cfg.embed_api_key.as_deref(),
+            _ => cfg.gemini_api_key.as_deref(),
+        },
         _ => None,
     }
 }
