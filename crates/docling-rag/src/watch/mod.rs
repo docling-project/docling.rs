@@ -1,0 +1,556 @@
+//! Keeping collections in step with their sources (#1359).
+//!
+//! A [`WatchedSource`] lists what a collection's source holds. Each sync
+//! compares that listing with the collection's **file index** — one entry
+//! per file seen, kept in the server's own table ([`crate::meta`]) with the
+//! version, the content hash and the document it was indexed as — and:
+//!
+//! - indexes new files and files whose version changed (a version change
+//!   with the same content only records the new version);
+//! - reads a file that disappeared while a new one with its exact content
+//!   appeared as a rename: the document keeps its id and chunks and takes
+//!   the new path;
+//! - deletes the document of every other file that disappeared — its
+//!   chunks and vectors with it;
+//! - records a file that fails to convert, and retries it only once its
+//!   version changes.
+//!
+//! Every step is published on the event bus ([`crate::events`]). A source
+//! with a change feed (Google Drive's `changes.list`, #1358) will return
+//! deltas from a stored cursor; the local folder lists in full.
+//!
+//! The [`Scheduler`] runs one task per enabled collection: a sync, then a
+//! wait of the collection's poll interval or until a sync is requested.
+//! Conversions across all collections share [`crate::app::App`]'s ingest
+//! permits (`RAG_INGEST_CONCURRENCY`).
+
+pub mod folder;
+
+use crate::app::App;
+use crate::collections::{self, Collection, CollectionStatus};
+use crate::events::Event;
+use crate::meta;
+use crate::model::content_hash;
+use crate::pipeline::{ConvertOptions, IngestContext, IngestOutcome};
+use crate::source::SourceRef;
+use crate::{RagError, Result};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Notify;
+
+/// One file as a source lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    /// Unique within the source: `file:///…`, `gdrive://<id>`, …
+    pub uri: String,
+    /// The path under the collection root, `/`-separated (what the include
+    /// and exclude globs match, and what the UI shows).
+    pub rel_path: String,
+    /// The file name.
+    pub name: String,
+    /// Changes whenever the content may have changed (size + mtime, an
+    /// etag, a revision id).
+    pub version: String,
+    pub size: u64,
+    /// Unix seconds of the last modification, when known.
+    pub modified: Option<u64>,
+    /// A link that opens the original, when the source has one.
+    pub url: Option<String>,
+}
+
+/// What a source returns from a listing.
+pub enum Listing {
+    /// Everything it holds now; the sync works out the changes.
+    Full(Vec<Entry>),
+}
+
+/// A source a collection watches.
+#[async_trait]
+pub trait WatchedSource: Send + Sync {
+    /// List the source.
+    async fn list(&self) -> Result<Listing>;
+    /// The bytes of one listed file.
+    async fn fetch(&self, entry: &Entry) -> Result<Vec<u8>>;
+}
+
+/// The source of a collection.
+pub fn source_for(c: &Collection) -> Result<Arc<dyn WatchedSource>> {
+    match c.kind.as_str() {
+        "folder" => Ok(Arc::new(folder::FolderWatch::new(&c.root))),
+        other => Err(RagError::config(format!(
+            "unknown collection kind '{other}'"
+        ))),
+    }
+}
+
+/// A file index entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileState {
+    pub rel_path: String,
+    pub version: String,
+    /// The content hash, once the file was read.
+    pub hash: Option<String>,
+    /// The document it was indexed as.
+    pub doc_id: Option<String>,
+    /// `indexed` or `failed`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Meta kind of a collection's file index.
+pub fn files_kind(collection_id: &str) -> String {
+    format!("file:{collection_id}")
+}
+
+/// What one sync did.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SyncReport {
+    pub indexed: usize,
+    pub renamed: usize,
+    pub failed: usize,
+    pub deleted: usize,
+    pub unchanged: usize,
+    pub seconds: f64,
+}
+
+/// Whether docling can convert a file, by its extension.
+fn convertible(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| docling::InputFormat::from_extension(ext).is_some())
+}
+
+/// Sync one collection now, under its lock (a sync already running for it
+/// is waited for, not doubled).
+pub async fn sync(app: &Arc<App>, collection_id: &str, trigger: &str) -> Result<SyncReport> {
+    let lock = app.sync_lock(collection_id);
+    let _guard = lock.lock().await;
+    let Some(c) = collections::get(app.meta.as_ref(), collection_id).await? else {
+        return Err(RagError::config(format!("no collection '{collection_id}'")));
+    };
+    let started = std::time::Instant::now();
+    let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
+    status.state = "syncing".into();
+    status.last_sync_started = Some(crate::model::now_rfc3339());
+    collections::put_status(app.meta.as_ref(), &c.id, &status).await?;
+    app.bus.publish(
+        Event::new("collection.sync_started", json!({ "trigger": trigger })).collection(&c.id),
+    );
+
+    let result = run(app, &c).await;
+
+    let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
+    status.last_sync_finished = Some(crate::model::now_rfc3339());
+    let seconds = started.elapsed().as_secs_f64();
+    let files: Vec<FileState> = meta::list_typed(app.meta.as_ref(), &files_kind(&c.id)).await?;
+    status.files = files.len();
+    status.indexed = files.iter().filter(|f| f.status == "indexed").count();
+    status.failed = files.iter().filter(|f| f.status == "failed").count();
+    match &result {
+        Ok(_) => {
+            status.state = if c.enabled { "idle" } else { "paused" }.into();
+            status.last_error = None;
+        }
+        Err(e) => {
+            status.state = "error".into();
+            status.last_error = Some(e.to_string());
+        }
+    }
+    collections::put_status(app.meta.as_ref(), &c.id, &status).await?;
+    let data = match &result {
+        Ok(r) => {
+            let mut v = serde_json::to_value(r)?;
+            v["seconds"] = json!(seconds);
+            v
+        }
+        Err(e) => json!({ "error": e.to_string(), "seconds": seconds }),
+    };
+    app.bus
+        .publish(Event::new("collection.sync_finished", data).collection(&c.id));
+    result.map(|mut r| {
+        r.seconds = seconds;
+        r
+    })
+}
+
+async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
+    let source = source_for(c)?;
+    let filter = c.filter()?;
+    let kind = files_kind(&c.id);
+    let Listing::Full(entries) = source.list().await?;
+    let listed: BTreeMap<String, Entry> = entries
+        .into_iter()
+        .filter(|e| convertible(&e.name) && filter.accepts(&e.rel_path))
+        .map(|e| (e.uri.clone(), e))
+        .collect();
+    let mut index: HashMap<String, FileState> = app
+        .meta
+        .meta_list(&kind)
+        .await?
+        .into_iter()
+        .filter_map(|(uri, v)| serde_json::from_value(v).ok().map(|s| (uri, s)))
+        .collect();
+
+    let gone: Vec<String> = index
+        .keys()
+        .filter(|uri| !listed.contains_key(*uri))
+        .cloned()
+        .collect();
+    let (mut added, mut changed) = (Vec::new(), Vec::new());
+    for (uri, e) in &listed {
+        match index.get(uri) {
+            None => added.push(e.clone()),
+            Some(s) if s.version != e.version => changed.push(e.clone()),
+            Some(_) => {}
+        }
+    }
+    let mut report = SyncReport::default();
+    if added.is_empty() && changed.is_empty() && gone.is_empty() {
+        return Ok(report);
+    }
+    app.bus.publish(
+        Event::new(
+            "source.change_detected",
+            json!({ "added": added.len(), "changed": changed.len(), "deleted": gone.len() }),
+        )
+        .collection(&c.id),
+    );
+    for e in added.iter().chain(&changed) {
+        app.bus.publish(
+            Event::new("document.queued", json!({ "path": e.rel_path }))
+                .collection(&c.id)
+                .uri(&e.uri),
+        );
+    }
+
+    // A file that disappeared may reappear under another path: content
+    // hash → the vanished entries that held it.
+    let mut vanished: HashMap<String, Vec<(String, FileState)>> = HashMap::new();
+    for uri in &gone {
+        if let Some(s) = index.get(uri) {
+            if let (Some(h), Some(_)) = (&s.hash, &s.doc_id) {
+                vanished
+                    .entry(h.clone())
+                    .or_default()
+                    .push((uri.clone(), s.clone()));
+            }
+        }
+    }
+
+    let pipeline = app.pipeline();
+    for e in added.iter().chain(&changed) {
+        let _permit = app.ingest_permit().await;
+        let bytes = match source.fetch(e).await {
+            Ok(b) => b,
+            Err(err) => {
+                // Unread, so the document indexed before (if any) stays —
+                // and stays in the entry, so a later delete still finds it.
+                let kept = index.get(&e.uri).and_then(|p| p.doc_id.clone());
+                fail(app, c, e, None, kept, &err.to_string(), &mut index).await?;
+                report.failed += 1;
+                continue;
+            }
+        };
+        let hash = content_hash(&bytes);
+        let previous = index.get(&e.uri).cloned();
+        if previous.as_ref().and_then(|p| p.hash.as_ref()) == Some(&hash)
+            && previous.as_ref().is_some_and(|p| p.status == "indexed")
+        {
+            // Touched, not changed.
+            let mut s = previous.expect("checked");
+            s.version = e.version.clone();
+            meta::put_typed(app.meta.as_ref(), &kind, &e.uri, &s).await?;
+            index.insert(e.uri.clone(), s);
+            report.unchanged += 1;
+            continue;
+        }
+        if previous.is_none() {
+            if let Some((old_uri, old)) = vanished.get_mut(&hash).and_then(Vec::pop) {
+                rename(app, c, e, &old_uri, &old, &hash).await?;
+                index.remove(&old_uri);
+                report.renamed += 1;
+                continue;
+            }
+        }
+        app.bus.publish(
+            Event::new("document.started", json!({ "path": e.rel_path }))
+                .collection(&c.id)
+                .uri(&e.uri),
+        );
+        let r = SourceRef {
+            uri: e.uri.clone(),
+            name: e.name.clone(),
+            rel_path: e.rel_path.clone(),
+        };
+        let ctx = ingest_context(app, c, e);
+        match pipeline
+            .ingest_document(&r, bytes, ConvertOptions::default(), &ctx)
+            .await
+        {
+            Ok(done) => {
+                let chunks = match done.outcome {
+                    IngestOutcome::Ingested(n) => n,
+                    IngestOutcome::Skipped => 0,
+                };
+                let s = FileState {
+                    rel_path: e.rel_path.clone(),
+                    version: e.version.clone(),
+                    hash: Some(hash),
+                    doc_id: done.doc_id.clone(),
+                    status: "indexed".into(),
+                    error: None,
+                };
+                meta::put_typed(app.meta.as_ref(), &kind, &e.uri, &s).await?;
+                index.insert(e.uri.clone(), s);
+                let mut ev = Event::new(
+                    "document.indexed",
+                    json!({ "path": e.rel_path, "chunks": chunks }),
+                )
+                .collection(&c.id)
+                .uri(&e.uri);
+                if let Some(id) = &done.doc_id {
+                    ev = ev.document(id);
+                }
+                app.bus.publish(ev);
+                report.indexed += 1;
+            }
+            Err(err) => {
+                // An ingest replaces the rows of its source first and rolls
+                // its own back on failure; drop whatever is left of the
+                // source anyway, so no document outlives its file entry.
+                pipeline.store().delete_documents_by_source(&e.uri).await?;
+                fail(app, c, e, Some(hash), None, &err.to_string(), &mut index).await?;
+                report.failed += 1;
+            }
+        }
+    }
+
+    // Whatever vanished and was not renamed: delete it, chunks and all.
+    for uri in gone {
+        // A renamed file's entry already went with the rename.
+        let Some(s) = index.remove(&uri) else {
+            continue;
+        };
+        if let Some(id) = &s.doc_id {
+            pipeline.store().delete_document(id).await?;
+        }
+        app.meta.meta_delete(&kind, &uri).await?;
+        let mut ev = Event::new("document.deleted", json!({ "path": s.rel_path }))
+            .collection(&c.id)
+            .uri(&uri);
+        if let Some(id) = &s.doc_id {
+            ev = ev.document(id);
+        }
+        app.bus.publish(ev);
+        report.deleted += 1;
+    }
+    if report.deleted > 0 || report.renamed > 0 {
+        pipeline.invalidate_keyword_index();
+    }
+    Ok(report)
+}
+
+fn ingest_context(app: &Arc<App>, c: &Collection, e: &Entry) -> IngestContext {
+    let mut extra = serde_json::Map::new();
+    extra.insert("size".into(), json!(e.size));
+    if let Some(m) = e.modified {
+        extra.insert("modified".into(), json!(m));
+    }
+    let bus = app.bus.clone();
+    let (cid, uri) = (c.id.clone(), e.uri.clone());
+    IngestContext {
+        collection_id: Some(c.id.clone()),
+        source_url: e.url.clone(),
+        extra,
+        keep_duplicates: true,
+        progress: Some(Arc::new(move |p| {
+            bus.publish(
+                Event::new("document.progress", json!(p))
+                    .collection(&cid)
+                    .uri(&uri),
+            )
+        })),
+    }
+}
+
+async fn fail(
+    app: &Arc<App>,
+    c: &Collection,
+    e: &Entry,
+    hash: Option<String>,
+    doc_id: Option<String>,
+    error: &str,
+    index: &mut HashMap<String, FileState>,
+) -> Result<()> {
+    let s = FileState {
+        rel_path: e.rel_path.clone(),
+        version: e.version.clone(),
+        hash,
+        doc_id,
+        status: "failed".into(),
+        error: Some(error.to_string()),
+    };
+    meta::put_typed(app.meta.as_ref(), &files_kind(&c.id), &e.uri, &s).await?;
+    index.insert(e.uri.clone(), s);
+    tracing::warn!(uri = %e.uri, error, "failed to index document");
+    app.bus.publish(
+        Event::new(
+            "document.failed",
+            json!({ "path": e.rel_path, "error": error }),
+        )
+        .collection(&c.id)
+        .uri(&e.uri),
+    );
+    Ok(())
+}
+
+/// Move an indexed document to the path its content reappeared at.
+async fn rename(
+    app: &Arc<App>,
+    c: &Collection,
+    e: &Entry,
+    old_uri: &str,
+    old: &FileState,
+    hash: &str,
+) -> Result<()> {
+    let store = app.pipeline().store().clone();
+    let doc_id = old
+        .doc_id
+        .clone()
+        .expect("only indexed entries are rename candidates");
+    if let Some(mut doc) = store.get_document(&doc_id).await? {
+        doc.source_uri = e.uri.clone();
+        if let Some(m) = doc.metadata.as_object_mut() {
+            m.insert("source".into(), json!(e.uri));
+            m.insert("path".into(), json!(e.rel_path));
+            match &e.url {
+                Some(u) => m.insert("source_url".into(), json!(u)),
+                None => m.remove("source_url"),
+            };
+        }
+        store.upsert_document(&doc).await?;
+    }
+    let kind = files_kind(&c.id);
+    app.meta.meta_delete(&kind, old_uri).await?;
+    let s = FileState {
+        rel_path: e.rel_path.clone(),
+        version: e.version.clone(),
+        hash: Some(hash.to_string()),
+        doc_id: Some(doc_id.clone()),
+        status: "indexed".into(),
+        error: None,
+    };
+    meta::put_typed(app.meta.as_ref(), &kind, &e.uri, &s).await?;
+    app.bus.publish(
+        Event::new(
+            "document.indexed",
+            json!({ "path": e.rel_path, "renamed_from": old.rel_path }),
+        )
+        .collection(&c.id)
+        .document(&doc_id)
+        .uri(&e.uri),
+    );
+    Ok(())
+}
+
+/// Remove everything a collection indexed: its documents (chunks and
+/// vectors with them), its file index and its status.
+pub async fn purge(app: &Arc<App>, collection_id: &str) -> Result<usize> {
+    let lock = app.sync_lock(collection_id);
+    let _guard = lock.lock().await;
+    let pipeline = app.pipeline();
+    let ids = pipeline
+        .store()
+        .document_ids_in_collections(&[collection_id.to_string()])
+        .await?;
+    for id in &ids {
+        pipeline.store().delete_document(id).await?;
+    }
+    app.meta
+        .meta_delete_kind(&files_kind(collection_id))
+        .await?;
+    app.meta
+        .meta_delete(collections::STATUS_KIND, collection_id)
+        .await?;
+    pipeline.invalidate_keyword_index();
+    Ok(ids.len())
+}
+
+/// A collection's watcher task and the signal that wakes it.
+type WatchTask = (tokio::task::JoinHandle<()>, Arc<Notify>);
+
+/// One background task per enabled collection.
+#[derive(Default)]
+pub struct Scheduler {
+    tasks: Mutex<HashMap<String, WatchTask>>,
+}
+
+impl Scheduler {
+    /// Start (or restart) the task of a collection; a paused one is stopped.
+    pub fn start(&self, app: &Arc<App>, c: &Collection) {
+        self.stop(&c.id);
+        if !c.enabled {
+            return;
+        }
+        let trigger = Arc::new(Notify::new());
+        let (app, id, notify) = (app.clone(), c.id.clone(), trigger.clone());
+        let handle = tokio::spawn(async move {
+            let mut why = "start";
+            loop {
+                if let Err(e) = sync(&app, &id, why).await {
+                    tracing::warn!(collection = %id, error = %e, "collection sync failed");
+                }
+                let poll = match collections::get(app.meta.as_ref(), &id).await {
+                    Ok(Some(c)) if c.enabled => Duration::from_secs(c.poll_secs),
+                    _ => break, // deleted or paused under us
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(poll) => why = "poll",
+                    _ = notify.notified() => why = "manual",
+                }
+            }
+        });
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(c.id.clone(), (handle, trigger));
+    }
+
+    /// Stop a collection's task (a sync in progress is cancelled; the next
+    /// one resumes from the file index).
+    pub fn stop(&self, id: &str) {
+        if let Some((h, _)) = self.tasks.lock().unwrap().remove(id) {
+            h.abort();
+        }
+    }
+
+    /// Ask a collection's task to sync now; `false` when it has none.
+    pub fn trigger(&self, id: &str) -> bool {
+        match self.tasks.lock().unwrap().get(id) {
+            Some((_, n)) => {
+                n.notify_one();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Stop every task.
+    pub fn stop_all(&self) {
+        for (_, (h, _)) in self.tasks.lock().unwrap().drain() {
+            h.abort();
+        }
+    }
+}
+
+/// A collection with its status, as the API shows it.
+pub async fn with_status(app: &Arc<App>, c: &Collection) -> Result<serde_json::Value> {
+    let status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
+    let mut v = serde_json::to_value(c)?;
+    v["status"] = serde_json::to_value(status)?;
+    Ok(v)
+}

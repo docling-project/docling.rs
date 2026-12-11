@@ -1,0 +1,205 @@
+//! The server: one [`App`] shared by the REST API, the WebSocket stream and
+//! the background tasks (#1359) — the pipeline in force, the settings, the
+//! server's own table, the event bus, the webhooks and the collection
+//! scheduler.
+
+use crate::collections;
+use crate::events::{Event, EventBus};
+use crate::meta::MetaStore;
+use crate::pipeline::Pipeline;
+use crate::secrets::Cipher;
+use crate::settings::{Proposal, Settings};
+use crate::watch::{self, Scheduler};
+use crate::webhooks::Webhooks;
+use crate::{RagConfig, RagError, Result};
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Conversions running at once across every collection, when
+/// `RAG_INGEST_CONCURRENCY` is not set.
+const DEFAULT_INGEST_CONCURRENCY: usize = 2;
+
+/// The shared server state.
+pub struct App {
+    pipeline: RwLock<Pipeline>,
+    pub settings: Settings,
+    pub meta: Arc<dyn MetaStore>,
+    pub bus: EventBus,
+    pub webhooks: Arc<Webhooks>,
+    pub scheduler: Scheduler,
+    ingest_permits: Arc<Semaphore>,
+    sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// What a settings update did.
+pub enum SettingsUpdate {
+    /// Stored and in force; the keys changed.
+    Applied { keys: Vec<String>, reindexed: bool },
+    /// Refused: it changes the embedding model of a non-empty index, which
+    /// needs `reindex=true` (the stored vectors would no longer match).
+    NeedsReindex { keys: Vec<String>, chunks: usize },
+}
+
+impl App {
+    /// Open the configured database and build the server from the
+    /// environment's configuration (`.env` included) and the stored settings.
+    pub async fn open(env: RagConfig) -> Result<Arc<App>> {
+        Self::open_with(env, Cipher::from_env()?).await
+    }
+
+    /// [`Self::open`] with the master key given instead of read from
+    /// `RAG_MASTER_KEY`.
+    pub async fn open_with(env: RagConfig, cipher: Option<Cipher>) -> Result<Arc<App>> {
+        let backends = crate::store::open(&env).await?;
+        let settings = Settings::load(env, backends.meta.clone(), cipher.clone()).await?;
+        let cfg = settings.effective()?;
+        let pipeline = Pipeline::with_store(&cfg, backends.vectors.clone())?;
+        let webhooks = Webhooks::load(backends.meta.clone(), cipher).await?;
+        Ok(Self::assemble(pipeline, settings, backends.meta, webhooks))
+    }
+
+    /// A server around an existing pipeline, with its state in memory and no
+    /// master key — what [`crate::api::router`] builds for callers that
+    /// bring their own pipeline (tests, embedders of the API).
+    pub fn from_pipeline(pipeline: Pipeline) -> Arc<App> {
+        let meta: Arc<dyn MetaStore> = Arc::new(crate::meta::MemoryMeta::new());
+        let settings = Settings::new(pipeline.config().clone(), meta.clone(), None);
+        let webhooks = Webhooks::empty(meta.clone(), None);
+        Self::assemble(pipeline, settings, meta, webhooks)
+    }
+
+    fn assemble(
+        pipeline: Pipeline,
+        settings: Settings,
+        meta: Arc<dyn MetaStore>,
+        webhooks: Webhooks,
+    ) -> Arc<App> {
+        let permits = docling_core::env::parse::<usize>("RAG_INGEST_CONCURRENCY")
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_INGEST_CONCURRENCY);
+        Arc::new(App {
+            pipeline: RwLock::new(pipeline),
+            settings,
+            meta,
+            bus: EventBus::new(),
+            webhooks: Arc::new(webhooks),
+            scheduler: Scheduler::default(),
+            ingest_permits: Arc::new(Semaphore::new(permits)),
+            sync_locks: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Start the background work: the webhook dispatcher and one watcher per
+    /// enabled collection.
+    pub async fn start(self: &Arc<Self>) -> Result<()> {
+        self.webhooks.spawn_dispatcher(&self.bus);
+        for c in collections::list(self.meta.as_ref()).await? {
+            self.scheduler.start(self, &c);
+        }
+        Ok(())
+    }
+
+    /// The pipeline in force (cheap: its parts are shared).
+    pub fn pipeline(&self) -> Pipeline {
+        self.pipeline.read().unwrap().clone()
+    }
+
+    /// Wait for a conversion slot.
+    pub async fn ingest_permit(&self) -> OwnedSemaphorePermit {
+        self.ingest_permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed")
+    }
+
+    /// The lock that serializes one collection's syncs.
+    pub fn sync_lock(&self, collection_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.sync_locks
+            .lock()
+            .unwrap()
+            .entry(collection_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Apply a settings change set: validate, check the embedding model,
+    /// store, rebuild the pipeline. With `reindex`, a change of embedding
+    /// model clears the index and resyncs every collection.
+    pub async fn update_settings(
+        self: &Arc<Self>,
+        changes: &serde_json::Map<String, serde_json::Value>,
+        reindex: bool,
+    ) -> Result<SettingsUpdate> {
+        let proposal: Proposal = self.settings.preview(changes)?;
+        let current = self.pipeline();
+        let next = current.reconfigured(&proposal.config)?;
+        let model_changed =
+            Settings::reindexes(&proposal.keys) && next.embedder_id() != current.embedder_id();
+        if model_changed && !reindex {
+            let chunks = current.store().count_chunks().await?;
+            if chunks > 0 {
+                return Ok(SettingsUpdate::NeedsReindex {
+                    keys: proposal.keys,
+                    chunks,
+                });
+            }
+        }
+        self.settings.commit(&proposal).await?;
+        *self.pipeline.write().unwrap() = next;
+        let reindexed = model_changed && reindex;
+        if reindexed {
+            self.reindex().await?;
+        }
+        self.bus.publish(Event::new(
+            "settings.changed",
+            json!({ "keys": proposal.keys, "reindexed": reindexed }),
+        ));
+        Ok(SettingsUpdate::Applied {
+            keys: proposal.keys,
+            reindexed,
+        })
+    }
+
+    /// Drop the whole index and let every collection rebuild it.
+    async fn reindex(self: &Arc<Self>) -> Result<()> {
+        let pipeline = self.pipeline();
+        let all = collections::list(self.meta.as_ref()).await?;
+        for c in &all {
+            self.scheduler.stop(&c.id);
+        }
+        pipeline.store().clear().await?;
+        pipeline.invalidate_keyword_index();
+        for c in &all {
+            self.meta
+                .meta_delete_kind(&watch::files_kind(&c.id))
+                .await?;
+            self.scheduler.start(self, c);
+        }
+        Ok(())
+    }
+
+    /// Delete a collection and everything indexed from it.
+    pub async fn delete_collection(self: &Arc<Self>, id: &str) -> Result<Option<usize>> {
+        if collections::get(self.meta.as_ref(), id).await?.is_none() {
+            return Ok(None);
+        }
+        self.scheduler.stop(id);
+        let removed = watch::purge(self, id).await?;
+        self.meta.meta_delete(collections::KIND, id).await?;
+        Ok(Some(removed))
+    }
+
+    /// Fail unless an LLM is configured.
+    pub fn require_llm(&self) -> Result<()> {
+        if self.pipeline().has_llm() {
+            Ok(())
+        } else {
+            Err(RagError::Llm(
+                "no LLM configured: set llm.base_url / llm.api_key".into(),
+            ))
+        }
+    }
+}

@@ -394,6 +394,35 @@ keeps only `Normal` components (no traversal); served markdown is
 `text/markdown` (not rendered HTML) and the UI escapes all interpolated
 fields.
 
+The server's own state (#1359) — settings changed at run time, watched
+collections, webhooks — lives in the same database (`rag_meta`):
+
+- **Secrets at rest.** Stored API keys (`llm.api_key`, `embed.api_key`) and
+  webhook signing secrets are sealed with AES-256-GCM under a key derived
+  from `RAG_MASTER_KEY` (at least 16 characters; give it a random value,
+  `openssl rand -base64 32` — the derivation is no password hash). The key
+  comes from the environment only, never from the database; without it the
+  server refuses to store a secret, and a sealed value tampered with or
+  sealed under another key fails to open (it is skipped with a warning).
+  The API never returns a secret: settings report `set: true`, a webhook's
+  secret is shown once, at creation. Rotating `RAG_MASTER_KEY` means
+  setting the stored secrets again.
+- **Engine-only settings.** The database backend and URL, the embedding
+  dimension, the HTTP address, the API keys and the master key cannot be
+  changed through the API; the settings view shows the database URL with
+  its password redacted.
+- **Watched folders.** A `folder` collection reads any directory the
+  service account can read; set `RAG_FOLDER_ROOTS` (comma-separated) to
+  confine collections to those trees. The walk follows no symlink, and a
+  file is read only after its canonical path is checked against the root.
+- **Webhooks.** Each delivery is signed — `X-Docling-Signature: sha256=` +
+  HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"` — so a receiver can
+  reject forged and (by the timestamp) replayed calls. Webhook URLs are
+  whatever an API-key holder registers: the server will POST event JSON
+  (paths, document ids, errors) to them, from inside your network.
+- **The event stream** (`GET /api/events`, a WebSocket) takes the same API
+  key, as a header or `?api_key=` (browsers cannot set WebSocket headers).
+
 ## Known residual
 
 One vulnerability advisory is open in the root lockfile and accepted until

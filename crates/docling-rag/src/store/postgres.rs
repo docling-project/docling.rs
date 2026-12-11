@@ -42,6 +42,18 @@ fn vector_literal(v: &[f32]) -> String {
     s
 }
 
+fn row_to_document(row: &sqlx::postgres::PgRow) -> Result<Document> {
+    Ok(Document {
+        id: row.try_get("id")?,
+        source_uri: row.try_get("source_uri")?,
+        title: row.try_get("title")?,
+        hash: row.try_get("hash")?,
+        metadata: row.try_get("metadata")?,
+        created_at: row.try_get("created_at")?,
+        collection_id: row.try_get("collection_id")?,
+    })
+}
+
 fn row_to_chunk(row: &sqlx::postgres::PgRow) -> Result<Chunk> {
     let metadata: serde_json::Value = row.try_get("metadata")?;
     Ok(Chunk {
@@ -76,6 +88,18 @@ impl VectorStore for PostgresStore {
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)")
             .execute(&self.pool)
             .await?;
+        // #1359: the watched collection a document came from.
+        sqlx::query("ALTER TABLE documents ADD COLUMN IF NOT EXISTS collection_id TEXT")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection_id)",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)")
+            .execute(&self.pool)
+            .await?;
         // The vector column dimension is fixed at migrate time.
         sqlx::query(&format!(
             "CREATE TABLE IF NOT EXISTS chunks (
@@ -99,13 +123,15 @@ impl VectorStore for PostgresStore {
 
     async fn upsert_document(&self, doc: &Document) -> Result<()> {
         sqlx::query(
-            "INSERT INTO documents (id, source_uri, title, hash, metadata, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO documents (id, source_uri, title, hash, metadata, created_at,
+                                    collection_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT(id) DO UPDATE SET
                 source_uri = EXCLUDED.source_uri,
                 title = EXCLUDED.title,
                 hash = EXCLUDED.hash,
-                metadata = EXCLUDED.metadata",
+                metadata = EXCLUDED.metadata,
+                collection_id = EXCLUDED.collection_id",
         )
         .bind(&doc.id)
         .bind(&doc.source_uri)
@@ -113,6 +139,7 @@ impl VectorStore for PostgresStore {
         .bind(&doc.hash)
         .bind(&doc.metadata)
         .bind(&doc.created_at)
+        .bind(&doc.collection_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -215,22 +242,32 @@ impl VectorStore for PostgresStore {
     }
 
     async fn list_documents(&self) -> Result<Vec<Document>> {
-        let rows =
-            sqlx::query("SELECT id, source_uri, title, hash, metadata, created_at FROM documents")
-                .fetch_all(&self.pool)
-                .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(Document {
-                    id: row.try_get("id")?,
-                    source_uri: row.try_get("source_uri")?,
-                    title: row.try_get("title")?,
-                    hash: row.try_get("hash")?,
-                    metadata: row.try_get("metadata")?,
-                    created_at: row.try_get("created_at")?,
-                })
-            })
-            .collect()
+        let rows = sqlx::query(
+            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
+             FROM documents",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_document).collect()
+    }
+
+    async fn get_document(&self, id: &str) -> Result<Option<Document>> {
+        let row = sqlx::query(
+            "SELECT id, source_uri, title, hash, metadata, created_at, collection_id
+             FROM documents WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_document).transpose()
+    }
+
+    async fn document_ids_in_collections(&self, collections: &[String]) -> Result<Vec<String>> {
+        let rows = sqlx::query("SELECT id FROM documents WHERE collection_id = ANY($1)")
+            .bind(collections)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(|r| r.get::<String, _>("id")).collect())
     }
 
     async fn delete_document(&self, doc_id: &str) -> Result<()> {
@@ -270,6 +307,81 @@ impl VectorStore for PostgresStore {
             .execute(&self.pool)
             .await?;
         sqlx::query("DELETE FROM documents")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::meta::MetaStore for PostgresStore {
+    async fn meta_migrate(&self) -> Result<()> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS rag_meta (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                value JSONB NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn meta_put(&self, kind: &str, id: &str, value: &serde_json::Value) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO rag_meta (kind, id, value, updated_at) VALUES ($1, $2, $3, $4)
+             ON CONFLICT(kind, id) DO UPDATE SET
+                value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+        )
+        .bind(kind)
+        .bind(id)
+        .bind(value)
+        .bind(crate::model::now_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn meta_get(&self, kind: &str, id: &str) -> Result<Option<serde_json::Value>> {
+        let row = sqlx::query("SELECT value FROM rag_meta WHERE kind = $1 AND id = $2")
+            .bind(kind)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get::<serde_json::Value, _>("value")))
+    }
+
+    async fn meta_list(&self, kind: &str) -> Result<Vec<(String, serde_json::Value)>> {
+        let rows = sqlx::query("SELECT id, value FROM rag_meta WHERE kind = $1 ORDER BY id")
+            .bind(kind)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                (
+                    r.get::<String, _>("id"),
+                    r.get::<serde_json::Value, _>("value"),
+                )
+            })
+            .collect())
+    }
+
+    async fn meta_delete(&self, kind: &str, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM rag_meta WHERE kind = $1 AND id = $2")
+            .bind(kind)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn meta_delete_kind(&self, kind: &str) -> Result<()> {
+        sqlx::query("DELETE FROM rag_meta WHERE kind = $1")
+            .bind(kind)
             .execute(&self.pool)
             .await?;
         Ok(())

@@ -40,7 +40,7 @@ enum Cmd {
     },
 
     /// Retrieve for a query and answer with the LLM (falls back to listing the
-    /// retrieved chunks when no OPENROUTER_API_KEY is configured).
+    /// retrieved chunks when no LLM is configured: RAG_LLM_API_KEY or RAG_LLM_BASE_URL).
     Query {
         /// The question / search query.
         query: String,
@@ -86,7 +86,7 @@ enum Cmd {
 
     /// Run an unlabelled QA benchmark ({"text", "kind"} questions) through the
     /// full RAG + LLM loop against the configured store; prints each answer
-    /// with its latency. Needs an ingested store and OPENROUTER_API_KEY.
+    /// with its latency. Needs an ingested store and an LLM (RAG_LLM_API_KEY or RAG_LLM_BASE_URL).
     Answers {
         /// Questions JSON: [{"text"|"query": "...", "kind"?: "..."}, …].
         #[arg(long)]
@@ -148,8 +148,9 @@ async fn run() -> Result<()> {
 
     match cli.cmd {
         Cmd::InitDb => {
-            let pipeline = Pipeline::from_config(&cfg).await?;
-            // from_config already ran migrations; report the target.
+            // Opening migrates both the document tables and the server's own.
+            let pipeline = docling_rag::store::open(&cfg).await?;
+            // open() already ran migrations; report the target.
             println!(
                 "initialized {} store at {}",
                 backend_name(cfg.db_backend),
@@ -187,7 +188,7 @@ async fn run() -> Result<()> {
                 None => cfg.retrieval_mode,
             };
             let k = top_k.unwrap_or(cfg.top_k);
-            let have_llm = cfg.openrouter_api_key.is_some();
+            let have_llm = cfg.llm_configured();
             let pipeline = Pipeline::from_config(&cfg).await?;
             if !chunks && have_llm {
                 // Default: synthesize a grounded answer, then show the sources.
@@ -202,8 +203,8 @@ async fn run() -> Result<()> {
             } else {
                 if !chunks {
                     eprintln!(
-                        "note: no OPENROUTER_API_KEY configured — listing retrieved \
-                         chunks only (set the key to get an LLM answer)"
+                        "note: no LLM configured (RAG_LLM_API_KEY or RAG_LLM_BASE_URL) — \
+                         listing retrieved chunks only"
                     );
                 }
                 let hits = pipeline.query(mode, &query, k).await?;
@@ -287,9 +288,10 @@ async fn run() -> Result<()> {
 
             // Use the configured embedder; attach the LLM only if a key is present.
             let embedder = embed::from_config(&cfg)?;
-            let chat = match cfg.openrouter_api_key {
-                Some(_) => Some(llm::from_config(&cfg)?),
-                None => None,
+            let chat = if cfg.llm_configured() {
+                Some(llm::from_config(&cfg)?)
+            } else {
+                None
             };
             let modes: Vec<RetrievalMode> = if chat.is_some() {
                 RetrievalMode::ALL.to_vec()
@@ -316,9 +318,9 @@ async fn run() -> Result<()> {
                 None => cfg.retrieval_mode,
             };
             let k = top_k.unwrap_or(cfg.top_k);
-            if cfg.openrouter_api_key.is_none() {
+            if !cfg.llm_configured() {
                 return Err(docling_rag::RagError::config(
-                    "`answers` needs an LLM: set OPENROUTER_API_KEY (see .env.example)",
+                    "`answers` needs an LLM: set RAG_LLM_API_KEY or RAG_LLM_BASE_URL (see .env.example)",
                 ));
             }
             let pipeline = Pipeline::from_config(&cfg).await?;
@@ -393,9 +395,11 @@ async fn run() -> Result<()> {
         }
 
         Cmd::Serve { addr, ingest } => {
-            let pipeline = Pipeline::from_config(&cfg).await?;
+            // The server: the pipeline under the stored settings, the
+            // watched collections, webhooks and the event stream (#1359).
+            let app = docling_rag::app::App::open(cfg.clone()).await?;
             if ingest {
-                let report = pipeline.ingest_all().await?;
+                let report = app.pipeline().ingest_all().await?;
                 println!(
                     "ingested {} document(s), skipped {}, failed {}, added {} chunk(s)",
                     report.documents_ingested,
@@ -405,8 +409,9 @@ async fn run() -> Result<()> {
                 );
             }
             let bind = addr.unwrap_or_else(|| cfg.http_addr.clone());
+            app.start().await?;
             println!("serving REST API on http://{bind} (auth: X-Api-Key / Bearer)");
-            docling_rag::api::serve(pipeline, &bind, cfg.api_keys.clone()).await?;
+            docling_rag::api::serve_app(app, &bind, cfg.api_keys.clone()).await?;
         }
 
         Cmd::Stats => {

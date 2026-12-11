@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct OpenRouterClient {
     client: reqwest::Client,
     base_url: String,
-    api_key: String,
+    /// `None` for a local server that takes no key (Ollama, vLLM).
+    api_key: Option<String>,
     model: String,
 }
 
@@ -40,15 +41,18 @@ struct RespMessage {
 }
 
 impl OpenRouterClient {
-    /// Build from config; errors if `OPENROUTER_API_KEY` is unset.
+    /// Build from config; errors when no LLM is configured
+    /// ([`RagConfig::llm_configured`]: OpenRouter without a key).
     pub fn from_config(cfg: &RagConfig) -> Result<Self> {
-        let api_key = cfg.openrouter_api_key.clone().ok_or_else(|| {
-            RagError::config("OPENROUTER_API_KEY is required for LLM-backed retrieval/synthesis")
-        })?;
+        if !cfg.llm_configured() {
+            return Err(RagError::config(
+                "an LLM needs RAG_LLM_API_KEY (OpenRouter), or RAG_LLM_BASE_URL pointing at                  an OpenAI-compatible server such as a local Ollama (http://localhost:11434/v1)",
+            ));
+        }
         Ok(OpenRouterClient {
             client: reqwest::Client::new(),
             base_url: cfg.openrouter_base_url.trim_end_matches('/').to_string(),
-            api_key,
+            api_key: cfg.openrouter_api_key.clone(),
             model: cfg.llm_model.clone(),
         })
     }
@@ -59,10 +63,11 @@ impl ChatModel for OpenRouterClient {
     async fn complete(&self, messages: &[Message]) -> Result<String> {
         let url = format!("{}/chat/completions", self.base_url);
         tracing::debug!(url = %url, model = %self.model, "llm chat request");
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_key)
+        let mut req = self.client.post(&url);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let resp = req
             // OpenRouter attribution headers (optional but recommended).
             .header(
                 "HTTP-Referer",
@@ -84,7 +89,7 @@ impl ChatModel for OpenRouterClient {
             let snippet: String = body.chars().take(400).collect();
             let hint = if status.as_u16() == 401 {
                 " (hint: OpenRouter keys start with 'sk-or-'; for a native \
-                 DeepSeek key set OPENROUTER_BASE_URL=https://api.deepseek.com \
+                 DeepSeek key set RAG_LLM_BASE_URL=https://api.deepseek.com \
                  and RAG_LLM_MODEL=deepseek-chat)"
             } else {
                 ""
