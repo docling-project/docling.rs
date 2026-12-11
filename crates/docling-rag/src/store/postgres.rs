@@ -411,13 +411,27 @@ impl DocStore for PgDocs {
 pub struct PgVector {
     pool: PgPool,
     dim: usize,
+    /// pgvector ≥ 0.8: an HNSW scan can go on past `ef_search` candidates
+    /// until enough rows pass the filter (`hnsw.iterative_scan`).
+    iterative: std::sync::atomic::AtomicBool,
 }
 
 impl PgVector {
     /// The index in `pool`'s database, for `dim`-dimensional embeddings.
     pub fn new(pool: PgPool, dim: usize) -> Self {
-        PgVector { pool, dim }
+        PgVector {
+            pool,
+            dim,
+            iterative: std::sync::atomic::AtomicBool::new(false),
+        }
     }
+}
+
+/// Whether pgvector `version` ("0.8.0") has iterative index scans.
+fn has_iterative_scan(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (major, minor) >= (0, 8)
 }
 
 #[async_trait]
@@ -444,6 +458,14 @@ impl VectorIndex for PgVector {
         ] {
             sqlx::query(ddl).execute(&self.pool).await?;
         }
+        let version: Option<String> =
+            sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+                .fetch_optional(&self.pool)
+                .await?;
+        self.iterative.store(
+            version.as_deref().is_some_and(has_iterative_scan),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if self.dim <= MAX_INDEXED_DIM {
             sqlx::query(
                 "CREATE INDEX IF NOT EXISTS idx_chunk_vectors_hnsw ON chunk_vectors
@@ -500,19 +522,49 @@ impl VectorIndex for PgVector {
         if k == 0 || collections.is_some_and(|c| c.is_empty()) {
             return Ok(Vec::new());
         }
-        // `<=>` is cosine distance in [0, 2]; similarity = 1 - distance.
-        let rows = sqlx::query(
-            "SELECT chunk_id, (embedding <=> $1::vector)::float8 AS distance
-             FROM chunk_vectors
-             WHERE $3::text[] IS NULL OR collection_id = ANY($3)
-             ORDER BY embedding <=> $1::vector
-             LIMIT $2",
-        )
-        .bind(vector_literal(query))
-        .bind(k as i64)
-        .bind(collections)
-        .fetch_all(&self.pool)
-        .await?;
+        // An HNSW scan looks at `ef_search` candidates (pgvector's default
+        // 40) and filters afterwards, so a deep or filtered query could come
+        // back short: the candidate list is widened to k, and a filtered
+        // query scans on until k rows pass (pgvector ≥ 0.8) or, on an older
+        // pgvector that cannot, is answered exactly without the index when
+        // the index's answer is short.
+        let filtered = collections.is_some();
+        let iterative = self.iterative.load(std::sync::atomic::Ordering::Relaxed);
+        let mut exact = false;
+        let rows = loop {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query(&format!("SET LOCAL hnsw.ef_search = {}", k.clamp(40, 1000)))
+                .execute(&mut *tx)
+                .await?;
+            if filtered && iterative {
+                sqlx::query("SET LOCAL hnsw.iterative_scan = strict_order")
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if exact {
+                sqlx::query("SET LOCAL enable_indexscan = off")
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            // `<=>` is cosine distance in [0, 2]; similarity = 1 - distance.
+            let rows = sqlx::query(
+                "SELECT chunk_id, (embedding <=> $1::vector)::float8 AS distance
+                 FROM chunk_vectors
+                 WHERE $3::text[] IS NULL OR collection_id = ANY($3)
+                 ORDER BY embedding <=> $1::vector
+                 LIMIT $2",
+            )
+            .bind(vector_literal(query))
+            .bind(k as i64)
+            .bind(collections)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            if rows.len() >= k || exact || !filtered || iterative || self.dim > MAX_INDEXED_DIM {
+                break rows;
+            }
+            exact = true;
+        };
         rows.iter()
             .map(|r| {
                 Ok(VectorHit {
@@ -622,5 +674,19 @@ impl crate::meta::MetaStore for PgDocs {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_iterative_scan;
+
+    #[test]
+    fn iterative_scans_need_pgvector_0_8() {
+        assert!(!has_iterative_scan("0.6.0"));
+        assert!(!has_iterative_scan("0.7.4"));
+        assert!(has_iterative_scan("0.8.0"));
+        assert!(has_iterative_scan("0.10.1"));
+        assert!(has_iterative_scan("1.0"));
     }
 }

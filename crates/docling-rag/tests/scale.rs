@@ -20,8 +20,22 @@ use docling_rag::model::RetrievalMode;
 use std::time::{Duration, Instant};
 
 const TOPICS: &[&str] = &[
-    "invoice", "contract", "warranty", "pipeline", "turbine", "glacier", "orchard", "ledger",
-    "antenna", "harbor", "vaccine", "satellite", "mortgage", "festival", "compiler", "lighthouse",
+    "invoice",
+    "contract",
+    "warranty",
+    "pipeline",
+    "turbine",
+    "glacier",
+    "orchard",
+    "ledger",
+    "antenna",
+    "harbor",
+    "vaccine",
+    "satellite",
+    "mortgage",
+    "festival",
+    "compiler",
+    "lighthouse",
 ];
 const WORDS: &[&str] = &[
     "the", "of", "and", "report", "system", "value", "period", "section", "data", "process",
@@ -75,10 +89,17 @@ async fn a_hundred_thousand_documents() {
         if i < 1000 {
             std::fs::create_dir_all(&dir).unwrap();
         }
-        let (a, b) = (TOPICS[rng.next() % TOPICS.len()], TOPICS[rng.next() % TOPICS.len()]);
+        let (a, b) = (
+            TOPICS[rng.next() % TOPICS.len()],
+            TOPICS[rng.next() % TOPICS.len()],
+        );
         let mut body = format!("# Document {i} on {a}\n\n");
         for w in 0..120 {
-            body.push_str(if w % 30 == 7 { b } else { WORDS[rng.next() % WORDS.len()] });
+            body.push_str(if w % 30 == 7 {
+                b
+            } else {
+                WORDS[rng.next() % WORDS.len()]
+            });
             body.push(' ');
         }
         std::fs::write(dir.join(format!("doc-{i}.md")), body).unwrap();
@@ -101,14 +122,17 @@ async fn a_hundred_thousand_documents() {
     };
     let app = App::open_with(cfg, None).await.unwrap();
     app.pipeline().store().clear().await.unwrap();
-    let c = docling_rag::collections::Collection::create(docling_rag::collections::CollectionInput {
-        root: Some(docs_dir.display().to_string()),
-        poll_secs: Some(86_400),
-        enabled: Some(false),
-        ..Default::default()
-    })
-    .unwrap();
-    docling_rag::collections::put(app.meta.as_ref(), &c).await.unwrap();
+    let c =
+        docling_rag::collections::Collection::create(docling_rag::collections::CollectionInput {
+            root: Some(docs_dir.display().to_string()),
+            poll_secs: Some(86_400),
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    docling_rag::collections::put(app.meta.as_ref(), &c)
+        .await
+        .unwrap();
 
     // Memory while the sync runs, sampled every 2 s.
     let sampler = tokio::spawn(async {
@@ -124,7 +148,9 @@ async fn a_hundred_thousand_documents() {
     });
     let (rss_before, _) = rss_mb();
     let t = Instant::now();
-    let report = docling_rag::watch::sync(&app, &c.id, "scale").await.unwrap();
+    let report = docling_rag::watch::sync(&app, &c.id, "scale")
+        .await
+        .unwrap();
     let ingest = t.elapsed().as_secs_f64();
     sampler.abort();
     let (rss_after, hwm) = rss_mb();
@@ -141,7 +167,9 @@ async fn a_hundred_thousand_documents() {
 
     // A second sync with nothing changed: the listing diff alone.
     let t = Instant::now();
-    let again = docling_rag::watch::sync(&app, &c.id, "scale").await.unwrap();
+    let again = docling_rag::watch::sync(&app, &c.id, "scale")
+        .await
+        .unwrap();
     println!(
         "no-change resync of {n} files: {:.1}s (indexed {})",
         t.elapsed().as_secs_f64(),
@@ -155,6 +183,8 @@ async fn a_hundred_thousand_documents() {
         ("vector", RetrievalMode::Vector, false),
         ("keyword", RetrievalMode::Bm25, false),
         ("hybrid", RetrievalMode::Hybrid, false),
+        ("vector, collection filter", RetrievalMode::Vector, true),
+        ("keyword, collection filter", RetrievalMode::Bm25, true),
         ("hybrid, collection filter", RetrievalMode::Hybrid, true),
     ] {
         let mut times = Vec::with_capacity(200);

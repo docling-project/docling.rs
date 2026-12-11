@@ -450,7 +450,7 @@ impl DocStore for SqliteDocs {
         let (join, filter) = match collections {
             Some([]) => return Ok(Some(Vec::new())),
             Some(c) => (
-                "JOIN documents d ON d.id = c.doc_id",
+                "CROSS JOIN documents d ON d.id = c.doc_id",
                 format!(
                     "AND d.collection_id IN ({})",
                     placeholders_from(2, c.len().min(IN_BATCH))
@@ -458,13 +458,17 @@ impl DocStore for SqliteDocs {
             ),
             None => ("", String::new()),
         };
-        // bm25() is lower-is-better (negative); the score reported is its
-        // negation, higher-is-better like every other mode.
+        // `rank` is bm25(), lower-is-better (negative); the score reported
+        // is its negation, higher-is-better like every other mode. Ordering
+        // by `rank` lets FTS5 hand the matches over sorted, and the CROSS
+        // JOINs keep it the outer loop, so a collection filter is checked
+        // in rank order and the scan stops at the k-th match that passes
+        // — instead of SQLite joining and sorting every match.
         let sql = format!(
-            "SELECT {CHUNK_COLUMNS}, -bm25(chunks_fts) AS score
-             FROM chunks_fts JOIN chunks c ON c.rowid = chunks_fts.rowid {join}
+            "SELECT {CHUNK_COLUMNS}, -chunks_fts.rank AS score
+             FROM chunks_fts CROSS JOIN chunks c ON c.rowid = chunks_fts.rowid {join}
              WHERE chunks_fts MATCH ?1 {filter}
-             ORDER BY bm25(chunks_fts) LIMIT {k}"
+             ORDER BY chunks_fts.rank LIMIT {k}"
         );
         let mut q = sqlx::query(&sql).bind(fts_query(&terms));
         if let Some(c) = collections {
@@ -509,6 +513,15 @@ fn declared_dim(sql: &str) -> Option<usize> {
 #[async_trait]
 impl VectorIndex for SqliteVec {
     async fn migrate(&self) -> Result<()> {
+        // Collection id ↔ the integer key the vectors carry ('' = none).
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS vector_collections (
+                key INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
         let existing: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'chunk_vectors'")
                 .fetch_optional(&self.pool)
@@ -524,11 +537,15 @@ impl VectorIndex for SqliteVec {
                 }
             }
             None => {
-                // The collection is a metadata column: KNN filters on it.
+                // The collection is a metadata column KNN filters on — an
+                // integer key, not the id: vec0 keeps text over 12 bytes
+                // (a collection id is a 36-byte UUID) out of line, one
+                // lookup per row compared, which made a filtered search
+                // 5× slower than an unfiltered one at 20 000 chunks.
                 sqlx::query(&format!(
                     "CREATE VIRTUAL TABLE chunk_vectors USING vec0(
                         embedding float[{}] distance_metric=cosine,
-                        collection_id text
+                        collection_key integer
                     )",
                     self.dim
                 ))
@@ -538,11 +555,18 @@ impl VectorIndex for SqliteVec {
                 // `chunks_vec` (same rowids, no collection): move them.
                 if table_exists(&self.pool, "chunks_vec").await? {
                     sqlx::query(
-                        "INSERT INTO chunk_vectors (rowid, embedding, collection_id)
-                         SELECT v.rowid, v.embedding, COALESCE(d.collection_id, '')
+                        "INSERT OR IGNORE INTO vector_collections (id)
+                         SELECT DISTINCT COALESCE(collection_id, '') FROM documents",
+                    )
+                    .execute(&self.pool)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO chunk_vectors (rowid, embedding, collection_key)
+                         SELECT v.rowid, v.embedding, k.key
                          FROM chunks_vec v
                          JOIN chunks c ON c.rowid = v.rowid
-                         JOIN documents d ON d.id = c.doc_id",
+                         JOIN documents d ON d.id = c.doc_id
+                         JOIN vector_collections k ON k.id = COALESCE(d.collection_id, '')",
                     )
                     .execute(&self.pool)
                     .await?;
@@ -570,20 +594,30 @@ impl VectorIndex for SqliteVec {
             // transaction that reads first and writes later cannot wait for
             // another writer in WAL mode (SQLite answers SQLITE_BUSY at
             // once), and parallel ingests lost documents to it.
+            let collection = r.collection_id.as_deref().unwrap_or("");
+            sqlx::query("INSERT OR IGNORE INTO vector_collections (id) VALUES (?1)")
+                .bind(collection)
+                .execute(&mut *tx)
+                .await?;
+            // `rowid = (scalar)`, never `rowid IN (…)`: vec0 serves only
+            // the former as a point lookup; outside a KNN query the latter
+            // is a full scan, which made every upsert O(corpus) (ingest
+            // fell from 216 to 75 docs/s between 20k and 100k documents).
             sqlx::query(
-                "DELETE FROM chunk_vectors WHERE rowid IN (SELECT rowid FROM chunks WHERE id = ?1)",
+                "DELETE FROM chunk_vectors WHERE rowid = (SELECT rowid FROM chunks WHERE id = ?1)",
             )
             .bind(&r.chunk_id)
             .execute(&mut *tx)
             .await?;
             // vec0 takes a raw little-endian f32 blob as the vector value.
             let inserted = sqlx::query(
-                "INSERT INTO chunk_vectors (rowid, embedding, collection_id)
-                 SELECT rowid, ?2, ?3 FROM chunks WHERE id = ?1",
+                "INSERT INTO chunk_vectors (rowid, embedding, collection_key)
+                 SELECT rowid, ?2, (SELECT key FROM vector_collections WHERE id = ?3)
+                 FROM chunks WHERE id = ?1",
             )
             .bind(&r.chunk_id)
             .bind(math::to_bytes(&r.embedding))
-            .bind(r.collection_id.as_deref().unwrap_or(""))
+            .bind(collection)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -614,11 +648,27 @@ impl VectorIndex for SqliteVec {
         if k == 0 || collections.is_some_and(|c| c.is_empty()) {
             return Ok(Vec::new());
         }
-        let filter = match collections {
-            Some(c) => format!(
-                "AND collection_id IN ({})",
-                placeholders_from(3, c.len().min(IN_BATCH))
-            ),
+        let keys: Option<Vec<i64>> = match collections {
+            Some(c) => {
+                let sql = format!(
+                    "SELECT key FROM vector_collections WHERE id IN ({})",
+                    placeholders(c.len().min(IN_BATCH))
+                );
+                let mut q = sqlx::query_scalar(&sql);
+                for id in c.iter().take(IN_BATCH) {
+                    q = q.bind(id);
+                }
+                let keys: Vec<i64> = q.fetch_all(&self.pool).await?;
+                if keys.is_empty() {
+                    // None of them holds a vector.
+                    return Ok(Vec::new());
+                }
+                Some(keys)
+            }
+            None => None,
+        };
+        let filter = match &keys {
+            Some(k) => format!("AND collection_key IN ({})", placeholders_from(3, k.len())),
             None => String::new(),
         };
         // KNN via MATCH; distance is cosine distance in [0, 2], so
@@ -631,10 +681,8 @@ impl VectorIndex for SqliteVec {
              ORDER BY v.distance"
         );
         let mut q = sqlx::query(&sql).bind(math::to_bytes(query)).bind(k as i64);
-        if let Some(c) = collections {
-            for id in c.iter().take(IN_BATCH) {
-                q = q.bind(id);
-            }
+        for key in keys.iter().flatten() {
+            q = q.bind(key);
         }
         let rows = q.fetch_all(&self.pool).await?;
         rows.iter()
@@ -648,17 +696,28 @@ impl VectorIndex for SqliteVec {
     }
 
     async fn delete_documents(&self, doc_ids: &[String]) -> Result<()> {
+        // The rowids first, then one point delete each: vec0 scans the
+        // whole table for `rowid IN (…)` (see `upsert`). The read stays
+        // outside the write transaction (WAL: a read→write upgrade is
+        // refused, not waited for).
         for batch in doc_ids.chunks(IN_BATCH) {
             let sql = format!(
-                "DELETE FROM chunk_vectors WHERE rowid IN \
-                 (SELECT rowid FROM chunks WHERE doc_id IN ({}))",
+                "SELECT rowid FROM chunks WHERE doc_id IN ({})",
                 placeholders(batch.len())
             );
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query_scalar(&sql);
             for id in batch {
                 q = q.bind(id);
             }
-            q.execute(&self.pool).await?;
+            let rowids: Vec<i64> = q.fetch_all(&self.pool).await?;
+            let mut tx = self.pool.begin().await?;
+            for rowid in rowids {
+                sqlx::query("DELETE FROM chunk_vectors WHERE rowid = ?1")
+                    .bind(rowid)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -672,6 +731,9 @@ impl VectorIndex for SqliteVec {
 
     async fn clear(&self) -> Result<()> {
         sqlx::query("DELETE FROM chunk_vectors")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM vector_collections")
             .execute(&self.pool)
             .await?;
         Ok(())
