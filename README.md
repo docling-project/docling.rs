@@ -522,7 +522,10 @@ behaviour:
 chunks, embeds them (Ollama, Gemini or a local ONNX model), stores them
 (SQLite + sqlite-vec or PostgreSQL + pgvector) and searches them — hybrid,
 multi-query and HyDE retrieval, an evaluation harness, a REST API and a
-built-in search UI.
+built-in search UI. Its server watches collections — folders kept indexed as
+files are added, changed, renamed and deleted — takes settings at run time
+with secrets encrypted at rest, and reports progress over a WebSocket and
+signed webhooks.
 
 ## In the browser — `docling-wasm`
 

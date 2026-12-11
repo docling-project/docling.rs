@@ -32,20 +32,28 @@
 //! ```
 
 pub mod api;
+pub mod app;
 pub mod chunk;
+pub mod collections;
 pub mod config;
 pub mod embed;
 pub mod error;
 pub mod eval;
+pub mod events;
 pub mod llm;
 pub mod math;
+pub mod meta;
 pub mod metrics;
 pub mod model;
 pub mod pipeline;
 pub mod queue;
 pub mod retrieve;
+pub mod secrets;
+pub mod settings;
 pub mod source;
 pub mod store;
+pub mod watch;
+pub mod webhooks;
 
 pub use config::RagConfig;
 pub use error::{RagError, Result};

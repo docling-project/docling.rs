@@ -67,7 +67,7 @@ docling-onnx = { path = "../docling-onnx", version = "=2.103.0" }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "signal"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 async-trait = "0.1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -86,6 +86,12 @@ libsqlite3-sys = { version = "0.30", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+# Secrets at rest (#1359): AES-256-GCM under RAG_MASTER_KEY; webhook
+# signatures are HMAC-SHA256; collection include/exclude patterns are globs.
+aes-gcm = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+globset = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -111,3 +117,6 @@ redis = { version = "0.27", default-features = false, features = ["tokio-comp"],
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
+# The event stream's WebSocket client side in tests/watch.rs.
+tokio-tungstenite = "0.29"
+futures-util = "0.3"

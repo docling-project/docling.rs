@@ -19,6 +19,11 @@ pub struct Document {
     pub metadata: serde_json::Value,
     /// RFC-3339 creation timestamp (stored as TEXT so it is DB-portable).
     pub created_at: String,
+    /// The watched collection the document was indexed from
+    /// ([`crate::collections::Collection`]); `None` for documents uploaded
+    /// or ingested from the configured source (#1359).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
 }
 
 impl Document {
@@ -35,6 +40,7 @@ impl Document {
             hash: hash.into(),
             metadata: serde_json::Value::Null,
             created_at: now_rfc3339(),
+            collection_id: None,
         }
     }
 

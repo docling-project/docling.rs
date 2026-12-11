@@ -8,6 +8,9 @@ use crate::model::RetrievalMode;
 use crate::{RagError, Result};
 use std::str::FromStr;
 
+/// The LLM endpoint when none is configured: OpenRouter, which needs a key.
+pub const DEFAULT_LLM_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
 /// Which database backend backs the [`crate::store::VectorStore`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbBackend {
@@ -71,8 +74,11 @@ pub struct RagConfig {
     pub embed_onnx_path: String,
     pub embed_tokenizer_path: String,
 
-    // --- llm (OpenRouter) ---
+    // --- llm (any OpenAI-compatible `/chat/completions`) ---
+    /// `RAG_LLM_API_KEY` (or `OPENROUTER_API_KEY`). A local server (Ollama,
+    /// vLLM) needs none — see [`RagConfig::llm_configured`].
     pub openrouter_api_key: Option<String>,
+    /// `RAG_LLM_BASE_URL` (or `OPENROUTER_BASE_URL`), default OpenRouter.
     pub openrouter_base_url: String,
     pub llm_model: String,
 
@@ -190,7 +196,7 @@ impl Default for RagConfig {
             embed_onnx_path: ".models/embed/bge-m3.onnx".to_string(),
             embed_tokenizer_path: ".models/embed/tokenizer.json".to_string(),
             openrouter_api_key: None,
-            openrouter_base_url: "https://openrouter.ai/api/v1".to_string(),
+            openrouter_base_url: DEFAULT_LLM_BASE_URL.to_string(),
             llm_model: "deepseek/deepseek-chat".to_string(),
             ocr_lang: OcrLang::En,
             chunker: ChunkerKind::Window,
@@ -250,8 +256,11 @@ impl RagConfig {
             gemini_model: env_str("RAG_GEMINI_MODEL").unwrap_or(d.gemini_model),
             embed_onnx_path: env_str("RAG_EMBED_ONNX_PATH").unwrap_or(d.embed_onnx_path),
             embed_tokenizer_path: env_str("RAG_EMBED_TOKENIZER").unwrap_or(d.embed_tokenizer_path),
-            openrouter_api_key: env_str("OPENROUTER_API_KEY"),
-            openrouter_base_url: env_str("OPENROUTER_BASE_URL").unwrap_or(d.openrouter_base_url),
+            openrouter_api_key: env_str("RAG_LLM_API_KEY")
+                .or_else(|| env_str("OPENROUTER_API_KEY")),
+            openrouter_base_url: env_str("RAG_LLM_BASE_URL")
+                .or_else(|| env_str("OPENROUTER_BASE_URL"))
+                .unwrap_or(d.openrouter_base_url),
             llm_model: env_str("RAG_LLM_MODEL").unwrap_or(d.llm_model),
             ocr_lang: match env_str("RAG_OCR_LANG") {
                 Some(s) => parse_ocr_lang(&s)?,
@@ -304,6 +313,14 @@ impl RagConfig {
         };
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Whether answers and the LLM-backed retrieval modes are available: a
+    /// key is set, or the base URL points somewhere other than OpenRouter (a
+    /// local Ollama / vLLM `…/v1` answers without one).
+    pub fn llm_configured(&self) -> bool {
+        self.openrouter_api_key.is_some()
+            || self.openrouter_base_url.trim_end_matches('/') != DEFAULT_LLM_BASE_URL
     }
 
     /// Sanity-check numeric ranges. Returns the first violation.

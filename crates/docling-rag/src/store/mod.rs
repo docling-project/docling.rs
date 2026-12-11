@@ -69,16 +69,61 @@ pub trait VectorStore: Send + Sync {
 
     /// Remove all documents and chunks.
     async fn clear(&self) -> Result<()>;
+
+    /// One document by id, if stored.
+    async fn get_document(&self, id: &str) -> Result<Option<Document>> {
+        Ok(self
+            .list_documents()
+            .await?
+            .into_iter()
+            .find(|d| d.id == id))
+    }
+
+    /// The ids of the documents indexed from any of `collections` — the
+    /// search API's collection filter (#1359).
+    async fn document_ids_in_collections(&self, collections: &[String]) -> Result<Vec<String>> {
+        Ok(self
+            .list_documents()
+            .await?
+            .into_iter()
+            .filter(|d| {
+                d.collection_id
+                    .as_ref()
+                    .is_some_and(|c| collections.contains(c))
+            })
+            .map(|d| d.id)
+            .collect())
+    }
 }
 
-/// Build and connect the store selected by `cfg.db_backend`, running migrations.
-pub async fn from_config(cfg: &RagConfig) -> Result<Arc<dyn VectorStore>> {
-    let store: Arc<dyn VectorStore> = match cfg.db_backend {
-        DbBackend::Memory => Arc::new(memory::MemoryStore::new()),
+/// The opened database: the document/vector store and the server-state table
+/// ([`crate::meta::MetaStore`]), on one connection pool.
+#[derive(Clone)]
+pub struct Backends {
+    pub vectors: Arc<dyn VectorStore>,
+    pub meta: Arc<dyn crate::meta::MetaStore>,
+}
+
+/// Open the database selected by `cfg.db_backend` and migrate both the
+/// document tables and the server-state table.
+pub async fn open(cfg: &RagConfig) -> Result<Backends> {
+    let backends = match cfg.db_backend {
+        DbBackend::Memory => {
+            let s = Arc::new(memory::MemoryStore::new());
+            Backends {
+                vectors: s.clone(),
+                meta: s,
+            }
+        }
         DbBackend::Sqlite => {
             #[cfg(feature = "sqlite")]
             {
-                Arc::new(sqlite::SqliteStore::connect(&cfg.database_url, cfg.embed_dim).await?)
+                let s =
+                    Arc::new(sqlite::SqliteStore::connect(&cfg.database_url, cfg.embed_dim).await?);
+                Backends {
+                    vectors: s.clone(),
+                    meta: s,
+                }
             }
             #[cfg(not(feature = "sqlite"))]
             {
@@ -91,7 +136,13 @@ pub async fn from_config(cfg: &RagConfig) -> Result<Arc<dyn VectorStore>> {
         DbBackend::Postgres => {
             #[cfg(feature = "postgres")]
             {
-                Arc::new(postgres::PostgresStore::connect(&cfg.database_url, cfg.embed_dim).await?)
+                let s = Arc::new(
+                    postgres::PostgresStore::connect(&cfg.database_url, cfg.embed_dim).await?,
+                );
+                Backends {
+                    vectors: s.clone(),
+                    meta: s,
+                }
             }
             #[cfg(not(feature = "postgres"))]
             {
@@ -102,8 +153,14 @@ pub async fn from_config(cfg: &RagConfig) -> Result<Arc<dyn VectorStore>> {
             }
         }
     };
-    store.migrate().await?;
-    Ok(store)
+    backends.vectors.migrate().await?;
+    backends.meta.meta_migrate().await?;
+    Ok(backends)
+}
+
+/// Build and connect the store selected by `cfg.db_backend`, running migrations.
+pub async fn from_config(cfg: &RagConfig) -> Result<Arc<dyn VectorStore>> {
+    Ok(open(cfg).await?.vectors)
 }
 
 /// Rank `(chunk, embedding)` candidates against a query by cosine similarity and

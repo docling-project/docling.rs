@@ -1,37 +1,52 @@
-//! REST API over a [`Pipeline`]: document info and search in every retrieval mode.
+//! REST API over the server ([`App`]): documents, search in every retrieval
+//! mode, settings, watched collections, webhooks and the event stream.
 //!
 //! Authentication is a static API-key list from config (`RAG_API_KEYS`), accepted
 //! as `X-Api-Key: <key>`, `Authorization: Bearer <key>`, or — for links a browser
-//! opens directly, where no header can be set — `?api_key=<key>`. Auth is
-//! fail-closed: [`router`] errors when the key list is empty. `GET /health` is public.
+//! opens directly and WebSockets, where no header can be set — `?api_key=<key>`.
+//! Auth is fail-closed: [`router`] errors when the key list is empty. `GET /`
+//! and `GET /health` are public.
 //!
-//! Endpoints (all under auth except `/` and `/health`):
-//!
-//! | Method | Path                  | Description                                   |
-//! |--------|-----------------------|-----------------------------------------------|
-//! | GET    | `/`                   | built-in search UI (public; static HTML)      |
-//! | GET    | `/health`             | liveness probe (public); `llm`: answers configured |
-//! | GET    | `/api/stats`          | document / chunk counts                       |
-//! | GET    | `/api/documents`      | all documents with metadata + metrics         |
-//! | POST   | `/api/documents`      | `?name=file.pdf` + enrich flags, raw bytes body → ingest |
-//! | GET    | `/api/documents/{id}` | one document by id                            |
-//! | GET    | `/api/documents/{id}/markdown` | the parsed Markdown (`text/markdown`) |
-//! | DELETE | `/api/documents/{id}` | remove the document and all its chunks        |
-//! | GET    | `/api/search`         | `?q=…&mode=hybrid&k=5` (also accepts POST)    |
-//! | POST   | `/api/search`         | `{"query", "mode?", "top_k?", "answer?", "extend?"}` |
+//! | Method | Path | Description |
+//! |---|---|---|
+//! | GET | `/` | built-in search UI (public; static HTML) |
+//! | GET | `/health` | liveness probe (public); `llm`: answers configured |
+//! | GET | `/api/stats` | document / chunk counts |
+//! | GET | `/api/documents` | all documents with metadata + metrics |
+//! | POST | `/api/documents` | `?name=file.pdf` + enrich flags, raw bytes body → ingest |
+//! | GET | `/api/documents/{id}` | one document by id |
+//! | GET | `/api/documents/{id}/markdown` | the parsed Markdown (`text/markdown`) |
+//! | DELETE | `/api/documents/{id}` | remove the document and all its chunks |
+//! | GET, POST | `/api/search` | `{"query", "mode?", "top_k?", "answer?", "extend?", "collection?"}` |
+//! | GET, PUT | `/api/settings` | settings with their source; PUT `{key: value|null}`, `?reindex=true` |
+//! | GET, POST | `/api/collections` | watched collections with status; create |
+//! | GET, PUT, DELETE | `/api/collections/{id}` | one collection; update; delete with its documents |
+//! | POST | `/api/collections/{id}/sync` | sync now (`?wait=true` returns the report) |
+//! | POST | `/api/collections/{id}/pause`, `/resume` | stop / restart watching |
+//! | GET | `/api/collections/{id}/files` | the file index: each file's state |
+//! | GET, POST | `/api/webhooks` | webhooks; create (the secret is returned once) |
+//! | GET, PUT, DELETE | `/api/webhooks/{id}` | one webhook; update; delete |
+//! | GET | `/api/webhooks/{id}/deliveries` | its recent deliveries |
+//! | GET | `/api/events` | WebSocket: the event stream (`?collection=`, `?types=`) |
 //!
 //! Search modes: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde`. With
-//! `answer=true` the LLM synthesizes a grounded answer (needs `OPENROUTER_API_KEY`).
+//! `answer=true` the LLM synthesizes a grounded answer (needs an LLM:
+//! `llm.base_url` / `llm.api_key`).
 
+use crate::app::{App, SettingsUpdate};
+use crate::collections::{self, Collection, CollectionInput};
+use crate::events;
 use crate::model::RetrievalMode;
 use crate::pipeline::{ConvertOptions, IngestOutcome, Pipeline};
 use crate::source::SourceRef;
+use crate::webhooks::WebhookInput;
 use crate::{RagError, Result};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -40,19 +55,29 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 struct AppState {
-    pipeline: Pipeline,
+    app: Arc<App>,
     keys: HashSet<String>,
 }
 
-/// Build the router. Errors if `keys` is empty (auth is fail-closed).
+/// Build the router around an existing pipeline, with the server state in
+/// memory (no stored settings, collections or webhooks survive a restart).
+/// Errors if `keys` is empty (auth is fail-closed). The server binary uses
+/// [`router_for`] over an [`App`] opened on the database.
 pub fn router(pipeline: Pipeline, keys: Vec<String>) -> Result<Router> {
+    let app = App::from_pipeline(pipeline);
+    app.webhooks.spawn_dispatcher(&app.bus);
+    router_for(app, keys)
+}
+
+/// Build the router over a server. Errors if `keys` is empty.
+pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
     if keys.is_empty() {
         return Err(RagError::config(
             "RAG_API_KEYS must contain at least one key to start the REST API",
         ));
     }
     let state = Arc::new(AppState {
-        pipeline,
+        app,
         keys: keys.into_iter().collect(),
     });
 
@@ -65,6 +90,28 @@ pub fn router(pipeline: Pipeline, keys: Vec<String>) -> Result<Router> {
         )
         .route("/api/documents/{id}/markdown", get(document_markdown))
         .route("/api/search", get(search_get).post(search_post))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route(
+            "/api/collections",
+            get(list_collections).post(create_collection),
+        )
+        .route(
+            "/api/collections/{id}",
+            get(get_collection)
+                .put(update_collection)
+                .delete(delete_collection),
+        )
+        .route("/api/collections/{id}/sync", post(sync_collection))
+        .route("/api/collections/{id}/pause", post(pause_collection))
+        .route("/api/collections/{id}/resume", post(resume_collection))
+        .route("/api/collections/{id}/files", get(collection_files))
+        .route("/api/webhooks", get(list_webhooks).post(create_webhook))
+        .route(
+            "/api/webhooks/{id}",
+            get(get_webhook).put(update_webhook).delete(delete_webhook),
+        )
+        .route("/api/webhooks/{id}/deliveries", get(webhook_deliveries))
+        .route("/api/events", get(events_ws))
         // Uploads are raw document bytes; axum's 2 MB default would reject
         // any real PDF. 256 MiB comfortably covers the corpus' heaviest docs.
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
@@ -85,17 +132,27 @@ pub fn router(pipeline: Pipeline, keys: Vec<String>) -> Result<Router> {
 /// out "LLM answer" with the reason instead of surfacing a 400 after the
 /// fact. Holds no data, so it stays public like `/`.
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let llm = state.pipeline.has_llm();
+    let pipeline = state.app.pipeline();
+    let llm = pipeline.has_llm();
     Json(json!({
         "status": "ok",
         "llm": llm,
-        "llm_model": llm.then(|| state.pipeline.config().llm_model.clone()),
+        "llm_model": llm.then(|| pipeline.config().llm_model.clone()),
     }))
 }
 
-/// Bind `addr` and serve until the process is stopped.
+/// Bind `addr` and serve an in-memory server around `pipeline` until the
+/// process is stopped ([`router`]).
 pub async fn serve(pipeline: Pipeline, addr: &str, keys: Vec<String>) -> Result<()> {
-    let app = router(pipeline, keys)?;
+    serve_router(router(pipeline, keys)?, addr).await
+}
+
+/// Bind `addr` and serve `app` until the process is stopped.
+pub async fn serve_app(app: Arc<App>, addr: &str, keys: Vec<String>) -> Result<()> {
+    serve_router(router_for(app, keys)?, addr).await
+}
+
+async fn serve_router(app: Router, addr: &str) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| RagError::config(format!("cannot bind {addr}: {e}")))?;
@@ -181,7 +238,8 @@ fn internal(e: RagError) -> (StatusCode, Json<serde_json::Value>) {
 }
 
 async fn stats(State(state): State<Arc<AppState>>) -> ApiResult {
-    let store = state.pipeline.store();
+    let pipeline = state.app.pipeline();
+    let store = pipeline.store();
     let documents = store.count_documents().await.map_err(internal)?;
     let chunks = store.count_chunks().await.map_err(internal)?;
     Ok(Json(json!({"documents": documents, "chunks": chunks})).into_response())
@@ -189,7 +247,8 @@ async fn stats(State(state): State<Arc<AppState>>) -> ApiResult {
 
 async fn list_documents(State(state): State<Arc<AppState>>) -> ApiResult {
     let docs = state
-        .pipeline
+        .app
+        .pipeline()
         .store()
         .list_documents()
         .await
@@ -260,34 +319,37 @@ async fn upload_document(
         enrich_code: params.enrich_code,
         enrich_formulas: params.enrich_formulas,
     };
-    match state
-        .pipeline
-        .ingest_bytes_with(&r, body.to_vec(), opts)
+    let pipeline = state.app.pipeline();
+    match pipeline
+        .ingest_document(&r, body.to_vec(), opts, &Default::default())
         .await
     {
-        Ok(IngestOutcome::Ingested(chunks)) => {
+        Ok(crate::pipeline::Ingested {
+            outcome: IngestOutcome::Ingested(chunks),
+            doc_id,
+        }) => {
             // Include the stored row's id + per-phase processing metrics so
             // the caller (the UI) can show where the time went.
-            let stored = state
-                .pipeline
-                .store()
-                .list_documents()
-                .await
-                .ok()
-                .and_then(|docs| docs.into_iter().find(|d| d.source_uri == r.uri));
-            let (id, metrics) = stored
-                .map(|d| (json!(d.id), d.metadata.get("metrics").cloned()))
-                .unwrap_or((serde_json::Value::Null, None));
+            let metrics = match &doc_id {
+                Some(id) => pipeline
+                    .store()
+                    .get_document(id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|d| d.metadata.get("metrics").cloned()),
+                None => None,
+            };
             Ok(Json(json!({
                 "outcome": "ingested",
                 "name": name,
                 "chunks": chunks,
-                "id": id,
+                "id": doc_id,
                 "metrics": metrics,
             }))
             .into_response())
         }
-        Ok(IngestOutcome::Skipped) => Ok(Json(json!({
+        Ok(_) => Ok(Json(json!({
             "outcome": "skipped",
             "name": name,
         }))
@@ -300,43 +362,37 @@ async fn upload_document(
 
 /// `DELETE /api/documents/{id}`: remove the document and all its chunks.
 async fn delete_document(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
-    let docs = state
-        .pipeline
+    let pipeline = state.app.pipeline();
+    if pipeline
         .store()
-        .list_documents()
+        .get_document(&id)
         .await
-        .map_err(internal)?;
-    if !docs.iter().any(|d| d.id == id) {
+        .map_err(internal)?
+        .is_none()
+    {
         return Err(err(
             StatusCode::NOT_FOUND,
             format!("no document with id '{id}'"),
         ));
     }
-    state
-        .pipeline
+    pipeline
         .store()
         .delete_document(&id)
         .await
         .map_err(internal)?;
     // The keyword index still holds this document's chunks.
-    state.pipeline.invalidate_keyword_index();
+    pipeline.invalidate_keyword_index();
     Ok(Json(json!({"deleted": id})).into_response())
 }
 
 async fn get_document(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
-    let docs = state
-        .pipeline
-        .store()
-        .list_documents()
-        .await
-        .map_err(internal)?;
-    match docs.into_iter().find(|d| d.id == id) {
+    let pipeline = state.app.pipeline();
+    match pipeline.store().get_document(&id).await.map_err(internal)? {
         Some(doc) => {
             // Augment with the live chunk count and an in-progress marker
             // (the document row exists with a `pending:` hash while its
             // ingest is still running) — the UI polls this during uploads.
-            let chunks = state
-                .pipeline
+            let chunks = pipeline
                 .store()
                 .count_chunks_for(&doc.id)
                 .await
@@ -364,15 +420,13 @@ async fn document_markdown(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> ApiResult {
-    let docs = state
-        .pipeline
+    let doc = state
+        .app
+        .pipeline()
         .store()
-        .list_documents()
+        .get_document(&id)
         .await
-        .map_err(internal)?;
-    let doc = docs
-        .into_iter()
-        .find(|d| d.id == id)
+        .map_err(internal)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no document with id '{id}'")))?;
     match doc.metadata.get("markdown").and_then(|m| m.as_str()) {
         Some(md) => Ok((
@@ -406,6 +460,32 @@ struct SearchParams {
     /// presentational: scoring and the LLM answer see the original chunks.
     #[serde(default)]
     extend: bool,
+    /// Search only these collections: an id, comma-separated ids, or (JSON)
+    /// a list of ids.
+    #[serde(default, alias = "collections")]
+    collection: Option<OneOrMany>,
+}
+
+/// A string (comma-separated) or a list of strings.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn into_vec(self) -> Vec<String> {
+        let items = match self {
+            OneOrMany::One(s) => s.split(',').map(str::to_string).collect(),
+            OneOrMany::Many(v) => v,
+        };
+        items
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
 }
 
 /// Serialize hits, optionally widening each one to `prev + hit + next` from
@@ -422,7 +502,8 @@ async fn results_json(
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
         let context = state
-            .pipeline
+            .app
+            .pipeline()
             .store()
             .chunk_neighborhood(&hit.chunk.doc_id, hit.chunk.ordinal)
             .await
@@ -462,17 +543,23 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
     }
     let mode = match &params.mode {
         Some(m) => RetrievalMode::from_str(m).map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
-        None => state.pipeline.config().retrieval_mode,
+        None => state.app.pipeline().config().retrieval_mode,
     };
     let k = params
         .top_k
-        .unwrap_or(state.pipeline.config().top_k)
+        .unwrap_or(state.app.pipeline().config().top_k)
         .clamp(1, 100);
+    let collections = params
+        .collection
+        .map(OneOrMany::into_vec)
+        .filter(|c| !c.is_empty());
+    let collections = collections.as_deref();
 
     if params.answer {
         let a = state
-            .pipeline
-            .answer(&params.query, mode, k)
+            .app
+            .pipeline()
+            .answer_in(&params.query, mode, k, collections)
             .await
             .map_err(|e| match e {
                 RagError::Llm(_) => err(StatusCode::BAD_REQUEST, e),
@@ -489,8 +576,9 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
     }
 
     let hits = state
-        .pipeline
-        .query(mode, &params.query, k)
+        .app
+        .pipeline()
+        .query_in(mode, &params.query, k, collections)
         .await
         .map_err(|e| match e {
             RagError::Llm(_) => err(StatusCode::BAD_REQUEST, e),
@@ -503,4 +591,390 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
         "results": results,
     }))
     .into_response())
+}
+
+/// A request error: 400 for what the caller sent (bad settings, an invalid
+/// collection or webhook), 500 otherwise.
+fn bad_or_internal(e: RagError) -> (StatusCode, Json<serde_json::Value>) {
+    match e {
+        RagError::Config(_) | RagError::Llm(_) => err(StatusCode::BAD_REQUEST, e),
+        other => internal(other),
+    }
+}
+
+fn not_found(what: &str, id: &str) -> (StatusCode, Json<serde_json::Value>) {
+    err(StatusCode::NOT_FOUND, format!("no {what} with id '{id}'"))
+}
+
+// ---------------------------------------------------------------- settings
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> ApiResult {
+    Ok(Json(state.app.settings.view()).into_response())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ReindexParam {
+    #[serde(default)]
+    reindex: bool,
+}
+
+/// `PUT /api/settings` with `{key: value | null}`: store the overrides and
+/// put them in force. Changing the embedding model of a non-empty index
+/// answers 409 unless `?reindex=true`, which clears the index and resyncs
+/// every collection.
+async fn put_settings(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ReindexParam>,
+    Json(body): Json<serde_json::Value>,
+) -> ApiResult {
+    let changes = body.as_object().ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "expected a JSON object of settings",
+        )
+    })?;
+    match state
+        .app
+        .update_settings(changes, q.reindex)
+        .await
+        .map_err(bad_or_internal)?
+    {
+        SettingsUpdate::Applied { keys, reindexed } => Ok(Json(json!({
+            "updated": keys,
+            "reindexed": reindexed,
+            "settings": state.app.settings.view(),
+        }))
+        .into_response()),
+        SettingsUpdate::NeedsReindex { keys, chunks } => Err(err(
+            StatusCode::CONFLICT,
+            format!(
+                "{} change the embedding model of an index holding {chunks} chunks; \
+                 its vectors would no longer match queries. Send ?reindex=true to clear \
+                 the index and rebuild it from every collection.",
+                keys.join(", ")
+            ),
+        )),
+    }
+}
+
+// ------------------------------------------------------------- collections
+
+async fn list_collections(State(state): State<Arc<AppState>>) -> ApiResult {
+    let mut out = Vec::new();
+    for c in collections::list(state.app.meta.as_ref())
+        .await
+        .map_err(internal)?
+    {
+        out.push(
+            crate::watch::with_status(&state.app, &c)
+                .await
+                .map_err(internal)?,
+        );
+    }
+    Ok(Json(json!({ "collections": out })).into_response())
+}
+
+async fn load_collection(
+    state: &AppState,
+    id: &str,
+) -> std::result::Result<Collection, (StatusCode, Json<serde_json::Value>)> {
+    collections::get(state.app.meta.as_ref(), id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("collection", id))
+}
+
+async fn create_collection(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<CollectionInput>,
+) -> ApiResult {
+    let c = Collection::create(input).map_err(bad_or_internal)?;
+    collections::put(state.app.meta.as_ref(), &c)
+        .await
+        .map_err(internal)?;
+    state.app.scheduler.start(&state.app, &c);
+    let body = crate::watch::with_status(&state.app, &c)
+        .await
+        .map_err(internal)?;
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+async fn get_collection(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    let c = load_collection(&state, &id).await?;
+    Ok(Json(
+        crate::watch::with_status(&state.app, &c)
+            .await
+            .map_err(internal)?,
+    )
+    .into_response())
+}
+
+async fn update_collection(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(input): Json<CollectionInput>,
+) -> ApiResult {
+    let mut c = load_collection(&state, &id).await?;
+    c.update(input).map_err(bad_or_internal)?;
+    collections::put(state.app.meta.as_ref(), &c)
+        .await
+        .map_err(internal)?;
+    // Restart its watcher: new root, filters or interval take effect now.
+    state.app.scheduler.start(&state.app, &c);
+    Ok(Json(
+        crate::watch::with_status(&state.app, &c)
+            .await
+            .map_err(internal)?,
+    )
+    .into_response())
+}
+
+/// `DELETE /api/collections/{id}`: stop watching and remove every document
+/// indexed from it, chunks and vectors included.
+async fn delete_collection(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    match state.app.delete_collection(&id).await.map_err(internal)? {
+        Some(n) => Ok(Json(json!({ "deleted": id, "documents_removed": n })).into_response()),
+        None => Err(not_found("collection", &id)),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WaitParam {
+    #[serde(default)]
+    wait: bool,
+}
+
+/// `POST /api/collections/{id}/sync`: sync now. With `?wait=true` the sync
+/// runs within the request and its report is the answer; otherwise the
+/// collection's watcher is woken and the answer is 202.
+async fn sync_collection(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<WaitParam>,
+) -> ApiResult {
+    let c = load_collection(&state, &id).await?;
+    if q.wait || !state.app.scheduler.trigger(&c.id) {
+        let report = crate::watch::sync(&state.app, &c.id, "manual")
+            .await
+            .map_err(bad_or_internal)?;
+        return Ok(Json(json!({ "synced": c.id, "report": report })).into_response());
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": c.id }))).into_response())
+}
+
+async fn set_enabled(state: &AppState, id: &str, enabled: bool) -> ApiResult {
+    let mut c = load_collection(state, id).await?;
+    c.update(CollectionInput {
+        enabled: Some(enabled),
+        ..Default::default()
+    })
+    .map_err(bad_or_internal)?;
+    collections::put(state.app.meta.as_ref(), &c)
+        .await
+        .map_err(internal)?;
+    state.app.scheduler.start(&state.app, &c);
+    if !enabled {
+        let mut s = collections::status(state.app.meta.as_ref(), id)
+            .await
+            .map_err(internal)?;
+        s.state = "paused".into();
+        collections::put_status(state.app.meta.as_ref(), id, &s)
+            .await
+            .map_err(internal)?;
+    }
+    Ok(Json(
+        crate::watch::with_status(&state.app, &c)
+            .await
+            .map_err(internal)?,
+    )
+    .into_response())
+}
+
+async fn pause_collection(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    set_enabled(&state, &id, false).await
+}
+
+async fn resume_collection(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    set_enabled(&state, &id, true).await
+}
+
+/// `GET /api/collections/{id}/files`: every file the collection tracks,
+/// with its state (`indexed` / `failed`, the error, the document id).
+async fn collection_files(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    load_collection(&state, &id).await?;
+    let files: Vec<serde_json::Value> = state
+        .app
+        .meta
+        .meta_list(&crate::watch::files_kind(&id))
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .map(|(uri, mut v)| {
+            v["uri"] = json!(uri);
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "files": files })).into_response())
+}
+
+// ---------------------------------------------------------------- webhooks
+
+async fn list_webhooks(State(state): State<Arc<AppState>>) -> ApiResult {
+    let hooks = state.app.webhooks.list().await.map_err(internal)?;
+    Ok(Json(json!({ "webhooks": hooks })).into_response())
+}
+
+/// `POST /api/webhooks`: the answer carries the signing secret — the only
+/// time it is shown.
+async fn create_webhook(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<WebhookInput>,
+) -> ApiResult {
+    let (hook, secret) = state
+        .app
+        .webhooks
+        .create(input)
+        .await
+        .map_err(bad_or_internal)?;
+    let mut body = json!(hook);
+    body["secret"] = json!(secret);
+    Ok((StatusCode::CREATED, Json(body)).into_response())
+}
+
+async fn get_webhook(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    match state.app.webhooks.get(&id).await.map_err(internal)? {
+        Some(h) => Ok(Json(h).into_response()),
+        None => Err(not_found("webhook", &id)),
+    }
+}
+
+async fn update_webhook(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(input): Json<WebhookInput>,
+) -> ApiResult {
+    match state
+        .app
+        .webhooks
+        .update(&id, input)
+        .await
+        .map_err(bad_or_internal)?
+    {
+        Some(h) => Ok(Json(h).into_response()),
+        None => Err(not_found("webhook", &id)),
+    }
+}
+
+async fn delete_webhook(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    if state.app.webhooks.delete(&id).await.map_err(internal)? {
+        Ok(Json(json!({ "deleted": id })).into_response())
+    } else {
+        Err(not_found("webhook", &id))
+    }
+}
+
+async fn webhook_deliveries(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    if state
+        .app
+        .webhooks
+        .get(&id)
+        .await
+        .map_err(internal)?
+        .is_none()
+    {
+        return Err(not_found("webhook", &id));
+    }
+    let list = state.app.webhooks.deliveries(&id).await.map_err(internal)?;
+    Ok(Json(json!({ "deliveries": list })).into_response())
+}
+
+// ------------------------------------------------------------------ events
+
+#[derive(Debug, Default, Deserialize)]
+struct EventsParams {
+    /// Only events of these collections (comma-separated ids).
+    collection: Option<String>,
+    /// Only events of these types (comma-separated patterns, `document.*`).
+    types: Option<String>,
+}
+
+fn split_list(s: Option<String>) -> Vec<String> {
+    s.map(|s| {
+        s.split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// `GET /api/events`: a WebSocket of the event stream, one JSON text frame
+/// per event. It opens with a `stream.ready` frame; a client too slow to
+/// keep up gets `stream.lagged` with the number of events it missed.
+async fn events_ws(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<EventsParams>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // Subscribe before the upgrade, so nothing published in between is lost.
+    let rx = state.app.bus.subscribe();
+    let collections = split_list(q.collection);
+    let types = split_list(q.types);
+    ws.on_upgrade(move |socket| stream_events(socket, rx, collections, types))
+}
+
+async fn stream_events(
+    mut socket: WebSocket,
+    mut rx: tokio::sync::broadcast::Receiver<events::Event>,
+    collections: Vec<String>,
+    types: Vec<String>,
+) {
+    let send = |v: serde_json::Value| Message::Text(v.to_string().into());
+    if socket
+        .send(send(
+            json!({"type": "stream.ready", "ts": crate::model::now_rfc3339()}),
+        ))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Ok(e) => {
+                    let wanted_collection = collections.is_empty()
+                        || e.collection_id.as_ref().is_some_and(|c| collections.contains(c));
+                    let wanted_type =
+                        types.is_empty() || types.iter().any(|p| events::matches(p, &e.kind));
+                    if wanted_collection && wanted_type {
+                        let text = serde_json::to_string(&e).unwrap_or_default();
+                        if socket.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    let frame = send(json!({"type": "stream.lagged", "data": {"missed": n}}));
+                    if socket.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            msg = socket.recv() => match msg {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => {} // pings are answered by axum; other frames ignored
+            },
+        }
+    }
 }

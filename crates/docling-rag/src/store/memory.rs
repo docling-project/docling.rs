@@ -1,6 +1,7 @@
 //! In-memory vector store. Never persisted; used by tests and quick evals.
 
 use super::{top_k_by_cosine, VectorStore};
+use crate::meta::MetaStore;
 use crate::model::{Chunk, Document, Scored};
 use crate::Result;
 use async_trait::async_trait;
@@ -11,6 +12,7 @@ use std::sync::RwLock;
 pub struct MemoryStore {
     docs: RwLock<Vec<Document>>,
     chunks: RwLock<Vec<Chunk>>,
+    meta: crate::meta::MemoryMeta,
 }
 
 impl MemoryStore {
@@ -141,5 +143,27 @@ impl VectorStore for MemoryStore {
         self.docs.write().unwrap().clear();
         self.chunks.write().unwrap().clear();
         Ok(())
+    }
+}
+
+#[async_trait]
+impl MetaStore for MemoryStore {
+    async fn meta_migrate(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn meta_put(&self, kind: &str, id: &str, value: &serde_json::Value) -> Result<()> {
+        self.meta.meta_put(kind, id, value).await
+    }
+    async fn meta_get(&self, kind: &str, id: &str) -> Result<Option<serde_json::Value>> {
+        self.meta.meta_get(kind, id).await
+    }
+    async fn meta_list(&self, kind: &str) -> Result<Vec<(String, serde_json::Value)>> {
+        self.meta.meta_list(kind).await
+    }
+    async fn meta_delete(&self, kind: &str, id: &str) -> Result<()> {
+        self.meta.meta_delete(kind, id).await
+    }
+    async fn meta_delete_kind(&self, kind: &str) -> Result<()> {
+        self.meta.meta_delete_kind(kind).await
     }
 }

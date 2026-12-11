@@ -11,6 +11,7 @@ use crate::source::{self, DocumentSource, SourceRef};
 use crate::store::{self, VectorStore};
 use crate::{RagConfig, RagError, Result};
 use docling::{DocumentConverter, InputFormat, SourceDocument};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// A fully-wired RAG pipeline built from a [`RagConfig`].
@@ -42,6 +43,51 @@ pub struct IngestReport {
     pub documents_skipped: usize,
     pub documents_failed: usize,
     pub chunks_added: usize,
+}
+
+/// Where one document's ingest stands, for [`IngestContext::progress`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Progress {
+    /// `converting` or `embedding`.
+    pub stage: &'static str,
+    /// Chunks embedded and stored so far.
+    pub chunks: usize,
+}
+
+/// A progress callback (called from the ingest's tasks).
+pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// What a document is ingested as, beyond its bytes (#1359).
+#[derive(Clone, Default)]
+pub struct IngestContext {
+    /// The watched collection it belongs to.
+    pub collection_id: Option<String>,
+    /// A link that opens the original (a browser URL), when the source has one.
+    pub source_url: Option<String>,
+    /// Extra fields merged into the document's metadata (`path`, `size`, …).
+    pub extra: serde_json::Map<String, serde_json::Value>,
+    /// Index the document even when an identical one is already stored: a
+    /// watched file is its own document, and deleting one copy must not take
+    /// the other's index with it.
+    pub keep_duplicates: bool,
+    /// Called as the stages advance.
+    pub progress: Option<ProgressFn>,
+}
+
+impl IngestContext {
+    fn report(&self, stage: &'static str, chunks: usize) {
+        if let Some(p) = &self.progress {
+            p(Progress { stage, chunks });
+        }
+    }
+}
+
+/// [`Pipeline::ingest_document`]'s result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ingested {
+    pub outcome: IngestOutcome,
+    /// The stored document: the new one, or the identical one a skip found.
+    pub doc_id: Option<String>,
 }
 
 /// A synthesized answer plus the chunks it was grounded in.
@@ -90,6 +136,14 @@ impl Pipeline {
     /// Build every component from config. The LLM client is created only if
     /// `OPENROUTER_API_KEY` is set (LLM-backed modes error otherwise).
     pub async fn from_config(cfg: &RagConfig) -> Result<Self> {
+        let store = store::from_config(cfg).await?;
+        Self::with_store(cfg, store)
+    }
+
+    /// Build every component but the store, which is given (already
+    /// migrated) — how the server shares one database between the pipeline
+    /// and its own state ([`crate::store::open`]).
+    pub fn with_store(cfg: &RagConfig, store: Arc<dyn VectorStore>) -> Result<Self> {
         // RAG_OCR_LANG maps onto docling-pdf's own language selector
         // (English is both defaults, so only `ch` needs forwarding) —
         // resolved once per process at first PDF use; explicit
@@ -101,10 +155,10 @@ impl Pipeline {
         }
         let source = source::from_config(cfg)?;
         let embedder = embed::from_config(cfg)?;
-        let store = store::from_config(cfg).await?;
-        let chat = match cfg.openrouter_api_key {
-            Some(_) => Some(llm::from_config(cfg)?),
-            None => None,
+        let chat = if cfg.llm_configured() {
+            Some(llm::from_config(cfg)?)
+        } else {
+            None
         };
         let chunker = Chunker::from_config(cfg);
         Ok(Pipeline {
@@ -118,6 +172,22 @@ impl Pipeline {
         })
     }
 
+    /// This pipeline under a changed configuration: the same store and
+    /// keyword index, the embedder, LLM, chunker and source rebuilt — how
+    /// settings changed at run time take effect (#1359). The store's
+    /// backend, URL and embedding dimension cannot change this way.
+    pub fn reconfigured(&self, cfg: &RagConfig) -> Result<Self> {
+        let mut p = Self::with_store(cfg, self.store.clone())?;
+        p.bm25_cache = self.bm25_cache.clone();
+        Ok(p)
+    }
+
+    /// The embedder's identity (`ollama:bge-m3`, …): vectors of two
+    /// identities must not share an index.
+    pub fn embedder_id(&self) -> String {
+        self.embedder.id().to_string()
+    }
+
     /// The underlying store (for counts, admin, tests).
     pub fn store(&self) -> &Arc<dyn VectorStore> {
         &self.store
@@ -125,7 +195,7 @@ impl Pipeline {
 
     /// The resolved configuration this pipeline was built from.
     /// Whether answer synthesis (and the LLM-backed query rewrites) is
-    /// available — an `OPENROUTER_API_KEY` was configured. The UI reads this
+    /// available ([`RagConfig::llm_configured`]). The UI reads this
     /// from `/health` to explain a missing answer instead of offering a
     /// checkbox that can only fail.
     pub fn has_llm(&self) -> bool {
@@ -187,10 +257,31 @@ impl Pipeline {
         bytes: Vec<u8>,
         opts: ConvertOptions,
     ) -> Result<IngestOutcome> {
+        Ok(self
+            .ingest_document(r, bytes, opts, &IngestContext::default())
+            .await?
+            .outcome)
+    }
+
+    /// The full ingest of one document: conversion options, the context it
+    /// is indexed in (collection, source link, extra metadata, progress), and
+    /// the stored document's id in the result.
+    pub async fn ingest_document(
+        &self,
+        r: &SourceRef,
+        bytes: Vec<u8>,
+        opts: ConvertOptions,
+        ctx: &IngestContext,
+    ) -> Result<Ingested> {
         let hash = content_hash(&bytes);
-        if self.store.find_document_by_hash(&hash).await?.is_some() {
-            tracing::debug!(uri = %r.uri, "skipping unchanged document");
-            return Ok(IngestOutcome::Skipped);
+        if !ctx.keep_duplicates {
+            if let Some(id) = self.store.find_document_by_hash(&hash).await? {
+                tracing::debug!(uri = %r.uri, "skipping unchanged document");
+                return Ok(Ingested {
+                    outcome: IngestOutcome::Skipped,
+                    doc_id: Some(id),
+                });
+            }
         }
         let file_bytes = bytes.len() as u64;
         tracing::info!(
@@ -216,19 +307,21 @@ impl Pipeline {
         // and metrics attached with the final upsert.
         let mut doc = Document::new(&r.uri, stem(&r.name), format!("pending:{hash}"))
             .with_metadata(serde_json::json!({ "source": r.uri }));
+        doc.collection_id = ctx.collection_id.clone();
         self.store.upsert_document(&doc).await?;
+        ctx.report("converting", 0);
 
         // Run the staged pipeline; on failure roll back the document row and any
         // partially-inserted chunks so a retry reprocesses from scratch instead
         // of being skipped by the hash dedup.
         let staged = match self.cfg.chunker {
             crate::config::ChunkerKind::Window => {
-                self.ingest_streaming(r, &doc.id, bytes, opts).await
+                self.ingest_streaming(r, &doc.id, bytes, opts, ctx).await
             }
             // docling's chunkers walk the finished document tree, so conversion
             // is whole-document — but the chunks stream into embedding as the
             // chunkers produce them.
-            _ => self.ingest_docling(r, &doc.id, bytes, opts).await,
+            _ => self.ingest_docling(r, &doc.id, bytes, opts, ctx).await,
         };
         let out = match staged {
             Ok(out) => out,
@@ -287,10 +380,23 @@ impl Pipeline {
         doc.hash = hash; // success: replace the sentinel with the real hash
                          // The parsed Markdown rides along in the metadata so the API can serve
                          // it back (GET /api/documents/{id}/markdown) without re-converting.
-        doc.metadata =
-            serde_json::json!({ "source": r.uri, "metrics": m.to_json(), "markdown": markdown });
+        let mut meta = serde_json::Map::new();
+        meta.insert("source".into(), serde_json::json!(r.uri));
+        meta.insert("path".into(), serde_json::json!(r.rel_path));
+        if let Some(url) = &ctx.source_url {
+            meta.insert("source_url".into(), serde_json::json!(url));
+        }
+        for (k, v) in &ctx.extra {
+            meta.insert(k.clone(), v.clone());
+        }
+        meta.insert("metrics".into(), m.to_json());
+        meta.insert("markdown".into(), serde_json::json!(markdown));
+        doc.metadata = serde_json::Value::Object(meta);
         self.store.upsert_document(&doc).await?;
-        Ok(IngestOutcome::Ingested(n))
+        Ok(Ingested {
+            outcome: IngestOutcome::Ingested(n),
+            doc_id: Some(doc.id),
+        })
     }
 
     /// The docling-chunker variant of [`Self::ingest_streaming`]
@@ -304,9 +410,10 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
+        ctx: &IngestContext,
     ) -> Result<StagedOutcome> {
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx);
+        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
 
         let name = r.name.clone();
         let kind = self.cfg.chunker;
@@ -388,6 +495,7 @@ impl Pipeline {
     fn spawn_embed_worker(
         &self,
         mut rx: tokio::sync::mpsc::Receiver<Vec<crate::model::Chunk>>,
+        ctx: IngestContext,
     ) -> tokio::task::JoinHandle<Result<(f64, usize, usize)>> {
         let embedder = self.embedder.clone();
         let store = self.store.clone();
@@ -410,6 +518,7 @@ impl Pipeline {
                     .sum::<usize>();
                 n_chunks += batch.len();
                 store.insert_chunks(&batch).await?;
+                ctx.report("embedding", n_chunks);
             }
             Ok((embed_secs, embedded_words, n_chunks))
         })
@@ -422,6 +531,7 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
+        ctx: &IngestContext,
     ) -> Result<StagedOutcome> {
         // --- Stage 1: parser thread. Streams Markdown pieces as converted.
         // Bounded channel: a slow consumer applies backpressure to the converter.
@@ -460,7 +570,7 @@ impl Pipeline {
         // --- Stage 2: incremental chunking; completed chunks go to the embedder.
         // --- Stage 3: embed + insert worker, concurrent with stages 1 and 2.
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx);
+        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
 
         let mut streaming = self.chunker.streaming(doc_id);
         let mut markdown = String::new();
@@ -540,15 +650,58 @@ impl Pipeline {
 
     /// Retrieve the top `k` chunks for a query under `mode`.
     pub async fn query(&self, mode: RetrievalMode, query: &str, k: usize) -> Result<Vec<Scored>> {
-        self.retriever().retrieve(mode, query, k).await
+        self.query_in(mode, query, k, None).await
+    }
+
+    /// [`Self::query`] over the documents of some collections only.
+    pub async fn query_in(
+        &self,
+        mode: RetrievalMode,
+        query: &str,
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Vec<Scored>> {
+        let filter = self.collection_filter(collections).await?;
+        self.retriever()
+            .with_filter(filter)
+            .retrieve(mode, query, k)
+            .await
+    }
+
+    /// The document-id filter for a collection list (`None` = no filter).
+    async fn collection_filter(
+        &self,
+        collections: Option<&[String]>,
+    ) -> Result<Option<Arc<HashSet<String>>>> {
+        match collections {
+            Some(c) => Ok(Some(Arc::new(
+                self.store
+                    .document_ids_in_collections(c)
+                    .await?
+                    .into_iter()
+                    .collect(),
+            ))),
+            None => Ok(None),
+        }
     }
 
     /// Retrieve, then ask the LLM to answer grounded in the retrieved chunks.
     pub async fn answer(&self, query: &str, mode: RetrievalMode, k: usize) -> Result<Answer> {
+        self.answer_in(query, mode, k, None).await
+    }
+
+    /// [`Self::answer`] over the documents of some collections only.
+    pub async fn answer_in(
+        &self,
+        query: &str,
+        mode: RetrievalMode,
+        k: usize,
+        collections: Option<&[String]>,
+    ) -> Result<Answer> {
         let chat = self.chat.as_ref().ok_or_else(|| {
-            RagError::Llm("answering needs an LLM; set OPENROUTER_API_KEY".into())
+            RagError::Llm("answering needs an LLM; set RAG_LLM_API_KEY or RAG_LLM_BASE_URL".into())
         })?;
-        let hits = self.query(mode, query, k).await?;
+        let hits = self.query_in(mode, query, k, collections).await?;
         let context = hits
             .iter()
             .enumerate()

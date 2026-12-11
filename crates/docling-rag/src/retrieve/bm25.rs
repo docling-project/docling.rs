@@ -130,6 +130,18 @@ impl Bm25Index {
     /// Score every chunk that shares a term with `query` and return the top `k`
     /// (score > 0), best first. Ties keep corpus order, so results are stable.
     pub fn search(&self, query: &str, k: usize) -> Vec<Scored> {
+        self.search_where(query, k, |_| true)
+    }
+
+    /// [`Self::search`] over the chunks `keep` accepts — the collection
+    /// filter (#1359): they are filtered before the top `k` is taken, so a
+    /// filtered search still returns up to `k` hits.
+    pub fn search_where(
+        &self,
+        query: &str,
+        k: usize,
+        keep: impl Fn(&Chunk) -> bool,
+    ) -> Vec<Scored> {
         if self.chunks.is_empty() || k == 0 {
             return Vec::new();
         }
@@ -156,7 +168,10 @@ impl Bm25Index {
             }
         }
 
-        let mut hits: Vec<(u32, f32)> = acc.into_iter().filter(|&(_, s)| s > 0.0).collect();
+        let mut hits: Vec<(u32, f32)> = acc
+            .into_iter()
+            .filter(|&(doc, s)| s > 0.0 && keep(&self.chunks[doc as usize]))
+            .collect();
         // Sort by score, then by corpus position: `acc` is a HashMap, so without
         // the second key equal-scoring chunks would come back in random order.
         hits.sort_by(|a, b| {

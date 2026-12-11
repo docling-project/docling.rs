@@ -30,7 +30,7 @@ export RAG_API_KEYS=dev-key
 # 2. ingest: convert -> chunk -> embed -> store (SQLite at data/rag.db)
 cargo run -p docling-rag -- ingest
 
-# 3. search from the CLI — answers with the LLM when OPENROUTER_API_KEY is set,
+# 3. search from the CLI — answers with the LLM when one is configured (RAG_LLM_*),
 #    otherwise lists the retrieved chunks (--chunks forces the list)
 cargo run -p docling-rag -- query "what did I write about budgets?" --mode hybrid
 cargo run -p docling-rag -- stats
@@ -72,7 +72,7 @@ it can be public like `/health`.
 | Method | Path                  | Description                                     |
 |--------|-----------------------|-------------------------------------------------|
 | GET    | `/`                   | built-in search UI (no auth; static HTML)       |
-| GET    | `/health`             | liveness probe (no auth); `llm: true/false` + `llm_model` say whether answer synthesis is configured (`OPENROUTER_API_KEY`) — the UI greys out "LLM answer" with that reason when it is not |
+| GET    | `/health`             | liveness probe (no auth); `llm: true/false` + `llm_model` say whether answer synthesis is configured (an LLM key, or a base URL of a local server) — the UI greys out "LLM answer" with that reason when it is not |
 | GET    | `/api/stats`          | document / chunk counts                         |
 | GET    | `/api/documents`      | all documents with metadata + processing metrics |
 | POST   | `/api/documents`      | `?name=file.pdf` (+ optional `enrich_pictures`/`enrich_code`/`enrich_formulas=true`), raw file bytes as the body → full ingest (convert, chunk, embed); dedups identical content |
@@ -80,15 +80,28 @@ it can be public like `/health`.
 | GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown` |
 | DELETE | `/api/documents/{id}` | remove the document and all its chunks          |
 | GET    | `/api/search`         | `?q=…&mode=…&k=…` — mode: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde` |
-| POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false}` |
+| POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false, "collection": "…"}` |
+| GET, PUT | `/api/settings`     | settings with their source (`stored` / `env` / `default`); PUT `{key: value \| null}`, `?reindex=true` — see below |
+| GET, POST | `/api/collections` | watched collections with their status; create one |
+| GET, PUT, DELETE | `/api/collections/{id}` | one collection; update; delete it **with every document it indexed** |
+| POST   | `/api/collections/{id}/sync` | sync now (`?wait=true` answers with the report) |
+| POST   | `/api/collections/{id}/pause`, `/resume` | stop / restart watching (documents stay searchable) |
+| GET    | `/api/collections/{id}/files` | the file index: each file's state, document and error |
+| GET, POST | `/api/webhooks`    | webhooks; create one (the signing secret is returned once) |
+| GET, PUT, DELETE | `/api/webhooks/{id}` | one webhook; update; delete |
+| GET    | `/api/webhooks/{id}/deliveries` | its last 50 deliveries |
+| GET    | `/api/events`         | WebSocket: the event stream (`?collection=…`, `?types=document.*`) |
 
 With `"answer": true` (or `?answer=true`) the LLM synthesizes a grounded answer
-from the retrieved chunks (needs `OPENROUTER_API_KEY`; `multi-query`/`hyde` modes
-need it too). The LLM client speaks the OpenAI-compatible `/chat/completions`
-protocol, so any such endpoint works — e.g. a native DeepSeek key with
-`OPENROUTER_BASE_URL=https://api.deepseek.com` and `RAG_LLM_MODEL=deepseek-chat`
-(OpenRouter keys start with `sk-or-`; a `sk-…` DeepSeek key sent to openrouter.ai
-gets 401). Responses are JSON: `{query, mode, results: [{score, chunk}], answer?}`.
+from the retrieved chunks (needs an LLM; `multi-query`/`hyde` modes need it
+too). The LLM client speaks the OpenAI-compatible `/chat/completions`
+protocol, so any such endpoint works: OpenRouter with `RAG_LLM_API_KEY`
+(keys start with `sk-or-`), a native DeepSeek key with
+`RAG_LLM_BASE_URL=https://api.deepseek.com` and `RAG_LLM_MODEL=deepseek-chat`
+(a `sk-…` DeepSeek key sent to openrouter.ai gets 401), or a local Ollama with
+`RAG_LLM_BASE_URL=http://localhost:11434/v1` and no key at all. The
+`OPENROUTER_*` names are still read. `"collection"` (an id, comma-separated
+ids or a list) restricts the search — and the answer — to those collections. Responses are JSON: `{query, mode, results: [{score, chunk}], answer?}`.
 With `"extend": true` each result additionally carries a `context` string —
 the hit widened with its ordinal neighbors (one chunk before, one after,
 same document; the UI's "extend context" checkbox). Purely presentational:
@@ -168,6 +181,84 @@ when the format has pages.
 
 `docling-rag stats` prints these as a per-document table.
 
+## Watched collections, settings, events and webhooks
+
+`docling-rag serve` keeps its own state in the same database (#1359): the
+settings changed at run time, the watched collections and their file
+indexes, the webhooks and their delivery log.
+
+**Collections.** A collection is a source the server watches and keeps
+indexed — today a directory on the server (`"kind": "folder"`, any mount
+works); Google Drive, S3, OneDrive and Dropbox follow on the same model.
+
+```bash
+curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
+  -d '{"name": "contracts", "root": "/srv/contracts",
+       "include": ["**/*.pdf", "**/*.docx"], "exclude": ["drafts/**"],
+       "poll_secs": 300}' \
+  http://127.0.0.1:8080/api/collections
+```
+
+Every `poll_secs` (or at `POST …/sync`) the server lists the folder and
+compares it with the collection's file index: new and changed files are
+converted and indexed, a file whose content reappears under another path is
+a rename (the document keeps its id and chunks), and a file that is gone
+takes its document, chunks and vectors with it. A file that fails to convert
+is recorded with its error and retried once it changes. Files docling cannot
+convert are not considered at all. Each document carries its collection
+(`collection_id`) and its way back to the source: `source_uri`, the path
+under the root (`metadata.path`), size and modification time, and a
+`metadata.source_url` link when the source has one. Conversions across all
+collections share `RAG_INGEST_CONCURRENCY` slots (default 2), and
+`RAG_FOLDER_ROOTS` confines folder collections to the listed trees.
+
+**Settings.** The environment (`.env`) stays the base; `PUT /api/settings`
+stores overrides in the database, so they hold after a restart and for the
+background watchers:
+
+```bash
+curl -s -X PUT -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
+  -d '{"llm.base_url": "http://localhost:11434/v1", "llm.model": "qwen2.5"}' \
+  http://127.0.0.1:8080/api/settings
+```
+
+Settable: `llm.base_url`, `llm.api_key`, `llm.model` (answers, multi-query,
+HyDE), `embed.provider`, `embed.model`, `embed.base_url`, `embed.api_key`
+(the embedding model, set independently of the LLM), `retrieval.mode`,
+`retrieval.top_k`; `null` drops an override. They take effect at once. A
+change of embedding model on a non-empty index is refused (409) unless
+`?reindex=true`, which clears the index and rebuilds it from every
+collection — vectors of two models must not share an index. The database,
+the embedding dimension, the HTTP address and the API keys stay
+environment-only. Secrets (`*.api_key`, webhook secrets) are stored
+encrypted under `RAG_MASTER_KEY` and never returned (`"set": true`); storing
+one without the master key is refused.
+
+**Events.** `GET /api/events` is a WebSocket of everything the server does,
+one JSON text frame per event (`?collection=` and `?types=document.*`
+filter it; the key goes in `?api_key=`, browsers cannot set WebSocket
+headers):
+
+```json
+{"id": "…", "type": "document.indexed", "ts": "2026-12-11T10:00:00Z",
+ "collection_id": "…", "document_id": "…", "uri": "file:///srv/contracts/a.pdf",
+ "data": {"path": "a.pdf", "chunks": 42}}
+```
+
+Types: `collection.sync_started`, `source.change_detected`,
+`document.queued`, `document.started`, `document.progress` (`stage`,
+`chunks`), `document.indexed` (`renamed_from` for a rename),
+`document.failed` (`error`), `document.deleted`,
+`collection.sync_finished` (counts, seconds, `error`), `settings.changed`.
+
+**Webhooks.** `POST /api/webhooks` `{"url": "https://…", "events":
+["document.*"]}` POSTs each matching event to the URL (the answer carries
+the signing secret, once). Each delivery is signed: `X-Docling-Signature:
+sha256=` + hex HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"`; verify
+it with a constant-time compare and reject old timestamps. A non-2xx answer
+is retried with exponential backoff, five attempts in all; the last 50
+deliveries of each webhook are kept (`…/deliveries`).
+
 ## Configuration
 
 All settings come from the environment (or a `.env` file). See
@@ -186,7 +277,7 @@ RAG_SOURCE_PATH=./docs docling-rag ingest
 # retrieve
 docling-rag query "how does hybrid search work?" --mode hybrid -k 5
 
-# retrieve + synthesize an answer (needs OPENROUTER_API_KEY)
+# retrieve + synthesize an answer (needs an LLM: RAG_LLM_API_KEY or RAG_LLM_BASE_URL)
 docling-rag query "how does hybrid search work?" --answer
 
 # sweep chunk sizes / overlaps / modes over a labelled dataset and rank them
@@ -221,7 +312,7 @@ ranked best-first:
 - **MRR** — how high the first relevant chunk ranks (1.0 = always first)
 - **nDCG@k** — ranking quality across all relevant hits
 
-Without `OPENROUTER_API_KEY` the sweep covers the three offline modes
+Without an LLM the sweep covers the three offline modes
 (vector/bm25/hybrid); with a key it also evaluates `multi-query` and `hyde`.
 
 Two ways to provide the dataset:
@@ -256,7 +347,7 @@ through `answers` instead:
 docling-rag answers --questions tests/rag/questions.json --mode hybrid -k 5
 ```
 
-`answers` needs `OPENROUTER_API_KEY` and an ingested store; it does not score
+`answers` needs an LLM and an ingested store; it does not score
 correctness (the `{text, kind}` format carries no gold answers) — it automates
 running the benchmark so you can review answers and compare latency across
 modes.

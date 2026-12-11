@@ -10,6 +10,7 @@ use crate::model::{RetrievalMode, Scored};
 use crate::retrieve::bm25::{Bm25Cache, Bm25Params};
 use crate::store::VectorStore;
 use crate::{RagError, Result};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Orchestrates the retrieval modes over a store + embedder (+ optional LLM).
@@ -25,7 +26,15 @@ pub struct Retriever {
     /// The keyword index, built once and reused across queries. Private to this
     /// retriever unless [`Retriever::with_bm25_cache`] shares one.
     bm25_cache: Arc<Bm25Cache>,
+    /// When set, only chunks of these documents are returned (the collection
+    /// filter, #1359).
+    filter: Option<Arc<HashSet<String>>>,
 }
+
+/// The largest number of vector candidates a filtered search asks the store
+/// for before giving up on filling `k` (the store returns nearest first, so
+/// a filter that matches few documents needs a deeper fetch).
+const MAX_FILTERED_DEPTH: usize = 4096;
 
 impl Retriever {
     /// Build a retriever. Pass `chat = None` to run without an LLM (vector/bm25/hybrid only).
@@ -42,7 +51,14 @@ impl Retriever {
             multiquery_n: 4,
             bm25_params: Bm25Params::default(),
             bm25_cache: Arc::new(Bm25Cache::new()),
+            filter: None,
         }
+    }
+
+    /// Restrict results to the chunks of these documents (`None` = all).
+    pub fn with_filter(mut self, filter: Option<Arc<HashSet<String>>>) -> Self {
+        self.filter = filter;
+        self
     }
 
     /// Override the RRF constant (default 60).
@@ -90,14 +106,43 @@ impl Retriever {
     /// Dense vector search.
     pub async fn vector(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
         let emb = self.embedder.embed_one(query).await?;
-        self.store.vector_search(&emb, k).await
+        self.search_embedding(&emb, k).await
+    }
+
+    /// The `k` nearest chunks to an embedding, under the filter: a filtered
+    /// search fetches deeper (×4 per round, up to [`MAX_FILTERED_DEPTH`])
+    /// until `k` hits pass or the store has no more.
+    async fn search_embedding(&self, emb: &[f32], k: usize) -> Result<Vec<Scored>> {
+        let Some(filter) = &self.filter else {
+            return self.store.vector_search(emb, k).await;
+        };
+        if filter.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut depth = (k * 8).max(64);
+        loop {
+            let hits = self.store.vector_search(emb, depth).await?;
+            let exhausted = hits.len() < depth || depth >= MAX_FILTERED_DEPTH;
+            let kept: Vec<Scored> = hits
+                .into_iter()
+                .filter(|h| filter.contains(&h.chunk.doc_id))
+                .take(k)
+                .collect();
+            if kept.len() >= k || exhausted {
+                return Ok(kept);
+            }
+            depth = (depth * 4).min(MAX_FILTERED_DEPTH);
+        }
     }
 
     /// Sparse BM25 keyword search over the whole chunk corpus. The index is
     /// built on first use and reused while the corpus is unchanged.
     pub async fn bm25(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
         let index = self.bm25_cache.index(&self.store, self.bm25_params).await?;
-        Ok(index.search(query, k))
+        Ok(match &self.filter {
+            Some(f) => index.search_where(query, k, |c| f.contains(&c.doc_id)),
+            None => index.search(query, k),
+        })
     }
 
     /// Hybrid RAG: fuse dense + sparse results with RRF. Over-fetches each arm so
@@ -161,12 +206,14 @@ impl Retriever {
             &hypothetical
         };
         let emb = self.embedder.embed_one(search_text).await?;
-        self.store.vector_search(&emb, k).await
+        self.search_embedding(&emb, k).await
     }
 
     fn require_chat(&self) -> Result<&Arc<dyn ChatModel>> {
         self.chat.as_ref().ok_or_else(|| {
-            RagError::Llm("this retrieval mode needs an LLM; set OPENROUTER_API_KEY".into())
+            RagError::Llm(
+                "this retrieval mode needs an LLM; set RAG_LLM_BASE_URL / RAG_LLM_API_KEY".into(),
+            )
         })
     }
 }
