@@ -175,6 +175,8 @@ impl DocStore for SqliteDocs {
             "CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)",
             "CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection_id)",
             "CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(source_uri)",
+            // Newest-first pages of the document list.
+            "CREATE INDEX IF NOT EXISTS idx_documents_created ON documents(created_at)",
             "CREATE TABLE IF NOT EXISTS chunks (
                 id TEXT PRIMARY KEY,
                 doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -564,25 +566,33 @@ impl VectorIndex for SqliteVec {
                     self.dim
                 )));
             }
-            let rowid: Option<i64> = sqlx::query_scalar("SELECT rowid FROM chunks WHERE id = ?1")
-                .bind(&r.chunk_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            let rowid = rowid
-                .ok_or_else(|| RagError::Store(format!("chunk {} is not stored", r.chunk_id)))?;
-            sqlx::query("DELETE FROM chunk_vectors WHERE rowid = ?1")
-                .bind(rowid)
-                .execute(&mut *tx)
-                .await?;
-            // vec0 takes a raw little-endian f32 blob as the vector value.
+            // Writes only, the first one taking the write lock: a
+            // transaction that reads first and writes later cannot wait for
+            // another writer in WAL mode (SQLite answers SQLITE_BUSY at
+            // once), and parallel ingests lost documents to it.
             sqlx::query(
-                "INSERT INTO chunk_vectors (rowid, embedding, collection_id) VALUES (?1, ?2, ?3)",
+                "DELETE FROM chunk_vectors WHERE rowid IN (SELECT rowid FROM chunks WHERE id = ?1)",
             )
-            .bind(rowid)
+            .bind(&r.chunk_id)
+            .execute(&mut *tx)
+            .await?;
+            // vec0 takes a raw little-endian f32 blob as the vector value.
+            let inserted = sqlx::query(
+                "INSERT INTO chunk_vectors (rowid, embedding, collection_id)
+                 SELECT rowid, ?2, ?3 FROM chunks WHERE id = ?1",
+            )
+            .bind(&r.chunk_id)
             .bind(math::to_bytes(&r.embedding))
             .bind(r.collection_id.as_deref().unwrap_or(""))
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+            if inserted == 0 {
+                return Err(RagError::Store(format!(
+                    "chunk {} is not stored",
+                    r.chunk_id
+                )));
+            }
         }
         tx.commit().await?;
         Ok(())

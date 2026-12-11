@@ -247,93 +247,52 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         }
     }
 
-    let pipeline = app.pipeline();
-    for e in added.iter().chain(&changed) {
-        let _permit = app.ingest_permit().await;
-        let bytes = match source.fetch(e).await {
-            Ok(b) => b,
-            Err(err) => {
-                // Unread, so the document indexed before (if any) stays —
-                // and stays in the entry, so a later delete still finds it.
-                let kept = index.get(&e.uri).and_then(|p| p.doc_id.clone());
-                fail(app, c, e, None, kept, &err.to_string(), &mut index).await?;
-                report.failed += 1;
-                continue;
-            }
-        };
-        let hash = content_hash(&bytes);
-        let previous = index.get(&e.uri).cloned();
-        if previous.as_ref().and_then(|p| p.hash.as_ref()) == Some(&hash)
-            && previous.as_ref().is_some_and(|p| p.status == "indexed")
-        {
-            // Touched, not changed.
-            let mut s = previous.expect("checked");
-            s.version = e.version.clone();
-            meta::put_typed(app.meta.as_ref(), &kind, &e.uri, &s).await?;
-            index.insert(e.uri.clone(), s);
-            report.unchanged += 1;
-            continue;
+    // Every file to (re)index runs as its own task, as many at once as the
+    // ingest permits allow (shared with the other collections); the file
+    // index and the rename candidates are shared behind locks. Each file's
+    // entry is stored as soon as it is done, so a sync stopped half-way
+    // (a crash, a restart) resumes with the files it did not reach.
+    let job = Arc::new(Job {
+        app: app.clone(),
+        collection: c.clone(),
+        source: source.clone(),
+        kind: kind.clone(),
+        index: tokio::sync::Mutex::new(std::mem::take(&mut index)),
+        vanished: tokio::sync::Mutex::new(vanished),
+    });
+    let in_flight = app.ingest_concurrency() * 2;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut first_error: Option<RagError> = None;
+    let mut tally = |outcome: std::result::Result<Result<Outcome>, tokio::task::JoinError>,
+                     report: &mut SyncReport| match outcome {
+        Ok(Ok(Outcome::Indexed)) => report.indexed += 1,
+        Ok(Ok(Outcome::Unchanged)) => report.unchanged += 1,
+        Ok(Ok(Outcome::Renamed)) => report.renamed += 1,
+        Ok(Ok(Outcome::Failed)) => report.failed += 1,
+        // A store error (not a bad document) fails the sync once it drains.
+        Ok(Err(e)) => {
+            first_error.get_or_insert(e);
         }
-        if previous.is_none() {
-            if let Some((old_uri, old)) = vanished.get_mut(&hash).and_then(Vec::pop) {
-                rename(app, c, e, &old_uri, &old, &hash).await?;
-                index.remove(&old_uri);
-                report.renamed += 1;
-                continue;
-            }
+        Err(e) => {
+            first_error.get_or_insert(RagError::Source(format!("ingest task: {e}")));
         }
-        app.bus.publish(
-            Event::new("document.started", json!({ "path": e.rel_path }))
-                .collection(&c.id)
-                .uri(&e.uri),
-        );
-        let r = SourceRef {
-            uri: e.uri.clone(),
-            name: e.name.clone(),
-            rel_path: e.rel_path.clone(),
-        };
-        let ctx = ingest_context(app, c, e);
-        match pipeline
-            .ingest_document(&r, bytes, ConvertOptions::default(), &ctx)
-            .await
-        {
-            Ok(done) => {
-                let chunks = match done.outcome {
-                    IngestOutcome::Ingested(n) => n,
-                    IngestOutcome::Skipped => 0,
-                };
-                let s = FileState {
-                    rel_path: e.rel_path.clone(),
-                    version: e.version.clone(),
-                    hash: Some(hash),
-                    doc_id: done.doc_id.clone(),
-                    status: "indexed".into(),
-                    error: None,
-                };
-                meta::put_typed(app.meta.as_ref(), &kind, &e.uri, &s).await?;
-                index.insert(e.uri.clone(), s);
-                let mut ev = Event::new(
-                    "document.indexed",
-                    json!({ "path": e.rel_path, "chunks": chunks }),
-                )
-                .collection(&c.id)
-                .uri(&e.uri);
-                if let Some(id) = &done.doc_id {
-                    ev = ev.document(id);
-                }
-                app.bus.publish(ev);
-                report.indexed += 1;
-            }
-            Err(err) => {
-                // An ingest replaces the rows of its source first and rolls
-                // its own back on failure; drop whatever is left of the
-                // source anyway, so no document outlives its file entry.
-                pipeline.store().delete_documents_by_source(&e.uri).await?;
-                fail(app, c, e, Some(hash), None, &err.to_string(), &mut index).await?;
-                report.failed += 1;
+    };
+    for e in added.into_iter().chain(changed) {
+        while tasks.len() >= in_flight {
+            if let Some(done) = tasks.join_next().await {
+                tally(done, &mut report);
             }
         }
+        tasks.spawn(process_entry(job.clone(), e));
     }
+    while let Some(done) = tasks.join_next().await {
+        tally(done, &mut report);
+    }
+    if let Some(e) = first_error {
+        return Err(e);
+    }
+    let pipeline = app.pipeline();
+    let mut index = std::mem::take(&mut *job.index.lock().await);
 
     // Whatever vanished and was not renamed: delete it, chunks and all.
     for uri in gone {
@@ -358,6 +317,117 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         pipeline.invalidate_keyword_index();
     }
     Ok(report)
+}
+
+/// One sync's shared state for its file tasks.
+struct Job {
+    app: Arc<App>,
+    collection: Collection,
+    source: Arc<dyn WatchedSource>,
+    kind: String,
+    index: tokio::sync::Mutex<HashMap<String, FileState>>,
+    /// Content hash → the vanished entries that held it (rename candidates).
+    vanished: tokio::sync::Mutex<HashMap<String, Vec<(String, FileState)>>>,
+}
+
+/// What became of one file.
+enum Outcome {
+    Indexed,
+    Unchanged,
+    Renamed,
+    Failed,
+}
+
+/// Read, then index / record / rename one new or changed file.
+async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
+    let (app, c) = (&job.app, &job.collection);
+    let _permit = app.ingest_permit().await;
+    let previous = job.index.lock().await.get(&e.uri).cloned();
+    let bytes = match job.source.fetch(&e).await {
+        Ok(b) => b,
+        Err(err) => {
+            // Unread, so the document indexed before (if any) stays — and
+            // stays in the entry, so a later delete still finds it.
+            let kept = previous.and_then(|p| p.doc_id);
+            let s = fail(app, c, &e, None, kept, &err.to_string()).await?;
+            job.index.lock().await.insert(e.uri.clone(), s);
+            return Ok(Outcome::Failed);
+        }
+    };
+    let hash = content_hash(&bytes);
+    if let Some(mut s) = previous
+        .clone()
+        .filter(|p| p.status == "indexed" && p.hash.as_ref() == Some(&hash))
+    {
+        // Touched, not changed.
+        s.version = e.version.clone();
+        meta::put_typed(app.meta.as_ref(), &job.kind, &e.uri, &s).await?;
+        job.index.lock().await.insert(e.uri.clone(), s);
+        return Ok(Outcome::Unchanged);
+    }
+    if previous.is_none() {
+        let candidate = job.vanished.lock().await.get_mut(&hash).and_then(Vec::pop);
+        if let Some((old_uri, old)) = candidate {
+            let s = rename(app, c, &e, &old_uri, &old, &hash).await?;
+            let mut index = job.index.lock().await;
+            index.remove(&old_uri);
+            index.insert(e.uri.clone(), s);
+            return Ok(Outcome::Renamed);
+        }
+    }
+    app.bus.publish(
+        Event::new("document.started", json!({ "path": e.rel_path }))
+            .collection(&c.id)
+            .uri(&e.uri),
+    );
+    let r = SourceRef {
+        uri: e.uri.clone(),
+        name: e.name.clone(),
+        rel_path: e.rel_path.clone(),
+    };
+    let ctx = ingest_context(app, c, &e);
+    let pipeline = app.pipeline();
+    match pipeline
+        .ingest_document(&r, bytes, ConvertOptions::default(), &ctx)
+        .await
+    {
+        Ok(done) => {
+            let chunks = match done.outcome {
+                IngestOutcome::Ingested(n) => n,
+                IngestOutcome::Skipped => 0,
+            };
+            let s = FileState {
+                rel_path: e.rel_path.clone(),
+                version: e.version.clone(),
+                hash: Some(hash),
+                doc_id: done.doc_id.clone(),
+                status: "indexed".into(),
+                error: None,
+            };
+            meta::put_typed(app.meta.as_ref(), &job.kind, &e.uri, &s).await?;
+            job.index.lock().await.insert(e.uri.clone(), s);
+            let mut ev = Event::new(
+                "document.indexed",
+                json!({ "path": e.rel_path, "chunks": chunks }),
+            )
+            .collection(&c.id)
+            .uri(&e.uri);
+            if let Some(id) = &done.doc_id {
+                ev = ev.document(id);
+            }
+            app.bus.publish(ev);
+            Ok(Outcome::Indexed)
+        }
+        Err(err) => {
+            // An ingest replaces the rows of its source first and rolls its
+            // own back on failure; drop whatever is left of the source
+            // anyway, so no document outlives its file entry.
+            pipeline.store().delete_documents_by_source(&e.uri).await?;
+            let s = fail(app, c, &e, Some(hash), None, &err.to_string()).await?;
+            job.index.lock().await.insert(e.uri.clone(), s);
+            Ok(Outcome::Failed)
+        }
+    }
 }
 
 fn ingest_context(app: &Arc<App>, c: &Collection, e: &Entry) -> IngestContext {
@@ -390,8 +460,7 @@ async fn fail(
     hash: Option<String>,
     doc_id: Option<String>,
     error: &str,
-    index: &mut HashMap<String, FileState>,
-) -> Result<()> {
+) -> Result<FileState> {
     let s = FileState {
         rel_path: e.rel_path.clone(),
         version: e.version.clone(),
@@ -401,7 +470,6 @@ async fn fail(
         error: Some(error.to_string()),
     };
     meta::put_typed(app.meta.as_ref(), &files_kind(&c.id), &e.uri, &s).await?;
-    index.insert(e.uri.clone(), s);
     tracing::warn!(uri = %e.uri, error, "failed to index document");
     app.bus.publish(
         Event::new(
@@ -411,7 +479,7 @@ async fn fail(
         .collection(&c.id)
         .uri(&e.uri),
     );
-    Ok(())
+    Ok(s)
 }
 
 /// Move an indexed document to the path its content reappeared at.
@@ -422,7 +490,7 @@ async fn rename(
     old_uri: &str,
     old: &FileState,
     hash: &str,
-) -> Result<()> {
+) -> Result<FileState> {
     let store = app.pipeline().store().clone();
     let doc_id = old
         .doc_id
@@ -460,7 +528,7 @@ async fn rename(
         .document(&doc_id)
         .uri(&e.uri),
     );
-    Ok(())
+    Ok(s)
 }
 
 /// Remove everything a collection indexed: its documents (chunks and

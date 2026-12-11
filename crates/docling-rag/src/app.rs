@@ -30,6 +30,7 @@ pub struct App {
     pub webhooks: Arc<Webhooks>,
     pub scheduler: Scheduler,
     ingest_permits: Arc<Semaphore>,
+    concurrency: usize,
     sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -87,6 +88,7 @@ impl App {
             webhooks: Arc::new(webhooks),
             scheduler: Scheduler::default(),
             ingest_permits: Arc::new(Semaphore::new(permits)),
+            concurrency: permits,
             sync_locks: Mutex::new(HashMap::new()),
         })
     }
@@ -104,6 +106,11 @@ impl App {
     /// The pipeline in force (cheap: its parts are shared).
     pub fn pipeline(&self) -> Pipeline {
         self.pipeline.read().unwrap().clone()
+    }
+
+    /// Conversions allowed at once (`RAG_INGEST_CONCURRENCY`).
+    pub fn ingest_concurrency(&self) -> usize {
+        self.concurrency
     }
 
     /// Wait for a conversion slot.

@@ -120,8 +120,9 @@ curl -s -H 'X-Api-Key: dev-key' \
 | Concern      | Trait            | Backends                                                        |
 |--------------|------------------|-----------------------------------------------------------------|
 | Chunking     | `Chunker`        | **window** (Markdown sliding window, size 300 + 5% overlap, streaming; default), docling's `hierarchical` / `hybrid` (`RAG_CHUNKER`) |
-| Embeddings   | `Embedder`       | **Ollama** (default, bge-m3, 1024-d), Gemini, local ONNX, hash |
-| Vector store | `VectorStore`    | **SQLite + sqlite-vec** (default), PostgreSQL + pgvector, in-memory |
+| Embeddings   | `Embedder`       | **Ollama** (default, bge-m3, 1024-d), any OpenAI-compatible `/v1/embeddings`, Gemini, local ONNX, hash |
+| Document store | `DocStore`     | **SQLite** (default), PostgreSQL, MongoDB, in-memory — documents, chunk texts, keyword search, server state |
+| Vector index | `VectorIndex`    | **sqlite-vec** (default), pgvector, Pinecone, MongoDB Atlas Vector Search, in-memory |
 | Retrieval    | `Retriever`      | vector, BM25, **Hybrid** (RRF), Multi-Query fusion, HyDE       |
 | LLM          | `ChatModel`      | OpenRouter (default model `deepseek/deepseek-chat`)                          |
 | Sources      | `DocumentSource` | **folder** (default), FTP, SFTP                                 |
@@ -144,18 +145,21 @@ embedding like the `window` path. They have no overlap concept
 chunkers), and put the heading path and source item refs in each chunk's
 metadata.
 
-Documents (metadata) and chunks (text + embedding) are stored in **two separate
-tables**.
+Documents and chunk texts live in the **document store**, embeddings in the
+**vector index** — see [Storage](#storage-document-store-and-vector-index).
 
 ### Advanced retrieval
 
-- **BM25** — Okapi BM25 over an in-memory **inverted index** of the chunk
-  corpus, so a query only scores the chunks that share a term with it. The
-  index is built on first use and shared by every retriever the pipeline hands
-  out; it is rebuilt when the corpus changes (document/chunk counts, or an
-  ingest/delete announcing itself) or when `RAG_BM25_K1`/`RAG_BM25_B` change.
-  Keyword search stays in Rust rather than delegating to each database's
-  full-text engine, so scores are identical on SQLite, Postgres and memory.
+- **Keyword search** (`bm25` mode) runs in the document store by default
+  (`RAG_KEYWORD_SEARCH=database`): SQLite FTS5 (its BM25 ranking), a
+  Postgres `tsvector` with a GIN index (`ts_rank_cd`, the `simple`
+  configuration — no stemming or stop words, any language), a MongoDB text
+  index (`textScore`). Nothing is held in memory, so it scales with the
+  database. `RAG_KEYWORD_SEARCH=memory` (and the memory store) use Okapi BM25
+  over an in-memory **inverted index** of every chunk instead — identical
+  scores on every backend, for small corpora and evaluation; it is built on
+  first use and rebuilt when the corpus changes or `RAG_BM25_K1` /
+  `RAG_BM25_B` change.
 - **Hybrid** — fuses dense vector search with sparse BM25 via Reciprocal Rank Fusion.
 - **Multi-Query (fusion)** — the LLM rewrites the question into several diverse
   queries; each is retrieved and the results are fused with RRF.
@@ -180,6 +184,60 @@ when the format has pages.
 ```
 
 `docling-rag stats` prints these as a per-document table.
+
+## Storage: document store and vector index
+
+Storage is two parts (#1360): a **document store** — documents with their
+metadata and parsed Markdown, chunk texts, keyword search, and the server's
+own state (settings, collections, webhooks) — and a **vector index**, one
+embedding per chunk with its document and collection, so a collection
+search filters in the index. `RAG_DB_BACKEND` / `RAG_DATABASE_URL` pick the
+document store, `RAG_VECTOR_BACKEND` the index (default: the database's
+own).
+
+| Document store (`RAG_DB_BACKEND`) | Vector index (`RAG_VECTOR_BACKEND`) | Notes |
+|---|---|---|
+| `sqlite` (default) | `sqlite-vec` (default) | one file, zero services; KNN in a `vec0` table, collection as a metadata column, FTS5 keyword search |
+| `postgres` | `pgvector` (default) | `chunk_vectors` with an HNSW index (≤ 2000 dimensions), `tsvector` + GIN keyword search |
+| `mongodb` | `atlas` (default) | MongoDB Atlas, or a deployment with `mongot`; `$vectorSearch`, index created on open |
+| `mongodb` | `pinecone` / `memory` | plain MongoDB (no vector search) as the document store; `$text` keyword search |
+| any | `pinecone` | your Pinecone index: `PINECONE_INDEX_HOST`, `PINECONE_API_KEY`, `PINECONE_NAMESPACE` |
+| any | `memory` | vectors in process memory, rebuilt by re-ingesting — tests and small setups |
+
+- Deleting a document deletes its vectors first; a vector delete that fails
+  (the index is unreachable) leaves a tombstone that every collection sync
+  retries, and a vector whose chunk is gone is never returned meanwhile.
+- An index created for another dimension is refused on open
+  (`RAG_EMBED_DIM` must match it).
+- Databases written before the split are migrated in place on open: SQLite's
+  `chunks_vec` moves to `chunk_vectors` (with the collection) and its chunks
+  are indexed for FTS5; Postgres's `chunks.embedding` column moves to
+  `chunk_vectors` and is dropped.
+- **Pinecone**: create the index yourself — dimension `RAG_EMBED_DIM`, metric
+  `cosine` — and give its data-plane host (the console's
+  `https://<index>-<project>.svc.<region>.pinecone.io`). Vector ids are
+  `{document}#{chunk}`, so serverless indexes delete by prefix; pod indexes
+  delete by a metadata filter. Build with `--features pinecone`.
+- **MongoDB**: `RAG_DATABASE_URL=mongodb://…` (or `mongodb+srv://…`),
+  `RAG_MONGODB_DATABASE` (default `docling_rag`), `RAG_ATLAS_INDEX` (the
+  vector search index, default `chunk_vectors`). One BSON document holds a
+  document with its parsed Markdown, so MongoDB's 16 MB limit bounds it.
+  Build with `--features mongodb`.
+
+**Embeddings from any OpenAI-compatible endpoint**: `RAG_EMBED_PROVIDER=openai`
+with `RAG_EMBED_BASE_URL` (default `https://api.openai.com/v1`; Ollama's
+`http://localhost:11434/v1`, vLLM, TEI, LM Studio …), `RAG_EMBED_API_KEY`
+(none for a local server), `RAG_EMBED_MODEL`, `RAG_EMBED_DIM` (checked
+against every response) and `RAG_EMBED_BATCH` (texts per request, 64). The
+embedding model and the LLM are configured independently.
+
+**Large corpora.** `GET /api/documents?offset=…&limit=…&collection=…` pages
+the documents (newest first, the parsed Markdown left in the database);
+keyword search, vector search and the collection filter all run in the
+database; a collection's files are indexed in parallel up to
+`RAG_INGEST_CONCURRENCY`, each file's state stored as it finishes, so an
+interrupted sync resumes where it stopped. Measured numbers are in
+[`docs/PERFORMANCE.md`](../../docs/PERFORMANCE.md#rag-at-scale).
 
 ## Watched collections, settings, events and webhooks
 
@@ -382,7 +440,8 @@ let hits = pipeline.query(RetrievalMode::Hybrid, "how does chunking work?", 5).a
 
 ## Cargo features
 
-`default = ["sqlite", "ollama"]`. Optional: `postgres`, `onnx-embed`,
+`default = ["sqlite", "ollama"]`. Optional: `postgres`, `mongodb` (MongoDB
+document store and Atlas Vector Search), `pinecone`, `onnx-embed`,
 `remote-sources` (FTP/SFTP), `rabbitmq`, `redis`, `gemini`, `openrouter`,
 and the GPU execution providers `cuda` / `tensorrt` / `directml` / `coreml`.
 

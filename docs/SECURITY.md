@@ -422,6 +422,13 @@ collections, webhooks — lives in the same database (`rag_meta`):
   (paths, document ids, errors) to them, from inside your network.
 - **The event stream** (`GET /api/events`, a WebSocket) takes the same API
   key, as a header or `?api_key=` (browsers cannot set WebSocket headers).
+- **Storage credentials** (#1360) — `RAG_DATABASE_URL` (Postgres, MongoDB:
+  shown with its password redacted), `PINECONE_API_KEY`, `RAG_EMBED_API_KEY`
+  — come from the environment only. Pinecone is reached over HTTPS with the
+  key as `Api-Key`; vectors carry only the document and collection ids as
+  metadata, never chunk text. Keyword queries reach SQLite FTS5 and
+  Postgres `to_tsquery` as bound parameters of quoted, alphanumeric terms
+  (operators in a query are only words), and MongoDB `$text` as a value.
 
 ## Known residual
 
