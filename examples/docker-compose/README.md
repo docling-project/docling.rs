@@ -2,6 +2,8 @@
 
 This directory provides ready-to-use Docker Compose configurations for running the **`docling-serve`** HTTP conversion service.
 
+> The RAG server (`docling-rs-rag`: watched folders and Google Drive, a web app, search and chat) has its own setups in [`rag/`](rag/README.md) — a fully local library with PostgreSQL and Ollama, one SQLite container, managed services.
+
 ## Quick Start (Standalone CPU Service)
 
 1. Copy `.env.example` to `.env` (optional, to customize settings):

@@ -528,7 +528,7 @@ where
     }
 }
 
-fn parse_db_backend(s: &str) -> Result<DbBackend> {
+pub(crate) fn parse_db_backend(s: &str) -> Result<DbBackend> {
     match s.to_ascii_lowercase().as_str() {
         "sqlite" => Ok(DbBackend::Sqlite),
         "postgres" | "postgresql" | "pg" => Ok(DbBackend::Postgres),
@@ -553,7 +553,7 @@ fn parse_embed_provider(s: &str) -> Result<EmbedProvider> {
     }
 }
 
-fn parse_vector_backend(s: &str) -> Result<VectorBackend> {
+pub(crate) fn parse_vector_backend(s: &str) -> Result<VectorBackend> {
     match s.to_ascii_lowercase().as_str() {
         "auto" | "" => Ok(VectorBackend::Auto),
         "sqlite-vec" | "sqlite_vec" | "sqlite" => Ok(VectorBackend::SqliteVec),

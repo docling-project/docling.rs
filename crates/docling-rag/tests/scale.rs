@@ -215,7 +215,10 @@ async fn a_hundred_thousand_documents() {
 
     // A page of the document list stays small whatever the corpus.
     let t = Instant::now();
-    let (page, total) = store.list_documents_page(n / 2, 100, None).await.unwrap();
+    let (page, total) = store
+        .list_documents_page(n / 2, 100, &docling_rag::store::DocFilter::default())
+        .await
+        .unwrap();
     println!(
         "document page at offset {}: {} of {total} in {:.1} ms",
         n / 2,

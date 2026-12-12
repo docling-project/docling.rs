@@ -90,6 +90,50 @@ pub const SETTINGS: &[SettingDef] = &[
         help: "API key of the embedding provider (OpenAI-compatible, Gemini)",
     },
     SettingDef {
+        key: "store.database_url",
+        env: &["RAG_DATABASE_URL"],
+        secret: true,
+        reindexes: false,
+        help: "where documents and chunks live: sqlite://…, postgres://…, mongodb://… \
+               (unset: the server's own database); moving it rebuilds the index there",
+    },
+    SettingDef {
+        key: "store.vector_backend",
+        env: &["RAG_VECTOR_BACKEND"],
+        secret: false,
+        reindexes: false,
+        help: "vector index: auto (follows the document store), sqlite-vec, pgvector, \
+               atlas, pinecone or memory; moving it rebuilds the index",
+    },
+    SettingDef {
+        key: "store.pinecone_api_key",
+        env: &["PINECONE_API_KEY"],
+        secret: true,
+        reindexes: false,
+        help: "Pinecone API key (vector_backend = pinecone)",
+    },
+    SettingDef {
+        key: "store.pinecone_host",
+        env: &["PINECONE_INDEX_HOST"],
+        secret: false,
+        reindexes: false,
+        help: "the Pinecone index's host (https://<index>-<project>.svc.<env>.pinecone.io)",
+    },
+    SettingDef {
+        key: "store.pinecone_namespace",
+        env: &["PINECONE_NAMESPACE"],
+        secret: false,
+        reindexes: false,
+        help: "the Pinecone namespace to use",
+    },
+    SettingDef {
+        key: "store.mongodb_database",
+        env: &["RAG_MONGODB_DATABASE"],
+        secret: false,
+        reindexes: false,
+        help: "the MongoDB database (a mongodb:// document store)",
+    },
+    SettingDef {
         key: "google.client_id",
         env: &["RAG_GOOGLE_CLIENT_ID"],
         secret: false,
@@ -168,6 +212,17 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
             cfg.gemini_api_key = Some(v.to_string());
             cfg.embed_api_key = Some(v.to_string());
         }
+        "store.database_url" => {
+            cfg.db_backend = backend_of_url(v)?;
+            cfg.database_url = v.to_string();
+        }
+        "store.vector_backend" => {
+            cfg.vector_backend = crate::config::parse_vector_backend(v)?;
+        }
+        "store.pinecone_api_key" => cfg.pinecone_api_key = Some(v.to_string()),
+        "store.pinecone_host" => cfg.pinecone_host = Some(v.to_string()),
+        "store.pinecone_namespace" => cfg.pinecone_namespace = v.to_string(),
+        "store.mongodb_database" => cfg.mongodb_database = v.to_string(),
         "google.client_id" => cfg.google_client_id = Some(v.to_string()),
         "google.client_secret" => cfg.google_client_secret = Some(v.to_string()),
         "retrieval.mode" => cfg.retrieval_mode = RetrievalMode::from_str(v)?,
@@ -181,6 +236,50 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
         other => return Err(RagError::config(format!("unknown setting '{other}'"))),
     }
     Ok(())
+}
+
+/// The document store a database URL names, by its scheme.
+fn backend_of_url(url: &str) -> Result<DbBackend> {
+    let scheme = url
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match scheme.as_str() {
+        "sqlite" => Ok(DbBackend::Sqlite),
+        "postgres" | "postgresql" => Ok(DbBackend::Postgres),
+        "mongodb" | "mongodb+srv" => Ok(DbBackend::Mongodb),
+        "memory" => Ok(DbBackend::Memory),
+        _ => Err(RagError::config(format!(
+            "store.database_url must be sqlite://…, postgres://…, mongodb://… or memory, got \
+             '{}'",
+            redact_url(url)
+        ))),
+    }
+}
+
+/// Everything that decides where the index lives: two configurations with
+/// the same signature share a store; a settings change that moves it opens
+/// another and rebuilds the index there.
+pub fn store_signature(cfg: &RagConfig) -> String {
+    format!(
+        "{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
+        cfg.db_backend,
+        cfg.database_url,
+        cfg.vector_backend.name(),
+        cfg.keyword_search,
+        cfg.pinecone_api_key,
+        cfg.pinecone_host,
+        cfg.pinecone_namespace,
+        cfg.mongodb_database,
+        cfg.atlas_index,
+        cfg.embed_dim
+    )
+}
+
+/// The settings that move the index.
+pub fn moves_store(keys: &[String]) -> bool {
+    keys.iter().any(|k| k.starts_with("store."))
 }
 
 /// A stored override.
@@ -228,8 +327,19 @@ impl Settings {
     ) -> Result<Self> {
         let s = Self::new(env, meta, cipher);
         let mut stored = BTreeMap::new();
+        // The escape hatch for a document store that no longer opens: the
+        // server would refuse to start on it (`App::open_with`).
+        let reset_store = docling_core::env::flag("RAG_RESET_STORE_SETTINGS");
         for (key, v) in s.meta.meta_list(KIND).await? {
             let Some(d) = def(&key) else { continue };
+            if reset_store && key.starts_with("store.") {
+                tracing::warn!(
+                    setting = key,
+                    "RAG_RESET_STORE_SETTINGS: stored setting dropped"
+                );
+                s.meta.meta_delete(KIND, &key).await?;
+                continue;
+            }
             let Ok(entry) = serde_json::from_value::<Stored>(v) else {
                 continue;
             };
@@ -401,6 +511,11 @@ impl Settings {
             });
             if d.secret {
                 entry["set"] = json!(secret_value(&effective, d.key).is_some());
+                // The URL is sealed for its password; what it points at is
+                // not a secret.
+                if d.key == "store.database_url" {
+                    entry["display"] = json!(redact_url(&effective.database_url));
+                }
             } else {
                 entry["value"] = json!(plain_value(&effective, d.key));
             }
@@ -457,6 +572,10 @@ fn plain_value(cfg: &RagConfig, key: &str) -> Value {
         "retrieval.mode" => json!(cfg.retrieval_mode.to_string()),
         "retrieval.top_k" => json!(cfg.top_k),
         "google.client_id" => json!(cfg.google_client_id),
+        "store.vector_backend" => json!(cfg.vector_backend.name()),
+        "store.pinecone_host" => json!(cfg.pinecone_host),
+        "store.pinecone_namespace" => json!(cfg.pinecone_namespace),
+        "store.mongodb_database" => json!(cfg.mongodb_database),
         _ => Value::Null,
     }
 }
@@ -469,6 +588,8 @@ fn secret_value<'a>(cfg: &'a RagConfig, key: &str) -> Option<&'a str> {
             _ => cfg.gemini_api_key.as_deref(),
         },
         "google.client_secret" => cfg.google_client_secret.as_deref(),
+        "store.database_url" => Some(cfg.database_url.as_str()),
+        "store.pinecone_api_key" => cfg.pinecone_api_key.as_deref(),
         _ => None,
     }
 }

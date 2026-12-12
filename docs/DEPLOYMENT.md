@@ -16,6 +16,8 @@ The following container images are published on **GitHub Container Registry (GHC
 | [`ghcr.io/docling-project/docling-rs`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs) | The `docling-rs` CLI with the same models baked in: batch conversion of local files without installing Rust (CPU). Entrypoint `docling-rs`, working directory `/data`. | `linux/amd64`, `linux/arm64` |
 | [`ghcr.io/docling-project/docling-rs-serve-cuda`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-serve-cuda) | NVIDIA CUDA 13 GPU-accelerated HTTP conversion API (CUDA 13 + cuDNN 9, Linux x86_64). Explicit version tags (`v1.28.0`, `master`), no `:latest`. | `linux/amd64` |
 | [`ghcr.io/docling-project/docling-rs-cuda`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-cuda) | NVIDIA CUDA 13 GPU-accelerated `docling-rs` CLI. Explicit version tags (`v1.28.0`, `master`), no `:latest`. | `linux/amd64` |
+| [`ghcr.io/docling-project/docling-rs-rag`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-rag) | The [docling-rag](../crates/docling-rag/README.md) server and its web app: watched folders and Google Drive indexed, searched and chatted with ([below](#docling-rag)). | `linux/amd64`, `linux/arm64` |
+| [`ghcr.io/docling-project/docling-rs-rag-cuda`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-rag-cuda) | docling-rag with document conversion and the local ONNX embedder on CUDA 13. | `linux/amd64` |
 > [!NOTE]
 > **Image Naming**: The `-rs` in `docling-rs-serve` / `docling-rs` differentiates this native Rust implementation from the Python `docling-project/docling-serve` image repository on GHCR. Both images are targets of the same [`Dockerfile`](../crates/docling-serve/Dockerfile) and share every layer but the final binary.
 
@@ -161,6 +163,49 @@ docker compose -f docker-compose.cuda.yml up -d
 ```
 
 ---
+## docling-rag
+
+`ghcr.io/docling-project/docling-rs-rag` (#1363) is a target of the same
+Dockerfile (`--target rag` / `rag-cuda`): the runtime, the models, ffmpeg and
+Tesseract of the images above, with the `docling-rag` binary built with
+PostgreSQL, MongoDB, Pinecone and the local ONNX embedder. It serves the REST
+API and the web app on port **8080**.
+
+| Path / variable | In the image |
+|---|---|
+| `/data` (volume) | the server's state and the default index: `RAG_DATABASE_URL=sqlite:///data/rag.db` |
+| `/library` | where folder collections may live (`RAG_FOLDER_ROOTS=/library`): mount documents here, read-only is fine |
+| `RAG_API_KEYS` | **required** — the server refuses to start without a key |
+| `RAG_MASTER_KEY` | **required** to store secrets (API keys, the store URL, Drive credentials, webhook secrets set from the browser) |
+| `RAG_PUBLIC_URL` | the browser-facing address; the Google OAuth redirect is `{RAG_PUBLIC_URL}/oauth/callback` |
+| `/app/.models` | the conversion models; mount `.models/embed` (`download_dependencies.sh --embed`) for `RAG_EMBED_PROVIDER=onnx` |
+
+```bash
+docker run -d --name docling-rag -p 127.0.0.1:8080:8080 \
+  -v rag-data:/data -v ~/Documents:/library:ro \
+  -e RAG_API_KEYS=change-me -e RAG_MASTER_KEY="$(openssl rand -base64 32)" \
+  ghcr.io/docling-project/docling-rs-rag
+```
+
+Everything else — the embedding model, the LLM, the document store and
+vector index, Google Drive — can be set in the web app's **Settings**, each
+with a connection test; or in the environment (every key, grouped:
+[`.env.example`](../.env.example)). Compose setups:
+[`examples/docker-compose/rag/`](../examples/docker-compose/rag/) — a private
+library with PostgreSQL + pgvector and Ollama where nothing leaves the host,
+one SQLite container, and PostgreSQL + Pinecone + a cloud LLM.
+
+- **Health**: `GET /health` (public; the image's `HEALTHCHECK`).
+- **Sizing**: conversions run `RAG_INGEST_CONCURRENCY` at a time (2);
+  memory follows the PDF pipeline's (see Resource Sizing below) plus the
+  embedder if local. The search side is light — at 100 000 documents a
+  hybrid query answers in ~110 ms on PostgreSQL
+  ([docs/PERFORMANCE.md](PERFORMANCE.md#rag-at-scale)).
+- **TLS**: bind to loopback and front with a proxy (the Caddy compose file
+  above shows how), then set `RAG_PUBLIC_URL` to the `https://` address.
+- **Backups**: the `/data` volume or the database, and `RAG_MASTER_KEY` —
+  without it the stored secrets cannot be opened.
+
 ## Installing without containers — `install.sh`
 
 `scripts/install/install.sh` installs a self-contained tree — for a dev box or

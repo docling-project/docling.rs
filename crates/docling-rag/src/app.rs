@@ -36,6 +36,20 @@ pub struct App {
     sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// Open the index a configuration names (documents, chunks, vectors),
+/// migrated; its errors say which store failed.
+pub async fn open_index(cfg: &RagConfig) -> Result<Arc<dyn crate::store::VectorStore>> {
+    crate::store::open(cfg)
+        .await
+        .map(|b| b.vectors)
+        .map_err(|e| {
+            RagError::config(format!(
+                "the document store {} cannot be opened: {e}",
+                crate::settings::redact_url(&cfg.database_url)
+            ))
+        })
+}
+
 /// What a settings update did.
 pub enum SettingsUpdate {
     /// Stored and in force; the keys changed.
@@ -56,9 +70,22 @@ impl App {
     /// `RAG_MASTER_KEY`.
     pub async fn open_with(env: RagConfig, cipher: Option<Cipher>) -> Result<Arc<App>> {
         let backends = crate::store::open(&env).await?;
-        let settings = Settings::load(env, backends.meta.clone(), cipher.clone()).await?;
+        let settings = Settings::load(env.clone(), backends.meta.clone(), cipher.clone()).await?;
         let cfg = settings.effective()?;
-        let pipeline = Pipeline::with_store(&cfg, backends.vectors.clone())?;
+        // The server's own state stays in the environment's database; the
+        // index may live elsewhere (the `store.*` settings, #1362).
+        let index =
+            if crate::settings::store_signature(&cfg) == crate::settings::store_signature(&env) {
+                backends.vectors.clone()
+            } else {
+                open_index(&cfg).await.map_err(|e| {
+                    RagError::config(format!(
+                        "{e}. Fix the store.* settings, or start once with \
+                     RAG_RESET_STORE_SETTINGS=1 to drop them"
+                    ))
+                })?
+            };
+        let pipeline = Pipeline::with_store(&cfg, index)?;
         let webhooks = Webhooks::load(backends.meta.clone(), cipher).await?;
         Ok(Self::assemble(pipeline, settings, backends.meta, webhooks))
     }
@@ -145,9 +172,18 @@ impl App {
     ) -> Result<SettingsUpdate> {
         let proposal: Proposal = self.settings.preview(changes)?;
         let current = self.pipeline();
-        let next = current.reconfigured(&proposal.config)?;
-        let model_changed =
-            Settings::reindexes(&proposal.keys) && next.embedder_id() != current.embedder_id();
+        // A change of store opens (and so checks) the new one before
+        // anything is stored; the index is then rebuilt there.
+        let moved = crate::settings::moves_store(&proposal.keys)
+            && crate::settings::store_signature(&proposal.config)
+                != crate::settings::store_signature(current.config());
+        let next = if moved {
+            Pipeline::with_store(&proposal.config, open_index(&proposal.config).await?)?
+        } else {
+            current.reconfigured(&proposal.config)?
+        };
+        let model_changed = moved
+            || (Settings::reindexes(&proposal.keys) && next.embedder_id() != current.embedder_id());
         if model_changed && !reindex {
             let chunks = current.store().count_chunks().await?;
             if chunks > 0 {
@@ -159,7 +195,9 @@ impl App {
         }
         self.settings.commit(&proposal).await?;
         *self.pipeline.write().unwrap() = next;
-        let reindexed = model_changed && reindex;
+        // A moved index starts empty: every collection syncs into it, even
+        // when the old one held nothing to confirm away.
+        let reindexed = (model_changed && reindex) || moved;
         if reindexed {
             self.reindex().await?;
         }

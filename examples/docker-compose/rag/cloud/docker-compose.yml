@@ -1,0 +1,66 @@
+# docling-rag with managed services (#1363): documents and chunks in
+# PostgreSQL, vectors in Pinecone, embeddings from an OpenAI-compatible API,
+# answers from a cloud LLM (DeepSeek below; OpenRouter, OpenAI, … work the
+# same). Document text leaves the host: chunks go to the embedding API,
+# retrieved passages and questions to the LLM.
+#
+#   cp .env.example .env      # keys, the Pinecone index host
+#   docker compose up -d      # then http://localhost:8080
+#
+# The Pinecone index must have RAG_EMBED_DIM dimensions and the cosine
+# metric (text-embedding-3-small: 1536).
+name: docling-rag-cloud
+
+services:
+  docling-rag:
+    image: ${RAG_IMAGE:-ghcr.io/docling-project/docling-rs-rag:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      RAG_API_KEYS: ${RAG_API_KEYS:?set RAG_API_KEYS in .env}
+      RAG_MASTER_KEY: ${RAG_MASTER_KEY:?set RAG_MASTER_KEY in .env}
+      RAG_PUBLIC_URL: ${RAG_PUBLIC_URL:-http://localhost:8080}
+      RAG_DB_BACKEND: postgres
+      RAG_DATABASE_URL: postgres://rag:${POSTGRES_PASSWORD:-rag}@postgres:5432/rag
+      RAG_VECTOR_BACKEND: pinecone
+      PINECONE_API_KEY: ${PINECONE_API_KEY:?set PINECONE_API_KEY in .env}
+      PINECONE_INDEX_HOST: ${PINECONE_INDEX_HOST:?set PINECONE_INDEX_HOST in .env}
+      PINECONE_NAMESPACE: ${PINECONE_NAMESPACE:-docling-rag}
+      RAG_EMBED_PROVIDER: openai
+      RAG_EMBED_BASE_URL: ${RAG_EMBED_BASE_URL:-https://api.openai.com/v1}
+      RAG_EMBED_API_KEY: ${RAG_EMBED_API_KEY:?set RAG_EMBED_API_KEY in .env}
+      RAG_EMBED_MODEL: ${RAG_EMBED_MODEL:-text-embedding-3-small}
+      RAG_EMBED_DIM: ${RAG_EMBED_DIM:-1536}
+      RAG_LLM_BASE_URL: ${RAG_LLM_BASE_URL:-https://api.deepseek.com}
+      RAG_LLM_API_KEY: ${RAG_LLM_API_KEY:?set RAG_LLM_API_KEY in .env}
+      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-deepseek-chat}
+      # Google Drive collections (optional): the OAuth client; register
+      # $RAG_PUBLIC_URL/oauth/callback as its redirect URI.
+      RAG_GOOGLE_CLIENT_ID: ${RAG_GOOGLE_CLIENT_ID:-}
+      RAG_GOOGLE_CLIENT_SECRET: ${RAG_GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - rag-data:/data
+      - ${LIBRARY:-./library}:/library:ro
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}
+      POSTGRES_DB: rag
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  rag-data:
+  pg-data:

@@ -12,7 +12,7 @@
 use docling_rag::config::{DbBackend, EmbedProvider, KeywordSearch, RagConfig, VectorBackend};
 use docling_rag::embed::{Embedder, HashEmbedder};
 use docling_rag::model::{Chunk, Document, RetrievalMode};
-use docling_rag::store::VectorStore;
+use docling_rag::store::{DocFilter, VectorStore};
 use docling_rag::Retriever;
 use std::sync::Arc;
 
@@ -58,6 +58,11 @@ async fn add_doc(
     let embedder = HashEmbedder::new(DIM);
     let mut doc = Document::new(uri, uri, format!("hash:{uri}")).with_metadata(serde_json::json!({
         "source": uri,
+        "path": match uri {
+            "mem://a" => "reports/q4_100%.PDF",
+            "mem://b" => "reports/notes/b.md",
+            _ => "c.md",
+        },
         "markdown": format!("# {uri}\n\n{}", texts.join("\n\n")),
     }));
     doc.collection_id = collection.map(str::to_string);
@@ -157,15 +162,59 @@ async fn suite(label: &str, cfg: RagConfig) {
         .all(|h| h.chunk.doc_id == a || h.chunk.doc_id == b));
 
     // A page: newest first, the total, no parsed Markdown.
-    let (page, total) = store.list_documents_page(0, 2, None).await.unwrap();
+    let (page, total) = store
+        .list_documents_page(0, 2, &DocFilter::default())
+        .await
+        .unwrap();
     assert_eq!(total, 3, "{label}");
     assert_eq!(page.len(), 2, "{label}");
     assert!(
         page.iter().all(|d| d.metadata.get("markdown").is_none()),
         "{label}"
     );
-    let (page_a, total_a) = store.list_documents_page(0, 10, Some("A")).await.unwrap();
+    let (page_a, total_a) = store
+        .list_documents_page(0, 10, &DocFilter::collection(Some("A")))
+        .await
+        .unwrap();
     assert_eq!((page_a.len(), total_a), (1, 1), "{label}");
+    // The document browser's filters, in the database: folder, extension
+    // (any case), text (LIKE wildcards in it are literal), dates.
+    let count = |f: DocFilter| {
+        let store = store.clone();
+        async move { store.list_documents_page(0, 10, &f).await.unwrap().1 }
+    };
+    let f = |folder: &str, ext: &str, q: &str| DocFilter {
+        folder: Some(folder.into()),
+        ext: Some(ext.into()),
+        q: Some(q.into()),
+        ..Default::default()
+    };
+    assert_eq!(count(f("reports", "", "")).await, 2, "{label}: folder");
+    assert_eq!(
+        count(f("/reports/notes/", "", "")).await,
+        1,
+        "{label}: subfolder"
+    );
+    assert_eq!(count(f("", "pdf", "")).await, 1, "{label}: extension");
+    assert_eq!(count(f("", "", "100%")).await, 1, "{label}: literal %");
+    assert_eq!(count(f("", "", "4_1")).await, 1, "{label}: literal _");
+    assert_eq!(
+        count(f("", "", "q4x1")).await,
+        0,
+        "{label}: _ is no wildcard"
+    );
+    assert_eq!(count(f("reports", "md", "B")).await, 1, "{label}: combined");
+    let dated = |since: &str, until: &str| DocFilter {
+        since: Some(since.into()),
+        until: Some(until.into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        count(dated("2000-01-01", "9999-01-01")).await,
+        3,
+        "{label}: dates"
+    );
+    assert_eq!(count(dated("9999-01-01", "")).await, 0, "{label}: since");
     let full = store.get_document(&a).await.unwrap().unwrap();
     assert!(
         full.metadata["markdown"].is_string(),

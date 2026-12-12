@@ -31,8 +31,107 @@ use crate::meta::MetaStore;
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagConfig, RagError, Result};
 use async_trait::async_trait;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Which documents a page lists (#1362: the UI's document browser). Every
+/// field narrows; none = every document.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DocFilter {
+    /// Of this collection.
+    #[serde(default)]
+    pub collection: Option<String>,
+    /// Under this folder of its collection (`metadata.path` starts with
+    /// `folder/`).
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// With this file extension (`pdf`), any case.
+    #[serde(default)]
+    pub ext: Option<String>,
+    /// Indexed at or after this RFC 3339 time or date (`2026-12-01`).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Indexed before this RFC 3339 time or date.
+    #[serde(default)]
+    pub until: Option<String>,
+    /// Title or path contains this, any case.
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+impl DocFilter {
+    /// Only a collection (or nothing).
+    pub fn collection(c: Option<&str>) -> Self {
+        DocFilter {
+            collection: c.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn clean(v: &Option<String>) -> Option<String> {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    /// The collection, when one is asked for.
+    pub fn collection_id(&self) -> Option<String> {
+        Self::clean(&self.collection)
+    }
+
+    /// The folder as a path prefix: `a/b/`.
+    pub fn folder_prefix(&self) -> Option<String> {
+        Self::clean(&self.folder).map(|f| format!("{}/", f.trim_matches('/')))
+    }
+
+    /// The extension as a lower-case suffix: `.pdf`.
+    pub fn ext_suffix(&self) -> Option<String> {
+        Self::clean(&self.ext).map(|e| format!(".{}", e.trim_start_matches('.').to_lowercase()))
+    }
+
+    pub fn since(&self) -> Option<String> {
+        Self::clean(&self.since)
+    }
+
+    pub fn until(&self) -> Option<String> {
+        Self::clean(&self.until)
+    }
+
+    /// The text search, lower-cased.
+    pub fn text(&self) -> Option<String> {
+        Self::clean(&self.q).map(|q| q.to_lowercase())
+    }
+
+    /// Whether a document passes (the in-memory store's filter, and the
+    /// reference the database ones follow).
+    pub fn matches(&self, d: &Document) -> bool {
+        let path = d.metadata["path"].as_str().unwrap_or_default();
+        self.collection_id()
+            .is_none_or(|c| d.collection_id.as_deref() == Some(c.as_str()))
+            && self.folder_prefix().is_none_or(|f| path.starts_with(&f))
+            && self
+                .ext_suffix()
+                .is_none_or(|e| path.to_lowercase().ends_with(&e))
+            && self
+                .since()
+                .is_none_or(|s| d.created_at.as_str() >= s.as_str())
+            && self
+                .until()
+                .is_none_or(|u| d.created_at.as_str() < u.as_str())
+            && self.text().is_none_or(|q| {
+                d.title.to_lowercase().contains(&q) || path.to_lowercase().contains(&q)
+            })
+    }
+}
+
+/// `s` as a LIKE pattern literal (`\` escapes `%`, `_` and itself).
+pub(crate) fn like_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
 
 /// One embedding as a [`VectorIndex`] stores it.
 #[derive(Debug, Clone)]
@@ -101,13 +200,13 @@ pub trait DocStore: Send + Sync {
     /// Every document with its full metadata (parsed Markdown included).
     async fn list_documents(&self) -> Result<Vec<Document>>;
 
-    /// A page of documents, newest first, without their parsed Markdown
-    /// (`metadata.markdown`), optionally of one collection; and the total.
+    /// A page of the documents `filter` matches, newest first, without
+    /// their parsed Markdown (`metadata.markdown`); and their total.
     async fn list_documents_page(
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        filter: &DocFilter,
     ) -> Result<(Vec<Document>, usize)>;
 
     /// Number of documents.
@@ -222,7 +321,7 @@ pub trait VectorStore: Send + Sync {
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        filter: &DocFilter,
     ) -> Result<(Vec<Document>, usize)>;
 
     /// Delete one document and all of its chunks and vectors. Deleting an
@@ -418,11 +517,9 @@ impl VectorStore for SplitStore {
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        filter: &DocFilter,
     ) -> Result<(Vec<Document>, usize)> {
-        self.docs
-            .list_documents_page(offset, limit, collection)
-            .await
+        self.docs.list_documents_page(offset, limit, filter).await
     }
 
     async fn delete_document(&self, doc_id: &str) -> Result<()> {

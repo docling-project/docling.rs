@@ -703,6 +703,158 @@ impl Pipeline {
     }
 }
 
+impl Pipeline {
+    /// Reorder `hits` by an LLM's judgement of their relevance to `query`
+    /// and keep `k` (#1362's optional reranker). One completion lists the
+    /// candidates (each cut to 600 characters) and asks for their numbers,
+    /// best first; numbers it leaves out follow in retrieval order, so a
+    /// sloppy answer degrades to the retrieval ranking, never loses a hit.
+    pub async fn rerank(&self, query: &str, hits: Vec<Scored>, k: usize) -> Result<Vec<Scored>> {
+        let chat = self.chat.as_ref().ok_or_else(|| {
+            RagError::Llm("reranking needs an LLM; set llm.base_url / llm.api_key".into())
+        })?;
+        if hits.len() <= 1 {
+            return Ok(hits.into_iter().take(k).collect());
+        }
+        let passages = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let text: String = h.chunk.text.chars().take(600).collect();
+                format!("[{}] {}", i + 1, text.replace('\n', " "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let system = "You rank search results. Given a query and numbered passages, \
+                      reply with the passage numbers ordered from most to least \
+                      relevant, comma-separated, and nothing else.";
+        let user = format!("Query: {query}\n\nPassages:\n{passages}");
+        let reply = chat
+            .complete(&[Message::system(system), Message::user(&user)])
+            .await?;
+        Ok(apply_ranking(hits, &reply, k))
+    }
+
+    /// Answer the last user message of a conversation (#1362's chat). With
+    /// earlier turns and an LLM, the question is first rewritten as a
+    /// standalone search query (\"and the second one?\" means nothing to a
+    /// retriever); the answer sees the recent turns, the passages and the
+    /// question, and cites passages as `[n]`. With `answer` off it only
+    /// retrieves. Returns the query searched and the answer, if asked for.
+    pub async fn chat_in(
+        &self,
+        history: &[Message],
+        opts: ChatOptions<'_>,
+    ) -> Result<(String, Option<String>, Vec<Scored>)> {
+        let question = history
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| m.content.trim().to_string())
+            .filter(|q| !q.is_empty())
+            .ok_or_else(|| RagError::config("the conversation has no user message"))?;
+        let earlier: Vec<&Message> = history
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .collect();
+        let earlier = &earlier[..earlier.len().saturating_sub(1)];
+        let query = match (&self.chat, earlier.is_empty()) {
+            (Some(chat), false) => {
+                let transcript = earlier
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .rev()
+                    .map(|m| format!("{}: {}", m.role, m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let system = "Rewrite the user's last question as one standalone search \
+                              query, resolving references to the conversation. Reply with \
+                              the query only.";
+                let user = format!("Conversation:\n{transcript}\n\nLast question: {question}");
+                let q = chat
+                    .complete(&[Message::system(system), Message::user(&user)])
+                    .await?;
+                let q = q.trim().trim_matches('"').trim();
+                if q.is_empty() {
+                    question.clone()
+                } else {
+                    q.to_string()
+                }
+            }
+            _ => question.clone(),
+        };
+        let depth = if opts.rerank { opts.k * 3 } else { opts.k };
+        let mut hits = self
+            .query_in(opts.mode, &query, depth, opts.collections)
+            .await?;
+        if opts.rerank {
+            hits = self.rerank(&query, hits, opts.k).await?;
+        }
+        if !opts.answer {
+            return Ok((query, None, hits));
+        }
+        let chat = self.chat.as_ref().ok_or_else(|| {
+            RagError::Llm("answering needs an LLM; set llm.base_url / llm.api_key".into())
+        })?;
+        let context = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| format!("[{}] {}", i + 1, h.chunk.text))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut messages = vec![Message::system(
+            "You answer questions about the user's documents. Use only the numbered \
+             passages of the latest turn; cite every claim with the passage numbers it \
+             rests on, like [1] or [2][3]. If the passages do not hold the answer, say so \
+             plainly. Answer in the language of the question.",
+        )];
+        for m in earlier.iter().rev().take(6).rev() {
+            messages.push((*m).clone());
+        }
+        messages.push(Message::user(format!(
+            "Passages:\n{context}\n\nQuestion: {question}"
+        )));
+        let text = chat.complete(&messages).await?;
+        Ok((query, Some(text), hits))
+    }
+}
+
+/// How [`Pipeline::chat_in`] retrieves and answers.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatOptions<'a> {
+    pub mode: RetrievalMode,
+    pub k: usize,
+    pub collections: Option<&'a [String]>,
+    pub rerank: bool,
+    pub answer: bool,
+}
+
+/// `hits` reordered by the numbers in an LLM's `reply` (1-based), unknown
+/// and repeated numbers ignored, the rest appended in their order; `k` kept.
+fn apply_ranking(hits: Vec<Scored>, reply: &str, k: usize) -> Vec<Scored> {
+    let mut order: Vec<usize> = Vec::new();
+    for n in reply
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|t| t.parse::<usize>().ok())
+    {
+        if (1..=hits.len()).contains(&n) && !order.contains(&(n - 1)) {
+            order.push(n - 1);
+        }
+    }
+    for i in 0..hits.len() {
+        if !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    let mut slots: Vec<Option<Scored>> = hits.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|i| slots[i].take())
+        .take(k)
+        .collect()
+}
+
 /// Mirror a parsed document into the output folder: `<dir>/<rel_path>.md`, with
 /// the source's directory structure preserved and `.md` always appended
 /// (`report.pdf` → `report.pdf.md`, `notes.md` → `notes.md.md`).
@@ -752,6 +904,18 @@ fn stem(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_llm_ranking_reorders_and_never_drops() {
+        let hit = |t: &str| Scored::new(crate::model::Chunk::new("d", 0, t, 1), 0.5);
+        let hits = vec![hit("a"), hit("b"), hit("c"), hit("d")];
+        let texts = |v: Vec<Scored>| v.into_iter().map(|h| h.chunk.text).collect::<Vec<_>>();
+        assert_eq!(
+            texts(apply_ranking(hits.clone(), "3, 1, 9, 3", 4)),
+            ["c", "a", "b", "d"]
+        );
+        assert_eq!(texts(apply_ranking(hits, "no idea", 2)), ["a", "b"]);
+    }
 
     #[test]
     fn extracts_title_and_stem() {

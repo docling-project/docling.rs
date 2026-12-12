@@ -397,7 +397,9 @@ fields.
 The server's own state (#1359) — settings changed at run time, watched
 collections, webhooks — lives in the same database (`rag_meta`):
 
-- **Secrets at rest.** Stored API keys (`llm.api_key`, `embed.api_key`) and
+- **Secrets at rest.** Stored API keys (`llm.api_key`, `embed.api_key`,
+  `store.pinecone_api_key`), the document store's URL (`store.database_url`,
+  for its password), the Google client secret, connection credentials and
   webhook signing secrets are sealed with AES-256-GCM under a key derived
   from `RAG_MASTER_KEY` (at least 16 characters; give it a random value,
   `openssl rand -base64 32` — the derivation is no password hash). The key
@@ -407,10 +409,29 @@ collections, webhooks — lives in the same database (`rag_meta`):
   The API never returns a secret: settings report `set: true`, a webhook's
   secret is shown once, at creation. Rotating `RAG_MASTER_KEY` means
   setting the stored secrets again.
-- **Engine-only settings.** The database backend and URL, the embedding
-  dimension, the HTTP address, the API keys and the master key cannot be
-  changed through the API; the settings view shows the database URL with
-  its password redacted.
+- **Engine-only settings.** The server's own database (`RAG_DB_BACKEND` /
+  `RAG_DATABASE_URL`), the embedding dimension, the HTTP address, the API
+  keys and the master key cannot be changed through the API; the settings
+  view shows database URLs with their password redacted. The index can move
+  (`store.*`, #1362): an API-key holder can point it at any database the
+  server can reach — the key is an admin key.
+- **The web app** (#1362) is one page served at `/` with a
+  Content-Security-Policy: its own inline code only, `connect-src` the same
+  origin, `img-src 'self' data:` (a converted document's Markdown — rendered
+  with marked and sanitized with DOMPurify — cannot make the browser load a
+  remote image or script), `frame-ancestors 'none'`, no referrer. It stores
+  the API key and UI preferences in the browser's `localStorage` — anyone
+  with access to that browser profile has the key; use a dedicated key per
+  person and remove it from `RAG_API_KEYS` to revoke. The page keeps no
+  conversation server-side; chat history lives in the tab.
+- **Containers** (#1363): the `docling-rs-rag` image binds 0.0.0.0:8080
+  inside the container — the compose examples publish it on 127.0.0.1 only;
+  put TLS in front before exposing it. `RAG_API_KEYS` and `RAG_MASTER_KEY`
+  are required at run time and belong in an env file or a secret store, not
+  in the compose file; back the master key up with the data — without it
+  the stored secrets cannot be opened. The local compose example sends
+  nothing off the host by configuration (Postgres and Ollama only, no remote
+  images, no Drive until connected); a firewall egress rule enforces it.
 - **Watched folders.** A `folder` collection reads any directory the
   service account can read; set `RAG_FOLDER_ROOTS` (comma-separated) to
   confine collections to those trees. The walk follows no symlink, and a

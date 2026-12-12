@@ -13,6 +13,34 @@ Every external dependency is a trait with swappable backends, so you can mix and
 match a database, embedder, LLM, document source, and message queue without
 touching the pipeline.
 
+## Quickstart: Docker
+
+The image `ghcr.io/docling-project/docling-rs-rag` (#1363; `-cuda` for
+NVIDIA GPUs) is the server, its web app and the document-conversion models.
+Two values are required — an API key and the master key that seals the
+secrets you set from the browser:
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 \
+  -v rag-data:/data -v ~/Documents:/library:ro \
+  -e RAG_API_KEYS=change-me -e RAG_MASTER_KEY="$(openssl rand -base64 32)" \
+  ghcr.io/docling-project/docling-rs-rag
+```
+
+Open <http://localhost:8080>, enter the key, and set up the rest in the
+browser: **Settings** (embedding model, LLM, the store — each with **Test
+connection**), **Connections** (Google Drive), **Collections** (a folder
+under `/library`, or a Drive folder), then **Search** and **Chat**. State
+and the default SQLite index live in `/data`.
+
+Ready setups in [`examples/docker-compose/rag/`](../../examples/docker-compose/rag/):
+
+| Scenario | Stack |
+|---|---|
+| a private library — nothing leaves the host | docling-rag + PostgreSQL/pgvector + Ollama (embeddings and answers) |
+| one container | docling-rag on SQLite, models from an Ollama on the host or any OpenAI-compatible API |
+| managed services | docling-rag + PostgreSQL, Pinecone, an embeddings API, a cloud LLM |
+
 ## Quickstart: index a folder and search it
 
 No services needed — the deterministic `hash` embedder and bundled SQLite let you
@@ -54,33 +82,66 @@ must all come from the same model): `rm -rf data/ && cargo run -p docling-rag --
 API-key list from config (`RAG_API_KEYS`, comma-separated); send the key as
 `X-Api-Key: <key>`, `Authorization: Bearer <key>`, or — for links a browser
 opens directly, where no header can be set — `?api_key=<key>`. The server
-refuses to start with an empty key list; `GET /` (the built-in UI) and
-`GET /health` are the only public routes.
+refuses to start with an empty key list; `GET /` (the web app),
+`GET /health` and `GET /oauth/callback` (Google's redirect, admitted by its
+one-time `state`) are the only public routes.
 
-**Built-in web UI** — `GET /` serves a single self-contained page (embedded in
-the binary, no external assets): query box, retrieval-mode and top-k pickers,
-an LLM-answer toggle, scored results, a live document/chunk counter from
-`/api/stats`, and a documents panel — upload a file (converted, chunked and
-embedded through the full ingest pipeline, with optional enrichment toggles:
-picture classification, code and formula transcription — each needs its model
-files, see `download_dependencies.sh`), open a document's parsed Markdown in
-a new tab (the `md` link), or delete one with its chunks. The API key is
-entered once and kept in the browser's `localStorage`; every request the page
-makes carries it as `X-Api-Key`. The page itself holds no data, which is why
-it can be public like `/health`.
+**The web app** (#1362) — `GET /` serves the whole admin and search
+interface as one self-contained page, built from `web/` (Vite + Preact,
+everything inlined) and embedded in the binary: no Node at run time, no
+external assets, and a Content-Security-Policy that keeps the browser on
+this origin (a converted document's Markdown cannot load remote images).
+The API key is entered once and kept in the browser's `localStorage`, with
+UI preferences — nothing else is stored client-side. Screens:
+
+- **Search** — vector, keyword, hybrid, multi-query and HyDE, top-k, a
+  collection filter, an optional LLM rerank, the LLM answer with clickable
+  `[n]` citations, each passage with its neighbours and a link to its
+  document and its source.
+- **Chat** — a conversation over the documents: a follow-up question is
+  rewritten into a standalone query, answers cite their passages (a
+  citation opens the passage, its document and the original), or
+  search-only without an LLM. The history lives in the page.
+- **Documents** — the corpus a page at a time (the server filters and
+  counts: collection, folder, file type, indexing dates, title/path text),
+  stays responsive at 100k+ documents; one document rendered from its
+  Markdown (sanitized) with its metadata, source link and delete; upload
+  with docling's enrichment toggles; the files that failed to convert and
+  why.
+- **Collections** — sync state, counters and the file being converted,
+  live from the event stream; create / edit with a folder picker (a server
+  directory, or a Drive folder through a connection), include / exclude
+  globs, MIME types, poll interval; sync now, pause / resume, delete; a
+  collection's files with their status.
+- **Connections** — connect Google Drive in the browser (OAuth) or add a
+  service-account key; each connection's account and state.
+- **Settings** — every setting with its origin (`env`, `stored`,
+  `default`), secrets write-only; the document store and vector index, the
+  embedding model and the LLM each with **Test connection** before saving;
+  moving the store or the model asks before rebuilding the index; webhooks
+  with a test delivery and their delivery log.
+
+Run it against a dev server with hot reload: `cd web && npm ci && npm run
+dev` (proxies the API to `RAG_DEV_API`, default `http://127.0.0.1:8080`).
+After a change, `npm run build` and commit `web/dist/index.html` — CI fails
+when the committed build is stale.
 
 | Method | Path                  | Description                                     |
 |--------|-----------------------|-------------------------------------------------|
-| GET    | `/`                   | built-in search UI (no auth; static HTML)       |
+| GET    | `/`                   | the web app (no auth; one self-contained page)  |
 | GET    | `/health`             | liveness probe (no auth); `llm: true/false` + `llm_model` say whether answer synthesis is configured (an LLM key, or a base URL of a local server) — the UI greys out "LLM answer" with that reason when it is not |
 | GET    | `/api/stats`          | document / chunk counts                         |
-| GET    | `/api/documents`      | all documents with metadata + processing metrics |
+| GET    | `/api/documents`      | all documents with metadata + processing metrics; with `offset` / `limit` one page `{documents, total}`, newest first, filtered by `collection`, `folder`, `ext`, `since`, `until`, `q` (title or path) |
 | POST   | `/api/documents`      | `?name=file.pdf` (+ optional `enrich_pictures`/`enrich_code`/`enrich_formulas=true`), raw file bytes as the body → full ingest (convert, chunk, embed); dedups identical content |
 | GET    | `/api/documents/{id}` | one document by id                              |
 | GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown` |
 | DELETE | `/api/documents/{id}` | remove the document and all its chunks          |
 | GET    | `/api/search`         | `?q=…&mode=…&k=…` — mode: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde` |
-| POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false, "collection": "…"}` |
+| POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false, "rerank": false, "collection": "…"}` |
+| POST   | `/api/chat`           | `{"messages": [{"role": "user", "content": "…"}, …], "mode?", "top_k?", "collection?", "answer": true, "rerank": false, "extend": false}` → `{query, answer, citations}` |
+| POST   | `/api/settings/test`  | `{"target": "store" \| "embed" \| "llm", "changes": {…}}`: try a configuration without storing it → `{ok, detail, ms}` |
+| GET    | `/api/files`          | file entries across collections: `?status=failed`, `collection`, `q`, `offset`, `limit` |
+| GET    | `/api/sources/folder/dirs` | the server-side folder picker: `?path=` (top: `RAG_FOLDER_ROOTS`, else `/`) |
 | GET, PUT | `/api/settings`     | settings with their source (`stored` / `env` / `default`); PUT `{key: value \| null}`, `?reindex=true` — see below |
 | GET, POST | `/api/collections` | watched collections with their status; create one |
 | GET, PUT, DELETE | `/api/collections/{id}` | one collection; update; delete it **with every document it indexed** |
@@ -90,6 +151,7 @@ it can be public like `/health`.
 | GET, POST | `/api/webhooks`    | webhooks; create one (the signing secret is returned once) |
 | GET, PUT, DELETE | `/api/webhooks/{id}` | one webhook; update; delete |
 | GET    | `/api/webhooks/{id}/deliveries` | its last 50 deliveries |
+| POST   | `/api/webhooks/{id}/test` | send one `webhook.test` event now (one attempt) and record it |
 | GET    | `/api/events`         | WebSocket: the event stream (`?collection=…`, `?types=document.*`) |
 
 With `"answer": true` (or `?answer=true`) the LLM synthesizes a grounded answer
@@ -101,7 +163,14 @@ protocol, so any such endpoint works: OpenRouter with `RAG_LLM_API_KEY`
 (a `sk-…` DeepSeek key sent to openrouter.ai gets 401), or a local Ollama with
 `RAG_LLM_BASE_URL=http://localhost:11434/v1` and no key at all. The
 `OPENROUTER_*` names are still read. `"collection"` (an id, comma-separated
-ids or a list) restricts the search — and the answer — to those collections. Responses are JSON: `{query, mode, results: [{score, chunk}], answer?}`.
+ids or a list) restricts the search — and the answer — to those collections. Responses are JSON: `{query, mode, results: [{score, chunk, document}], answer?}` — `document` names the hit's document (`id`, `title`, `path`, `source_uri`, `source_url`).
+`"rerank": true` lets the LLM reorder three times `top_k` candidates and
+keeps `top_k` (one completion; numbers it leaves out keep their retrieval
+order). `POST /api/chat` answers the last user message of a conversation:
+with earlier turns it first rewrites the question into a standalone query
+(the answer reports it as `query`), then answers from the passages with the
+recent turns as context, citing `[n]` = `citations[n-1]`; `"answer": false`
+retrieves only. The server keeps no conversation.
 With `"extend": true` each result additionally carries a `context` string —
 the hit widened with its ordinal neighbors (one chunk before, one after,
 same document; the UI's "extend context" checkbox). Purely presentational:
@@ -286,17 +355,37 @@ curl -s -X PUT -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/settings
 ```
 
-Settable: `llm.base_url`, `llm.api_key`, `llm.model` (answers, multi-query,
-HyDE), `embed.provider`, `embed.model`, `embed.base_url`, `embed.api_key`
-(the embedding model, set independently of the LLM), `retrieval.mode`,
-`retrieval.top_k`; `null` drops an override. They take effect at once. A
-change of embedding model on a non-empty index is refused (409) unless
-`?reindex=true`, which clears the index and rebuilds it from every
-collection — vectors of two models must not share an index. The database,
-the embedding dimension, the HTTP address and the API keys stay
-environment-only. Secrets (`*.api_key`, webhook secrets) are stored
-encrypted under `RAG_MASTER_KEY` and never returned (`"set": true`); storing
-one without the master key is refused.
+Settable: `llm.base_url`, `llm.api_key`, `llm.model` (answers, chat,
+multi-query, HyDE, rerank), `embed.provider`, `embed.model`,
+`embed.base_url`, `embed.api_key` (the embedding model, set independently of
+the LLM), `store.database_url`, `store.vector_backend`,
+`store.pinecone_api_key`, `store.pinecone_host`, `store.pinecone_namespace`,
+`store.mongodb_database` (where the index lives), `google.client_id`,
+`google.client_secret` (the Drive OAuth client), `retrieval.mode`,
+`retrieval.top_k`; `null` drops an override. They take effect at once.
+`POST /api/settings/test` tries a change first — it opens the store (its
+tables are created if missing), embeds a sentence or asks the LLM for a word
+— and stores nothing.
+
+- A change of embedding model on a non-empty index is refused (409) unless
+  `?reindex=true`, which clears the index and rebuilds it from every
+  collection — vectors of two models must not share an index.
+- **Moving the index** (`store.*`): the new store is opened (a failure
+  refuses the change), then — with `?reindex=true` when the current index
+  holds anything — every collection is synced into it. The server's own
+  state (settings, collections, connections, webhooks) stays in its
+  database, `RAG_DATABASE_URL`; the old index is left as it was. So a fresh
+  install needs only `RAG_MASTER_KEY` and `RAG_API_KEYS` in its
+  environment — SQLite at the default path holds its state — and everything
+  else, the store included, is set from the browser. If a stored store no
+  longer opens, the server refuses to start and says so; start it once with
+  `RAG_RESET_STORE_SETTINGS=1` to drop the `store.*` overrides.
+- The server's own database, the embedding dimension, the HTTP address and
+  the API keys stay environment-only. Secrets (`*.api_key`,
+  `store.database_url`, `google.client_secret`, webhook secrets) are stored
+  encrypted under `RAG_MASTER_KEY` and never returned (`"set": true`; the
+  database URL is shown with its password masked); storing one without the
+  master key is refused.
 
 **Events.** `GET /api/events` is a WebSocket of everything the server does,
 one JSON text frame per event (`?collection=` and `?types=document.*`
@@ -324,7 +413,36 @@ the signing secret, once). Each delivery is signed: `X-Docling-Signature:
 sha256=` + hex HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"`; verify
 it with a constant-time compare and reject old timestamps. A non-2xx answer
 is retried with exponential backoff, five attempts in all; the last 50
-deliveries of each webhook are kept (`…/deliveries`).
+deliveries of each webhook are kept (`…/deliveries`), and `POST
+…/{id}/test` sends one `webhook.test` event now. A delivery:
+
+```http
+POST /hooks/docling HTTP/1.1
+Content-Type: application/json
+X-Docling-Event: document.indexed
+X-Docling-Delivery: 0b9f…
+X-Docling-Timestamp: 1797072000
+X-Docling-Signature: sha256=5c1e…
+
+{"id": "…", "type": "document.indexed", "ts": "2026-12-12T10:00:00Z",
+ "collection_id": "…", "document_id": "…", "uri": "gdrive://1AbC…",
+ "data": {"path": "contracts/2026/acme.pdf", "chunks": 42}}
+```
+
+Verifying it (Python; the same in any language — HMAC-SHA256 over the
+timestamp, a dot and the raw body, compared in constant time):
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, body: bytes, max_age=300) -> bool:
+    ts = headers["X-Docling-Timestamp"]
+    if abs(time.time() - int(ts)) > max_age:      # a replay
+        return False
+    mac = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(),
+                               headers["X-Docling-Signature"])
+```
 
 ### Google Drive collections
 

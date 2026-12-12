@@ -1,0 +1,96 @@
+# A private library on one machine (#1363): docling-rag, PostgreSQL with
+# pgvector, and Ollama for both the embeddings and the answers. Nothing
+# leaves the host: the documents, the index, the models and the questions
+# stay in these three containers (Ollama downloads its two models once, at
+# the first start).
+#
+#   cp .env.example .env      # set RAG_API_KEYS and RAG_MASTER_KEY
+#   docker compose up -d
+#   open http://localhost:8080 (the API key from .env), then
+#   Collections → New collection → /library/…
+#
+# GPU for Ollama: uncomment the `deploy` block of the ollama service.
+name: docling-rag-local
+
+services:
+  docling-rag:
+    image: ${RAG_IMAGE:-ghcr.io/docling-project/docling-rs-rag:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama-models:
+        condition: service_completed_successfully
+    ports:
+      # Loopback only — front with a reverse proxy (TLS) before exposing it.
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      RAG_API_KEYS: ${RAG_API_KEYS:?set RAG_API_KEYS in .env}
+      RAG_MASTER_KEY: ${RAG_MASTER_KEY:?set RAG_MASTER_KEY in .env}
+      RAG_PUBLIC_URL: ${RAG_PUBLIC_URL:-http://localhost:8080}
+      # The server's state and the index: Postgres + pgvector.
+      RAG_DB_BACKEND: postgres
+      RAG_DATABASE_URL: postgres://rag:${POSTGRES_PASSWORD:-rag}@postgres:5432/rag
+      # Embeddings and answers from Ollama, in this stack.
+      RAG_EMBED_PROVIDER: ollama
+      OLLAMA_BASE_URL: http://ollama:11434
+      RAG_EMBED_MODEL: ${EMBED_MODEL:-bge-m3}
+      RAG_EMBED_DIM: ${EMBED_DIM:-1024}
+      RAG_LLM_BASE_URL: http://ollama:11434/v1
+      RAG_LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b}
+      RAG_INGEST_CONCURRENCY: ${RAG_INGEST_CONCURRENCY:-2}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - rag-data:/data
+      # Your documents, read-only: folder collections live under /library.
+      - ${LIBRARY:-./library}:/library:ro
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}
+      POSTGRES_DB: rag
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Pulls the embedding model and the chat model into Ollama once; later
+  # starts find them in the volume and finish at once.
+  ollama-models:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["sh", "-c", "ollama pull ${EMBED_MODEL:-bge-m3} && ollama pull ${LLM_MODEL:-qwen2.5:7b}"]
+    restart: "no"
+
+volumes:
+  rag-data:
+  pg-data:
+  ollama:

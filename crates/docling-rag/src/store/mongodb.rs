@@ -16,7 +16,7 @@
 //! document, so MongoDB's 16 MB document limit bounds a single document's
 //! Markdown.
 
-use super::{DocStore, VectorHit, VectorIndex, VectorRecord};
+use super::{DocFilter, DocStore, VectorHit, VectorIndex, VectorRecord};
 use crate::meta::MetaStore;
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagConfig, RagError, Result};
@@ -203,12 +203,40 @@ impl DocStore for MongoDocs {
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        f: &DocFilter,
     ) -> Result<(Vec<Document>, usize)> {
-        let filter = match collection {
-            Some(c) => doc! {"collection_id": c},
-            None => doc! {},
-        };
+        let re = |s: &str| regex_escape(s);
+        let mut filter = doc! {};
+        if let Some(c) = f.collection_id() {
+            filter.insert("collection_id", c);
+        }
+        let mut path = Vec::new();
+        if let Some(p) = f.folder_prefix() {
+            path.push(doc! {"metadata.path": {"$regex": format!("^{}", re(&p))}});
+        }
+        if let Some(e) = f.ext_suffix() {
+            path.push(doc! {"metadata.path": {"$regex": format!("{}$", re(&e)), "$options": "i"}});
+        }
+        if let Some(q) = f.text() {
+            let q = re(&q);
+            path.push(doc! {"$or": [
+                {"title": {"$regex": &q, "$options": "i"}},
+                {"metadata.path": {"$regex": &q, "$options": "i"}},
+            ]});
+        }
+        let mut created = doc! {};
+        if let Some(s) = f.since() {
+            created.insert("$gte", s);
+        }
+        if let Some(u) = f.until() {
+            created.insert("$lt", u);
+        }
+        if !created.is_empty() {
+            filter.insert("created_at", created);
+        }
+        if !path.is_empty() {
+            filter.insert("$and", path);
+        }
         let total = self
             .documents()
             .count_documents(filter.clone())
@@ -683,4 +711,16 @@ async fn collect_search_indexes(
     c: &Collection<BsonDoc>,
 ) -> std::result::Result<Vec<BsonDoc>, mongodb::error::Error> {
     c.list_search_indexes().await?.try_collect().await
+}
+
+/// `s` as a literal inside a MongoDB `$regex`.
+fn regex_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.^$|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }

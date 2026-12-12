@@ -13,7 +13,7 @@
 //! A database written before #1360 (embeddings in `chunks_vec`, no FTS
 //! table) is migrated in place on open.
 
-use super::{DocStore, VectorHit, VectorIndex, VectorRecord};
+use super::{DocFilter, DocStore, VectorHit, VectorIndex, VectorRecord};
 use crate::math;
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagError, Result};
@@ -259,30 +259,74 @@ impl DocStore for SqliteDocs {
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        filter: &DocFilter,
     ) -> Result<(Vec<Document>, usize)> {
-        let filter = if collection.is_some() {
-            "WHERE collection_id = ?1"
-        } else {
-            "WHERE ?1 IS NULL"
+        // The conditions, numbered from ?1; the binds in that order.
+        let mut conds: Vec<String> = Vec::new();
+        let mut binds: Vec<String> = Vec::new();
+        let mut push = |cond: &str, value: String| {
+            binds.push(value);
+            conds.push(cond.replace('#', &format!("?{}", binds.len())));
         };
-        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM documents {filter}"))
-            .bind(collection)
-            .fetch_one(&self.pool)
-            .await?;
+        let path = "COALESCE(json_extract(metadata, '$.path'), '')";
+        if let Some(c) = filter.collection_id() {
+            push("collection_id = #", c);
+        }
+        if let Some(f) = filter.folder_prefix() {
+            push(
+                &format!("{path} LIKE # ESCAPE '\\'"),
+                format!("{}%", super::like_escape(&f)),
+            );
+        }
+        if let Some(e) = filter.ext_suffix() {
+            push(
+                &format!("lower({path}) LIKE # ESCAPE '\\'"),
+                format!("%{}", super::like_escape(&e)),
+            );
+        }
+        if let Some(since) = filter.since() {
+            push("created_at >= #", since);
+        }
+        if let Some(until) = filter.until() {
+            push("created_at < #", until);
+        }
+        if let Some(q) = filter.text() {
+            push(
+                &format!("(lower(title) LIKE # ESCAPE '\\' OR lower({path}) LIKE # ESCAPE '\\')"),
+                format!("%{}%", super::like_escape(&q)),
+            );
+        }
+        let where_ = if conds.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conds.join(" AND "))
+        };
+        let count_sql = format!("SELECT COUNT(*) FROM documents {where_}");
+        let mut count = sqlx::query_scalar::<_, i64>(&count_sql);
+        for b in &binds {
+            count = count.bind(b);
+        }
+        let total = count.fetch_one(&self.pool).await?;
         // The parsed Markdown stays in the database: a page of a large
         // corpus would otherwise carry megabytes per document.
-        let rows = sqlx::query(&format!(
+        let n = binds.len();
+        let page_sql = format!(
             "SELECT id, source_uri, title, hash, created_at, collection_id,
                     json_remove(metadata, '$.markdown') AS metadata
-             FROM documents {filter}
-             ORDER BY created_at DESC, rowid DESC LIMIT ?2 OFFSET ?3"
-        ))
-        .bind(collection)
-        .bind(limit as i64)
-        .bind(offset as i64)
-        .fetch_all(&self.pool)
-        .await?;
+             FROM documents {where_}
+             ORDER BY created_at DESC, rowid DESC LIMIT ?{} OFFSET ?{}",
+            n + 1,
+            n + 2
+        );
+        let mut q = sqlx::query(&page_sql);
+        for b in &binds {
+            q = q.bind(b);
+        }
+        let rows = q
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(&self.pool)
+            .await?;
         Ok((
             rows.iter().map(row_to_document).collect::<Result<_>>()?,
             total as usize,

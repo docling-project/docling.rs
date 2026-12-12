@@ -1,0 +1,37 @@
+# docling-rag alone (#1363): one container, its state and index in SQLite on
+# a volume. Embeddings and answers come from wherever you point it — an
+# Ollama on the host (the default below), an OpenAI-compatible API — set here
+# or later in the web app (Settings), with a "Test connection" for each.
+#
+#   cp .env.example .env      # set RAG_API_KEYS and RAG_MASTER_KEY
+#   docker compose up -d      # then http://localhost:8080
+name: docling-rag-sqlite
+
+services:
+  docling-rag:
+    image: ${RAG_IMAGE:-ghcr.io/docling-project/docling-rs-rag:latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      RAG_API_KEYS: ${RAG_API_KEYS:?set RAG_API_KEYS in .env}
+      RAG_MASTER_KEY: ${RAG_MASTER_KEY:?set RAG_MASTER_KEY in .env}
+      RAG_PUBLIC_URL: ${RAG_PUBLIC_URL:-http://localhost:8080}
+      # The image's defaults: RAG_DB_BACKEND=sqlite,
+      # RAG_DATABASE_URL=sqlite:///data/rag.db, RAG_FOLDER_ROOTS=/library.
+      RAG_EMBED_PROVIDER: ${RAG_EMBED_PROVIDER:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      RAG_EMBED_MODEL: ${RAG_EMBED_MODEL:-bge-m3}
+      RAG_EMBED_DIM: ${RAG_EMBED_DIM:-1024}
+      RAG_LLM_BASE_URL: ${RAG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      RAG_LLM_MODEL: ${RAG_LLM_MODEL:-qwen2.5:7b}
+      RAG_LLM_API_KEY: ${RAG_LLM_API_KEY:-}
+    extra_hosts:
+      # Reach services on the host (an Ollama on :11434) from Linux too.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - rag-data:/data
+      - ${LIBRARY:-./library}:/library:ro
+
+volumes:
+  rag-data:

@@ -10,6 +10,9 @@ readme = "README.md"
 keywords = ["rag", "embeddings", "semantic-search", "vector", "docling"]
 categories = ["text-processing", "database"]
 rust-version.workspace = true
+# The web app ships as its built file (web/dist/index.html, embedded);
+# its npm tree is a build-time tool.
+exclude = ["web/node_modules"]
 
 [[bin]]
 name = "docling-rag"

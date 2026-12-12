@@ -2,7 +2,7 @@
 //! tests, quick evaluations, and as the vector index beside a document
 //! store when vectors need not survive a restart.
 
-use super::{top_k_by_cosine, DocStore, VectorHit, VectorIndex, VectorRecord};
+use super::{top_k_by_cosine, DocFilter, DocStore, VectorHit, VectorIndex, VectorRecord};
 use crate::meta::{MemoryMeta, MetaStore};
 use crate::model::{Chunk, Document, Scored};
 use crate::{RagError, Result};
@@ -74,14 +74,10 @@ impl DocStore for MemoryDocs {
         &self,
         offset: usize,
         limit: usize,
-        collection: Option<&str>,
+        filter: &DocFilter,
     ) -> Result<(Vec<Document>, usize)> {
         let docs = self.docs.read().unwrap();
-        let matching: Vec<&Document> = docs
-            .iter()
-            .rev()
-            .filter(|d| collection.is_none_or(|c| d.collection_id.as_deref() == Some(c)))
-            .collect();
+        let matching: Vec<&Document> = docs.iter().rev().filter(|d| filter.matches(d)).collect();
         let total = matching.len();
         let page = matching
             .into_iter()
