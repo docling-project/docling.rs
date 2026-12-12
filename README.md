@@ -172,8 +172,8 @@ Same options, same outputs on every surface — every option in
   (`@docling_rs.register_backend(extensions=["rtf2"])`, and MarkItDown's
   `register_converter` and plugins) or Node.js, ahead of the built-in formats
   ([pluggable backends](./crates/docling/README.md#pluggable-backends)).
-- **RAG:** `docling-rag` — chunk, embed and search with a REST API and a web
-  UI ([RAG subsystem](#rag-subsystem)).
+- **RAG:** `docling-rag` — watched folders and Google Drive, indexed and
+  searched, with a web app and cited chat ([RAG subsystem](#rag-subsystem)).
 - **Runs where you are:** Linux x64 / arm64 / s390x, macOS (Apple Silicon)
   and Windows prebuilt (CLI, wheels, npm), Intel macs from source, containers
   for amd64 and arm64; NVIDIA
@@ -518,14 +518,26 @@ behaviour:
 
 ## RAG subsystem
 
-[`crates/docling-rag`](./crates/docling-rag/README.md) turns documents into
-chunks, embeds them (Ollama, Gemini or a local ONNX model), stores them
-(SQLite + sqlite-vec or PostgreSQL + pgvector) and searches them — hybrid,
-multi-query and HyDE retrieval, an evaluation harness, a REST API and a
-built-in search UI. Its server watches collections — folders kept indexed as
-files are added, changed, renamed and deleted — takes settings at run time
-with secrets encrypted at rest, and reports progress over a WebSocket and
-signed webhooks.
+[`crates/docling-rag`](./crates/docling-rag/README.md) keeps a document
+library searchable: it watches **collections** — server folders and Google
+Drive folders — converting every new or changed file with docling.rs,
+embedding the chunks (Ollama, any OpenAI-compatible API, Gemini, a local
+ONNX model) into SQLite, PostgreSQL, MongoDB or Pinecone, and dropping what
+is deleted. A **web app** embedded in the server sets it all up from the
+browser — settings with a connection test, Drive accounts, collections with
+live progress, a document browser for 100k+ documents — and searches it:
+hybrid, multi-query and HyDE retrieval with an optional LLM rerank, and a
+**chat** whose answers cite their passages. A REST API, a WebSocket event
+stream and signed webhooks for everything else; secrets sealed at rest.
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 -v rag-data:/data -v ~/Documents:/library:ro \
+  -e RAG_API_KEYS=change-me -e RAG_MASTER_KEY="$(openssl rand -base64 32)" \
+  ghcr.io/docling-project/docling-rs-rag        # then http://localhost:8080
+```
+
+Compose setups — a fully local library (PostgreSQL + Ollama), one SQLite
+container, managed services: [`examples/docker-compose/rag/`](./examples/docker-compose/rag/).
 
 ## In the browser — `docling-wasm`
 
@@ -553,7 +565,8 @@ Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.
 |---|---|
 | [`ghcr.io/docling-project/docling-rs-serve`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-serve) | the HTTP API, models baked in (`linux/amd64`, `linux/arm64`) |
 | [`ghcr.io/docling-project/docling-rs`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs) | the CLI, entrypoint `docling-rs`, working directory `/data` |
-| `…-serve-cuda` · `…-rs-cuda` | the same on CUDA 13 + cuDNN 9 (`linux/amd64`) |
+| [`ghcr.io/docling-project/docling-rs-rag`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-rag) | the RAG server and its web app ([RAG subsystem](#rag-subsystem)), port 8080, state in `/data` |
+| `…-serve-cuda` · `…-rs-cuda` · `…-rag-cuda` | the same on CUDA 13 + cuDNN 9 (`linux/amd64`) |
 
 Compose files (standalone, Caddy TLS, CUDA), environment variables, sizing
 and observability: [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md).

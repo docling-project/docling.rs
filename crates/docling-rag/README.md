@@ -13,6 +13,34 @@ Every external dependency is a trait with swappable backends, so you can mix and
 match a database, embedder, LLM, document source, and message queue without
 touching the pipeline.
 
+## Quickstart: Docker
+
+The image `ghcr.io/docling-project/docling-rs-rag` (#1363; `-cuda` for
+NVIDIA GPUs) is the server, its web app and the document-conversion models.
+Two values are required — an API key and the master key that seals the
+secrets you set from the browser:
+
+```bash
+docker run -d -p 127.0.0.1:8080:8080 \
+  -v rag-data:/data -v ~/Documents:/library:ro \
+  -e RAG_API_KEYS=change-me -e RAG_MASTER_KEY="$(openssl rand -base64 32)" \
+  ghcr.io/docling-project/docling-rs-rag
+```
+
+Open <http://localhost:8080>, enter the key, and set up the rest in the
+browser: **Settings** (embedding model, LLM, the store — each with **Test
+connection**), **Connections** (Google Drive), **Collections** (a folder
+under `/library`, or a Drive folder), then **Search** and **Chat**. State
+and the default SQLite index live in `/data`.
+
+Ready setups in [`examples/docker-compose/rag/`](../../examples/docker-compose/rag/):
+
+| Scenario | Stack |
+|---|---|
+| a private library — nothing leaves the host | docling-rag + PostgreSQL/pgvector + Ollama (embeddings and answers) |
+| one container | docling-rag on SQLite, models from an Ollama on the host or any OpenAI-compatible API |
+| managed services | docling-rag + PostgreSQL, Pinecone, an embeddings API, a cloud LLM |
+
 ## Quickstart: index a folder and search it
 
 No services needed — the deterministic `hash` embedder and bundled SQLite let you
@@ -385,7 +413,36 @@ the signing secret, once). Each delivery is signed: `X-Docling-Signature:
 sha256=` + hex HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"`; verify
 it with a constant-time compare and reject old timestamps. A non-2xx answer
 is retried with exponential backoff, five attempts in all; the last 50
-deliveries of each webhook are kept (`…/deliveries`).
+deliveries of each webhook are kept (`…/deliveries`), and `POST
+…/{id}/test` sends one `webhook.test` event now. A delivery:
+
+```http
+POST /hooks/docling HTTP/1.1
+Content-Type: application/json
+X-Docling-Event: document.indexed
+X-Docling-Delivery: 0b9f…
+X-Docling-Timestamp: 1797072000
+X-Docling-Signature: sha256=5c1e…
+
+{"id": "…", "type": "document.indexed", "ts": "2026-12-12T10:00:00Z",
+ "collection_id": "…", "document_id": "…", "uri": "gdrive://1AbC…",
+ "data": {"path": "contracts/2026/acme.pdf", "chunks": 42}}
+```
+
+Verifying it (Python; the same in any language — HMAC-SHA256 over the
+timestamp, a dot and the raw body, compared in constant time):
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, body: bytes, max_age=300) -> bool:
+    ts = headers["X-Docling-Timestamp"]
+    if abs(time.time() - int(ts)) > max_age:      # a replay
+        return False
+    mac = hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256)
+    return hmac.compare_digest("sha256=" + mac.hexdigest(),
+                               headers["X-Docling-Signature"])
+```
 
 ### Google Drive collections
 

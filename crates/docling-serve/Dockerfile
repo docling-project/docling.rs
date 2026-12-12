@@ -35,6 +35,18 @@
 # models too: `TESSDATA_LANGS="all scripts"` (~ 670 MB, `script/Cyrillic`);
 # another release: `--build-arg TESSERACT_VERSION=5.5.2`.
 #
+# docling-rag (#1363) — the RAG server with its web app, on the same runtime
+# and models (ffmpeg, Tesseract, fonts, .models) as the images above:
+#   docker build -f crates/docling-serve/Dockerfile --target rag      -t docling-rs-rag .
+#   docker build -f crates/docling-serve/Dockerfile --target rag-cuda -t docling-rs-rag-cuda .
+#   docker run -p 8080:8080 -v rag-data:/data -v ~/Documents:/library:ro \
+#     -e RAG_API_KEYS=change-me -e RAG_MASTER_KEY="$(openssl rand -base64 32)" docling-rs-rag
+# then open http://localhost:8080. The image carries the document
+# conversion models; the embedding model and the LLM are services it talks
+# to (Ollama, an OpenAI-compatible API), or the local ONNX embedder with the
+# bge-m3 export mounted at /app/.models/embed (`download_dependencies.sh
+# --embed`). See examples/docker-compose/rag/.
+#
 # GPU run: pass --gpus all to expose the host NVIDIA GPU:
 #   docker run --gpus all -p 5001:5001 docling-rs-serve-cuda
 #   docker run --gpus all --rm -v "$PWD:/data" docling-rs-cuda report.pdf --to md
@@ -87,6 +99,18 @@ COPY . .
 RUN cargo build --release -p docling-serve -p docling-cli --locked
 
 # ------------------------------------------------------------------------------
+# Stage: docling-rag build (CPU) — its own cook: docling-rag's features
+# (Postgres, MongoDB, Pinecone, the ONNX embedder) unified into the serve/CLI
+# build above would change those binaries' dependency graph.
+# ------------------------------------------------------------------------------
+FROM chef AS build-rag
+ARG RAG_FEATURES=postgres,pinecone,mongodb,onnx-embed
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release -p docling-rag --features "$RAG_FEATURES" --locked --recipe-path recipe.json
+COPY . .
+RUN cargo build --release -p docling-rag --features "$RAG_FEATURES" --locked --bin docling-rag
+
+# ------------------------------------------------------------------------------
 # Stage: CUDA build (Linux x86_64, ort/cuda + copy-dylibs on Ubuntu 24.04 devel)
 #
 # Ubuntu 24.04 (glibc 2.39 + GCC 14) matches the runtime-cuda base below (#333),
@@ -123,6 +147,19 @@ RUN cargo build --release -p docling-serve -p docling-cli --features cuda --lock
     && test $(find -L target/release -maxdepth 1 -name "libonnxruntime_providers_*.so" -type f | wc -l) -ge 2 \
     && find target/release -maxdepth 1 -name "libonnxruntime_providers_*.so" -exec cp -vL {} /src/cuda-dylibs/ \; \
     && ! find /src/cuda-dylibs -type l | grep .
+# docling-rag with document conversion — and the local ONNX embedder — on
+# CUDA; the provider libraries are copied out as for the images above.
+FROM chef-cuda AS build-rag-cuda
+ARG RAG_FEATURES=postgres,pinecone,mongodb,onnx-embed
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release -p docling-rag --features "$RAG_FEATURES,cuda" --locked --recipe-path recipe.json
+COPY . .
+RUN cargo build --release -p docling-rag --features "$RAG_FEATURES,cuda" --locked --bin docling-rag \
+    && mkdir -p /src/cuda-dylibs \
+    && test $(find -L target/release -maxdepth 1 -name "libonnxruntime_providers_*.so" -type f | wc -l) -ge 2 \
+    && find target/release -maxdepth 1 -name "libonnxruntime_providers_*.so" -exec cp -vL {} /src/cuda-dylibs/ \; \
+    && ! find /src/cuda-dylibs -type l | grep .
+
 # ------------------------------------------------------------------------------
 # Stage: IBM Z (s390x) cross build (#504)
 #
@@ -381,3 +418,44 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -f http://localhost:5001/ready || exit 1
 # Absolute, so ONNX Runtime finds its providers next to the binary (#664).
 CMD ["/usr/local/bin/docling-serve", "--addr", "0.0.0.0:5001", "--warmup"]
+
+# ==============================================================================
+# Final targets: docling-rag (#1363)
+# ==============================================================================
+
+# --- ghcr.io/docling-project/docling-rs-rag: the RAG server + web app (CPU) ---
+# State and the default index live in /data (a volume); folder collections
+# are confined to /library (mount your documents there, read-only is fine).
+# Required at run time: RAG_API_KEYS (the server refuses to start without a
+# key) and RAG_MASTER_KEY (seals the secrets set from the browser).
+FROM runtime AS rag
+COPY --from=build-rag /src/target/release/docling-rag /usr/local/bin/docling-rag
+RUN mkdir -p /data /library
+ENV RAG_HTTP_ADDR=0.0.0.0:8080 \
+    RAG_DB_BACKEND=sqlite \
+    RAG_DATABASE_URL=sqlite:///data/rag.db \
+    RAG_FOLDER_ROOTS=/library \
+    DOCLING_RS_MODELS_DIR=/app/.models \
+    DOCLING_RS_NO_ARENA=1
+VOLUME ["/data"]
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:8080/health || exit 1
+CMD ["docling-rag", "serve"]
+
+# --- ghcr.io/docling-project/docling-rs-rag-cuda: the same on CUDA 13 ---------
+FROM runtime-cuda AS rag-cuda
+COPY --from=build-rag-cuda /src/target/release/docling-rag /usr/local/bin/docling-rag
+COPY --from=build-rag-cuda /src/cuda-dylibs/ /usr/local/lib/
+RUN ln -sf /usr/local/lib/libonnxruntime_providers_*.so /usr/local/bin/ && mkdir -p /data /library
+ENV RAG_HTTP_ADDR=0.0.0.0:8080 \
+    RAG_DB_BACKEND=sqlite \
+    RAG_DATABASE_URL=sqlite:///data/rag.db \
+    RAG_FOLDER_ROOTS=/library \
+    DOCLING_RS_MODELS_DIR=/app/.models
+VOLUME ["/data"]
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:8080/health || exit 1
+# Absolute, so ONNX Runtime finds its providers next to the binary (#664).
+CMD ["/usr/local/bin/docling-rag", "serve"]

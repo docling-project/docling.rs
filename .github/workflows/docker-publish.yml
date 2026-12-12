@@ -13,6 +13,9 @@
 #   CUDA GPU (linux/amd64, CUDA 13 + cuDNN 9, --features cuda):
 #     - ghcr.io/docling-project/docling-rs-serve-cuda — CUDA HTTP conversion API
 #     - ghcr.io/docling-project/docling-rs-cuda       — CUDA docling-rs CLI
+#   docling-rag (#1363; linux/amd64 + linux/arm64, CUDA with the CUDA images):
+#     - ghcr.io/docling-project/docling-rs-rag        — RAG server + web app
+#     - ghcr.io/docling-project/docling-rs-rag-cuda   — the same on CUDA 13
 #
 # Multi-arch CPU builds run natively on matrix runners — `ubuntu-latest` for
 # linux/amd64 and `ubuntu-24.04-arm` for linux/arm64 — avoiding slow QEMU
@@ -73,6 +76,8 @@ env:
   CLI_IMAGE: ${{ github.repository_owner }}/docling-rs
   SERVE_CUDA_IMAGE: ${{ github.repository_owner }}/docling-rs-serve-cuda
   CLI_CUDA_IMAGE: ${{ github.repository_owner }}/docling-rs-cuda
+  RAG_IMAGE: ${{ github.repository_owner }}/docling-rs-rag
+  RAG_CUDA_IMAGE: ${{ github.repository_owner }}/docling-rs-rag-cuda
 
 jobs:
   # ============================================================================
@@ -676,4 +681,273 @@ jobs:
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.CLI_CUDA_IMAGE }}
           subject-digest: ${{ steps.build_cuda_cli.outputs.digest }}
+          push-to-registry: true
+
+  # ============================================================================
+  # 4. docling-rag (#1363): the RAG server + web app, linux/amd64 and
+  #    linux/arm64 (no s390x: its ONNX Runtime is loaded at run time and the
+  #    RAG build has not been cross-checked there), merged like the CPU
+  #    images; a CUDA variant with the CUDA images.
+  # ============================================================================
+  build-rag:
+    name: build RAG (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            platform_slug: linux-amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            platform_slug: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          docker system prune -af || true
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: inputs.publish
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata labels for the RAG image
+        id: meta_rag
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.RAG_IMAGE }}
+          labels: |
+            org.opencontainers.image.title=docling-rs-rag
+            org.opencontainers.image.description=docling-rag — watched folders and Google Drive indexed with docling.rs, searched and chatted with from a web app
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.vendor=docling-project
+
+      - name: Build local RAG image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/docling-serve/Dockerfile
+          target: rag
+          load: true
+          tags: docling-rs-rag:test
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta_rag.outputs.labels }}
+          # The runtime and assets stages are the CPU images' (their cache
+          # scope); the RAG build stage adds its own layers to it.
+          cache-from: type=gha,scope=docling-rs-serve-${{ matrix.platform_slug }}
+          cache-to: type=gha,mode=max,scope=docling-rs-serve-${{ matrix.platform_slug }}
+
+      - name: Run RAG smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name rag-test -p 8080:8080 \
+            -e RAG_API_KEYS=smoke-key -e RAG_MASTER_KEY=smoke-test-master-key-0123456789 \
+            -e RAG_EMBED_PROVIDER=hash -e RAG_EMBED_DIM=256 \
+            -v "$PWD/tests/data/md/sources:/library/md:ro" docling-rs-rag:test
+          for i in $(seq 1 30); do curl -sf http://localhost:8080/health && break; sleep 2; done
+          curl -sf http://localhost:8080/ | grep -q '/api/chat' || { docker logs rag-test; exit 1; }
+          H='X-Api-Key: smoke-key'
+          id=$(curl -sf -H "$H" -H 'Content-Type: application/json' \
+            -d '{"name":"md","root":"/library/md","enabled":false}' http://localhost:8080/api/collections | jq -r .id)
+          curl -sf -X POST -H "$H" "http://localhost:8080/api/collections/$id/sync?wait=true" | tee /dev/stderr | jq -e '.report.indexed > 0'
+          curl -sf -H "$H" "http://localhost:8080/api/search?q=IBM&mode=bm25" | jq -e '.results | length > 0'
+          docker rm -f rag-test
+
+      - name: Build and push the RAG image by digest
+        id: build_rag
+        if: inputs.publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/docling-serve/Dockerfile
+          target: rag
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta_rag.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.RAG_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docling-rs-serve-${{ matrix.platform_slug }}
+          cache-to: type=gha,mode=max,scope=docling-rs-serve-${{ matrix.platform_slug }}
+
+      - name: Export and upload the RAG digest
+        if: inputs.publish
+        run: |
+          mkdir -p /tmp/digests/rag
+          digest="${{ steps.build_rag.outputs.digest }}"
+          touch "/tmp/digests/rag/${digest#sha256:}"
+
+      - name: Upload RAG digest
+        if: inputs.publish
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-rag-${{ matrix.platform_slug }}
+          path: /tmp/digests/rag/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-rag:
+    name: merge RAG multi-arch manifest & publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: build-rag
+    if: inputs.publish
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download RAG digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: digests-rag-*
+          path: /tmp/digests/rag
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract metadata (tags) for the RAG image
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.RAG_IMAGE }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=branch,enable=${{ inputs.tag == '' }}
+            type=semver,pattern={{version}},value=${{ inputs.tag }}
+            type=semver,pattern=v{{version}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}},value=${{ inputs.tag }}
+
+      - name: Create manifest list and push
+        id: merge
+        env:
+          ALL_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          tags=(); first_tag=""
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            tags+=("-t" "$tag"); [ -z "$first_tag" ] && first_tag="$tag"
+          done <<< "$ALL_TAGS"
+          sources=()
+          for digest in /tmp/digests/rag/*; do
+            [ -f "$digest" ] || continue
+            sources+=("${REGISTRY}/${RAG_IMAGE}@sha256:$(basename "$digest")")
+          done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          # Read the digest back, retrying GHCR's read-after-write lag (see
+          # the CPU merge job).
+          digest=""
+          for attempt in 1 2 3 4 5; do
+            digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest}}' | jq -r '.digest // empty') && [ -n "$digest" ] && break
+            sleep $((attempt * 5))
+          done
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::could not read back the manifest digest for $first_tag (got: '$digest')"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Generate artifact attestation for docling-rs-rag
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.RAG_IMAGE }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
+          push-to-registry: true
+
+  build-and-publish-rag-cuda:
+    name: build & publish RAG CUDA (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    if: inputs.publish && inputs.cuda
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          docker system prune -af || true
+          df -h
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for the RAG CUDA image
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.RAG_CUDA_IMAGE }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=branch,enable=${{ inputs.tag == '' }}
+            type=semver,pattern={{version}},value=${{ inputs.tag }}
+            type=semver,pattern=v{{version}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}},value=${{ inputs.tag }}
+          labels: |
+            org.opencontainers.image.title=docling-rs-rag-cuda
+            org.opencontainers.image.description=docling-rag on CUDA 13 — document conversion and the local embedder on the GPU
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.vendor=docling-project
+
+      - name: Build and push the RAG CUDA image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: crates/docling-serve/Dockerfile
+          target: rag-cuda
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          cache-from: type=gha,scope=docling-rs-serve-cuda-linux-amd64
+          cache-to: type=gha,mode=max,scope=docling-rs-serve-cuda-linux-amd64
+
+      - name: Generate artifact attestation for docling-rs-rag-cuda
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.RAG_CUDA_IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true

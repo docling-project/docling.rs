@@ -10,3 +10,6 @@
 !scripts/install
 !tests/data/pdf/sources
 !tests/data/scanned/sources
+# docling-rag web app: its built file is in crates/docling-rag/web/dist; the
+# npm tree is a developer tool.
+crates/docling-rag/web/node_modules
