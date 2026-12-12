@@ -276,6 +276,19 @@ cannot catch this, since it only ever exercises the ISA it happens to run on.
 An int8 layout model fetched before this change is full-range: on a non-VNNI
 CPU, refetch after the next models publish, or set `DOCLING_RS_FP32=1`.
 
+**Per-page fp32 escalation.** When the int8 graph was auto-selected and the
+fp32 one is on disk, a page re-runs on fp32 (lazy-loaded once, that page
+only) on either signature of confidences tipped under the 0.5 label
+thresholds: a dense digital page whose detections cover under half of its
+text cells, or (#1370) a page whose numeric cells are ≥ 30 % (and ≥ 8)
+children of pictures the model also proposed as tables — a spreadsheet
+printed to PDF, whose value-column tables int8 scored just under 0.5 so
+every figure vanished behind `<!-- image -->`. The retry is kept only when
+it covers more cells (first signature) or buries fewer in pictures without
+covering less (second). On the corpus the second fires on one page
+(`2203.01017v2` p. 8: a picture box moves by 2 pt); snapshots and the
+groundtruth ratchet are unchanged.
+
 ##### BatchNorm folded before quantization (~1.4× faster int8 layout)
 
 A re-profile (Sep 2026, 4-core Xeon, ORT node profiler on the int8 graph)

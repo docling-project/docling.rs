@@ -836,6 +836,79 @@ pub fn layout_cell_coverage(regions: &[Region], cells: &[TextCell]) -> f32 {
     }
 }
 
+/// Text cells a page's detections bury inside pictures: `(silenced,
+/// silenced_numeric, numeric)`. A cell is silenced when it lies mostly (> 0.5
+/// of its area) inside a `picture` and inside no `table` / `document_index`
+/// region — a picture's text is its silent children and never reaches the
+/// Markdown, while a table nested in a picture still exports. Numeric cells
+/// (a digit, and nothing but digits, separators and currency / percent
+/// signs) are counted apart; `numeric` is the page's total of them. Pictures
+/// covering > 90 % of the page don't count — [`drop_full_page_pictures`]
+/// removes them anyway.
+///
+///
+/// Only *table-like* pictures count: ones holding a `table` proposal from
+/// `raw` (the unthresholded detections, score ≥ 0.3) that lies > 80 % inside
+/// them — the model hesitated between the two labels. A chart's tick labels
+/// are numeric too, but nothing proposes a table over a chart, so those pages
+/// never pay for the retry.
+///
+/// The second int8-layout guard keys off this (#1370): a spreadsheet printed
+/// to PDF — filled blocks, no rules, a value column standing apart — sits on
+/// the picture/table boundary, and the quantized graph's confidences tip
+/// its tables under the 0.5 threshold while pictures over the same blocks
+/// survive, so every figure on the page vanished behind `<!-- image -->`.
+/// The fp32 graph (docling's own model) keeps the tables there.
+pub fn picture_silenced_cells(
+    regions: &[Region],
+    raw: &[Region],
+    cells: &[TextCell],
+    page_w: f32,
+    page_h: f32,
+) -> (usize, usize, usize) {
+    let page_area = (page_w * page_h).max(1.0);
+    let table_like = |p: &Region| {
+        raw.iter().any(|t| {
+            t.label == "table"
+                && t.score >= 0.3
+                && inter(p, t.l, t.t, t.r, t.b) / area(t.l, t.t, t.r, t.b).max(1.0) > 0.8
+        })
+    };
+    let pictures: Vec<&Region> = regions
+        .iter()
+        .filter(|r| {
+            r.label == "picture" && area(r.l, r.t, r.r, r.b) / page_area <= 0.90 && table_like(r)
+        })
+        .collect();
+    let inside = |label: &dyn Fn(&str) -> bool, c: &TextCell| {
+        let ca = area(c.l, c.t, c.r, c.b).max(1.0);
+        let hit = |r: &Region| inter(r, c.l, c.t, c.r, c.b) / ca > 0.5;
+        if label("picture") {
+            pictures.iter().any(|r| hit(r))
+        } else {
+            regions.iter().any(|r| label(r.label) && hit(r))
+        }
+    };
+    let (mut silenced, mut silenced_numeric, mut numeric) = (0, 0, 0);
+    for c in cells {
+        let t = c.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let is_numeric = t.chars().any(|ch| ch.is_ascii_digit())
+            && t.chars()
+                .all(|ch| ch.is_ascii_digit() || " .,'()%+-–$€£¥".contains(ch) || ch == '\u{a0}');
+        numeric += usize::from(is_numeric);
+        if inside(&|l| l == "picture", c)
+            && !inside(&|l| matches!(l, "table" | "document_index"), c)
+        {
+            silenced += 1;
+            silenced_numeric += usize::from(is_numeric);
+        }
+    }
+    (silenced, silenced_numeric, numeric)
+}
+
 /// Whether a run reads as a note call: a number or reference mark
 /// (`1`, `12`, `*`, `†`, `¹`), or a short bracketed note (`(Anm. 1)`, `[3]`).
 /// Geometry alone is not enough: a figure's labels come in every size, and
@@ -5402,6 +5475,70 @@ mod tests {
         assert!((cov - 2.0 / 3.0).abs() < 1e-6, "got {cov}");
         assert_eq!(super::layout_cell_coverage(&[], &[]), 1.0);
         assert_eq!(super::layout_cell_coverage(&[], &cells), 0.0);
+    }
+
+    /// #1370: the cells a page's detections bury inside pictures — only
+    /// pictures the model also proposed as a table, and never a cell a table
+    /// nested in the picture still exports.
+    #[test]
+    fn picture_silenced_cells_counts_table_like_pictures_only() {
+        let reg = |label: &'static str, score: f32, l: f32, t: f32, r: f32, b: f32| Region {
+            label,
+            score,
+            l,
+            t,
+            r,
+            b,
+        };
+        let cell = |text: &str, l: f32, t: f32| TextCell {
+            text: text.into(),
+            l,
+            t,
+            r: l + 30.0,
+            b: t + 8.0,
+        };
+        // A spreadsheet block: labels on the left, values on the right.
+        let cells = vec![
+            cell("Site preparation", 55.0, 60.0),
+            cell("240,891", 510.0, 60.0),
+            cell("16,455", 510.0, 76.0),
+            cell("12.5 %", 510.0, 92.0),
+            cell("Excavation", 66.0, 76.0),
+            cell("   ", 66.0, 92.0),
+            cell("4,512,300", 510.0, 300.0), // body text, outside the block
+        ];
+        let picture = reg("picture", 0.6, 47.0, 54.0, 547.0, 144.0);
+        // The model's runner-up: a table over the value column.
+        let raw_table = reg("table", 0.42, 468.0, 55.0, 547.0, 134.0);
+        let (page_w, page_h) = (595.0, 842.0);
+        let thresholded = [picture.clone()];
+        let raw = [picture.clone(), raw_table.clone()];
+        assert_eq!(
+            super::picture_silenced_cells(&thresholded, &raw, &cells, page_w, page_h),
+            (5, 3, 4),
+            "two labels and three values buried; four numeric cells on the page"
+        );
+        // No table proposal: a chart's numeric labels — not counted.
+        assert_eq!(
+            super::picture_silenced_cells(&thresholded, &thresholded, &cells, page_w, page_h),
+            (0, 0, 4)
+        );
+        // A table that survived the threshold exports the value column.
+        let both = [
+            picture.clone(),
+            reg("table", 0.55, 468.0, 55.0, 547.0, 134.0),
+        ];
+        assert_eq!(
+            super::picture_silenced_cells(&both, &raw, &cells, page_w, page_h),
+            (2, 0, 4)
+        );
+        // A full-page picture is dropped downstream anyway.
+        let full = [reg("picture", 0.6, 0.0, 0.0, 595.0, 842.0)];
+        let raw_full = [full[0].clone(), raw_table];
+        assert_eq!(
+            super::picture_silenced_cells(&full, &raw_full, &cells, page_w, page_h),
+            (0, 0, 4)
+        );
     }
 
     /// #165: a picture no longer claims cells at 0.2 intersection-over-self.
