@@ -368,6 +368,32 @@ jobs:
                  target/release/examples target/release/incremental
           find target/debug target/release -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
 
+  # docling-rag's web app (#1362) is built from crates/docling-rag/web and
+  # committed as one file (web/dist/index.html) that the server embeds, so
+  # building the crate needs no Node. This job rebuilds it from the locked
+  # npm tree and fails when the committed file is stale.
+  rag-web:
+    name: docling-rag web app (built file is current)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/docling-rag/web/package-lock.json
+      - name: Build
+        working-directory: crates/docling-rag/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: The committed build matches
+        run: |
+          git diff --stat --exit-code -- crates/docling-rag/web/dist || {
+            echo "::error::crates/docling-rag/web/dist is stale: run 'npm ci && npm run build' in crates/docling-rag/web and commit dist/index.html"
+            exit 1
+          }
+
   # IBM Z (#504): cross-check the s390x target — the only big-endian Tier 2
   # target, so a byte-order assumption anywhere in the serializers or the PDF
   # raster shows up here. On a pull request that is all this job does (two

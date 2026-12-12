@@ -9,16 +9,21 @@
 //!
 //! | Method | Path | Description |
 //! |---|---|---|
-//! | GET | `/` | built-in search UI (public; static HTML) |
+//! | GET | `/` | the web app (public; one self-contained page, `web/`) |
 //! | GET | `/health` | liveness probe (public); `llm`: answers configured |
 //! | GET | `/api/stats` | document / chunk counts |
-//! | GET | `/api/documents` | all documents with metadata + metrics |
+//! | GET | `/api/documents` | all documents; with `offset`/`limit` a page, filtered by `collection`, `folder`, `ext`, `since`, `until`, `q` |
 //! | POST | `/api/documents` | `?name=file.pdf` + enrich flags, raw bytes body → ingest |
 //! | GET | `/api/documents/{id}` | one document by id |
 //! | GET | `/api/documents/{id}/markdown` | the parsed Markdown (`text/markdown`) |
 //! | DELETE | `/api/documents/{id}` | remove the document and all its chunks |
 //! | GET, POST | `/api/search` | `{"query", "mode?", "top_k?", "answer?", "extend?", "collection?"}` |
 //! | GET, PUT | `/api/settings` | settings with their source; PUT `{key: value|null}`, `?reindex=true` |
+//! | POST | `/api/settings/test` | `{"target": "store"|"embed"|"llm", "changes": {…}}`: try a configuration without storing it |
+//! | POST | `/api/chat` | `{"messages": [{role, content}], "mode?", "top_k?", "collection?", "answer?", "rerank?"}`: answer with citations |
+//! | GET | `/api/files` | file entries across collections (`?status=failed`, `collection`, `q`, `offset`, `limit`) |
+//! | GET | `/api/sources/folder/dirs` | the server-side folder picker (`?path=`) |
+//! | POST | `/api/webhooks/{id}/test` | send one `webhook.test` delivery now |
 //! | GET, POST | `/api/collections` | watched collections with status; create |
 //! | GET, PUT, DELETE | `/api/collections/{id}` | one collection; update; delete with its documents |
 //! | POST | `/api/collections/{id}/sync` | sync now (`?wait=true` returns the report) |
@@ -55,7 +60,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -96,6 +101,10 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         .route("/api/documents/{id}/markdown", get(document_markdown))
         .route("/api/search", get(search_get).post(search_post))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/settings/test", post(test_settings))
+        .route("/api/chat", post(chat))
+        .route("/api/files", get(list_files))
+        .route("/api/sources/folder/dirs", get(folder_dirs))
         .route(
             "/api/collections",
             get(list_collections).post(create_collection),
@@ -116,6 +125,7 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
             get(get_webhook).put(update_webhook).delete(delete_webhook),
         )
         .route("/api/webhooks/{id}/deliveries", get(webhook_deliveries))
+        .route("/api/webhooks/{id}/test", post(test_webhook))
         .route("/api/events", get(events_ws))
         .route(
             "/api/connections",
@@ -136,10 +146,11 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         .layer(middleware::from_fn_with_state(state.clone(), auth));
 
     Ok(Router::new()
-        // The built-in search UI: one self-contained page, no external assets.
-        // Public like /health — the page itself holds no data; every API call
-        // it makes carries the key the user stored in localStorage.
-        .route("/", get(|| async { Html(include_str!("ui.html")) }))
+        // The web app (#1362): one self-contained page built from `web/`
+        // (Vite, everything inlined), no external assets. Public like
+        // /health — the page holds no data; every API call it makes carries
+        // the key the user stored in localStorage.
+        .route("/", get(web_app))
         .route("/health", get(health))
         // Google's redirect after consent: a browser navigation that carries
         // no API key; the one-time `state` of a started authorization is
@@ -273,6 +284,35 @@ struct PageParams {
     offset: Option<usize>,
     limit: Option<usize>,
     collection: Option<String>,
+    folder: Option<String>,
+    ext: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    q: Option<String>,
+}
+
+impl PageParams {
+    fn is_paged(&self) -> bool {
+        self.offset.is_some()
+            || self.limit.is_some()
+            || self.collection.is_some()
+            || self.folder.is_some()
+            || self.ext.is_some()
+            || self.since.is_some()
+            || self.until.is_some()
+            || self.q.is_some()
+    }
+
+    fn filter(&self) -> crate::store::DocFilter {
+        crate::store::DocFilter {
+            collection: self.collection.clone(),
+            folder: self.folder.clone(),
+            ext: self.ext.clone(),
+            since: self.since.clone(),
+            until: self.until.clone(),
+            q: self.q.clone(),
+        }
+    }
 }
 
 /// The largest page `GET /api/documents` returns.
@@ -288,7 +328,7 @@ async fn list_documents(
     Query(page): Query<PageParams>,
 ) -> ApiResult {
     let pipeline = state.app.pipeline();
-    if page.offset.is_none() && page.limit.is_none() && page.collection.is_none() {
+    if !page.is_paged() {
         let docs = pipeline.store().list_documents().await.map_err(internal)?;
         let docs: Vec<serde_json::Value> = docs.iter().map(doc_json).collect();
         return Ok(Json(json!({"documents": docs})).into_response());
@@ -299,7 +339,7 @@ async fn list_documents(
     );
     let (docs, total) = pipeline
         .store()
-        .list_documents_page(offset, limit, page.collection.as_deref())
+        .list_documents_page(offset, limit, &page.filter())
         .await
         .map_err(internal)?;
     let docs: Vec<serde_json::Value> = docs.iter().map(doc_json).collect();
@@ -519,6 +559,10 @@ struct SearchParams {
     /// a list of ids.
     #[serde(default, alias = "collections")]
     collection: Option<OneOrMany>,
+    /// Reorder the hits with the LLM (it reads three times `top_k`
+    /// candidates and keeps `top_k`).
+    #[serde(default)]
+    rerank: bool,
 }
 
 /// A string (comma-separated) or a list of strings.
@@ -551,11 +595,38 @@ async fn results_json(
     hits: &[crate::model::Scored],
     extend: bool,
 ) -> serde_json::Value {
-    if !extend {
-        return json!(hits);
+    // Each hit names its document (title, path, the link to the source),
+    // so a result or a citation can say where it comes from without a
+    // request per hit.
+    let store = state.app.pipeline().store().clone();
+    let mut docs: HashMap<String, serde_json::Value> = HashMap::new();
+    for hit in hits {
+        if docs.contains_key(&hit.chunk.doc_id) {
+            continue;
+        }
+        let doc = match store.get_document(&hit.chunk.doc_id).await {
+            Ok(Some(d)) => json!({
+                "id": d.id,
+                "title": d.title,
+                "source_uri": d.source_uri,
+                "collection_id": d.collection_id,
+                "path": d.metadata.get("path"),
+                "source_url": d.metadata.get("source_url"),
+            }),
+            _ => serde_json::Value::Null,
+        };
+        docs.insert(hit.chunk.doc_id.clone(), doc);
     }
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
+        let mut v = json!(hit);
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("document".into(), docs[&hit.chunk.doc_id].clone());
+        }
+        if !extend {
+            out.push(v);
+            continue;
+        }
         let context = state
             .app
             .pipeline()
@@ -569,7 +640,6 @@ async fn results_json(
                     .join("\n\n")
             })
             .unwrap_or_else(|_| hit.chunk.text.clone());
-        let mut v = json!(hit);
         if let Some(obj) = v.as_object_mut() {
             obj.insert("context".into(), json!(context));
         }
@@ -610,42 +680,41 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
         .filter(|c| !c.is_empty());
     let collections = collections.as_deref();
 
-    if params.answer {
-        let a = state
-            .app
-            .pipeline()
-            .answer_in(&params.query, mode, k, collections)
-            .await
-            .map_err(|e| match e {
-                RagError::Llm(_) => err(StatusCode::BAD_REQUEST, e),
-                other => internal(other),
-            })?;
-        let results = results_json(&state, &a.sources, params.extend).await;
-        return Ok(Json(json!({
-            "query": params.query,
-            "mode": mode.to_string(),
-            "answer": a.text,
-            "results": results,
-        }))
-        .into_response());
-    }
-
-    let hits = state
+    // One question, no history: the chat path retrieves (and reranks, and
+    // answers) exactly like a search.
+    let history = [crate::llm::Message::user(params.query.clone())];
+    let opts = crate::pipeline::ChatOptions {
+        mode,
+        k,
+        collections,
+        rerank: params.rerank,
+        answer: params.answer,
+    };
+    let (_, answer, hits) = state
         .app
         .pipeline()
-        .query_in(mode, &params.query, k, collections)
+        .chat_in(&history, opts)
         .await
-        .map_err(|e| match e {
-            RagError::Llm(_) => err(StatusCode::BAD_REQUEST, e),
-            other => internal(other),
-        })?;
+        .map_err(llm_or_internal)?;
     let results = results_json(&state, &hits, params.extend).await;
-    Ok(Json(json!({
+    let mut out = json!({
         "query": params.query,
         "mode": mode.to_string(),
         "results": results,
-    }))
-    .into_response())
+    });
+    if let Some(a) = answer {
+        out["answer"] = json!(a);
+    }
+    Ok(Json(out).into_response())
+}
+
+/// 400 for an LLM that is missing or refused (the caller asked for a mode
+/// it cannot have), 500 for the rest.
+fn llm_or_internal(e: RagError) -> (StatusCode, Json<serde_json::Value>) {
+    match e {
+        RagError::Llm(_) | RagError::Config(_) => err(StatusCode::BAD_REQUEST, e),
+        other => internal(other),
+    }
 }
 
 /// A request error: 400 for what the caller sent (bad settings, an invalid
@@ -719,9 +788,10 @@ async fn put_settings(
         SettingsUpdate::NeedsReindex { keys, chunks } => Err(err(
             StatusCode::CONFLICT,
             format!(
-                "{} change the embedding model of an index holding {chunks} chunks; \
-                 its vectors would no longer match queries. Send ?reindex=true to clear \
-                 the index and rebuild it from every collection.",
+                "{} change the embedding model or where the index lives, and the index \
+                 holds {chunks} chunks: its vectors would no longer match queries (or stay \
+                 behind in the old store). Send ?reindex=true to rebuild the index from \
+                 every collection.",
                 keys.join(", ")
             ),
         )),
@@ -1377,4 +1447,349 @@ async fn gdrive_folders(
         Err(e @ RagError::Auth(_)) => Err(err(StatusCode::UNAUTHORIZED, e)),
         Err(e) => Err(err(StatusCode::BAD_GATEWAY, e)),
     }
+}
+
+// ------------------------------------------------------------------ web app
+
+/// The web app's page: built from `web/` (`npm run build` → one file,
+/// committed), so the server needs no Node and no asset routes. The CSP
+/// keeps the page's own inline code and nothing else: no remote script,
+/// style or image — a converted document's Markdown cannot make the
+/// browser call out — and the API on the same origin.
+async fn web_app() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+                 style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                 connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        include_str!("../web/dist/index.html"),
+    )
+        .into_response()
+}
+
+// -------------------------------------------------------- settings / tests
+
+#[derive(Debug, Deserialize)]
+struct TestRequest {
+    /// `store`, `embed` or `llm`.
+    target: String,
+    /// Settings to try on top of those in force (as for `PUT`); nothing is
+    /// stored.
+    #[serde(default)]
+    changes: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `POST /api/settings/test`: try a configuration — open the document
+/// store and vector index (their tables are created if missing), embed a
+/// sentence, or ask the LLM for one word — and say how it went. Always 200
+/// with `ok`; a malformed setting is a 400.
+async fn test_settings(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TestRequest>,
+) -> ApiResult {
+    let proposal = state
+        .app
+        .settings
+        .preview(&req.changes)
+        .map_err(bad_or_internal)?;
+    let cfg = proposal.config;
+    let started = std::time::Instant::now();
+    let current = state.app.pipeline();
+    let run = async {
+        match req.target.as_str() {
+            "store" => {
+                let store = if crate::settings::store_signature(&cfg)
+                    == crate::settings::store_signature(current.config())
+                {
+                    current.store().clone()
+                } else {
+                    crate::app::open_index(&cfg).await?
+                };
+                let (docs, vectors) = store.backends();
+                let n = store.count_documents().await?;
+                let chunks = store.count_chunks().await?;
+                Ok(format!(
+                    "{docs} + {vectors}: {n} documents, {chunks} chunks"
+                ))
+            }
+            "embed" => {
+                let e = crate::embed::from_config(&cfg)?;
+                let v = e.embed_one("docling-rag connection test").await?;
+                if v.len() == cfg.embed_dim {
+                    Ok(format!("{}: {} dimensions", e.id(), v.len()))
+                } else {
+                    Err(RagError::Embedding(format!(
+                        "{} answers {} dimensions, RAG_EMBED_DIM is {}",
+                        e.id(),
+                        v.len(),
+                        cfg.embed_dim
+                    )))
+                }
+            }
+            "llm" => {
+                if !cfg.llm_configured() {
+                    return Err(RagError::Llm(
+                        "no LLM configured (llm.base_url / llm.api_key)".into(),
+                    ));
+                }
+                let chat = crate::llm::from_config(&cfg)?;
+                let reply = chat
+                    .complete(&[crate::llm::Message::user("Reply with the single word OK.")])
+                    .await?;
+                let reply: String = reply.trim().chars().take(80).collect();
+                Ok(format!("{}: \u{201c}{reply}\u{201d}", cfg.llm_model))
+            }
+            other => Err(RagError::config(format!(
+                "unknown test target '{other}' (store, embed, llm)"
+            ))),
+        }
+    };
+    let outcome = match tokio::time::timeout(std::time::Duration::from_secs(60), run).await {
+        Ok(r) => r,
+        Err(_) => Err(RagError::Http("no answer within 60 s".into())),
+    };
+    if let Err(RagError::Config(msg)) = &outcome {
+        if msg.starts_with("unknown test target") {
+            return Err(err(StatusCode::BAD_REQUEST, msg));
+        }
+    }
+    let ms = started.elapsed().as_millis() as u64;
+    Ok(Json(match outcome {
+        Ok(detail) => json!({ "target": req.target, "ok": true, "detail": detail, "ms": ms }),
+        Err(e) => json!({ "target": req.target, "ok": false, "detail": e.to_string(), "ms": ms }),
+    })
+    .into_response())
+}
+
+async fn test_webhook(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    match state.app.webhooks.test(&id).await.map_err(internal)? {
+        Some(d) => Ok(Json(d).into_response()),
+        None => Err(not_found("webhook", &id)),
+    }
+}
+
+// --------------------------------------------------------------------- chat
+
+#[derive(Debug, Deserialize)]
+struct ChatRequest {
+    messages: Vec<crate::llm::Message>,
+    mode: Option<String>,
+    #[serde(alias = "k")]
+    top_k: Option<usize>,
+    #[serde(default, alias = "collections")]
+    collection: Option<OneOrMany>,
+    /// `false`: search only (the citations without an answer).
+    #[serde(default = "yes")]
+    answer: bool,
+    #[serde(default)]
+    rerank: bool,
+    #[serde(default)]
+    extend: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The longest conversation a chat request carries, in messages.
+const MAX_CHAT_MESSAGES: usize = 40;
+/// The longest message, in characters.
+const MAX_CHAT_MESSAGE: usize = 16_000;
+
+/// `POST /api/chat`: answer the conversation's last question from the
+/// documents, citing them. `citations[n-1]` is the passage `[n]` refers to.
+/// The conversation lives with the client; the server keeps none.
+async fn chat(State(state): State<Arc<AppState>>, Json(req): Json<ChatRequest>) -> ApiResult {
+    if req.messages.is_empty() || req.messages.len() > MAX_CHAT_MESSAGES {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("send 1..={MAX_CHAT_MESSAGES} messages"),
+        ));
+    }
+    if req
+        .messages
+        .iter()
+        .any(|m| m.content.chars().count() > MAX_CHAT_MESSAGE)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("a message is longer than {MAX_CHAT_MESSAGE} characters"),
+        ));
+    }
+    let pipeline = state.app.pipeline();
+    let mode = match &req.mode {
+        Some(m) => RetrievalMode::from_str(m).map_err(|e| err(StatusCode::BAD_REQUEST, e))?,
+        None => pipeline.config().retrieval_mode,
+    };
+    let k = req.top_k.unwrap_or(pipeline.config().top_k).clamp(1, 50);
+    let collections = req
+        .collection
+        .map(OneOrMany::into_vec)
+        .filter(|c| !c.is_empty());
+    let opts = crate::pipeline::ChatOptions {
+        mode,
+        k,
+        collections: collections.as_deref(),
+        rerank: req.rerank,
+        answer: req.answer,
+    };
+    let (query, answer, hits) = pipeline
+        .chat_in(&req.messages, opts)
+        .await
+        .map_err(llm_or_internal)?;
+    let citations = results_json(&state, &hits, req.extend).await;
+    Ok(Json(json!({
+        "query": query,
+        "mode": mode.to_string(),
+        "answer": answer,
+        "citations": citations,
+    }))
+    .into_response())
+}
+
+// -------------------------------------------------------------------- files
+
+#[derive(Debug, Default, Deserialize)]
+struct FilesParams {
+    status: Option<String>,
+    collection: Option<String>,
+    q: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+/// `GET /api/files`: the file entries of every collection (or one) — each
+/// file a watcher saw, `indexed` or `failed` with its error — filtered and
+/// paged; how the UI lists what did not index.
+async fn list_files(State(state): State<Arc<AppState>>, Query(p): Query<FilesParams>) -> ApiResult {
+    let meta = state.app.meta.as_ref();
+    let mut all = collections::list(meta).await.map_err(internal)?;
+    if let Some(c) = p.collection.as_deref().filter(|c| !c.is_empty()) {
+        all.retain(|x| x.id == c);
+    }
+    let q =
+        p.q.as_deref()
+            .map(str::to_lowercase)
+            .filter(|q| !q.is_empty());
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for c in &all {
+        for (uri, mut v) in meta
+            .meta_list(&crate::watch::files_kind(&c.id))
+            .await
+            .map_err(internal)?
+        {
+            if p.status.as_deref().is_some_and(|s| v["status"] != s) {
+                continue;
+            }
+            if let Some(q) = &q {
+                let hay = format!(
+                    "{} {}",
+                    v["rel_path"].as_str().unwrap_or_default(),
+                    v["error"].as_str().unwrap_or_default()
+                )
+                .to_lowercase();
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+            v["uri"] = json!(uri);
+            v["collection_id"] = json!(c.id);
+            v["collection"] = json!(c.name);
+            out.push(v);
+        }
+    }
+    let total = out.len();
+    let offset = p.offset.unwrap_or(0);
+    let limit = p.limit.unwrap_or(100).clamp(1, MAX_PAGE);
+    let page: Vec<_> = out.into_iter().skip(offset).take(limit).collect();
+    Ok(
+        Json(json!({ "files": page, "total": total, "offset": offset, "limit": limit }))
+            .into_response(),
+    )
+}
+
+// ---------------------------------------------------------- folder picker
+
+#[derive(Debug, Default, Deserialize)]
+struct DirParams {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// The directories folder collections may be rooted in: `RAG_FOLDER_ROOTS`,
+/// or the whole filesystem.
+fn picker_roots() -> Vec<std::path::PathBuf> {
+    match docling_core::env::nonempty("RAG_FOLDER_ROOTS") {
+        Some(v) => v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| std::fs::canonicalize(s).unwrap_or_else(|_| s.into()))
+            .collect(),
+        None => vec![std::path::PathBuf::from("/")],
+    }
+}
+
+/// `GET /api/sources/folder/dirs?path=…`: the subdirectories of a server
+/// directory, for the folder collection picker. Without `path`, the roots
+/// (`RAG_FOLDER_ROOTS`, else `/`). Only directories inside the roots are
+/// listed; symbolic links are not followed (as the watcher does not).
+async fn folder_dirs(Query(p): Query<DirParams>) -> ApiResult {
+    let roots = picker_roots();
+    let Some(path) = p.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+        let dirs: Vec<_> = roots
+            .iter()
+            .map(|r| json!({ "name": r.display().to_string(), "path": r.display().to_string() }))
+            .collect();
+        return Ok(Json(json!({ "path": null, "parent": null, "dirs": dirs })).into_response());
+    };
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{path}: {e}")))?;
+    if !roots.iter().any(|r| canonical.starts_with(r)) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("{path} is outside RAG_FOLDER_ROOTS"),
+        ));
+    }
+    let parent = canonical
+        .parent()
+        .filter(|p| roots.iter().any(|r| p.starts_with(r)))
+        .map(|p| p.display().to_string());
+    let listing = tokio::task::spawn_blocking(
+        move || -> std::io::Result<(String, Vec<(String, String)>)> {
+            let mut dirs = Vec::new();
+            for entry in std::fs::read_dir(&canonical)? {
+                let Ok(entry) = entry else { continue };
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_dir() {
+                    dirs.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.path().display().to_string(),
+                    ));
+                }
+                if dirs.len() >= 5000 {
+                    break;
+                }
+            }
+            dirs.sort_by_key(|d| d.0.to_lowercase());
+            Ok((canonical.display().to_string(), dirs))
+        },
+    )
+    .await
+    .map_err(|e| internal(RagError::Io(std::io::Error::other(e.to_string()))))?
+    .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{path}: {e}")))?;
+    let (path, dirs) = listing;
+    let dirs: Vec<_> = dirs
+        .into_iter()
+        .map(|(name, path)| json!({ "name": name, "path": path }))
+        .collect();
+    Ok(Json(json!({ "path": path, "parent": parent, "dirs": dirs })).into_response())
 }

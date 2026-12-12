@@ -1,0 +1,349 @@
+//! The API the web app (#1362) stands on, end to end: trying settings
+//! before saving them, moving the index to another store, chat with
+//! history and citations (against a stand-in LLM), reranking, the file and
+//! folder listings, document filters and a webhook's test delivery.
+
+use docling_rag::app::App;
+use docling_rag::config::{DbBackend, EmbedProvider};
+use docling_rag::secrets::Cipher;
+use docling_rag::{api, RagConfig};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+const KEY: &str = "test-key";
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "rag-webapp-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// An OpenAI-compatible `/chat/completions` that answers by the system
+/// prompt: a query rewrite, a ranking, or an answer citing [1].
+async fn fake_llm(seen: Arc<Mutex<Vec<Value>>>) -> String {
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(body.clone());
+                let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+                let reply = if system.starts_with("Rewrite") {
+                    "orchard harvest and spring maintenance".to_string()
+                } else if system.starts_with("You rank") {
+                    "2, 1".to_string()
+                } else if system.starts_with("You answer") {
+                    "The harvest starts in September [1].".to_string()
+                } else {
+                    "OK".to_string()
+                };
+                axum::Json(
+                    json!({"choices": [{"message": {"role": "assistant", "content": reply}}]}),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+async fn call(method: reqwest::Method, url: String, body: Option<Value>) -> (u16, Value) {
+    let mut req = reqwest::Client::new()
+        .request(method, url)
+        .header("X-Api-Key", KEY);
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let r = req.send().await.unwrap();
+    let status = r.status().as_u16();
+    (status, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_apps_api() {
+    let dir = temp_dir("srv");
+    let docs = dir.join("library");
+    std::fs::create_dir_all(docs.join("farm")).unwrap();
+    std::fs::write(
+        docs.join("farm/orchard.md"),
+        "# Orchard\n\nThe apple harvest in the orchard starts in September.",
+    )
+    .unwrap();
+    std::fs::write(
+        docs.join("turbines.md"),
+        "# Turbines\n\nWind turbine maintenance happens every spring.",
+    )
+    .unwrap();
+    std::fs::write(docs.join("broken.pdf"), b"%PDF-1.4 not really a pdf").unwrap();
+
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let llm = fake_llm(seen.clone()).await;
+    let cfg = RagConfig {
+        db_backend: DbBackend::Sqlite,
+        database_url: format!("sqlite://{}/home.db", dir.display()),
+        embed_provider: EmbedProvider::Hash,
+        embed_dim: 256,
+        ..RagConfig::default()
+    };
+    let cipher = Cipher::from_passphrase("integration test master key").unwrap();
+    let app = App::open_with(cfg, Some(cipher)).await.unwrap();
+    app.start().await.unwrap();
+    let router = api::router_for(app.clone(), vec![KEY.into()]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    // Try before saving: the store and the embedder work, no LLM yet.
+    let test = |target: &str, changes: Value| {
+        let (base, target) = (base.clone(), target.to_string());
+        async move {
+            call(
+                reqwest::Method::POST,
+                format!("{base}/api/settings/test"),
+                Some(json!({"target": target, "changes": changes})),
+            )
+            .await
+            .1
+        }
+    };
+    let t = test("store", json!({})).await;
+    assert_eq!(t["ok"], true, "{t}");
+    assert!(t["detail"].as_str().unwrap().contains("sqlite"), "{t}");
+    assert_eq!(test("embed", json!({})).await["ok"], true);
+    let t = test("llm", json!({})).await;
+    assert_eq!(t["ok"], false, "{t}");
+    let t = test("llm", json!({"llm.base_url": llm, "llm.model": "fake"})).await;
+    assert_eq!(t["ok"], true, "{t}");
+    let t = test(
+        "store",
+        json!({"store.database_url": "sqlite:///proc/no-such-dir/x.db"}),
+    )
+    .await;
+    assert_eq!(t["ok"], false, "an unreachable store is reported: {t}");
+
+    // A folder collection, synced.
+    let (code, c) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/collections"),
+        Some(json!({"name": "library", "root": docs.display().to_string(), "enabled": false})),
+    )
+    .await;
+    assert_eq!(code, 201, "{c}");
+    let cid = c["id"].as_str().unwrap().to_string();
+    let sync = || {
+        let (base, cid) = (base.clone(), cid.clone());
+        async move {
+            call(
+                reqwest::Method::POST,
+                format!("{base}/api/collections/{cid}/sync?wait=true"),
+                None,
+            )
+            .await
+            .1["report"]
+                .clone()
+        }
+    };
+    let r = sync().await;
+    assert_eq!(
+        (r["indexed"].as_u64(), r["failed"].as_u64()),
+        (Some(2), Some(1)),
+        "{r}"
+    );
+
+    // Document filters and the failed files.
+    let (_, page) = call(
+        reqwest::Method::GET,
+        format!("{base}/api/documents?folder=farm&ext=MD&q=orch&limit=10"),
+        None,
+    )
+    .await;
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(page["documents"][0]["metadata"]["path"], "farm/orchard.md");
+    let (_, files) = call(
+        reqwest::Method::GET,
+        format!("{base}/api/files?status=failed"),
+        None,
+    )
+    .await;
+    assert_eq!(files["total"], 1, "{files}");
+    assert_eq!(files["files"][0]["rel_path"], "broken.pdf");
+    assert_eq!(files["files"][0]["collection"], "library");
+
+    // The folder picker lists directories, not files.
+    let (code, dirs) = call(
+        reqwest::Method::GET,
+        format!("{base}/api/sources/folder/dirs?path={}", docs.display()),
+        None,
+    )
+    .await;
+    assert_eq!(code, 200, "{dirs}");
+    assert_eq!(dirs["dirs"].as_array().unwrap().len(), 1, "{dirs}");
+    assert_eq!(dirs["dirs"][0]["name"], "farm");
+
+    // Search-only chat: no LLM needed; the hits name their documents.
+    let (code, r) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/chat"),
+        Some(
+            json!({"messages": [{"role": "user", "content": "apple harvest orchard"}],
+                    "answer": false, "mode": "bm25"}),
+        ),
+    )
+    .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["answer"].is_null());
+    assert_eq!(
+        r["citations"][0]["document"]["path"], "farm/orchard.md",
+        "{r}"
+    );
+
+    // With an LLM: a follow-up is rewritten into a standalone query, the
+    // answer cites, the history goes along; rerank reorders.
+    let (code, _) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/settings"),
+        Some(json!({"llm.base_url": llm, "llm.model": "fake"})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let (code, r) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/chat"),
+        Some(json!({"messages": [
+            {"role": "user", "content": "What grows in the orchard?"},
+            {"role": "assistant", "content": "Apples [1]."},
+            {"role": "user", "content": "And when is it harvested?"}
+        ], "mode": "bm25", "top_k": 2, "rerank": true})),
+    )
+    .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["query"], "orchard harvest and spring maintenance");
+    assert_eq!(r["answer"], "The harvest starts in September [1].");
+    assert!(!r["citations"].as_array().unwrap().is_empty());
+    let calls = seen.lock().unwrap().clone();
+    let answer_call = calls
+        .iter()
+        .find(|b| {
+            b["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("You answer")
+        })
+        .unwrap();
+    let roles: Vec<&str> = answer_call["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        ["system", "user", "assistant", "user"],
+        "the history goes along"
+    );
+    assert!(calls.iter().any(|b| b["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("You rank")));
+
+    // A webhook's test delivery, signed, recorded.
+    let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = got.clone();
+    let hook_app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(v);
+                "ok"
+            }
+        }),
+    );
+    let hl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/hook", hl.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(hl, hook_app).await.unwrap() });
+    let (_, hook) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/webhooks"),
+        Some(json!({"url": hook_url, "events": ["collection.*"]})),
+    )
+    .await;
+    let (code, d) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/webhooks/{}/test", hook["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(d["status"], "delivered", "{d}");
+    assert_eq!(got.lock().unwrap()[0]["type"], "webhook.test");
+
+    // Move the index to another database: the change is refused while the
+    // index holds chunks, then rebuilt there with ?reindex=true. The
+    // server's own state (the collection) stays where it was.
+    let moved = format!("sqlite://{}/index.db", dir.display());
+    let (code, v) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/settings"),
+        Some(json!({"store.database_url": moved})),
+    )
+    .await;
+    assert_eq!(code, 409, "{v}");
+    let (code, v) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/settings?reindex=true"),
+        Some(json!({"store.database_url": moved})),
+    )
+    .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["reindexed"], true);
+    let url = v["settings"]["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "store.database_url")
+        .unwrap()
+        .clone();
+    assert_eq!(url["source"], "stored");
+    assert!(url.get("value").is_none(), "sealed, never returned: {url}");
+    let r = sync().await;
+    assert_eq!(r["indexed"], 2, "rebuilt in the new store: {r}");
+    assert!(dir.join("index.db").exists());
+    let (_, stats) = call(reqwest::Method::GET, format!("{base}/api/stats"), None).await;
+    assert_eq!(stats["documents"], 2, "{stats}");
+    let (_, list) = call(
+        reqwest::Method::GET,
+        format!("{base}/api/collections"),
+        None,
+    )
+    .await;
+    assert_eq!(list["collections"].as_array().unwrap().len(), 1);
+
+    // A restart opens the moved index from the stored setting.
+    drop(app);
+    let cfg = RagConfig {
+        db_backend: DbBackend::Sqlite,
+        database_url: format!("sqlite://{}/home.db", dir.display()),
+        embed_provider: EmbedProvider::Hash,
+        embed_dim: 256,
+        ..RagConfig::default()
+    };
+    let again = App::open_with(
+        cfg,
+        Some(Cipher::from_passphrase("integration test master key").unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.pipeline().store().count_documents().await.unwrap(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}

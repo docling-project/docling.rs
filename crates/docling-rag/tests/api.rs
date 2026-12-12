@@ -201,15 +201,28 @@ async fn ui_page_is_public_and_self_contained() {
         .to_str()
         .unwrap()
         .starts_with("text/html"));
+    // The browser may load nothing from elsewhere, and a document's
+    // Markdown cannot make it (no remote images).
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        csp.contains("default-src 'self'") && csp.contains("img-src 'self' data:"),
+        "{csp}"
+    );
     let body = r.text().await.unwrap();
     assert!(body.contains("docling-rag"), "page identifies itself");
     assert!(body.contains("/api/search"), "page talks to the search API");
+    assert!(body.contains("/api/chat"), "and the chat API");
     assert!(body.contains("localStorage"), "token persists client-side");
-    // Self-contained: a strict deployment must not need any external origin.
-    assert!(
-        !body.contains("https://") && !body.contains("http://"),
-        "no external assets"
-    );
+    // Self-contained (#1362: one built file): no script, style or font is
+    // fetched from another origin. (The bundled libraries name URLs in
+    // strings — XML namespaces — which load nothing.)
+    let lower = body.to_lowercase();
+    for tag in ["<script src", "<link", "@import", "url(http"] {
+        assert!(!lower.contains(tag), "no external assets: found {tag}");
+    }
 }
 
 #[tokio::test]

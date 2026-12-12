@@ -302,6 +302,30 @@ impl Webhooks {
         Ok(list)
     }
 
+    /// Send one `webhook.test` event to a webhook now — once, no retries —
+    /// and record the delivery (#1362's "Test" button); `None` for an
+    /// unknown id. A paused webhook is tested too.
+    pub async fn test(&self, id: &str) -> Result<Option<Delivery>> {
+        let target = self
+            .active
+            .read()
+            .unwrap()
+            .iter()
+            .find(|(w, _)| w.id == id)
+            .cloned();
+        let Some((hook, secret)) = target else {
+            return Ok(None);
+        };
+        let event = Event::new(
+            "webhook.test",
+            serde_json::json!({ "webhook": id, "message": "a test delivery from docling-rag" }),
+        );
+        let body = serde_json::to_vec(&event)?;
+        let delivery = self.deliver(&hook, &secret, &event, &body, 1).await;
+        self.record(id, &delivery).await?;
+        Ok(Some(delivery))
+    }
+
     /// Forward every event of `bus` to the matching webhooks until the bus
     /// closes. Each delivery runs on its own task, so a slow endpoint holds
     /// up neither the bus nor the other webhooks.
@@ -342,7 +366,7 @@ impl Webhooks {
             let body = body.clone();
             let event = event.clone();
             tokio::spawn(async move {
-                let delivery = this.deliver(&hook, &secret, &event, &body).await;
+                let delivery = this.deliver(&hook, &secret, &event, &body, ATTEMPTS).await;
                 if let Err(e) = this.record(&hook.id, &delivery).await {
                     tracing::warn!(webhook = %hook.id, error = %e, "failed to record delivery");
                 }
@@ -356,13 +380,14 @@ impl Webhooks {
         secret: &str,
         event: &Event,
         body: &[u8],
+        max_attempts: u32,
     ) -> Delivery {
         let id = crate::model::new_id();
         let started_at = crate::model::now_rfc3339();
         let (mut status_code, mut error) = (None, None);
         let mut attempts = 0;
         let mut wait = self.backoff;
-        while attempts < ATTEMPTS {
+        while attempts < max_attempts {
             attempts += 1;
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -403,7 +428,7 @@ impl Webhooks {
                     error = Some(e.to_string());
                 }
             }
-            if attempts < ATTEMPTS {
+            if attempts < max_attempts {
                 tokio::time::sleep(wait).await;
                 wait *= 2;
             }

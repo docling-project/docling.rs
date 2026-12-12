@@ -1,0 +1,22 @@
+{
+  "name": "docling-rag-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The docling-rag web app (#1362): built into one self-contained index.html that the server embeds.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "dompurify": "3.5.1",
+    "marked": "18.4.1",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vite-plugin-singlefile": "2.3.4"
+  }
+}
