@@ -23,7 +23,7 @@ postgres = ["sqlx/postgres"]
 # Pinecone as the vector index (#1360) — its REST API through reqwest.
 pinecone = []
 # MongoDB as the document store, Atlas Vector Search as the index (#1360).
-mongodb = ["dep:mongodb", "dep:futures-util"]
+mongodb = ["dep:mongodb", "dep:futures-util", "dep:serde_with"]
 # HTTP-only backends ride on reqwest (no native deps) and always compile; the
 # feature flags below just gate the small amount of provider-specific code.
 ollama = []
@@ -97,7 +97,18 @@ hmac = "0.12"
 base64 = "0.22"
 globset = "0.4"
 # MongoDB document store / Atlas Vector Search (#1360, `mongodb` feature).
-mongodb = { version = "3", optional = true }
+# 3.10 is the floor: older drivers resolve hickory-dns 0.25, under
+# RUSTSEC-2026-0118 (NSEC3 validation loop) and RUSTSEC-2026-0119 (O(n²)
+# name compression), fixed only in 0.26; 3.10 is on 0.26 and still builds
+# on Rust 1.88 (3.11 needs 1.94.1, past the workspace MSRV). The workspace
+# resolves with `incompatible-rust-versions = "fallback"` against
+# docling-core's 1.85, so without the floor `cargo update` (and
+# Dependabot) settle back on 3.6.
+mongodb = { version = "3.10", optional = true }
+# Not used directly: a floor for the driver's serde_with, past
+# GHSA-7gcf-g7xr-8hxj (KeyValueMap serialization panic, fixed in 3.21) —
+# the same 1.85 fallback keeps choosing 3.17 without it.
+serde_with = { version = "3.21", optional = true, default-features = false }
 futures-util = { version = "0.3", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
