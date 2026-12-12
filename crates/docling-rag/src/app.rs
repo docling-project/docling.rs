@@ -29,6 +29,8 @@ pub struct App {
     pub bus: EventBus,
     pub webhooks: Arc<Webhooks>,
     pub scheduler: Scheduler,
+    /// Google authorizations started and awaiting their callback (#1361).
+    pub oauth: crate::gdrive::auth::PendingAuths,
     ingest_permits: Arc<Semaphore>,
     concurrency: usize,
     sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -87,6 +89,7 @@ impl App {
             bus: EventBus::new(),
             webhooks: Arc::new(webhooks),
             scheduler: Scheduler::default(),
+            oauth: Default::default(),
             ingest_permits: Arc::new(Semaphore::new(permits)),
             concurrency: permits,
             sync_locks: Mutex::new(HashMap::new()),

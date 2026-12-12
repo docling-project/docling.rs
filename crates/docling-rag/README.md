@@ -126,6 +126,7 @@ curl -s -H 'X-Api-Key: dev-key' \
 | Retrieval    | `Retriever`      | vector, BM25, **Hybrid** (RRF), Multi-Query fusion, HyDE       |
 | LLM          | `ChatModel`      | OpenRouter (default model `deepseek/deepseek-chat`)                          |
 | Sources      | `DocumentSource` | **folder** (default), FTP, SFTP                                 |
+| Watched collections | `WatchedSource` | local **folder**, **Google Drive** (OAuth or service account; change feed) |
 | Queues       | `MessageQueue`   | **in-process** (default), RabbitMQ, Redis pub/sub              |
 
 `RAG_CHUNKER` selects the chunking strategy. The default `window` slides a
@@ -250,8 +251,9 @@ settings changed at run time, the watched collections and their file
 indexes, the webhooks and their delivery log.
 
 **Collections.** A collection is a source the server watches and keeps
-indexed — today a directory on the server (`"kind": "folder"`, any mount
-works); Google Drive, S3, OneDrive and Dropbox follow on the same model.
+indexed — a directory on the server (`"kind": "folder"`, any mount works)
+or a Google Drive folder (`"kind": "gdrive"`, [below](#google-drive-collections));
+S3, OneDrive and Dropbox follow on the same model.
 
 ```bash
 curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
@@ -309,9 +311,12 @@ headers):
 
 Types: `collection.sync_started`, `source.change_detected`,
 `document.queued`, `document.started`, `document.progress` (`stage`,
-`chunks`), `document.indexed` (`renamed_from` for a rename),
-`document.failed` (`error`), `document.deleted`,
-`collection.sync_finished` (counts, seconds, `error`), `settings.changed`.
+`chunks`), `document.indexed` (`renamed_from` for a rename, `moved_from` for a file
+renamed or moved in place), `document.failed` (`error`), `document.deleted`,
+`collection.sync_finished` (counts, seconds, `error`), `settings.changed`,
+`connection.created`, `connection.deleted`, `connection.error` (its
+credentials were refused — revoked or expired), `connection.restored`,
+`source.throttled` (Drive asked to back off: `request`, `wait_ms`).
 
 **Webhooks.** `POST /api/webhooks` `{"url": "https://…", "events":
 ["document.*"]}` POSTs each matching event to the URL (the answer carries
@@ -320,6 +325,87 @@ sha256=` + hex HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"`; verify
 it with a constant-time compare and reject old timestamps. A non-2xx answer
 is retried with exponential backoff, five attempts in all; the last 50
 deliveries of each webhook are kept (`…/deliveries`).
+
+### Google Drive collections
+
+A Drive collection (#1361) watches a folder — its subfolders included — of
+a Google account the server holds a **connection** to. Two ways to connect:
+
+- **OAuth, from the browser** (a person's Drive). Create an OAuth client in
+  the Google Cloud console (type *Web application*; enable the *Google Drive
+  API*; authorized redirect URI `{RAG_PUBLIC_URL}/oauth/callback`), and give
+  the server its id and secret — `RAG_GOOGLE_CLIENT_ID` /
+  `RAG_GOOGLE_CLIENT_SECRET`, or the `google.client_id` /
+  `google.client_secret` settings. `RAG_PUBLIC_URL` is the address the
+  browser reaches the server at (default `http://{RAG_HTTP_ADDR}`); the
+  settings view shows the redirect URI to register (`read_only.oauth_redirect`).
+  Then `GET /api/oauth/google/start?name=Work` answers the consent page's
+  URL (`auth_url`); open it, consent, and Google sends the browser back to
+  `/oauth/callback`, which stores the connection. The scope is
+  `drive.readonly`; the consent asks for offline access, so the server
+  keeps a refresh token.
+- **A service account** (shared drives, servers without a person to click
+  through consent). Share the folder or shared drive with the service
+  account's e-mail, then post its JSON key:
+
+  ```bash
+  curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
+    -d "{\"name\": \"indexer\", \"service_account\": $(cat key.json)}" \
+    http://127.0.0.1:8080/api/connections
+  ```
+
+  The key is tried (a token, the account) before it is stored. `"subject":
+  "user@example.com"` makes a Workspace service account with domain-wide
+  delegation act as that user.
+
+The refresh token or the private key is stored sealed under
+`RAG_MASTER_KEY` (connecting is refused without it) and never returned;
+`GET /api/connections` lists the connections with their account and state.
+Pick the folder with `GET /api/sources/gdrive/{connection}/folders` (My
+Drive's folders and the shared drives; `?parent=<id>` for a folder's
+subfolders), then create the collection:
+
+```bash
+curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
+  -d '{"name": "contracts", "kind": "gdrive", "connection": "<connection id>",
+       "root": "<folder id>", "include": ["**/*.pdf", "**/*.docx"],
+       "mime_types": ["application/pdf", "application/vnd.google-apps.document"],
+       "poll_secs": 300}' \
+  http://127.0.0.1:8080/api/collections
+```
+
+`root` is a folder id, a shared drive's id, or `root` (all of My Drive);
+`mime_types` (optional; `image/*` matches a family) filters by Drive's MIME
+type, `include` / `exclude` by the path under the folder.
+
+- **First sync:** the folder tree is listed once, after the change feed's
+  cursor was taken, so nothing changed during the listing is missed.
+- **Every later sync** reads only Drive's change feed (`changes.list`) from
+  the stored cursor and applies it to a copy of the tree the server keeps:
+  a request or two per poll, however large the folder. Changes outside the
+  folder are ignored; a folder moved in is listed once.
+- **Edits** (a new checksum; for Google's own formats a new modification
+  time) re-index the file. **Renames and moves** inside the folder keep the
+  document and update its path. Files **moved out, trashed or deleted** —
+  a trashed folder with all it held — leave the index entirely.
+- **Google Docs, Sheets and Slides** are exported as DOCX, XLSX and PPTX
+  (Drive caps exports at 10 MB); Forms, Drawings, shortcuts and other
+  Google types hold no document and are not listed. Other files are
+  downloaded as they are. A file over `RAG_GDRIVE_MAX_FILE_MB` (100) is not
+  downloaded; it is recorded as failed with the reason (`…/files`).
+- **Each document** links back to Drive: `source_uri` `gdrive://<file id>`,
+  `metadata.source_url` its `webViewLink`, plus `metadata.path`,
+  `owner`, `mime_type`, `modified_time`.
+- **Throttling:** 429 and 403 rate-limit answers (and 5xx) are retried with
+  exponential backoff (`Retry-After` honoured, `RAG_GDRIVE_BACKOFF_MS` the
+  first wait, six attempts), each wait announced as `source.throttled`; a
+  quota still exhausted fails the sync with the reason.
+- **Revoked access:** a refresh token Google refuses (`invalid_grant` — the
+  user revoked access, or the token expired) fails the sync, marks the
+  connection `"state": "error"` with the reason, and is announced as
+  `connection.error`; connect again and point the collection at the new
+  connection (`PUT /api/collections/{id}` `{"connection": …}`). A connection
+  a collection still uses cannot be deleted (409).
 
 ## Configuration
 

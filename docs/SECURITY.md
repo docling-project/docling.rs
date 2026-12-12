@@ -415,6 +415,20 @@ collections, webhooks — lives in the same database (`rag_meta`):
   service account can read; set `RAG_FOLDER_ROOTS` (comma-separated) to
   confine collections to those trees. The walk follows no symlink, and a
   file is read only after its canonical path is checked against the root.
+- **Google Drive connections** (#1361). The OAuth flow asks for
+  `drive.readonly` only — the server can read what the account can see and
+  change nothing in Drive. It runs the authorization-code flow with PKCE
+  (S256) and a one-time `state` that expires after 15 minutes;
+  `/oauth/callback` is the one unauthenticated endpoint that acts, and only
+  for a `state` an API-key holder started. The refresh token, or a service
+  account's private key, is sealed under `RAG_MASTER_KEY` (connecting is
+  refused without it), never returned by the API and never logged; access
+  tokens live in memory for their hour. Everything a connection's account
+  can read, an API-key holder can index and search — connect an account (or
+  share folders with a service account) scoped to what the RAG should see.
+  A refused grant marks the connection `error` and stops its collections'
+  syncs; revoke access from the Google account
+  (myaccount.google.com/permissions) to cut it off.
 - **Webhooks.** Each delivery is signed — `X-Docling-Signature: sha256=` +
   HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"` — so a receiver can
   reject forged and (by the timestamp) replayed calls. Webhook URLs are

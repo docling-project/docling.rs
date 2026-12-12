@@ -90,6 +90,20 @@ pub const SETTINGS: &[SettingDef] = &[
         help: "API key of the embedding provider (OpenAI-compatible, Gemini)",
     },
     SettingDef {
+        key: "google.client_id",
+        env: &["RAG_GOOGLE_CLIENT_ID"],
+        secret: false,
+        reindexes: false,
+        help: "Google OAuth client id for \"Connect Google Drive\" (redirect: <public url>/oauth/callback)",
+    },
+    SettingDef {
+        key: "google.client_secret",
+        env: &["RAG_GOOGLE_CLIENT_SECRET"],
+        secret: true,
+        reindexes: false,
+        help: "Google OAuth client secret",
+    },
+    SettingDef {
         key: "retrieval.mode",
         env: &["RAG_RETRIEVAL_MODE"],
         secret: false,
@@ -154,6 +168,8 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
             cfg.gemini_api_key = Some(v.to_string());
             cfg.embed_api_key = Some(v.to_string());
         }
+        "google.client_id" => cfg.google_client_id = Some(v.to_string()),
+        "google.client_secret" => cfg.google_client_secret = Some(v.to_string()),
         "retrieval.mode" => cfg.retrieval_mode = RetrievalMode::from_str(v)?,
         "retrieval.top_k" => {
             cfg.top_k = v
@@ -186,6 +202,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The master-key cipher secrets are sealed with, when `RAG_MASTER_KEY`
+    /// is set.
+    pub fn cipher(&self) -> Option<&Cipher> {
+        self.cipher.as_ref()
+    }
+
     /// Settings with no stored override yet (a fresh table, or tests).
     pub fn new(env: RagConfig, meta: Arc<dyn MetaStore>, cipher: Option<Cipher>) -> Self {
         Settings {
@@ -397,6 +419,8 @@ impl Settings {
                 "embed.dim": self.env.embed_dim,
                 "llm.configured": effective.llm_configured(),
                 "master_key": self.cipher.is_some(),
+                "public_url": self.env.public_base_url(),
+                "oauth_redirect": format!("{}/oauth/callback", self.env.public_base_url()),
             },
         })
     }
@@ -432,6 +456,7 @@ fn plain_value(cfg: &RagConfig, key: &str) -> Value {
         }),
         "retrieval.mode" => json!(cfg.retrieval_mode.to_string()),
         "retrieval.top_k" => json!(cfg.top_k),
+        "google.client_id" => json!(cfg.google_client_id),
         _ => Value::Null,
     }
 }
@@ -443,6 +468,7 @@ fn secret_value<'a>(cfg: &'a RagConfig, key: &str) -> Option<&'a str> {
             EmbedProvider::OpenAi => cfg.embed_api_key.as_deref(),
             _ => cfg.gemini_api_key.as_deref(),
         },
+        "google.client_secret" => cfg.google_client_secret.as_deref(),
         _ => None,
     }
 }

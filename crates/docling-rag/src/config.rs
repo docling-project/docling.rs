@@ -161,6 +161,25 @@ pub struct RagConfig {
     /// Texts per embeddings request (`RAG_EMBED_BATCH`, default 64).
     pub embed_batch: usize,
 
+    // --- Google Drive collections (#1361) ---
+    /// The address browsers reach this server at (`RAG_PUBLIC_URL`): the
+    /// Google OAuth redirect is `{public_url}/oauth/callback`. Unset, it is
+    /// `http://{http_addr}`.
+    pub public_url: Option<String>,
+    /// The Google OAuth client (`RAG_GOOGLE_CLIENT_ID`,
+    /// `RAG_GOOGLE_CLIENT_SECRET`) the "Connect Google Drive" flow uses.
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    /// Drive files larger than this are skipped and reported
+    /// (`RAG_GDRIVE_MAX_FILE_MB`, default 100).
+    pub gdrive_max_file_mb: u64,
+    /// Google's endpoints (`RAG_GOOGLE_API_URL` = `https://www.googleapis.com`,
+    /// `RAG_GOOGLE_TOKEN_URL`, `RAG_GOOGLE_AUTH_URL`): overridable for a
+    /// proxy or a test double.
+    pub google_api_url: String,
+    pub google_token_url: String,
+    pub google_auth_url: String,
+
     // --- llm (any OpenAI-compatible `/chat/completions`) ---
     /// `RAG_LLM_API_KEY` (or `OPENROUTER_API_KEY`). A local server (Ollama,
     /// vLLM) needs none — see [`RagConfig::llm_configured`].
@@ -269,6 +288,17 @@ pub enum ChunkUnit {
     Token,
 }
 
+impl RagConfig {
+    /// The address browsers reach the server at ([`Self::public_url`], else
+    /// `http://{http_addr}`), without a trailing slash.
+    pub fn public_base_url(&self) -> String {
+        match &self.public_url {
+            Some(u) => u.clone(),
+            None => format!("http://{}", self.http_addr),
+        }
+    }
+}
+
 impl Default for RagConfig {
     fn default() -> Self {
         RagConfig {
@@ -292,6 +322,13 @@ impl Default for RagConfig {
             embed_base_url: "https://api.openai.com/v1".to_string(),
             embed_api_key: None,
             embed_batch: 64,
+            public_url: None,
+            google_client_id: None,
+            google_client_secret: None,
+            gdrive_max_file_mb: 100,
+            google_api_url: "https://www.googleapis.com".to_string(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_string(),
+            google_auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
             openrouter_api_key: None,
             openrouter_base_url: DEFAULT_LLM_BASE_URL.to_string(),
             llm_model: "deepseek/deepseek-chat".to_string(),
@@ -369,6 +406,15 @@ impl RagConfig {
             embed_base_url: env_str("RAG_EMBED_BASE_URL").unwrap_or(d.embed_base_url),
             embed_api_key: env_str("RAG_EMBED_API_KEY").or_else(|| env_str("OPENAI_API_KEY")),
             embed_batch: env_parse("RAG_EMBED_BATCH", d.embed_batch)?,
+            public_url: env_str("RAG_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
+            google_client_id: env_str("RAG_GOOGLE_CLIENT_ID"),
+            google_client_secret: env_str("RAG_GOOGLE_CLIENT_SECRET"),
+            gdrive_max_file_mb: env_parse("RAG_GDRIVE_MAX_FILE_MB", d.gdrive_max_file_mb)?,
+            google_api_url: env_str("RAG_GOOGLE_API_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .unwrap_or(d.google_api_url),
+            google_token_url: env_str("RAG_GOOGLE_TOKEN_URL").unwrap_or(d.google_token_url),
+            google_auth_url: env_str("RAG_GOOGLE_AUTH_URL").unwrap_or(d.google_auth_url),
             openrouter_api_key: env_str("RAG_LLM_API_KEY")
                 .or_else(|| env_str("OPENROUTER_API_KEY")),
             openrouter_base_url: env_str("RAG_LLM_BASE_URL")

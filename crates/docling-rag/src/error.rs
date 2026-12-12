@@ -28,6 +28,12 @@ pub enum RagError {
     #[error("llm error: {0}")]
     Llm(String),
 
+    /// A source's credentials were refused: revoked, expired or wrong
+    /// (a Google refresh token answered with `invalid_grant`). Retrying
+    /// will not help; the connection must be authorized again.
+    #[error("authorization error: {0}")]
+    Auth(String),
+
     /// A document source (folder / FTP / SFTP) failed.
     #[error("source error: {0}")]
     Source(String),
