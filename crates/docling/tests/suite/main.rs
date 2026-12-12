@@ -83,6 +83,7 @@ mod security_doc;
 mod sideways_outlines;
 mod slide_media;
 mod svg;
+mod table_as_picture;
 mod tesseract;
 mod textline_orientation;
 mod vector_text_ocr;
