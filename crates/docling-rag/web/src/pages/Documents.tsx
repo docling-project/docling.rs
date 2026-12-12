@@ -140,8 +140,15 @@ function DocumentList() {
             <tbody style={{ opacity: busy ? 0.6 : 1 }}>
               {page.documents.map((d) => (
                 <tr key={d.id} class="click" onClick={() => (location.hash = `#/documents/${encodeURIComponent(d.id)}`)}>
-                  <td class="wrap">{d.title}</td>
-                  <td class="wrap mono">{d.metadata?.path ?? d.source_uri}</td>
+                  <td class="wrap">
+                    {d.title}{" "}
+                    {d.hash?.startsWith("pending:") && (
+                      <Badge tone="accent" title="being converted and embedded — see Collections for its progress">
+                        indexing…
+                      </Badge>
+                    )}
+                  </td>
+                  <td class="wrap mono">{d.metadata?.path ?? d.source_uri.replace(/^[a-z]+:\/\/\/?/, "/")}</td>
                   <td>{d.collection_id ? names[d.collection_id] ?? <span class="muted">—</span> : <span class="muted">upload</span>}</td>
                   <td class="muted" title={d.created_at}>
                     {ago(d.created_at)}

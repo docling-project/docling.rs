@@ -151,7 +151,9 @@ pub async fn sync(app: &Arc<App>, collection_id: &str, trigger: &str) -> Result<
         Event::new("collection.sync_started", json!({ "trigger": trigger })).collection(&c.id),
     );
 
+    app.live_begin(&c.id);
     let result = run(app, &c).await;
+    app.live_end(&c.id);
 
     let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
     status.last_sync_finished = Some(crate::model::now_rfc3339());
@@ -237,6 +239,7 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
             report.renamed += 1;
         }
     }
+    app.live_update(&c.id, |l| l.queued = added.len() + changed.len());
     app.bus.publish(
         Event::new(
             "source.change_detected",
@@ -357,8 +360,22 @@ enum Outcome {
     Failed,
 }
 
-/// Read, then index / record / rename one new or changed file.
+/// [`process_entry_inner`], counted in the collection's live sync state.
 async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
+    let (app, cid, uri) = (job.app.clone(), job.collection.id.clone(), e.uri.clone());
+    let out = process_entry_inner(job, e).await;
+    app.live_update(&cid, |l| {
+        l.files.remove(&uri);
+        match &out {
+            Ok(Outcome::Failed) | Err(_) => l.failed += 1,
+            Ok(_) => l.done += 1,
+        }
+    });
+    out
+}
+
+/// Read, then index / record / rename one new or changed file.
+async fn process_entry_inner(job: Arc<Job>, e: Entry) -> Result<Outcome> {
     let (app, c) = (&job.app, &job.collection);
     let _permit = app.ingest_permit().await;
     let previous = job.index.lock().await.get(&e.uri).cloned();
@@ -393,6 +410,19 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
             return Ok(Outcome::Renamed);
         }
     }
+    app.live_update(&c.id, |l| {
+        l.files.insert(
+            e.uri.clone(),
+            crate::app::LiveFile {
+                path: e.rel_path.clone(),
+                started_at: crate::model::now_rfc3339(),
+                progress: crate::pipeline::Progress {
+                    stage: "parsing",
+                    ..Default::default()
+                },
+            },
+        );
+    });
     app.bus.publish(
         Event::new("document.started", json!({ "path": e.rel_path }))
             .collection(&c.id)
@@ -454,15 +484,20 @@ fn ingest_context(app: &Arc<App>, c: &Collection, e: &Entry) -> IngestContext {
     if let Some(m) = e.modified {
         extra.insert("modified".into(), json!(m));
     }
-    let bus = app.bus.clone();
     let (cid, uri) = (c.id.clone(), e.uri.clone());
+    let app = app.clone();
     IngestContext {
         collection_id: Some(c.id.clone()),
         source_url: e.url.clone(),
         extra,
         keep_duplicates: true,
         progress: Some(Arc::new(move |p| {
-            bus.publish(
+            app.live_update(&cid, |l| {
+                if let Some(f) = l.files.get_mut(&uri) {
+                    f.progress = p.clone();
+                }
+            });
+            app.bus.publish(
                 Event::new("document.progress", json!(p))
                     .collection(&cid)
                     .uri(&uri),
@@ -702,5 +737,8 @@ pub async fn with_status(app: &Arc<App>, c: &Collection) -> Result<serde_json::V
     let status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
     let mut v = serde_json::to_value(c)?;
     v["status"] = serde_json::to_value(status)?;
+    if let Some(live) = app.live(&c.id) {
+        v["live"] = serde_json::to_value(live)?;
+    }
     Ok(v)
 }

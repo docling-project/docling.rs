@@ -298,6 +298,17 @@ pub struct Settings {
     env: RagConfig,
     /// key → plain value.
     stored: RwLock<BTreeMap<String, String>>,
+    /// Stored settings not in force: at start the server could not build
+    /// with them (a provider this build lacks, …) and runs without them,
+    /// with the reason, until they are changed or reset ([`Self::hold`]).
+    held: RwLock<Held>,
+}
+
+/// Stored settings held back, and why.
+#[derive(Debug, Clone, Default)]
+struct Held {
+    keys: Vec<String>,
+    problem: Option<String>,
 }
 
 impl Settings {
@@ -314,6 +325,7 @@ impl Settings {
             cipher,
             env,
             stored: RwLock::new(BTreeMap::new()),
+            held: RwLock::new(Held::default()),
         }
     }
 
@@ -378,7 +390,54 @@ impl Settings {
 
     /// The configuration in force: the environment's with the overrides.
     pub fn effective(&self) -> Result<RagConfig> {
-        Self::overlay(&self.env, &self.stored.read().unwrap())
+        Self::overlay(&self.env, &self.in_force(&[]))
+    }
+
+    /// The stored settings in force: all but the held ones, unless `touched`
+    /// (a change set naming a held key brings it back into play).
+    fn in_force(&self, touched: &[String]) -> BTreeMap<String, String> {
+        let held = self.held.read().unwrap();
+        self.stored
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| !held.keys.contains(k) || touched.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// The stored keys, by setting group (`llm`, `embed`, …).
+    pub fn stored_groups(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for k in self.stored.read().unwrap().keys() {
+            let group = k.split('.').next().unwrap_or(k).to_string();
+            out.entry(group).or_default().push(k.clone());
+        }
+        out
+    }
+
+    /// Run without these stored settings, for `problem` (they stay stored
+    /// and are shown with it until changed or reset).
+    pub fn hold(&self, keys: Vec<String>, problem: String) {
+        *self.held.write().unwrap() = Held {
+            keys,
+            problem: Some(problem),
+        };
+    }
+
+    /// The configuration from the environment plus only the stored keys
+    /// `keep` accepts (how the server finds which stored settings it can
+    /// start with).
+    pub fn effective_with(&self, keep: impl Fn(&str) -> bool) -> Result<RagConfig> {
+        let stored: BTreeMap<String, String> = self
+            .stored
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self::overlay(&self.env, &stored)
     }
 
     fn overlay(env: &RagConfig, stored: &BTreeMap<String, String>) -> Result<RagConfig> {
@@ -396,6 +455,10 @@ impl Settings {
     pub fn preview(&self, changes: &serde_json::Map<String, Value>) -> Result<Proposal> {
         let mut stored = self.stored.read().unwrap().clone();
         let mut keys = Vec::new();
+        // Held settings stay out of the configuration unless this change
+        // names them: an unrelated change must not fail on them.
+        let touched: Vec<String> = changes.keys().cloned().collect();
+        let mut in_force = self.in_force(&touched);
         for (key, value) in changes {
             let d = def(key).ok_or_else(|| {
                 RagError::config(format!(
@@ -410,6 +473,7 @@ impl Settings {
             match value {
                 Value::Null => {
                     stored.remove(key);
+                    in_force.remove(key);
                 }
                 Value::String(_) | Value::Number(_) => {
                     let text = match value {
@@ -418,6 +482,7 @@ impl Settings {
                     };
                     if text.is_empty() {
                         stored.remove(key);
+                        in_force.remove(key);
                     } else {
                         if d.secret && self.cipher.is_none() {
                             return Err(RagError::config(format!(
@@ -426,6 +491,7 @@ impl Settings {
                                 d.env[0]
                             )));
                         }
+                        in_force.insert(key.clone(), text.clone());
                         stored.insert(key.clone(), text);
                     }
                 }
@@ -437,7 +503,7 @@ impl Settings {
             }
             keys.push(key.clone());
         }
-        let config = Self::overlay(&self.env, &stored)?;
+        let config = Self::overlay(&self.env, &in_force)?;
         Ok(Proposal {
             config,
             keys,
@@ -474,6 +540,12 @@ impl Settings {
             }
         }
         *self.stored.write().unwrap() = p.stored.clone();
+        // A held setting the change named is in force (or gone) now.
+        let mut held = self.held.write().unwrap();
+        held.keys.retain(|k| !p.keys.contains(k));
+        if held.keys.is_empty() {
+            held.problem = None;
+        }
         Ok(())
     }
 
@@ -486,6 +558,7 @@ impl Settings {
     /// (or `set` for a secret) and where it comes from — `stored`, `env` or
     /// `default` — and the environment-only facts, read-only.
     pub fn view(&self) -> Value {
+        let held = self.held.read().unwrap().clone();
         let stored = self.stored.read().unwrap();
         let effective = self.effective().unwrap_or_else(|_| self.env.clone());
         let mut settings = Vec::new();
@@ -509,6 +582,10 @@ impl Settings {
                 "source": source,
                 "help": d.help,
             });
+            if held.keys.iter().any(|k| k == d.key) {
+                // Stored, not in force: the value shown is the one running.
+                entry["held"] = json!(true);
+            }
             if d.secret {
                 entry["set"] = json!(secret_value(&effective, d.key).is_some());
                 // The URL is sealed for its password; what it points at is
@@ -523,6 +600,7 @@ impl Settings {
         }
         json!({
             "settings": settings,
+            "problem": held.problem.as_ref().map(|m| json!({ "message": m, "keys": held.keys })),
             "read_only": {
                 "db.backend": match self.env.db_backend {
                     DbBackend::Sqlite => "sqlite",

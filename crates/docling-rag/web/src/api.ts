@@ -156,6 +156,23 @@ export interface CollectionStatus {
   failed: number;
 }
 
+export interface Progress {
+  stage: "parsing" | "chunking" | "embedding" | string;
+  pages_done?: number;
+  pages_total?: number;
+  chunks: number;
+  chunks_total?: number;
+  percent: number;
+}
+
+export interface LiveSync {
+  started_at: string;
+  queued: number;
+  done: number;
+  failed: number;
+  files: Record<string, { path: string; started_at: string; progress: Progress }>;
+}
+
 export interface Collection {
   id: string;
   name: string;
@@ -170,6 +187,8 @@ export interface Collection {
   created_at: string;
   updated_at: string;
   status: CollectionStatus;
+  /** The sync running now, if any. */
+  live?: LiveSync;
 }
 
 export interface Connection {
@@ -204,10 +223,13 @@ export interface Setting {
   value?: unknown;
   set?: boolean;
   display?: string;
+  /** Stored, but not in force (the server could not start with it). */
+  held?: boolean;
 }
 
 export interface SettingsView {
   settings: Setting[];
+  problem?: { message: string; keys: string[] } | null;
   read_only: Record<string, unknown>;
 }
 

@@ -38,6 +38,12 @@ export function Settings() {
         The environment (<code>.env</code>) is the base; what you save here is stored in the server's database and
         overrides it. Secrets are stored sealed under <code>RAG_MASTER_KEY</code> and never shown again.
       </p>
+      {view.problem && (
+        <div class="panel err">
+          <b>Stored settings not applied:</b> {view.problem.message}
+          <div class="small">Reset them (or set working values) below: {view.problem.keys.join(", ")}.</div>
+        </div>
+      )}
       {GROUPS.map((g) => (
         <Group key={g.prefix} group={g} settings={view.settings.filter((s) => s.key.startsWith(g.prefix))} onSaved={setView} />
       ))}
@@ -132,6 +138,13 @@ function SettingRow(props: { s: Setting; value: string | null | undefined; onCha
         <div class="mono">{s.key}</div>
         <div class="small muted">
           <Badge tone={s.source === "stored" ? "accent" : s.source === "env" ? "ok" : "muted"}>{s.source}</Badge>{" "}
+          {s.held && (
+            <>
+              <Badge tone="bad" title="stored, but the server could not run with it; the value shown is the one in force">
+                not applied
+              </Badge>{" "}
+            </>
+          )}
           <span title="the environment variable">{s.env}</span>
         </div>
       </div>

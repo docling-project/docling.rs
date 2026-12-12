@@ -127,8 +127,9 @@ async fn main() -> std::process::ExitCode {
     // continues, and real-world PDFs trigger them constantly. RUST_LOG overrides.
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,lopdf=error")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("info,lopdf=error,tiny_skia=error")
+            }),
         )
         .with_target(false)
         .init();

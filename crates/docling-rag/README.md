@@ -319,6 +319,11 @@ chunks wants pgvector, Atlas or Pinecone); the numbers are in
 settings changed at run time, the watched collections and their file
 indexes, the webhooks and their delivery log.
 
+While a collection syncs, `GET /api/collections` carries its `live` state —
+files queued and finished, and each file being converted with its stage and
+percentage (the web app shows them as progress bars); the file index itself
+is written as each file finishes.
+
 **Collections.** A collection is a source the server watches and keeps
 indexed — a directory on the server (`"kind": "folder"`, any mount works)
 or a Google Drive folder (`"kind": "gdrive"`, [below](#google-drive-collections));
@@ -380,6 +385,11 @@ tables are created if missing), embeds a sentence or asks the LLM for a word
   else, the store included, is set from the browser. If a stored store no
   longer opens, the server refuses to start and says so; start it once with
   `RAG_RESET_STORE_SETTINGS=1` to drop the `store.*` overrides.
+- A stored setting this build cannot run — `embed.provider = onnx` saved by
+  a build with `onnx-embed`, say — does not stop the server: it starts on
+  the environment's value plus every stored group that still builds, logs a
+  warning, and the settings view reports it (`problem`, `"held": true`; the
+  web app shows it on top of Settings) until it is changed or reset.
 - The server's own database, the embedding dimension, the HTTP address and
   the API keys stay environment-only. Secrets (`*.api_key`,
   `store.database_url`, `google.client_secret`, webhook secrets) are stored
@@ -399,8 +409,10 @@ headers):
 ```
 
 Types: `collection.sync_started`, `source.change_detected`,
-`document.queued`, `document.started`, `document.progress` (`stage`,
-`chunks`), `document.indexed` (`renamed_from` for a rename, `moved_from` for a file
+`document.queued`, `document.started`, `document.progress` (`stage` —
+`parsing`, `chunking`, `embedding` —, `pages_done` / `pages_total` for a
+PDF, `chunks` / `chunks_total`, `percent`: parsing and embedding weigh half
+each, under 100 until `document.indexed`), `document.indexed` (`renamed_from` for a rename, `moved_from` for a file
 renamed or moved in place), `document.failed` (`error`), `document.deleted`,
 `collection.sync_finished` (counts, seconds, `error`), `settings.changed`,
 `connection.created`, `connection.deleted`, `connection.error` (its

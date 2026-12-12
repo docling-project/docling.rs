@@ -45,12 +45,108 @@ pub struct IngestReport {
 }
 
 /// Where one document's ingest stands, for [`IngestContext::progress`].
-#[derive(Debug, Clone, serde::Serialize)]
+///
+/// The stages overlap (pages are chunked and embedded while later pages
+/// convert), so `stage` names the one still holding the document up:
+/// `parsing` until the converter is done, `chunking` until every chunk is
+/// cut, `embedding` until every chunk is stored. `percent` weighs parsing
+/// (by pages, for a PDF) and embedding (by chunks) half each, and stays
+/// under 100: the document is indexed when its `document.indexed` event
+/// says so.
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Progress {
-    /// `converting` or `embedding`.
     pub stage: &'static str,
-    /// Chunks embedded and stored so far.
+    /// Pages converted so far, and of how many (a PDF).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages_done: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages_total: Option<usize>,
+    /// Chunks embedded and stored so far, and of how many (known once
+    /// chunking is over).
     pub chunks: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunks_total: Option<usize>,
+    pub percent: u8,
+}
+
+/// One ingest's progress as its stages advance; reported through the
+/// context's callback on every change.
+struct Tracker {
+    ctx: IngestContext,
+    state: std::sync::Mutex<Progress>,
+    parsed: std::sync::atomic::AtomicBool,
+}
+
+impl Tracker {
+    fn new(ctx: &IngestContext) -> Arc<Self> {
+        Arc::new(Tracker {
+            ctx: ctx.clone(),
+            state: std::sync::Mutex::new(Progress {
+                stage: "parsing",
+                ..Default::default()
+            }),
+            parsed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Progress, bool)) {
+        if self.ctx.progress.is_none() {
+            return;
+        }
+        let snapshot = {
+            let mut p = self.state.lock().unwrap();
+            let parsed = self.parsed.load(std::sync::atomic::Ordering::Relaxed);
+            f(&mut p, parsed);
+            p.stage = if !parsed {
+                "parsing"
+            } else if p.chunks_total.is_none() {
+                "chunking"
+            } else {
+                "embedding"
+            };
+            let parse = if parsed {
+                1.0
+            } else {
+                match (p.pages_done, p.pages_total) {
+                    (Some(d), Some(t)) if t > 0 => d.min(t) as f64 / t as f64,
+                    _ => 0.0,
+                }
+            };
+            let embed = match p.chunks_total {
+                Some(0) => 1.0,
+                Some(t) => p.chunks.min(t) as f64 / t as f64,
+                None => 0.0,
+            };
+            p.percent = ((parse * 50.0 + embed * 50.0) as u8).min(99);
+            p.clone()
+        };
+        self.ctx.report_progress(snapshot);
+    }
+
+    fn pages(&self, total: Option<usize>) {
+        self.update(|p, _| {
+            p.pages_total = total;
+            p.pages_done = total.map(|_| 0);
+        });
+    }
+
+    fn page_done(&self) {
+        self.update(|p, _| p.pages_done = p.pages_done.map(|d| d + 1));
+    }
+
+    fn parsed(&self) {
+        self.parsed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.update(|p, _| p.pages_done = p.pages_total);
+    }
+
+    fn chunked(&self, total: usize) {
+        self.update(|p, _| p.chunks_total = Some(total));
+    }
+
+    fn embedded(&self, chunks: usize) {
+        self.update(|p, _| p.chunks = chunks);
+    }
 }
 
 /// A progress callback (called from the ingest's tasks).
@@ -74,9 +170,9 @@ pub struct IngestContext {
 }
 
 impl IngestContext {
-    fn report(&self, stage: &'static str, chunks: usize) {
-        if let Some(p) = &self.progress {
-            p(Progress { stage, chunks });
+    fn report_progress(&self, p: Progress) {
+        if let Some(f) = &self.progress {
+            f(p);
         }
     }
 }
@@ -308,19 +404,21 @@ impl Pipeline {
             .with_metadata(serde_json::json!({ "source": r.uri }));
         doc.collection_id = ctx.collection_id.clone();
         self.store.upsert_document(&doc).await?;
-        ctx.report("converting", 0);
+        let tracker = Tracker::new(ctx);
+        tracker.update(|_, _| {});
 
         // Run the staged pipeline; on failure roll back the document row and any
         // partially-inserted chunks so a retry reprocesses from scratch instead
         // of being skipped by the hash dedup.
         let staged = match self.cfg.chunker {
             crate::config::ChunkerKind::Window => {
-                self.ingest_streaming(r, &doc.id, bytes, opts, ctx).await
+                self.ingest_streaming(r, &doc.id, bytes, opts, &tracker)
+                    .await
             }
             // docling's chunkers walk the finished document tree, so conversion
             // is whole-document — but the chunks stream into embedding as the
             // chunkers produce them.
-            _ => self.ingest_docling(r, &doc.id, bytes, opts, ctx).await,
+            _ => self.ingest_docling(r, &doc.id, bytes, opts, &tracker).await,
         };
         let out = match staged {
             Ok(out) => out,
@@ -409,12 +507,13 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
-        ctx: &IngestContext,
+        tracker: &Arc<Tracker>,
     ) -> Result<StagedOutcome> {
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
+        let embed_worker = self.spawn_embed_worker(chunk_rx, tracker.clone());
 
         let name = r.name.clone();
+        let track = tracker.clone();
         let kind = self.cfg.chunker;
         let tokenizer = self.cfg.chunk_tokenizer.clone();
         let max_tokens = self.cfg.chunk_size;
@@ -432,6 +531,8 @@ impl Pipeline {
                 .convert(src)
                 .map_err(|e| RagError::Conversion(e.to_string()))?;
             let parse_secs = t.elapsed().as_secs_f64();
+            track.parsed();
+            let mut cut = 0usize;
             let markdown = result.document.export_to_markdown();
 
             const BATCH: usize = 64;
@@ -450,6 +551,7 @@ impl Pipeline {
                 max_tokens,
                 &mut |chunk| {
                     backlog.push(chunk);
+                    cut += 1;
                     if backlog.len() < BATCH {
                         return true;
                     }
@@ -462,6 +564,7 @@ impl Pipeline {
                     !disconnected
                 },
             )?;
+            track.chunked(cut);
             if !disconnected && !backlog.is_empty() {
                 let _ = chunk_tx.blocking_send(backlog);
             }
@@ -494,7 +597,7 @@ impl Pipeline {
     fn spawn_embed_worker(
         &self,
         mut rx: tokio::sync::mpsc::Receiver<Vec<crate::model::Chunk>>,
-        ctx: IngestContext,
+        tracker: Arc<Tracker>,
     ) -> tokio::task::JoinHandle<Result<(f64, usize, usize)>> {
         let embedder = self.embedder.clone();
         let store = self.store.clone();
@@ -517,7 +620,7 @@ impl Pipeline {
                     .sum::<usize>();
                 n_chunks += batch.len();
                 store.insert_chunks(&batch).await?;
-                ctx.report("embedding", n_chunks);
+                tracker.embedded(n_chunks);
             }
             Ok((embed_secs, embedded_words, n_chunks))
         })
@@ -530,17 +633,22 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
-        ctx: &IngestContext,
+        tracker: &Arc<Tracker>,
     ) -> Result<StagedOutcome> {
         // --- Stage 1: parser thread. Streams Markdown pieces as converted.
         // Bounded channel: a slow consumer applies backpressure to the converter.
         let (md_tx, mut md_rx) = tokio::sync::mpsc::channel::<String>(16);
         let name = r.name.clone();
+        let track = tracker.clone();
         let parser = tokio::task::spawn_blocking(move || -> Result<(Option<usize>, f64)> {
             let ext = name.rsplit('.').next().unwrap_or("");
             let fmt = InputFormat::from_extension(ext)
                 .ok_or_else(|| RagError::Conversion(format!("unsupported extension '.{ext}'")))?;
             let pages = metrics::count_pages(fmt, &bytes);
+            // A PDF streams one piece per page: progress by pages. Other
+            // formats arrive in one piece.
+            let per_page = fmt == InputFormat::Pdf;
+            track.pages(pages.filter(|_| per_page));
             let src = SourceDocument::from_bytes(name, fmt, bytes);
             let mut stream = opts
                 .converter()
@@ -555,6 +663,9 @@ impl Pipeline {
                 parse_secs += t.elapsed().as_secs_f64();
                 match item {
                     Some(Ok(piece)) => {
+                        if per_page {
+                            track.page_done();
+                        }
                         if md_tx.blocking_send(piece).is_err() {
                             break; // consumer failed; its error wins
                         }
@@ -563,13 +674,15 @@ impl Pipeline {
                     None => break,
                 }
             }
+            track.parsed();
             Ok((pages, parse_secs))
         });
 
         // --- Stage 2: incremental chunking; completed chunks go to the embedder.
         // --- Stage 3: embed + insert worker, concurrent with stages 1 and 2.
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
+        let embed_worker = self.spawn_embed_worker(chunk_rx, tracker.clone());
+        let mut cut = 0usize;
 
         let mut streaming = self.chunker.streaming(doc_id);
         let mut markdown = String::new();
@@ -582,6 +695,7 @@ impl Pipeline {
             let ready = streaming.push(&piece);
             chunk_secs += t.elapsed().as_secs_f64();
             markdown.push_str(&piece);
+            cut += ready.len();
             backlog.extend(ready);
             while backlog.len() >= BATCH {
                 let batch: Vec<_> = backlog.drain(..BATCH).collect();
@@ -598,8 +712,11 @@ impl Pipeline {
         drop(md_rx);
         if !consume_failed {
             let t = std::time::Instant::now();
-            backlog.extend(streaming.finish());
+            let rest = streaming.finish();
+            cut += rest.len();
+            backlog.extend(rest);
             chunk_secs += t.elapsed().as_secs_f64();
+            tracker.chunked(cut);
             for batch in backlog.chunks(BATCH) {
                 if chunk_tx.send(batch.to_vec()).await.is_err() {
                     break;

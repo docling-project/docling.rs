@@ -130,3 +130,60 @@ fn uuid_like() -> u128 {
         .map(|d| d.as_nanos())
         .unwrap_or(0)
 }
+
+/// An ingest reports its stages as they advance (#1362 follow-up): parsing,
+/// chunking, embedding, with the chunks stored of how many, and a percentage
+/// that only grows and stays under 100 (the `document.indexed` event says
+/// done).
+#[tokio::test]
+async fn an_ingest_reports_stages_and_a_rising_percentage() {
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("rag-progress-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pipeline = Pipeline::from_config(&offline_config(&dir)).await.unwrap();
+    let seen: Arc<Mutex<Vec<docling_rag::pipeline::Progress>>> = Arc::default();
+    let sink = seen.clone();
+    let ctx = docling_rag::pipeline::IngestContext {
+        progress: Some(Arc::new(move |p| sink.lock().unwrap().push(p))),
+        ..Default::default()
+    };
+    let text = (0..60)
+        .map(|i| format!("## Part {i}\n\nPassage {i} about turbines, glaciers and orchards."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let r = docling_rag::source::SourceRef {
+        uri: "mem:///long.md".into(),
+        name: "long.md".into(),
+        rel_path: "long.md".into(),
+    };
+    pipeline
+        .ingest_document(
+            &r,
+            text.into_bytes(),
+            docling_rag::pipeline::ConvertOptions::default(),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap().clone();
+    let stages: Vec<&str> = seen.iter().map(|p| p.stage).collect();
+    assert_eq!(stages.first(), Some(&"parsing"), "{stages:?}");
+    assert!(
+        stages.contains(&"chunking") || stages.contains(&"embedding"),
+        "{stages:?}"
+    );
+    let last = seen.last().unwrap();
+    assert_eq!(last.stage, "embedding");
+    assert_eq!(
+        Some(last.chunks),
+        last.chunks_total,
+        "every chunk stored: {last:?}"
+    );
+    assert!(last.percent >= 50 && last.percent < 100, "{last:?}");
+    assert!(
+        seen.windows(2).all(|w| w[0].percent <= w[1].percent),
+        "the percentage only grows: {:?}",
+        seen.iter().map(|p| p.percent).collect::<Vec<_>>()
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

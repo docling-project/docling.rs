@@ -3,63 +3,67 @@
 // one collection's files.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { del, get, post, put, type Collection, type Connection, type RagEvent } from "../api";
+import { del, get, post, put, type Collection, type Connection, type LiveSync, type Progress, type RagEvent } from "../api";
 import { onEvent } from "../events";
 import { ago, Badge, Empty, errorText, lines, Spinner, stateTone, toast } from "../ui";
 import { FileList } from "./Documents";
-
-type Activity = { stage: string; path?: string; at: number; queued: number; done: number };
 
 export function Collections(props: { id?: string }) {
   const [list, setList] = useState<Collection[] | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Collection | "new" | null>(null);
-  const [activity, setActivity] = useState<Record<string, Activity>>({});
+  // The syncs running now: the server's state at the last refresh, moved
+  // forward by the event stream in between.
+  const [live, setLive] = useState<Record<string, LiveSync | undefined>>({});
   const refresh = useRef<() => void>(() => undefined);
 
   refresh.current = () =>
     get<{ collections: Collection[] }>("/api/collections")
-      .then((r) => (setList(r.collections), setError("")))
+      .then((r) => {
+        setList(r.collections);
+        setLive(Object.fromEntries(r.collections.map((c) => [c.id, c.live])));
+        setError("");
+      })
       .catch((e) => setError(errorText(e)));
 
   useEffect(() => {
     refresh.current();
     let pending: ReturnType<typeof setTimeout> | null = null;
     const soon = () => {
-      if (!pending) pending = setTimeout(() => ((pending = null), refresh.current()), 1500);
+      if (!pending) pending = setTimeout(() => ((pending = null), refresh.current()), 2000);
     };
     const off = onEvent((e: RagEvent) => {
       const cid = e.collection_id;
       if (!cid) return;
-      setActivity((a) => {
-        const cur = a[cid] ?? { stage: "", at: 0, queued: 0, done: 0 };
-        const next = { ...cur, at: Date.now() };
+      setLive((all) => {
+        const cur = all[cid];
+        if (e.type === "collection.sync_started")
+          return { ...all, [cid]: { started_at: e.ts, queued: 0, done: 0, failed: 0, files: {} } };
+        if (e.type === "collection.sync_finished") return { ...all, [cid]: undefined };
+        if (!cur) return all;
+        const next: LiveSync = { ...cur, files: { ...cur.files } };
+        const uri = e.uri ?? "";
         switch (e.type) {
-          case "collection.sync_started":
-            return { ...a, [cid]: { stage: "listing the source", at: Date.now(), queued: 0, done: 0 } };
           case "source.change_detected":
-            next.stage = `${e.data.added} new, ${e.data.changed} changed, ${e.data.deleted} gone`;
             next.queued = (e.data.added ?? 0) + (e.data.changed ?? 0);
             break;
           case "document.started":
-            next.stage = "converting";
-            next.path = e.data.path;
+            next.files[uri] = { path: e.data.path, started_at: e.ts, progress: { stage: "parsing", chunks: 0, percent: 0 } };
             break;
           case "document.progress":
-            next.stage = e.data.stage ? `${e.data.stage}${e.data.chunks ? ` · ${e.data.chunks} chunks` : ""}` : next.stage;
+            if (next.files[uri]) next.files[uri] = { ...next.files[uri], progress: e.data };
             break;
           case "document.indexed":
           case "document.failed":
-            next.done += 1;
-            next.stage = e.type === "document.failed" ? "failed" : "indexed";
-            next.path = e.data.path;
+            if (e.data.moved_from) return all; // a move, not a file of the queue
+            delete next.files[uri];
+            if (e.type === "document.failed") next.failed += 1;
+            else next.done += 1;
             break;
-          case "collection.sync_finished":
-            return { ...a, [cid]: { ...next, stage: e.data.error ? `error: ${e.data.error}` : "done", path: undefined } };
           default:
-            return a;
+            return all;
         }
-        return { ...a, [cid]: next };
+        return { ...all, [cid]: next };
       });
       if (e.type.startsWith("collection.") || e.type === "document.indexed" || e.type === "document.failed" || e.type === "document.deleted")
         soon();
@@ -116,8 +120,7 @@ export function Collections(props: { id?: string }) {
         <Empty>{props.id ? "No such collection." : "No collections yet. A collection watches a folder — on this server or in Google Drive — and keeps it indexed."}</Empty>
       ) : (
         shown.map((c) => {
-          const a = activity[c.id];
-          const live = a && (c.status.state === "syncing" || Date.now() - a.at < 10000);
+          const l = live[c.id];
           return (
             <div class="panel" key={c.id}>
               <div class="spread">
@@ -164,13 +167,7 @@ export function Collections(props: { id?: string }) {
                 <span class="muted">last sync {ago(c.status.last_sync_finished)}</span>
               </div>
               {c.status.last_error && <div class="err small">{c.status.last_error}</div>}
-              {live && (
-                <div class="activity">
-                  <span class="spinner" style={{ width: "10px", height: "10px" }} /> {a.stage}
-                  {a.queued > 0 && ` · ${a.done}/${a.queued}`}
-                  {a.path && <span class="mono"> · {a.path}</span>}
-                </div>
-              )}
+              {l && <LiveView live={l} />}
             </div>
           );
         })
@@ -410,6 +407,58 @@ function FolderPicker(props: {
           ))
         )}
       </div>
+    </div>
+  );
+}
+
+const STAGES: Record<string, string> = { parsing: "parsing", chunking: "chunking", embedding: "embedding" };
+
+function Bar(props: { percent: number; tone?: "ok" | "bad" }) {
+  return (
+    <div class="bar">
+      <div class={`fill ${props.tone ?? ""}`} style={{ width: `${Math.max(0, Math.min(100, props.percent))}%` }} />
+    </div>
+  );
+}
+
+function progressText(p: Progress): string {
+  const parts: string[] = [];
+  if (p.pages_total) parts.push(`page ${p.pages_done ?? 0}/${p.pages_total}`);
+  if (p.stage !== "parsing" || p.chunks) parts.push(`${p.chunks}${p.chunks_total !== undefined ? `/${p.chunks_total}` : ""} chunks`);
+  return parts.join(" · ");
+}
+
+/** A sync in progress: the queue as a whole, then each file being
+ *  converted with its stage and percentage. */
+function LiveView(props: { live: LiveSync }) {
+  const { live } = props;
+  const files = Object.entries(live.files);
+  const finished = live.done + live.failed;
+  const inFlight = files.reduce((s, [, f]) => s + f.progress.percent / 100, 0);
+  const overall = live.queued ? ((finished + inFlight) / live.queued) * 100 : 0;
+  return (
+    <div class="live">
+      <div class="spread small">
+        <span>
+          <span class="spinner" style={{ width: "10px", height: "10px" }} />{" "}
+          {live.queued === 0 ? "listing the source…" : `${finished.toLocaleString()} of ${live.queued.toLocaleString()} files`}
+          {live.failed > 0 && <span class="err"> · {live.failed} failed</span>}
+        </span>
+        {live.queued > 0 && <b>{Math.floor(overall)}%</b>}
+      </div>
+      {live.queued > 0 && <Bar percent={overall} />}
+      {files.map(([uri, f]) => (
+        <div class="live-file" key={uri}>
+          <div class="spread small">
+            <span class="mono wrap">{f.path}</span>
+            <span>
+              <Badge tone="accent">{STAGES[f.progress.stage] ?? f.progress.stage}</Badge> <b>{f.progress.percent}%</b>
+            </span>
+          </div>
+          <Bar percent={f.progress.percent} />
+          <div class="muted small">{progressText(f.progress)}</div>
+        </div>
+      ))}
     </div>
   );
 }
