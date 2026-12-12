@@ -114,6 +114,15 @@ fn ml_sequence_matches_cold_conversions() {
         ),
         (
             "pdf/sources/multi_page.pdf",
+            "table regions kept (#1371)",
+            || {
+                DocumentConverter::new()
+                    .no_table_former(true)
+                    .keep_table_regions(true)
+            },
+        ),
+        (
+            "pdf/sources/multi_page.pdf",
             "default again",
             DocumentConverter::new,
         ),

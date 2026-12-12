@@ -51,6 +51,7 @@ mod ipynb;
 mod iwork;
 mod jpx_pictures;
 mod json_prov;
+mod keep_table_regions;
 mod latex_upstream;
 mod legacy_216;
 mod md_upstream;

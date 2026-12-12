@@ -1042,6 +1042,9 @@ struct Prepared {
     /// The OCR lines read inside the pictures of a text-layer page under
     /// `picture_ocr` (#1219), hung on the assembled pictures.
     picture_text: Vec<pdfium_backend::TextCell>,
+    /// The table regions `keep_table_regions` keeps beside their released
+    /// words (#1371), emitted as empty tables after assembly.
+    kept_tables: Vec<layout::Region>,
 }
 
 #[cfg(feature = "ml")]
@@ -1254,6 +1257,9 @@ struct Worker {
     /// Keep text-panel pictures as pictures instead of demoting them to
     /// paragraphs. See [`Pipeline::no_text_panels`].
     no_text_panels: bool,
+    /// Tables off: keep each layout table region as an empty table (#1371).
+    /// See [`Pipeline::keep_table_regions`].
+    keep_table_regions: bool,
     /// Never run OCR, but keep layout + TableFormer (#244) — docling's
     /// `do_ocr=False`. See [`Pipeline::skip_ocr`].
     skip_ocr: bool,
@@ -1418,6 +1424,7 @@ impl Worker {
             // Set by the pipeline after loading (`sync_ocr_config`).
             replace_broken_text_layer: false,
             picture_ocr: false,
+            keep_table_regions: false,
             no_text_panels,
             ocr_lang,
             ocr_engine,
@@ -2707,7 +2714,18 @@ impl Worker {
         // loses those words when the text detector is absent. docling emits
         // an empty table here; the words stay text. A missing TableFormer
         // model keeps `tables` as `Some` and still reconstructs.
+        let mut kept_tables = Vec::new();
         if self.tables.is_none() {
+            // `keep_table_regions` (#1371): the words are released exactly
+            // as without it; the regions ride beside the page to be added
+            // as empty tables once it is assembled (`complete_page`).
+            if self.keep_table_regions {
+                kept_tables = regions
+                    .iter()
+                    .filter(|r| assemble::is_table_like(r.label))
+                    .cloned()
+                    .collect();
+            }
             assemble::release_unstructured_tables_after_ocr(&mut regions, &page.cells);
         }
         // The cells are final: fit every regular region to the cells it
@@ -2720,6 +2738,7 @@ impl Worker {
             ocr_cells,
             parse,
             picture_text,
+            kept_tables,
         })
     }
 
@@ -2738,6 +2757,7 @@ impl Worker {
             ocr_cells,
             parse,
             picture_text,
+            kept_tables,
         } = prepared;
         // The crops and the page image below read the bitmap (#897).
         self.ensure_bitmap(page, &regions)?;
@@ -2877,6 +2897,7 @@ impl Worker {
         let (mut nodes, links) = timing::timed("assemble_page", || {
             assemble::assemble_page(page, regions, &table_rows, &enrich_out, self.images.scale)
         });
+        assemble::insert_region_tables(&mut nodes, page, &kept_tables);
         if !picture_text.is_empty() {
             let provenance = match self.ocr_engine {
                 ocr::OcrEngine::PpOcr => "ppocr",
@@ -3018,6 +3039,9 @@ pub struct Pipeline {
     /// Table regions from the geometric grid, TableFormer never loaded
     /// (#1330). See [`Pipeline::geometric_tables`].
     geometric_tables: bool,
+    /// Tables off: keep the layout table regions as empty tables (#1371).
+    /// See [`Pipeline::keep_table_regions`].
+    keep_table_regions: bool,
     /// Skip layout, OCR, and TableFormer entirely. See [`Pipeline::no_ocr`].
     no_ocr: bool,
     /// Per document: the text layer alone when it carries the text, the
@@ -3098,6 +3122,7 @@ impl Pipeline {
             parallel_min: pdf_parallel_min(),
             no_table_former: false,
             geometric_tables: false,
+            keep_table_regions: false,
             no_ocr: false,
             text_layer_auto: false,
             skip_ocr: false,
@@ -3445,6 +3470,28 @@ impl Pipeline {
         self
     }
 
+    /// With table structure off ([`no_table_former`](Self::no_table_former)),
+    /// keep each layout `table` / `document_index` region as an *empty*
+    /// table — its label, page and box as provenance, no cells — beside the
+    /// region's words, which stay text items exactly as without this flag
+    /// (#1371). For callers that build the cells themselves (from ruling
+    /// lines, say) and only need to know where the tables are; the
+    /// Markdown is the same as without it, an empty table printing nothing.
+    /// docling emits the region as a `TableItem` here too (one empty cell
+    /// holding the words); the default drops it (#1142). No effect while
+    /// TableFormer or [`geometric_tables`](Self::geometric_tables) runs.
+    pub fn keep_table_regions(mut self, enable: bool) -> Self {
+        self.set_keep_table_regions(enable);
+        self
+    }
+
+    /// In-place variant of [`keep_table_regions`](Self::keep_table_regions);
+    /// applies to already-loaded workers too.
+    pub fn set_keep_table_regions(&mut self, enable: bool) {
+        self.keep_table_regions = enable;
+        self.sync_ocr_config();
+    }
+
     /// Keep every detected `picture` region as a picture. By default an
     /// *uncaptioned* picture that reads like a dense, uniform text panel (a
     /// terms-and-conditions box exported as an image) is demoted into
@@ -3711,10 +3758,12 @@ impl Pipeline {
         let orient = self.textline_orientation;
         let replace = self.replace_broken_text_layer;
         let pictures = self.picture_ocr;
+        let keep_tables = self.keep_table_regions;
         for worker in self.primary.iter_mut().chain(self.pool.iter_mut()) {
             worker.force_full_page_ocr = force;
             worker.replace_broken_text_layer = replace;
             worker.picture_ocr = pictures;
+            worker.keep_table_regions = keep_tables;
             worker.ocr_scale = scale;
             worker.set_textline_orientation(orient);
         }
@@ -3920,6 +3969,7 @@ impl Pipeline {
             if let Some(w) = self.primary.as_mut() {
                 w.replace_broken_text_layer = self.replace_broken_text_layer;
                 w.picture_ocr = self.picture_ocr;
+                w.keep_table_regions = self.keep_table_regions;
             }
         }
         Ok(self.primary.as_mut().unwrap())
@@ -4698,6 +4748,7 @@ impl Pipeline {
             let mut w = w?;
             w.replace_broken_text_layer = self.replace_broken_text_layer;
             w.picture_ocr = self.picture_ocr;
+            w.keep_table_regions = self.keep_table_regions;
             self.pool.push(w);
         }
         Ok(())
@@ -5316,6 +5367,7 @@ mod tables_off_gate {
             force_full_page_ocr: false,
             replace_broken_text_layer: false,
             picture_ocr: false,
+            keep_table_regions: false,
             no_text_panels: true,
             // No recognizer in the test. The scanned-page test covers the
             // cells `ocr_table_words` would have appended before the release.
@@ -5386,6 +5438,24 @@ mod tables_off_gate {
             .iter()
             .all(|r| !assemble::is_table_like(r.label)));
         assert!(prepared.regions.iter().any(|r| r.label == "text"));
+    }
+
+    /// #1371: `keep_table_regions` keeps the region beside the released
+    /// words, which stay a text region of their own.
+    #[test]
+    fn tables_off_keeps_the_region_on_request() {
+        let (mut page, regions) = axle_page();
+        let mut w = worker(None);
+        w.keep_table_regions = true;
+        let prepared = w.prepare_page(0, &mut page, regions).unwrap();
+        let labels: Vec<&str> = prepared.regions.iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["text"], "the words stay text, as without it");
+        assert_eq!(prepared.kept_tables.len(), 1);
+        assert_eq!(prepared.kept_tables[0].label, "table");
+        // Off, nothing is kept.
+        let (mut page, regions) = axle_page();
+        let prepared = worker(None).prepare_page(0, &mut page, regions).unwrap();
+        assert!(prepared.kept_tables.is_empty());
     }
 
     #[test]

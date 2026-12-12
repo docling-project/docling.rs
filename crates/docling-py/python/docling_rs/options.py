@@ -166,7 +166,8 @@ class PdfPipelineOptions:
     RapidOCR's text-line orientation handling),
     ``no_text_panels`` (a docling.rs extension, #173/#174: keep every detected
     picture as a picture instead of demoting uncaptioned dense-text panels to
-    paragraphs) and
+    paragraphs), ``keep_table_regions`` (#1371: with
+    ``do_table_structure=False``, the layout table regions as empty tables) and
     ``accelerator_options.num_threads``. ``do_picture_description`` with
     ``picture_description_options`` runs in Python on the converted document
     (:mod:`docling_rs.picture_description`). ``generate_page_images`` keeps
@@ -184,6 +185,11 @@ class PdfPipelineOptions:
     force_full_page_ocr: bool = False
     replace_broken_text_layer: bool = False
     no_text_panels: bool = False
+    #: docling.rs extension (#1371): with ``do_table_structure=False``, keep
+    #: each layout table region as an empty ``TableItem`` (provenance, no
+    #: cells) beside its words, which stay text items — docling emits that
+    #: item too; the default drops it.
+    keep_table_regions: bool = False
     heading_hierarchy_options: HeadingHierarchyOptions = field(
         default_factory=HeadingHierarchyOptions
     )

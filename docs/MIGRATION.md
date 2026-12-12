@@ -3230,6 +3230,19 @@ These are deliberate or unavoidable divergences, not bugs.
     grid. The cells are only as good as the words' alignment. Spanning
     headers and wrapped cells come out split, and TableFormer is still the
     default.
+    The region itself is available on request too: `keep_table_regions`
+    (`--keep-table-regions`, Python/serve `keep_table_regions` — also a
+    `PdfPipelineOptions` field — Node `keepTableRegions`; #1371) keeps
+    each layout table region as an empty table, its label, page and box
+    as provenance and no cells, *beside* its words, which stay text items
+    exactly as without the flag. A caller that fills the cells itself
+    (from the page's ruling lines, say) gets docling's table locations
+    without paying for TableFormer. docling's item nests the words under
+    the table as one rich cell (a 1×1 grid whose Markdown is every word
+    run together); here they stay body text in reading order and the
+    empty table prints nothing, so the Markdown is that of
+    `no_table_former` alone. No effect while TableFormer or the grid
+    builds the tables.
 ---
 
 ## 5. Not migrated / out of scope
