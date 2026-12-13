@@ -151,6 +151,9 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         // /health — the page holds no data; every API call it makes carries
         // the key the user stored in localStorage.
         .route("/", get(web_app))
+        // Browsers ask for it on their own, without the key: answered here,
+        // not by the key check.
+        .route("/favicon.ico", get(favicon))
         .route("/health", get(health))
         // Google's redirect after consent: a browser navigation that carries
         // no API key; the one-time `state` of a started authorization is
@@ -497,6 +500,15 @@ async fn get_document(State(state): State<Arc<AppState>>, Path(id): Path<String>
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("chunks".into(), json!(chunks));
                 obj.insert("processing".into(), json!(processing));
+                // A watched file being converted: its live progress.
+                let live = doc
+                    .collection_id
+                    .as_deref()
+                    .and_then(|c| state.app.live(c))
+                    .and_then(|l| l.files.get(&doc.source_uri).cloned());
+                if let Some(f) = live {
+                    obj.insert("live".into(), json!(f));
+                }
             }
             Ok(Json(body).into_response())
         }
@@ -529,10 +541,21 @@ async fn document_markdown(
             md.to_string(),
         )
             .into_response()),
-        None => Err(err(
-            StatusCode::NOT_FOUND,
-            "no stored markdown for this document (ingested before markdown was persisted — re-upload to backfill)",
-        )),
+        // Still converting: what is converted so far, marked partial.
+        None => match state.app.pipeline().partial_markdown(&doc.id) {
+            Some(md) => Ok((
+                [
+                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+                    (header::HeaderName::from_static("x-docling-partial"), "true"),
+                ],
+                md,
+            )
+                .into_response()),
+            None => Err(err(
+                StatusCode::NOT_FOUND,
+                "no stored markdown for this document (ingested before markdown was persisted — re-upload to backfill)",
+            )),
+        },
     }
 }
 
@@ -1471,6 +1494,18 @@ async fn web_app() -> Response {
             (header::REFERRER_POLICY, "no-referrer"),
         ],
         include_str!("../web/dist/index.html"),
+    )
+        .into_response()
+}
+
+/// The app's icon (the page also inlines it).
+async fn favicon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#2563eb'/><path d='M9 8h8a7 7 0 0 1 0 14h-3v4H9z M14 13v4h3a2 2 0 0 0 0-4z' fill='white'/></svg>",
     )
         .into_response()
 }

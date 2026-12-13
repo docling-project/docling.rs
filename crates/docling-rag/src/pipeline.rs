@@ -11,6 +11,7 @@ use crate::source::{self, DocumentSource, SourceRef};
 use crate::store::{self, VectorStore};
 use crate::{RagConfig, RagError, Result};
 use docling::{DocumentConverter, InputFormat, SourceDocument};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A fully-wired RAG pipeline built from a [`RagConfig`].
@@ -24,7 +25,52 @@ pub struct Pipeline {
     chunker: Chunker,
     /// Keyword index shared by every retriever this pipeline hands out.
     bm25_cache: Arc<crate::retrieve::bm25::Bm25Cache>,
+    /// The Markdown converted so far of the documents being ingested, by
+    /// document id: what the web app shows of a document still converting
+    /// (its stored Markdown is written when it is done).
+    partial: Partial,
 }
+
+/// Documents' Markdown so far, by id.
+type Partial = Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::Mutex<String>>>>>;
+
+/// Removes a document's partial Markdown when its ingest ends, however it
+/// ends.
+struct PartialGuard {
+    map: Partial,
+    id: String,
+    buf: Arc<std::sync::Mutex<String>>,
+}
+
+impl PartialGuard {
+    fn new(map: &Partial, id: &str) -> Self {
+        let buf = Arc::new(std::sync::Mutex::new(String::new()));
+        map.lock().unwrap().insert(id.to_string(), buf.clone());
+        PartialGuard {
+            map: map.clone(),
+            id: id.to_string(),
+            buf,
+        }
+    }
+
+    fn push(&self, piece: &str) {
+        self.buf.lock().unwrap().push_str(piece);
+    }
+
+    /// The whole Markdown, once converted.
+    fn take(&self) -> String {
+        std::mem::take(&mut *self.buf.lock().unwrap())
+    }
+}
+
+impl Drop for PartialGuard {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Texts per embedding request while ingesting (see `spawn_embed_worker`).
+const EMBED_STEP: usize = 16;
 
 /// What happened to one document during ingestion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +102,9 @@ pub struct IngestReport {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Progress {
     pub stage: &'static str,
+    /// The document being written (its row exists from the start).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
     /// Pages converted so far, and of how many (a PDF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages_done: Option<usize>,
@@ -78,11 +127,12 @@ struct Tracker {
 }
 
 impl Tracker {
-    fn new(ctx: &IngestContext) -> Arc<Self> {
+    fn new(ctx: &IngestContext, doc_id: &str) -> Arc<Self> {
         Arc::new(Tracker {
             ctx: ctx.clone(),
             state: std::sync::Mutex::new(Progress {
                 stage: "parsing",
+                doc_id: Some(doc_id.to_string()),
                 ..Default::default()
             }),
             parsed: std::sync::atomic::AtomicBool::new(false),
@@ -264,6 +314,7 @@ impl Pipeline {
             chat,
             chunker,
             bm25_cache: Arc::new(crate::retrieve::bm25::Bm25Cache::new()),
+            partial: Arc::default(),
         })
     }
 
@@ -274,7 +325,17 @@ impl Pipeline {
     pub fn reconfigured(&self, cfg: &RagConfig) -> Result<Self> {
         let mut p = Self::with_store(cfg, self.store.clone())?;
         p.bm25_cache = self.bm25_cache.clone();
+        p.partial = self.partial.clone();
         Ok(p)
+    }
+
+    /// The Markdown converted so far of a document being ingested (a PDF
+    /// streams it page by page); `None` once it is done or for one that is
+    /// not being ingested.
+    pub fn partial_markdown(&self, doc_id: &str) -> Option<String> {
+        let buf = self.partial.lock().unwrap().get(doc_id).cloned()?;
+        let text = buf.lock().unwrap().clone();
+        Some(text)
     }
 
     /// The embedder's identity (`ollama:bge-m3`, …): vectors of two
@@ -404,7 +465,7 @@ impl Pipeline {
             .with_metadata(serde_json::json!({ "source": r.uri }));
         doc.collection_id = ctx.collection_id.clone();
         self.store.upsert_document(&doc).await?;
-        let tracker = Tracker::new(ctx);
+        let tracker = Tracker::new(ctx, &doc.id);
         tracker.update(|_, _| {});
 
         // Run the staged pipeline; on failure roll back the document row and any
@@ -606,7 +667,16 @@ impl Pipeline {
             while let Some(mut batch) = rx.recv().await {
                 let texts: Vec<String> = batch.iter().map(|c| c.text.clone()).collect();
                 let t = std::time::Instant::now();
-                let embeddings = embedder.embed(&texts).await?;
+                // Embedded EMBED_STEP texts per request: a local model
+                // serving one request at a time (Ollama) then interleaves a
+                // search's query between two short requests instead of
+                // queueing it behind a whole batch, and the progress moves
+                // with each step.
+                let mut embeddings = Vec::with_capacity(texts.len());
+                for step in texts.chunks(EMBED_STEP) {
+                    embeddings.extend(embedder.embed(step).await?);
+                    tracker.embedded(n_chunks + embeddings.len());
+                }
                 embed_secs += t.elapsed().as_secs_f64();
                 if embeddings.len() != batch.len() {
                     return Err(RagError::Embedding("embedding count mismatch".into()));
@@ -685,7 +755,7 @@ impl Pipeline {
         let mut cut = 0usize;
 
         let mut streaming = self.chunker.streaming(doc_id);
-        let mut markdown = String::new();
+        let partial = PartialGuard::new(&self.partial, doc_id);
         let mut chunk_secs = 0.0f64;
         let mut backlog: Vec<crate::model::Chunk> = Vec::new();
         const BATCH: usize = 64;
@@ -694,7 +764,7 @@ impl Pipeline {
             let t = std::time::Instant::now();
             let ready = streaming.push(&piece);
             chunk_secs += t.elapsed().as_secs_f64();
-            markdown.push_str(&piece);
+            partial.push(&piece);
             cut += ready.len();
             backlog.extend(ready);
             while backlog.len() >= BATCH {
@@ -740,7 +810,7 @@ impl Pipeline {
             embed_secs,
             embedded_words,
             chunks: n,
-            markdown,
+            markdown: partial.take(),
         })
     }
 

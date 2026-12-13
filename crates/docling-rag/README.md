@@ -134,7 +134,7 @@ when the committed build is stale.
 | GET    | `/api/documents`      | all documents with metadata + processing metrics; with `offset` / `limit` one page `{documents, total}`, newest first, filtered by `collection`, `folder`, `ext`, `since`, `until`, `q` (title or path) |
 | POST   | `/api/documents`      | `?name=file.pdf` (+ optional `enrich_pictures`/`enrich_code`/`enrich_formulas=true`), raw file bytes as the body → full ingest (convert, chunk, embed); dedups identical content |
 | GET    | `/api/documents/{id}` | one document by id                              |
-| GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown` |
+| GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown`; while the document still converts, the part converted so far with `X-Docling-Partial: true` (`GET /api/documents/{id}` then carries its `live` progress) |
 | DELETE | `/api/documents/{id}` | remove the document and all its chunks          |
 | GET    | `/api/search`         | `?q=…&mode=…&k=…` — mode: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde` |
 | POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false, "rerank": false, "collection": "…"}` |

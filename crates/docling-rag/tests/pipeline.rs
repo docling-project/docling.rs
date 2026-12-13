@@ -142,9 +142,20 @@ async fn an_ingest_reports_stages_and_a_rising_percentage() {
     std::fs::create_dir_all(&dir).unwrap();
     let pipeline = Pipeline::from_config(&offline_config(&dir)).await.unwrap();
     let seen: Arc<Mutex<Vec<docling_rag::pipeline::Progress>>> = Arc::default();
+    // The Markdown converted so far, read while the ingest runs.
+    let partial_seen: Arc<Mutex<usize>> = Arc::default();
     let sink = seen.clone();
+    let (watcher, partial_sink) = (pipeline.clone(), partial_seen.clone());
     let ctx = docling_rag::pipeline::IngestContext {
-        progress: Some(Arc::new(move |p| sink.lock().unwrap().push(p))),
+        progress: Some(Arc::new(move |p: docling_rag::pipeline::Progress| {
+            if let Some(id) = &p.doc_id {
+                if let Some(md) = watcher.partial_markdown(id) {
+                    let mut n = partial_sink.lock().unwrap();
+                    *n = (*n).max(md.len());
+                }
+            }
+            sink.lock().unwrap().push(p)
+        })),
         ..Default::default()
     };
     let text = (0..60)
@@ -156,7 +167,7 @@ async fn an_ingest_reports_stages_and_a_rising_percentage() {
         name: "long.md".into(),
         rel_path: "long.md".into(),
     };
-    pipeline
+    let done = pipeline
         .ingest_document(
             &r,
             text.into_bytes(),
@@ -165,6 +176,16 @@ async fn an_ingest_reports_stages_and_a_rising_percentage() {
         )
         .await
         .unwrap();
+    assert!(
+        *partial_seen.lock().unwrap() > 0,
+        "the content was readable while it indexed"
+    );
+    assert!(
+        pipeline
+            .partial_markdown(done.doc_id.as_deref().unwrap())
+            .is_none(),
+        "and is the stored document's once done"
+    );
     let seen = seen.lock().unwrap().clone();
     let stages: Vec<&str> = seen.iter().map(|p| p.stage).collect();
     assert_eq!(stages.first(), Some(&"parsing"), "{stages:?}");

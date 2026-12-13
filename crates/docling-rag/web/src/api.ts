@@ -100,6 +100,16 @@ export const put = <T = any>(path: string, body?: unknown, query?: Parameters<ty
   api<T>("PUT", path, body ?? {}, query);
 export const del = <T = any>(path: string) => api<T>("DELETE", path);
 
+/** A document's Markdown and whether it is partial (still converting). */
+export async function markdown(id: string): Promise<{ text: string; partial: boolean } | null> {
+  const r = await fetch(new URL(`/api/documents/${encodeURIComponent(id)}/markdown`, location.origin), {
+    headers: { "X-Api-Key": key() },
+  });
+  if (r.status === 401) unauthorized.forEach((f) => f());
+  if (!r.ok) return null;
+  return { text: await r.text(), partial: r.headers.get("x-docling-partial") === "true" };
+}
+
 /** Upload a file through the ingest pipeline (`POST /api/documents`). */
 export async function upload(file: File, flags: Record<string, boolean>): Promise<any> {
   const url = new URL("/api/documents", location.origin);
@@ -158,6 +168,7 @@ export interface CollectionStatus {
 
 export interface Progress {
   stage: "parsing" | "chunking" | "embedding" | string;
+  doc_id?: string;
   pages_done?: number;
   pages_total?: number;
   chunks: number;

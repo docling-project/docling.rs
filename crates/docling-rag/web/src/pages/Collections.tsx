@@ -166,7 +166,8 @@ export function Collections(props: { id?: string }) {
                 <span class="muted">every {c.poll_secs}s</span>
                 <span class="muted">last sync {ago(c.status.last_sync_finished)}</span>
               </div>
-              {c.status.last_error && <div class="err small">{c.status.last_error}</div>}
+              {/* The error is the last finished sync's: a running one supersedes it. */}
+              {c.status.last_error && !l && <div class="err small">Last sync failed: {c.status.last_error}</div>}
               {l && <LiveView live={l} />}
             </div>
           );
@@ -450,7 +451,13 @@ function LiveView(props: { live: LiveSync }) {
       {files.map(([uri, f]) => (
         <div class="live-file" key={uri}>
           <div class="spread small">
-            <span class="mono wrap">{f.path}</span>
+            {f.progress.doc_id ? (
+              <a class="mono wrap" href={`#/documents/${encodeURIComponent(f.progress.doc_id)}`} title="open — the content converted so far">
+                {f.path}
+              </a>
+            ) : (
+              <span class="mono wrap">{f.path}</span>
+            )}
             <span>
               <Badge tone="accent">{STAGES[f.progress.stage] ?? f.progress.stage}</Badge> <b>{f.progress.percent}%</b>
             </span>
