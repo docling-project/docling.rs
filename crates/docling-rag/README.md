@@ -679,6 +679,13 @@ cargo build --release -p docling-rag --features cuda,onnx-embed
 DOCLING_RS_EP=cuda target/release/docling-rag ingest   # pin GPU (or auto/cpu)
 ```
 
+`docling-rag serve` logs where the models run at start (`ML execution
+provider provider=cuda compiled=["cpu", "cuda"]`), and the settings view
+says it too (`read_only.ml.execution_provider`; on top of the web app's
+Settings): a CUDA build that finds no usable GPU, driver or CUDA/cuDNN
+libraries reports `cpu (the CUDA provider did not initialize: …)` instead
+of converting on the CPU unnoticed.
+
 HTTP embedders (Ollama/Gemini) are unaffected — their GPU usage is the
 serving side's business. Runtime requirements match the CLI's CUDA build:
 CUDA 13 + cuDNN 9, glibc ≥ 2.38 for the static ONNX Runtime link.

@@ -399,6 +399,14 @@ async fn run() -> Result<()> {
             // The server: the pipeline under the stored settings, the
             // watched collections, webhooks and the event stream (#1359).
             let app = docling_rag::app::App::open(cfg.clone()).await?;
+            // Where document conversion and a local embedder run (a CUDA
+            // build without a usable GPU falls back to the CPU silently
+            // otherwise); the settings view shows it too.
+            tracing::info!(
+                provider = %docling_onnx::effective_provider(),
+                compiled = ?docling_onnx::compiled_providers(),
+                "ML execution provider"
+            );
             if ingest {
                 let report = app.pipeline().ingest_all().await?;
                 println!(

@@ -38,6 +38,21 @@ export function Settings() {
         The environment (<code>.env</code>) is the base; what you save here is stored in the server's database and
         overrides it. Secrets are stored sealed under <code>RAG_MASTER_KEY</code> and never shown again.
       </p>
+      {typeof view.read_only["ml.execution_provider"] === "string" && (
+        <div class="panel small">
+          Document conversion and the local embedder run on{" "}
+          <Badge tone={String(view.read_only["ml.execution_provider"]).startsWith("cpu") ? "muted" : "ok"}>
+            {String(view.read_only["ml.execution_provider"])}
+          </Badge>
+          <span class="muted"> · this build can use: {String(view.read_only["ml.compiled_providers"] ?? "cpu")}</span>
+          {String(view.read_only["ml.compiled_providers"] ?? "") === "cpu" && (
+            <div class="muted">
+              For an NVIDIA GPU, build with <code>--features cuda,onnx-embed</code> (CUDA 13, cuDNN 9) or use the{" "}
+              <code>docling-rs-rag-cuda</code> image.
+            </div>
+          )}
+        </div>
+      )}
       {view.problem && (
         <div class="panel err">
           <b>Stored settings not applied:</b> {view.problem.message}

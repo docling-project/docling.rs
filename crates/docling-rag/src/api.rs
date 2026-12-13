@@ -767,6 +767,11 @@ fn settings_view(state: &AppState) -> serde_json::Value {
     let (docs, vectors) = store.backends();
     view["read_only"]["store.documents"] = json!(docs);
     view["read_only"]["store.vectors"] = json!(vectors);
+    // Where conversion and a local embedder run, and what this build could
+    // use (a CUDA build reports `cpu (…why)` when the GPU did not start).
+    view["read_only"]["ml.execution_provider"] = json!(docling_onnx::effective_provider());
+    view["read_only"]["ml.compiled_providers"] =
+        json!(docling_onnx::compiled_providers().join(", "));
     view["read_only"]["keyword_search"] = json!(if store.has_db_keyword_search() {
         "database"
     } else {
