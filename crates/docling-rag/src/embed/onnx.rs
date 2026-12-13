@@ -21,9 +21,19 @@ use ort::value::Tensor;
 use std::sync::{Arc, Mutex};
 use tokenizers::Tokenizer;
 
+/// Texts per model run while ingesting: between two runs, a waiting search
+/// query takes the session first.
+const INGEST_STEP: usize = 4;
+
 /// Embedder backed by a local ONNX transformer encoder.
+///
+/// One session serves ingestion and search. A query must not wait behind an
+/// ingest's batch (bge-m3 on a CPU spends seconds on sixteen long chunks):
+/// ingestion runs [`INGEST_STEP`] texts at a time and, before each run,
+/// lets every waiting query go first (`queries_waiting`).
 pub struct OnnxEmbedder {
     session: Arc<Mutex<Session>>,
+    queries_waiting: Arc<std::sync::atomic::AtomicUsize>,
     tokenizer: Arc<Tokenizer>,
     dim: usize,
     id: String,
@@ -67,6 +77,7 @@ impl OnnxEmbedder {
                 .map_err(|e| RagError::Embedding(format!("loading tokenizer: {e}")))?;
         Ok(OnnxEmbedder {
             session: Arc::new(Mutex::new(session)),
+            queries_waiting: Arc::default(),
             tokenizer: Arc::new(tokenizer),
             dim: cfg.embed_dim,
             id: format!("onnx:{}", cfg.embed_model),
@@ -171,35 +182,75 @@ impl OnnxEmbedder {
     }
 }
 
-#[async_trait]
-impl Embedder for OnnxEmbedder {
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let this = OnnxCtx {
+impl OnnxEmbedder {
+    /// A handle for a blocking task (the session and tokenizer are shared).
+    fn handle(&self) -> OnnxEmbedder {
+        OnnxEmbedder {
             session: self.session.clone(),
+            queries_waiting: self.queries_waiting.clone(),
             tokenizer: self.tokenizer.clone(),
             dim: self.dim,
             id: self.id.clone(),
             needs_token_type_ids: self.needs_token_type_ids,
             output_name: self.output_name.clone(),
-        };
+        }
+    }
+}
+
+/// Counts a query as waiting for the session until it is answered.
+struct Waiting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Waiting {
+    fn new(counter: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Waiting(counter.clone())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl Embedder for OnnxEmbedder {
+    /// Ingestion: [`INGEST_STEP`] texts per run, yielding to queries.
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let e = self.handle();
         let texts = texts.to_vec();
         // ONNX inference is blocking CPU work; keep it off the async runtime.
         tokio::task::spawn_blocking(move || {
-            let e = OnnxEmbedder {
-                session: this.session,
-                tokenizer: this.tokenizer,
-                dim: this.dim,
-                id: this.id,
-                needs_token_type_ids: this.needs_token_type_ids,
-                output_name: this.output_name,
-            };
-            e.run(&texts)
+            let mut out = Vec::with_capacity(texts.len());
+            for step in texts.chunks(INGEST_STEP) {
+                while e.queries_waiting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                out.extend(e.run(step)?);
+            }
+            Ok(out)
         })
         .await
         .map_err(|e| RagError::Embedding(format!("join: {e}")))?
+    }
+
+    /// A search query: ahead of the ingest's next run.
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        let e = self.handle();
+        let text = text.to_string();
+        let waiting = Waiting::new(&self.queries_waiting);
+        let out = tokio::task::spawn_blocking(move || {
+            let _waiting = waiting;
+            e.run(std::slice::from_ref(&text))
+        })
+        .await
+        .map_err(|e| RagError::Embedding(format!("join: {e}")))??;
+        out.into_iter()
+            .next()
+            .ok_or_else(|| RagError::Embedding("the model returned no vector".into()))
     }
 
     fn dim(&self) -> usize {
@@ -209,14 +260,4 @@ impl Embedder for OnnxEmbedder {
     fn id(&self) -> &str {
         &self.id
     }
-}
-
-/// Owned handles moved into the blocking task.
-struct OnnxCtx {
-    session: Arc<Mutex<Session>>,
-    tokenizer: Arc<Tokenizer>,
-    dim: usize,
-    id: String,
-    needs_token_type_ids: bool,
-    output_name: String,
 }

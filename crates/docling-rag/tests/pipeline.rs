@@ -208,3 +208,31 @@ async fn an_ingest_reports_stages_and_a_rising_percentage() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A settings change that leaves the embedding configuration alone keeps
+/// the embedder (a local model is not loaded again); one that changes it
+/// builds another.
+#[tokio::test]
+async fn reconfiguring_keeps_the_embedder_unless_its_settings_change() {
+    let dir = std::env::temp_dir().join(format!("rag-reconf-{}", uuid_like()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = offline_config(&dir);
+    let pipeline = Pipeline::from_config(&cfg).await.unwrap();
+    let llm_only = RagConfig {
+        llm_model: "another/model".into(),
+        top_k: 9,
+        ..cfg.clone()
+    };
+    let same = pipeline.reconfigured(&llm_only).unwrap();
+    assert!(std::sync::Arc::ptr_eq(pipeline.embedder(), same.embedder()));
+    let other = RagConfig {
+        embed_model: "another-embedder".into(),
+        ..cfg
+    };
+    let rebuilt = pipeline.reconfigured(&other).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(
+        pipeline.embedder(),
+        rebuilt.embedder()
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+}

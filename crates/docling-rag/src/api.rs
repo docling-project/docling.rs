@@ -1556,7 +1556,14 @@ async fn test_settings(
                 ))
             }
             "embed" => {
-                let e = crate::embed::from_config(&cfg)?;
+                // The embedder in force when the test changes nothing about
+                // it: a local model is not loaded a second time.
+                let e =
+                    if crate::embed::signature(&cfg) == crate::embed::signature(current.config()) {
+                        current.embedder().clone()
+                    } else {
+                        crate::embed::from_config(&cfg)?
+                    };
                 let v = e.embed_one("docling-rag connection test").await?;
                 if v.len() == cfg.embed_dim {
                     Ok(format!("{}: {} dimensions", e.id(), v.len()))

@@ -289,6 +289,16 @@ impl Pipeline {
     /// migrated) — how the server shares one database between the pipeline
     /// and its own state ([`crate::store::open`]).
     pub fn with_store(cfg: &RagConfig, store: Arc<dyn VectorStore>) -> Result<Self> {
+        Self::build(cfg, store, None)
+    }
+
+    /// [`Self::with_store`] reusing `embedder` when given (one already
+    /// built for the same embedding configuration).
+    fn build(
+        cfg: &RagConfig,
+        store: Arc<dyn VectorStore>,
+        embedder: Option<Arc<dyn Embedder>>,
+    ) -> Result<Self> {
         // RAG_OCR_LANG maps onto docling-pdf's own language selector
         // (English is both defaults, so only `ch` needs forwarding) —
         // resolved once per process at first PDF use; explicit
@@ -299,7 +309,12 @@ impl Pipeline {
             std::env::set_var("DOCLING_RS_OCR_LANG", "ch");
         }
         let source = source::from_config(cfg)?;
-        let embedder = embed::from_config(cfg)?;
+        let embedder = match embedder {
+            Some(e) => e,
+            None => {
+                Arc::new(embed::CachedEmbedder::new(embed::from_config(cfg)?)) as Arc<dyn Embedder>
+            }
+        };
         let chat = if cfg.llm_configured() {
             Some(llm::from_config(cfg)?)
         } else {
@@ -323,7 +338,11 @@ impl Pipeline {
     /// settings changed at run time take effect (#1359). The store's
     /// backend, URL and embedding dimension cannot change this way.
     pub fn reconfigured(&self, cfg: &RagConfig) -> Result<Self> {
-        let mut p = Self::with_store(cfg, self.store.clone())?;
+        // The same embedding configuration keeps its embedder: a local
+        // model is not loaded again because the LLM's key changed.
+        let keep =
+            (embed::signature(cfg) == embed::signature(&self.cfg)).then(|| self.embedder.clone());
+        let mut p = Self::build(cfg, self.store.clone(), keep)?;
         p.bm25_cache = self.bm25_cache.clone();
         p.partial = self.partial.clone();
         Ok(p)
@@ -336,6 +355,11 @@ impl Pipeline {
         let buf = self.partial.lock().unwrap().get(doc_id).cloned()?;
         let text = buf.lock().unwrap().clone();
         Some(text)
+    }
+
+    /// The embedder in force (shared; a local model is loaded once).
+    pub fn embedder(&self) -> &Arc<dyn Embedder> {
+        &self.embedder
     }
 
     /// The embedder's identity (`ollama:bge-m3`, …): vectors of two

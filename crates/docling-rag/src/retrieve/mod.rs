@@ -100,7 +100,7 @@ impl Retriever {
 
     /// Dense vector search.
     pub async fn vector(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
-        let emb = self.embedder.embed_one(query).await?;
+        let emb = self.embedder.embed_query(query).await?;
         self.search_embedding(&emb, k).await
     }
 
@@ -198,7 +198,7 @@ impl Retriever {
         } else {
             &hypothetical
         };
-        let emb = self.embedder.embed_one(search_text).await?;
+        let emb = self.embedder.embed_query(search_text).await?;
         self.search_embedding(&emb, k).await
     }
 
