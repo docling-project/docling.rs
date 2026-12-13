@@ -3942,6 +3942,48 @@ fn norm_loc(region: &Region, page_w: f32, page_h: f32) -> [u16; 4] {
     ]
 }
 
+/// `keep_table_regions` (#1371): add each layout table region the
+/// tables-off path released as an *empty* table — docling's `TableItem`
+/// with its label, page and box and no cells — to a page assembled
+/// without it. The region's words were released to text items, assembled
+/// exactly as without the flag; the table goes in front of the first item
+/// whose box centre lies inside it (the region's own words), else in front
+/// of the first item below its top, else last. Assembling the regions
+/// themselves would move the words: a table in the reading order regroups
+/// the text around and inside it.
+pub fn insert_region_tables(nodes: &mut Vec<Node>, page: &PdfPage, tables: &[Region]) {
+    for region in tables {
+        let loc = norm_loc(region, page.width, page.height);
+        let boxes: Vec<Option<[u16; 4]>> = nodes
+            .iter()
+            .map(|n| match n {
+                Node::Located { location, .. } => Some(*location),
+                _ => None,
+            })
+            .collect();
+        let inside = |b: &[u16; 4]| {
+            let (cx, cy) = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
+            (loc[0]..=loc[2]).contains(&cx) && (loc[1]..=loc[3]).contains(&cy)
+        };
+        let at = boxes
+            .iter()
+            .position(|b| b.as_ref().is_some_and(inside))
+            .or_else(|| boxes.iter().position(|b| b.is_some_and(|b| b[1] >= loc[1])))
+            .unwrap_or(nodes.len());
+        nodes.insert(
+            at,
+            located(
+                loc,
+                Node::Table(Table {
+                    caption_parent: CaptionParent::Item,
+                    document_index: region.label == "document_index",
+                    ..Table::default()
+                }),
+            ),
+        );
+    }
+}
+
 /// Wrap a node in its layout provenance so the DocLang serializer emits the four
 /// `<location>` tokens as the element's head (Markdown/JSON render `inner`
 /// unchanged).
@@ -5475,6 +5517,69 @@ mod tests {
         assert!((cov - 2.0 / 3.0).abs() < 1e-6, "got {cov}");
         assert_eq!(super::layout_cell_coverage(&[], &[]), 1.0);
         assert_eq!(super::layout_cell_coverage(&[], &cells), 0.0);
+    }
+
+    /// #1371: a kept table region goes in as an empty table in front of its
+    /// own words; one with no words inside, in front of what follows it.
+    #[test]
+    fn insert_region_tables_places_the_empty_table() {
+        let page = PdfPage::from_cells(512.0, 512.0, 1.0, Vec::new());
+        let para = |loc: [u16; 4], t: &str| {
+            super::located(
+                loc,
+                Node::Paragraph {
+                    text: t.to_string(),
+                },
+            )
+        };
+        let mut nodes = vec![
+            Node::PageInfo {
+                page_no: 0,
+                width: 512.0,
+                height: 512.0,
+            },
+            para([10, 10, 500, 40], "intro"),
+            para([110, 110, 150, 120], "cell word"),
+            para([10, 400, 500, 420], "after"),
+        ];
+        let region = |l: f32, t: f32, r: f32, b: f32, label: &'static str| Region {
+            label,
+            score: 0.9,
+            l,
+            t,
+            r,
+            b,
+        };
+        super::insert_region_tables(
+            &mut nodes,
+            &page,
+            &[
+                region(100.0, 100.0, 300.0, 200.0, "table"),
+                region(100.0, 250.0, 300.0, 300.0, "document_index"),
+            ],
+        );
+        let tables: Vec<(usize, bool, [u16; 4])> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| match n {
+                Node::Located { location, inner } => match inner.as_ref() {
+                    Node::Table(t) => {
+                        assert!(t.rows.is_empty() && t.cells.is_none(), "no structure");
+                        Some((i, t.document_index, *location))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tables,
+            [
+                (2, false, [100, 100, 300, 200]),
+                (4, true, [100, 250, 300, 300])
+            ]
+        );
+        assert_eq!(nodes.len(), 6, "the words are all still there");
     }
 
     /// #1370: the cells a page's detections bury inside pictures — only

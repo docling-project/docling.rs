@@ -217,6 +217,10 @@ pub struct ConvertOptions {
     /// (#1330, a docling.rs extension): what `do_table_structure=False` gave
     /// before #1142. Default `false`.
     pub geometric_tables: Option<bool>,
+    /// With `no_table_former`, keep each layout table region as an empty
+    /// table (provenance, no cells) beside its words (#1371). Default
+    /// `false`.
+    pub keep_table_regions: Option<bool>,
     /// Disable the text-panel heuristic (#173).
     pub no_text_panels: Option<bool>,
     /// Infer heading levels after assembly (#302).
@@ -707,6 +711,7 @@ pub const OPTIONS: &[OptionInfo] = &[
         ..row("no_table_former")
     },
     row("geometric_tables"),
+    row("keep_table_regions"),
     row("no_text_panels"),
     row("heading_hierarchy"),
     row("script_positions"),
@@ -1527,6 +1532,9 @@ impl ConvertOptions {
         }
         if let Some(v) = self.geometric_tables {
             c = c.geometric_tables(v);
+        }
+        if let Some(v) = self.keep_table_regions {
+            c = c.keep_table_regions(v);
         }
         if let Some(v) = self.no_text_panels {
             c = c.no_text_panels(v);

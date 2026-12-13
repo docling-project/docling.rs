@@ -313,6 +313,9 @@ pub struct DocumentConverter {
     /// Table regions from the geometric grid, no TableFormer (#1330). See
     /// [`Self::geometric_tables`].
     geometric_tables: bool,
+    /// Tables off: keep the layout table regions as empty tables (#1371).
+    /// See [`Self::keep_table_regions`].
+    keep_table_regions: bool,
     no_text_panels: bool,
     /// The text layer only, no models (#611: `--text-layer-only`, the
     /// pre-2.0 `--no-ocr`) — or `auto`, per document.
@@ -585,6 +588,7 @@ struct PipelineSwitches {
     no_ocr: bool,
     no_table_former: bool,
     geometric_tables: bool,
+    keep_table_regions: bool,
     no_text_panels: bool,
     enrich: crate::EnrichmentOptions,
 }
@@ -600,6 +604,7 @@ impl PipelineSwitches {
             no_ocr: c.no_ocr,
             no_table_former: c.no_table_former,
             geometric_tables: c.geometric_tables,
+            keep_table_regions: c.keep_table_regions,
             no_text_panels: c.no_text_panels,
             enrich: c.enrich,
         }
@@ -609,6 +614,7 @@ impl PipelineSwitches {
         Ok(docling_pdf::Pipeline::new()?
             .no_table_former(self.no_table_former)
             .geometric_tables(self.geometric_tables)
+            .keep_table_regions(self.keep_table_regions)
             // docling-pdf's `Pipeline` keeps its pre-2.0 names: its `no_ocr`
             // is the text-layer fast path, its `skip_ocr` docling's do_ocr=False.
             .no_ocr(self.text_layer_only)
@@ -701,6 +707,7 @@ impl Default for DocumentConverter {
             ebcdic_layout: None,
             no_table_former: false,
             geometric_tables: false,
+            keep_table_regions: false,
             no_text_panels: false,
             text_layer_only: TextLayerOnly::Off,
             no_ocr: false,
@@ -2368,6 +2375,22 @@ impl DocumentConverter {
         self
     }
 
+    /// With [`no_table_former`](Self::no_table_former), keep each layout
+    /// table region of PDF/image/METS sources as an *empty* table — label,
+    /// page and box as provenance, no cells — beside the region's words,
+    /// which stay text items as without this flag (#1371; off by default).
+    ///
+    /// For callers that fill the cells themselves (from the page's ruling
+    /// lines, say) and only need to know where the tables are. The
+    /// Markdown is unchanged: an empty table prints nothing. docling keeps
+    /// the region as a `TableItem` here too (one empty cell holding the
+    /// words). No effect while TableFormer or
+    /// [`geometric_tables`](Self::geometric_tables) builds the tables.
+    pub fn keep_table_regions(mut self, enable: bool) -> Self {
+        self.keep_table_regions = enable;
+        self
+    }
+
     /// PDF/image: keep every detected picture as a picture — disable the
     /// text-panel demotion that turns an uncaptioned, dense text-panel
     /// "picture" into paragraphs (#157). The escape hatch for
@@ -3064,6 +3087,7 @@ impl DocumentConverter {
             strict: self.strict,
             no_table_former: self.no_table_former,
             geometric_tables: self.geometric_tables,
+            keep_table_regions: self.keep_table_regions,
             no_text_panels: self.no_text_panels,
             text_layer_only: self.text_layer_only,
             no_ocr: self.no_ocr,

@@ -84,6 +84,7 @@ paths:
         - { $ref: "#/components/parameters/replace_broken_text_layer" }
         - { $ref: "#/components/parameters/no_table_former" }
         - { $ref: "#/components/parameters/geometric_tables" }
+        - { $ref: "#/components/parameters/keep_table_regions" }
         - { $ref: "#/components/parameters/no_text_panels" }
         - { $ref: "#/components/parameters/heading_hierarchy" }
         - { $ref: "#/components/parameters/script_positions" }
@@ -197,6 +198,7 @@ paths:
                 replace_broken_text_layer: { type: boolean }
                 no_table_former: { type: boolean }
                 geometric_tables: { type: boolean }
+                keep_table_regions: { type: boolean }
                 no_text_panels: { type: boolean }
                 heading_hierarchy: { type: boolean }
                 script_positions: { type: boolean }
@@ -1117,6 +1119,15 @@ components:
             `no_table_former`'s cost, where `no_table_former` leaves the
             words as text (docling's `do_table_structure=false`). Wins over
             `no_table_former`.
+        keep_table_regions:
+          type: boolean
+          default: false
+          description: >
+            With `no_table_former`, keep each PDF/image layout table region
+            as an empty table — label, page and box as provenance, no
+            cells — beside the region's words, which stay text items
+            (#1371). For callers that build the cells themselves; the
+            Markdown is unchanged.
         no_text_panels:
           type: boolean
           default: false
@@ -1971,6 +1982,8 @@ components:
       { name: no_table_former, in: query, schema: { type: boolean } }
     geometric_tables:
       { name: geometric_tables, in: query, schema: { type: boolean } }
+    keep_table_regions:
+      { name: keep_table_regions, in: query, schema: { type: boolean } }
     no_text_panels:
       { name: no_text_panels, in: query, schema: { type: boolean } }
     heading_hierarchy:

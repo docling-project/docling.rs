@@ -309,6 +309,11 @@ class DocumentConverter:
       geometric grid (rows and columns from the words' positions) without
       TableFormer (#1330): tables at ``do_table_structure=False``'s cost,
       where that leaves the words as text.
+    * ``keep_table_regions`` — PDF/image, with ``do_table_structure=False``:
+      keep each layout table region as an empty ``TableItem`` (provenance,
+      no cells) beside its words, which stay text items (#1371) — for
+      callers that fill ``data.table_cells`` themselves. Also read from
+      ``PdfPipelineOptions.keep_table_regions``.
     * ``no_text_panels`` — PDF/image: keep every detected picture as a picture
       (disable the demotion of uncaptioned dense-text "picture" regions into
       paragraphs — the image-extraction escape hatch, #174).
@@ -561,6 +566,7 @@ class DocumentConverter:
         do_ocr: bool = True,
         do_table_structure: bool = True,
         geometric_tables: bool = False,
+        keep_table_regions: bool = False,
         force_full_page_ocr: bool = False,
         replace_broken_text_layer: bool = False,
         no_text_panels: bool = False,
@@ -685,6 +691,9 @@ class DocumentConverter:
                 False,
             )
             no_text_panels = getattr(pdf_opts, "no_text_panels", no_text_panels)
+            keep_table_regions = getattr(
+                pdf_opts, "keep_table_regions", keep_table_regions
+            )
             hh = getattr(pdf_opts, "heading_hierarchy_options", None)
             if hh is not None:
                 heading_hierarchy = bool(getattr(hh, "enabled", heading_hierarchy))
@@ -872,6 +881,7 @@ class DocumentConverter:
             script_positions=script_positions,
             do_table_structure=do_table_structure,
             geometric_tables=geometric_tables,
+            keep_table_regions=keep_table_regions,
             use_web_browser=use_web_browser,
             do_picture_classification=do_picture_classification,
             do_code_enrichment=do_code_enrichment,
