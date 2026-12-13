@@ -166,6 +166,18 @@ export interface CollectionStatus {
   failed: number;
 }
 
+/** Where a search's time went (ms per stage). */
+export interface Timings {
+  embed_ms: number;
+  embed_cached: number;
+  vector_ms: number;
+  keyword_ms: number;
+  llm_query_ms: number;
+  rerank_ms: number;
+  llm_answer_ms: number;
+  total_ms: number;
+}
+
 export interface Progress {
   stage: "parsing" | "chunking" | "embedding" | string;
   doc_id?: string;

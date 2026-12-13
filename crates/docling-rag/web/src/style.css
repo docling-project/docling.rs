@@ -112,3 +112,5 @@ td.wrap { word-break: break-word; }
 .wrap { overflow-wrap: anywhere; }
 .panel.answer { border-left: 3px solid var(--accent); }
 .panel.answer .md { margin-top: 8px; }
+.timings { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin: 6px 0 2px; }
+.timings b { color: var(--text); font-weight: 600; }

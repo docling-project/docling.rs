@@ -713,17 +713,15 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
         rerank: params.rerank,
         answer: params.answer,
     };
-    let (_, answer, hits) = state
-        .app
-        .pipeline()
-        .chat_in(&history, opts)
-        .await
-        .map_err(llm_or_internal)?;
+    let pipeline = state.app.pipeline();
+    let (outcome, timings) = crate::timing::measure(pipeline.chat_in(&history, opts)).await;
+    let (_, answer, hits) = outcome.map_err(llm_or_internal)?;
     let results = results_json(&state, &hits, params.extend).await;
     let mut out = json!({
         "query": params.query,
         "mode": mode.to_string(),
         "results": results,
+        "timings": timings,
     });
     if let Some(a) = answer {
         out["answer"] = json!(a);
@@ -1688,16 +1686,15 @@ async fn chat(State(state): State<Arc<AppState>>, Json(req): Json<ChatRequest>) 
         rerank: req.rerank,
         answer: req.answer,
     };
-    let (query, answer, hits) = pipeline
-        .chat_in(&req.messages, opts)
-        .await
-        .map_err(llm_or_internal)?;
+    let (outcome, timings) = crate::timing::measure(pipeline.chat_in(&req.messages, opts)).await;
+    let (query, answer, hits) = outcome.map_err(llm_or_internal)?;
     let citations = results_json(&state, &hits, req.extend).await;
     Ok(Json(json!({
         "query": query,
         "mode": mode.to_string(),
         "answer": answer,
         "citations": citations,
+        "timings": timings,
     }))
     .into_response())
 }

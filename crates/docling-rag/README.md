@@ -166,7 +166,11 @@ protocol, so any such endpoint works: OpenRouter with `RAG_LLM_API_KEY`
 ids or a list) restricts the search — and the answer — to those collections. Responses are JSON: `{query, mode, results: [{score, chunk, document}], answer?}` — `document` names the hit's document (`id`, `title`, `path`, `source_uri`, `source_url`).
 `"rerank": true` lets the LLM reorder three times `top_k` candidates and
 keeps `top_k` (one completion; numbers it leaves out keep their retrieval
-order). `POST /api/chat` answers the last user message of a conversation:
+order). Both answers carry `timings` — milliseconds per stage: `embed_ms`
+(the query's embedding; `embed_cached` counts those the query cache
+answered), `vector_ms`, `keyword_ms`, `llm_query_ms` (a chat rewrite,
+multi-query, HyDE), `rerank_ms`, `llm_answer_ms`, `total_ms` — which the
+web app shows under each answer. `POST /api/chat` answers the last user message of a conversation:
 with earlier turns it first rewrites the question into a standalone query
 (the answer reports it as `query`), then answers from the passages with the
 recent turns as context, citing `[n]` = `citations[n-1]`; `"answer": false`

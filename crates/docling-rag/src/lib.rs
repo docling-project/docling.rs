@@ -54,6 +54,7 @@ pub mod secrets;
 pub mod settings;
 pub mod source;
 pub mod store;
+pub mod timing;
 pub mod watch;
 pub mod webhooks;
 

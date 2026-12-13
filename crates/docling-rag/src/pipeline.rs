@@ -940,9 +940,11 @@ impl Pipeline {
                       reply with the passage numbers ordered from most to least \
                       relevant, comma-separated, and nothing else.";
         let user = format!("Query: {query}\n\nPassages:\n{passages}");
-        let reply = chat
-            .complete(&[Message::system(system), Message::user(&user)])
-            .await?;
+        let reply = crate::timing::timed(
+            crate::timing::Stage::Rerank,
+            chat.complete(&[Message::system(system), Message::user(&user)]),
+        )
+        .await?;
         Ok(apply_ranking(hits, &reply, k))
     }
 
@@ -983,9 +985,11 @@ impl Pipeline {
                               query, resolving references to the conversation. Reply with \
                               the query only.";
                 let user = format!("Conversation:\n{transcript}\n\nLast question: {question}");
-                let q = chat
-                    .complete(&[Message::system(system), Message::user(&user)])
-                    .await?;
+                let q = crate::timing::timed(
+                    crate::timing::Stage::LlmQuery,
+                    chat.complete(&[Message::system(system), Message::user(&user)]),
+                )
+                .await?;
                 let q = q.trim().trim_matches('"').trim();
                 if q.is_empty() {
                     question.clone()
@@ -1026,7 +1030,8 @@ impl Pipeline {
         messages.push(Message::user(format!(
             "Passages:\n{context}\n\nQuestion: {question}"
         )));
-        let text = chat.complete(&messages).await?;
+        let text =
+            crate::timing::timed(crate::timing::Stage::LlmAnswer, chat.complete(&messages)).await?;
         Ok((query, Some(text), hits))
     }
 }

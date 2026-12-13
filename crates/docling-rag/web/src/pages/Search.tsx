@@ -1,8 +1,8 @@
 import { useState } from "preact/hooks";
-import { post, prefs, setPref, type Hit } from "../api";
+import { post, prefs, setPref, type Hit, type Timings } from "../api";
 import { renderAnswer } from "../md";
 import { Empty, errorText, Spinner } from "../ui";
-import { CollectionSelect, HitView, LLM_MODES, MODES } from "./common";
+import { CollectionSelect, HitView, LLM_MODES, MODES, TimingsView } from "./common";
 
 export function Search(props: { llm: boolean; model?: string }) {
   const [query, setQuery] = useState("");
@@ -14,7 +14,7 @@ export function Search(props: { llm: boolean; model?: string }) {
   const [extend, setExtend] = useState<boolean>(prefs("search.extend", true));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ answer?: string; results: Hit[]; ms: number; mode: string } | null>(null);
+  const [result, setResult] = useState<{ answer?: string; results: Hit[]; ms: number; mode: string; timings?: Timings } | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
 
   async function run(e?: Event) {
@@ -25,7 +25,7 @@ export function Search(props: { llm: boolean; model?: string }) {
     setFocus(null);
     const t = performance.now();
     try {
-      const r = await post<{ answer?: string; results: Hit[] }>("/api/search", {
+      const r = await post<{ answer?: string; results: Hit[]; timings?: Timings }>("/api/search", {
         query,
         mode,
         top_k: k,
@@ -98,10 +98,10 @@ export function Search(props: { llm: boolean; model?: string }) {
           <div class="spread">
             <h2 style={{ margin: 0 }}>LLM answer</h2>
             <span class="muted small">
-              {props.model ? `${props.model} · ` : ""}
-              {(result.ms / 1000).toFixed(1)} s · numbers cite the passages below
+              {props.model ? `${props.model} · ` : ""}numbers cite the passages below
             </span>
           </div>
+          <TimingsView t={result.timings} />
           <div
             class="md"
             onClick={(e) => {
@@ -120,9 +120,9 @@ export function Search(props: { llm: boolean; model?: string }) {
           <div class="spread small muted">
             <span>
               {result.results.length} passages · {result.mode}
-              {result.answer ? "" : ` · ${result.ms} ms`}
             </span>
           </div>
+          {!result.answer && <TimingsView t={result.timings} />}
           {result.results.length === 0 ? (
             <Empty>Nothing found.</Empty>
           ) : (

@@ -228,6 +228,32 @@ async fn the_web_apps_api() {
     .await;
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["query"], "orchard harvest and spring maintenance");
+    // Where the time went: every stage that ran is in the timings.
+    let t = &r["timings"];
+    for stage in [
+        "llm_query_ms",
+        "keyword_ms",
+        "rerank_ms",
+        "llm_answer_ms",
+        "total_ms",
+    ] {
+        assert!(t[stage].as_f64().unwrap() > 0.0, "{stage}: {t}");
+    }
+    let (_, s) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/search"),
+        Some(json!({"query": "orchard harvest", "mode": "hybrid"})),
+    )
+    .await;
+    let st = &s["timings"];
+    assert!(
+        st["vector_ms"].as_f64().unwrap() > 0.0 && st["keyword_ms"].as_f64().unwrap() > 0.0,
+        "{st}"
+    );
+    assert!(
+        st["embed_ms"].as_f64().unwrap() > 0.0 || st["embed_cached"].as_u64().unwrap() > 0,
+        "the query was embedded: {st}"
+    );
     assert_eq!(r["answer"], "The harvest starts in September [1].");
     assert!(!r["citations"].as_array().unwrap().is_empty());
     let calls = seen.lock().unwrap().clone();

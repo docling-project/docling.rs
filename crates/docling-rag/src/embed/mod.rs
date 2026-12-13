@@ -140,9 +140,11 @@ impl Embedder for CachedEmbedder {
 
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         if let Some(v) = self.cached(text) {
+            crate::timing::cached_embedding();
             return Ok(v);
         }
-        let v = self.inner.embed_query(text).await?;
+        let v =
+            crate::timing::timed(crate::timing::Stage::Embed, self.inner.embed_query(text)).await?;
         self.remember(text, &v);
         Ok(v)
     }
