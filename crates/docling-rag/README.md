@@ -310,7 +310,19 @@ the documents (newest first, the parsed Markdown left in the database);
 keyword search, vector search and the collection filter all run in the
 database; a collection's files are indexed in parallel up to
 `RAG_INGEST_CONCURRENCY`, each file's state stored as it finishes, so an
-interrupted sync resumes where it stopped. At 100 000 documents every
+interrupted sync resumes where it stopped. A large PDF resumes *inside*
+the document too: it converts `RAG_PDF_WINDOW_PAGES` pages at a time
+(default 25; `ingest.pdf_window_pages` in Settings, `0` = one pass), and
+once a window's chunks are stored a checkpoint — pages done, the chunker's
+state, the Markdown so far — is written to the pending document, so after
+a restart the same file continues at the next window instead of page 1
+(a changed file, embedder or chunker starts over). The PDF models load once
+per server and serve every document; the pages of a window convert in
+parallel on `RAG_PDF_WORKERS` page workers (`ingest.pdf_workers`; unset =
+docling's sizing: half the cores on the CPU, one under a CUDA GPU, where
+each extra worker is another set of models in GPU memory). Windows are
+separate conversions, so a paragraph or table running over a window's last
+page is split there — one seam per window. At 100 000 documents every
 search mode answers in 100–200 ms on SQLite and ~110 ms on PostgreSQL
 (vector search alone: 40 ms vs 2 ms — sqlite-vec compares every vector,
 pgvector walks an HNSW index, so a corpus past a few hundred thousand

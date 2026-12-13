@@ -16,6 +16,11 @@ const GROUPS: { prefix: string; title: string; test?: "store" | "embed" | "llm";
   { prefix: "embed.", title: "Embedding model", test: "embed", note: "Changing the model rebuilds the index (vectors of two models do not mix)." },
   { prefix: "llm.", title: "LLM (answers, chat, multi-query, HyDE, rerank)", test: "llm" },
   { prefix: "google.", title: "Google Drive (OAuth client)" },
+  {
+    prefix: "ingest.",
+    title: "PDF conversion",
+    note: "A PDF is converted a window of pages at a time; after each window its chunks are stored with a checkpoint, so a restart resumes the document there. The pages of a window convert in parallel on the page workers.",
+  },
   { prefix: "retrieval.", title: "Search defaults" },
 ];
 
@@ -169,7 +174,7 @@ function SettingRow(props: { s: Setting; value: string | null | undefined; onCha
             class="grow"
             type={s.secret ? "password" : "text"}
             value={shown}
-            placeholder={s.secret ? (s.set ? `set${s.display ? ` — ${s.display}` : ""} (type to replace)` : "not set") : ""}
+            placeholder={s.secret ? (s.set ? `set${s.display ? ` — ${s.display}` : ""} (type to replace)` : "not set") : "default"}
             onInput={(e) => props.onChange(e.currentTarget.value)}
             autoComplete="off"
           />

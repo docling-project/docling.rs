@@ -503,9 +503,14 @@ async fn process_entry_inner(job: Arc<Job>, e: Entry) -> Result<Outcome> {
         Err(err) => {
             // An ingest replaces the rows of its source first and rolls its
             // own back on failure; drop whatever is left of the source
-            // anyway, so no document outlives its file entry.
-            pipeline.store().delete_documents_by_source(&e.uri).await?;
-            let s = fail(app, c, &e, Some(hash), None, &err.to_string()).await?;
+            // anyway, so no document outlives its file entry — except a
+            // checkpointed PDF whose embedder or store failed: the next
+            // sync resumes it.
+            let kept = pipeline.checkpointed(&e.uri, &hash).await;
+            if kept.is_none() {
+                pipeline.store().delete_documents_by_source(&e.uri).await?;
+            }
+            let s = fail(app, c, &e, Some(hash), kept, &err.to_string()).await?;
             job.index.lock().await.insert(e.uri.clone(), s);
             Ok(Outcome::Failed)
         }

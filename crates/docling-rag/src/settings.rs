@@ -148,6 +148,22 @@ pub const SETTINGS: &[SettingDef] = &[
         help: "Google OAuth client secret",
     },
     SettingDef {
+        key: "ingest.pdf_workers",
+        env: &["RAG_PDF_WORKERS"],
+        secret: false,
+        reindexes: false,
+        help: "pages of a PDF converted in parallel (unset: about half the cores; \
+               one under a GPU); takes effect with the next document",
+    },
+    SettingDef {
+        key: "ingest.pdf_window_pages",
+        env: &["RAG_PDF_WINDOW_PAGES"],
+        secret: false,
+        reindexes: false,
+        help: "a PDF is converted and checkpointed this many pages at a time, so a \
+               restart resumes it there (0: whole document, no checkpoints)",
+    },
+    SettingDef {
         key: "retrieval.mode",
         env: &["RAG_RETRIEVAL_MODE"],
         secret: false,
@@ -225,6 +241,14 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
         "store.mongodb_database" => cfg.mongodb_database = v.to_string(),
         "google.client_id" => cfg.google_client_id = Some(v.to_string()),
         "google.client_secret" => cfg.google_client_secret = Some(v.to_string()),
+        "ingest.pdf_workers" => cfg.pdf_workers = Some(crate::config::parse_pdf_workers(v)?),
+        "ingest.pdf_window_pages" => {
+            cfg.pdf_window_pages = v
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n <= 10_000)
+                .ok_or_else(|| RagError::config("ingest.pdf_window_pages must be 0..=10000"))?
+        }
         "retrieval.mode" => cfg.retrieval_mode = RetrievalMode::from_str(v)?,
         "retrieval.top_k" => {
             cfg.top_k = v
@@ -649,6 +673,8 @@ fn plain_value(cfg: &RagConfig, key: &str) -> Value {
         }),
         "retrieval.mode" => json!(cfg.retrieval_mode.to_string()),
         "retrieval.top_k" => json!(cfg.top_k),
+        "ingest.pdf_workers" => json!(cfg.pdf_workers),
+        "ingest.pdf_window_pages" => json!(cfg.pdf_window_pages),
         "google.client_id" => json!(cfg.google_client_id),
         "store.vector_backend" => json!(cfg.vector_backend.name()),
         "store.pinecone_host" => json!(cfg.pinecone_host),
