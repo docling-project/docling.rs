@@ -2259,8 +2259,24 @@ impl Worker {
                 .iter()
                 .filter(|c| !c.text.trim().is_empty())
                 .count();
-            let cov = assemble::layout_cell_coverage(&thresholded(&regions), &page.cells);
-            if text_cells >= 15 && cov < 0.5 {
+            let first = thresholded(&regions);
+            let cov = assemble::layout_cell_coverage(&first, &page.cells);
+            // The second signature (#1370): pictures burying the page's
+            // figures. A page whose numeric cells are mostly picture children
+            // (a spreadsheet printed to PDF the int8 graph reads as pictures,
+            // its tables tipped under the threshold) re-runs on fp32 too.
+            // Only a picture the model also proposed as a table counts (see
+            // `picture_silenced_cells`), so a chart's tick labels don't.
+            let (silenced, silenced_num, numeric) = assemble::picture_silenced_cells(
+                &first,
+                &regions,
+                &page.cells,
+                page.width,
+                page.height,
+            );
+            let buried = silenced_num >= 8 && silenced_num * 10 >= numeric * 3;
+            let sparse = text_cells >= 15 && cov < 0.5;
+            if sparse || buried {
                 let retry = self
                     .layout
                     .as_mut()
@@ -2268,14 +2284,34 @@ impl Worker {
                     .predict_fp32_fallback(layout_src(page), page.width, page.height)
                     .map_err(|e| PdfError::Layout(format!("page {}: {e}", n + 1)))?;
                 if let Some(retry) = retry {
-                    let cov2 = assemble::layout_cell_coverage(&thresholded(&retry), &page.cells);
-                    if cov2 > cov {
+                    let second = thresholded(&retry);
+                    let cov2 = assemble::layout_cell_coverage(&second, &page.cells);
+                    let (silenced2, _, _) = assemble::picture_silenced_cells(
+                        &second,
+                        &retry,
+                        &page.cells,
+                        page.width,
+                        page.height,
+                    );
+                    // Each trigger judges the retry by its own measure: a
+                    // `buried` page whose fp32 pass covers more cells but
+                    // buries more of them (pictures over every block) keeps
+                    // the int8 detections.
+                    let better = if buried {
+                        silenced2 < silenced && cov2 >= cov
+                    } else {
+                        cov2 > cov
+                    };
+                    if better {
                         debug_log!(
                             "docling-pdf: page {}: int8 layout covered {:.0}% of the text \
-                             cells; the fp32 retry covers {:.0}% — using it",
+                             cells ({} in pictures); the fp32 retry covers {:.0}% ({} in \
+                             pictures) — using it",
                             n + 1,
                             cov * 100.0,
-                            cov2 * 100.0
+                            silenced,
+                            cov2 * 100.0,
+                            silenced2
                         );
                         regions = retry;
                         // New detections may read the bitmap the first ones
