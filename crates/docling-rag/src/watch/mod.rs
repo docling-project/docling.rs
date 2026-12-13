@@ -212,6 +212,15 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         .into_iter()
         .filter_map(|(uri, v)| serde_json::from_value(v).ok().map(|s| (uri, s)))
         .collect();
+    // The counters as the file index has them now (an earlier sync may
+    // have stopped before storing its own).
+    {
+        let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
+        status.files = index.len();
+        status.indexed = index.values().filter(|f| f.status == "indexed").count();
+        status.failed = index.values().filter(|f| f.status == "failed").count();
+        collections::put_status(app.meta.as_ref(), &c.id, &status).await?;
+    }
 
     let gone: Vec<String> = index
         .keys()
@@ -755,6 +764,26 @@ impl Scheduler {
             h.abort();
         }
     }
+}
+
+/// Recount a collection's files / indexed / failed from its file index and
+/// store them (the counters are otherwise written when a sync ends, so an
+/// interrupted sync — a restart mid-way — left them behind the files it had
+/// indexed). The running sync's deltas start again from this count.
+pub async fn recount(app: &Arc<App>, collection_id: &str) -> Result<CollectionStatus> {
+    let files: Vec<FileState> =
+        meta::list_typed(app.meta.as_ref(), &files_kind(collection_id)).await?;
+    let mut status = collections::status(app.meta.as_ref(), collection_id).await?;
+    status.files = files.len();
+    status.indexed = files.iter().filter(|f| f.status == "indexed").count();
+    status.failed = files.iter().filter(|f| f.status == "failed").count();
+    collections::put_status(app.meta.as_ref(), collection_id, &status).await?;
+    app.live_update(collection_id, |l| {
+        l.files_delta = 0;
+        l.indexed_delta = 0;
+        l.failed_delta = 0;
+    });
+    Ok(status)
 }
 
 /// A collection with its status, as the API shows it.

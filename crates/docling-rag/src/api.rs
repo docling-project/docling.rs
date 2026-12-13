@@ -950,6 +950,11 @@ async fn sync_collection(
     Query(q): Query<WaitParam>,
 ) -> ApiResult {
     let c = load_collection(&state, &id).await?;
+    // The counters right away, from the file index — also while a sync
+    // runs (the requested one waits for it).
+    crate::watch::recount(&state.app, &c.id)
+        .await
+        .map_err(internal)?;
     if q.wait || !state.app.scheduler.trigger(&c.id) {
         let report = crate::watch::sync(&state.app, &c.id, "manual")
             .await

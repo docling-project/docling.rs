@@ -160,6 +160,19 @@ async fn the_web_apps_api() {
         "{r}"
     );
 
+    // Counters left behind by an interrupted sync (stored ones that miss
+    // files the index holds) are recounted from the file index.
+    let mut stale = docling_rag::collections::status(app.meta.as_ref(), &cid)
+        .await
+        .unwrap();
+    stale.files = 0;
+    stale.indexed = 0;
+    docling_rag::collections::put_status(app.meta.as_ref(), &cid, &stale)
+        .await
+        .unwrap();
+    let fixed = docling_rag::watch::recount(&app, &cid).await.unwrap();
+    assert_eq!((fixed.files, fixed.indexed, fixed.failed), (3, 2, 1));
+
     // Document filters and the failed files.
     let (_, page) = call(
         reqwest::Method::GET,
