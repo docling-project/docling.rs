@@ -212,6 +212,13 @@ async fn ui_page_is_public_and_self_contained() {
         "{csp}"
     );
     let body = r.text().await.unwrap();
+    // The icon browsers ask for by themselves, without the key.
+    let icon = client
+        .get(format!("{base}/favicon.ico"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(icon.status(), 200);
     assert!(body.contains("docling-rag"), "page identifies itself");
     assert!(body.contains("/api/search"), "page talks to the search API");
     assert!(body.contains("/api/chat"), "and the chat API");
@@ -220,8 +227,13 @@ async fn ui_page_is_public_and_self_contained() {
     // fetched from another origin. (The bundled libraries name URLs in
     // strings — XML namespaces — which load nothing.)
     let lower = body.to_lowercase();
-    for tag in ["<script src", "<link", "@import", "url(http"] {
+    for tag in ["<script src", "@import", "url(http"] {
         assert!(!lower.contains(tag), "no external assets: found {tag}");
+    }
+    // A <link> only for the inlined icon (a data: URL).
+    for (i, _) in lower.match_indices("<link") {
+        let tag = &lower[i..lower[i..].find('>').map_or(lower.len(), |e| i + e)];
+        assert!(tag.contains("href=\"data:"), "no external assets: {tag}");
     }
 }
 

@@ -30,9 +30,11 @@
 # OCR with Tesseract (`ocr_engine=tesseract`, #460): the images build
 # Tesseract 5.5.3 from source (the distro packages are older — trixie 5.5.0,
 # Ubuntu 24.04 5.3.4) and bake in every language model of tessdata_fast
-# (~ 340 MB; `ocr_lang=rus+eng`, `deu`, `chi_sim`, …). A slimmer image:
-# `--build-arg TESSDATA_LANGS="eng osd rus"` (tessdata stems); the script
-# models too: `TESSDATA_LANGS="all scripts"` (~ 670 MB, `script/Cyrillic`);
+# (~ 340 MB; `ocr_lang=rus+eng`, `deu`, `chi_sim`, …) plus the Cyrillic
+# script model (`script/Cyrillic`: pre-1918 Russian, Ukrainian, Belarusian —
+# docling-rag's "Cyrillic, old orthography" OCR). A slimmer image:
+# `--build-arg TESSDATA_LANGS="eng osd rus"` (tessdata stems); every script
+# model too: `TESSDATA_LANGS="all scripts"` (~ 670 MB);
 # another release: `--build-arg TESSERACT_VERSION=5.5.2`.
 #
 # docling-rag (#1363) — the RAG server with its web app, on the same runtime
@@ -75,7 +77,7 @@
 # Tesseract release and tessdata_fast languages built into the runtimes (see
 # the tesseract and tessdata stages).
 ARG TESSERACT_VERSION=5.5.3
-ARG TESSDATA_LANGS=all
+ARG TESSDATA_LANGS="all script/Cyrillic"
 
 # ------------------------------------------------------------------------------
 # Stage: chef & planner (shared across CPU and CUDA builds)
@@ -244,7 +246,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 4.1.0 tag. TESSDATA_LANGS, space- or comma-separated: `all` (the default,
 # #889) = every language model (~ 130, `osd` for the orientation detection
 # among them), `scripts` = the script models (`script/Cyrillic`, …), anything
-# else a tessdata stem (`eng osd rus`). A sparse, blob-less checkout fetches
+# else a tessdata stem (`eng osd rus`, `script/Cyrillic`). A sparse, blob-less checkout fetches
 # only the files asked for; a stem that does not exist fails the build.
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS tessdata

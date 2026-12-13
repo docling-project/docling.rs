@@ -1,7 +1,7 @@
 //! End-to-end orchestration: ingestion (source → convert → chunk → embed → store)
 //! and querying (retrieve → optional LLM answer synthesis).
 
-use crate::chunk::Chunker;
+use crate::chunk::{Chunker, ChunkerState};
 use crate::embed::{self, Embedder};
 use crate::llm::{self, ChatModel, Message};
 use crate::metrics::{self, ProcessingMetrics, Timings};
@@ -11,6 +11,7 @@ use crate::source::{self, DocumentSource, SourceRef};
 use crate::store::{self, VectorStore};
 use crate::{RagConfig, RagError, Result};
 use docling::{DocumentConverter, InputFormat, SourceDocument};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A fully-wired RAG pipeline built from a [`RagConfig`].
@@ -24,6 +25,139 @@ pub struct Pipeline {
     chunker: Chunker,
     /// Keyword index shared by every retriever this pipeline hands out.
     bm25_cache: Arc<crate::retrieve::bm25::Bm25Cache>,
+    /// The Markdown converted so far of the documents being ingested, by
+    /// document id: what the web app shows of a document still converting
+    /// (its stored Markdown is written when it is done).
+    partial: Partial,
+    /// The PDF/OCR models, loaded once and shared by every windowed PDF
+    /// ingest (concurrent ones take turns per window).
+    warm: docling::WarmPipeline,
+}
+
+/// Documents' Markdown so far, by id.
+type Partial = Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::Mutex<String>>>>>;
+
+/// Removes a document's partial Markdown when its ingest ends, however it
+/// ends.
+struct PartialGuard {
+    map: Partial,
+    id: String,
+    buf: Arc<std::sync::Mutex<String>>,
+}
+
+impl PartialGuard {
+    fn new(map: &Partial, id: &str) -> Self {
+        let buf = Arc::new(std::sync::Mutex::new(String::new()));
+        map.lock().unwrap().insert(id.to_string(), buf.clone());
+        PartialGuard {
+            map: map.clone(),
+            id: id.to_string(),
+            buf,
+        }
+    }
+
+    fn push(&self, piece: &str) {
+        self.buf.lock().unwrap().push_str(piece);
+    }
+
+    /// The Markdown so far (a checkpoint stores it).
+    fn text(&self) -> String {
+        self.buf.lock().unwrap().clone()
+    }
+
+    /// Whether the Markdown so far ends a block (what the next window's
+    /// Markdown needs in front of it).
+    fn separator(&self) -> &'static str {
+        let buf = self.buf.lock().unwrap();
+        if buf.is_empty() || buf.ends_with("\n\n") {
+            ""
+        } else if buf.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        }
+    }
+
+    /// The whole Markdown, once converted.
+    fn take(&self) -> String {
+        std::mem::take(&mut *self.buf.lock().unwrap())
+    }
+}
+
+impl Drop for PartialGuard {
+    fn drop(&mut self) {
+        self.map.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Texts per embedding request while ingesting (see `spawn_embed_worker`).
+const EMBED_STEP: usize = 16;
+
+/// Version of the [`Checkpoint`] layout; another one is not resumed.
+const CHECKPOINT_VERSION: u32 = 1;
+
+/// How far a windowed PDF ingest got: stored on the pending document's row
+/// (`metadata.checkpoint`, its Markdown so far beside it in
+/// `metadata.markdown`) each time a window's chunks are all stored, so an
+/// ingest a restart interrupted resumes after `pages_done` instead of at
+/// page 1. Written only after the chunks it counts, so the stored chunks
+/// of a checkpointed document are exactly its first `chunks` ordinals.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Checkpoint {
+    v: u32,
+    pages_done: usize,
+    pages_total: usize,
+    /// Chunks stored (the next ordinal).
+    chunks: usize,
+    /// The embedder and chunker the stored chunks came from: resuming under
+    /// others would mix vector spaces or chunk boundaries.
+    embedder: String,
+    chunker: String,
+    /// The conversion switches the pages so far were converted with.
+    #[serde(default)]
+    convert: String,
+    chunker_state: ChunkerState,
+    // The busy times and words so far, so the finished document's metrics
+    // cover the whole conversion, not the last session's part of it.
+    parse_secs: f64,
+    chunk_secs: f64,
+    embed_secs: f64,
+    embedded_words: usize,
+}
+
+/// A checkpoint and the Markdown it covers, to resume from.
+struct Resume {
+    doc: Document,
+    checkpoint: Checkpoint,
+    markdown: String,
+}
+
+/// What the embed worker is handed.
+enum Work {
+    /// Chunks to embed and store.
+    Chunks(Vec<crate::model::Chunk>),
+    /// Every chunk sent so far is cut: store them, then the checkpoint.
+    Checkpoint(Box<WindowDone>),
+    /// The last chunk is sent: store whatever is held.
+    Finish,
+}
+
+/// The chunking side of a checkpoint (the worker adds its own side).
+struct WindowDone {
+    pages_done: usize,
+    chunker_state: ChunkerState,
+    markdown: String,
+    parse_secs: f64,
+    chunk_secs: f64,
+}
+
+/// A worker that holds chunks until a checkpoint (or the finish) instead
+/// of storing each batch: a crash between two checkpoints then leaves no
+/// chunk the checkpoint does not count.
+struct Hold {
+    /// The pending document row the checkpoints are written to.
+    doc: Document,
+    base: Checkpoint,
 }
 
 /// What happened to one document during ingestion.
@@ -45,12 +179,116 @@ pub struct IngestReport {
 }
 
 /// Where one document's ingest stands, for [`IngestContext::progress`].
-#[derive(Debug, Clone, serde::Serialize)]
+///
+/// The stages overlap (pages are chunked and embedded while later pages
+/// convert), so `stage` names the one still holding the document up:
+/// `parsing` until the converter is done, `chunking` until every chunk is
+/// cut, `embedding` until every chunk is stored. `percent` weighs parsing
+/// (by pages, for a PDF) and embedding (by chunks) half each, and stays
+/// under 100: the document is indexed when its `document.indexed` event
+/// says so.
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Progress {
-    /// `converting` or `embedding`.
     pub stage: &'static str,
-    /// Chunks embedded and stored so far.
+    /// The document being written (its row exists from the start).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
+    /// Pages converted so far, and of how many (a PDF).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages_done: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages_total: Option<usize>,
+    /// Chunks embedded and stored so far, and of how many (known once
+    /// chunking is over).
     pub chunks: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunks_total: Option<usize>,
+    pub percent: u8,
+}
+
+/// One ingest's progress as its stages advance; reported through the
+/// context's callback on every change.
+struct Tracker {
+    ctx: IngestContext,
+    state: std::sync::Mutex<Progress>,
+    parsed: std::sync::atomic::AtomicBool,
+}
+
+impl Tracker {
+    fn new(ctx: &IngestContext, doc_id: &str) -> Arc<Self> {
+        Arc::new(Tracker {
+            ctx: ctx.clone(),
+            state: std::sync::Mutex::new(Progress {
+                stage: "parsing",
+                doc_id: Some(doc_id.to_string()),
+                ..Default::default()
+            }),
+            parsed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Progress, bool)) {
+        if self.ctx.progress.is_none() {
+            return;
+        }
+        let snapshot = {
+            let mut p = self.state.lock().unwrap();
+            let parsed = self.parsed.load(std::sync::atomic::Ordering::Relaxed);
+            f(&mut p, parsed);
+            p.stage = if !parsed {
+                "parsing"
+            } else if p.chunks_total.is_none() {
+                "chunking"
+            } else {
+                "embedding"
+            };
+            let parse = if parsed {
+                1.0
+            } else {
+                match (p.pages_done, p.pages_total) {
+                    (Some(d), Some(t)) if t > 0 => d.min(t) as f64 / t as f64,
+                    _ => 0.0,
+                }
+            };
+            let embed = match p.chunks_total {
+                Some(0) => 1.0,
+                Some(t) => p.chunks.min(t) as f64 / t as f64,
+                None => 0.0,
+            };
+            p.percent = ((parse * 50.0 + embed * 50.0) as u8).min(99);
+            p.clone()
+        };
+        self.ctx.report_progress(snapshot);
+    }
+
+    fn pages(&self, total: Option<usize>) {
+        self.update(|p, _| {
+            p.pages_total = total;
+            p.pages_done = total.map(|_| 0);
+        });
+    }
+
+    fn page_done(&self) {
+        self.update(|p, _| p.pages_done = p.pages_done.map(|d| d + 1));
+    }
+
+    fn set_pages_done(&self, done: usize) {
+        self.update(|p, _| p.pages_done = Some(done));
+    }
+
+    fn parsed(&self) {
+        self.parsed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.update(|p, _| p.pages_done = p.pages_total);
+    }
+
+    fn chunked(&self, total: usize) {
+        self.update(|p, _| p.chunks_total = Some(total));
+    }
+
+    fn embedded(&self, chunks: usize) {
+        self.update(|p, _| p.chunks = chunks);
+    }
 }
 
 /// A progress callback (called from the ingest's tasks).
@@ -74,9 +312,9 @@ pub struct IngestContext {
 }
 
 impl IngestContext {
-    fn report(&self, stage: &'static str, chunks: usize) {
-        if let Some(p) = &self.progress {
-            p(Progress { stage, chunks });
+    fn report_progress(&self, p: Progress) {
+        if let Some(f) = &self.progress {
+            f(p);
         }
     }
 }
@@ -97,8 +335,10 @@ pub struct Answer {
 }
 
 /// Per-ingest conversion switches — docling's optional enrichment models
-/// (each needs its model files on disk; see download_dependencies.sh).
-/// Off by default: enrichment multiplies conversion time.
+/// (each needs its model files on disk; see download_dependencies.sh) and a
+/// collection's PDF/OCR choices. All off by default = the server's defaults
+/// (full layout pipeline, TableFormer on, OCR only where there is no text
+/// layer); enrichment multiplies conversion time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConvertOptions {
     /// Classify pictures (chart/logo/…) — `.models/picture_classifier.onnx`.
@@ -107,15 +347,124 @@ pub struct ConvertOptions {
     pub enrich_code: bool,
     /// Transcribe formulas to LaTeX with the CodeFormula VLM.
     pub enrich_formulas: bool,
+    /// The OCR recognizer for scanned pages.
+    pub ocr: OcrLanguage,
+    /// Skip TableFormer: tables keep the geometric reconstruction alone.
+    pub no_table_former: bool,
+    /// A PDF with a text layer is read from it alone, no layout model
+    /// (flat paragraphs, fast); a scanned one still gets the full pipeline
+    /// — docling's text-layer-only mode in its `auto` form.
+    pub text_layer_auto: bool,
+    /// OCR every PDF page from its image, ignoring the text layer —
+    /// docling's `force_full_page_ocr` (layers that exist but lie).
+    pub force_ocr: bool,
+}
+
+/// The OCR recognizer a conversion reads scanned pages with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OcrLanguage {
+    /// The server's (`RAG_OCR_LANG`).
+    #[default]
+    Server,
+    /// PP-OCR's English recognizer.
+    En,
+    /// PP-OCR's multilingual (Chinese + Latin) recognizer.
+    Ch,
+    /// Russian + English through Tesseract: the PP-OCR models read no
+    /// Cyrillic. The docling-rag images bundle Tesseract with its language
+    /// models; elsewhere `tesseract` must be on `PATH` (`DOCLING_TESSERACT`).
+    Cyrillic,
+    /// Tesseract's Cyrillic *script* model: every Cyrillic language, the
+    /// pre-1918 Russian orthography's `і` included (Ukrainian, Belarusian,
+    /// old books). No Tesseract model carries `ѣ`; it reads as `ћ`/`ъ`/`б`.
+    CyrillicScript,
+}
+
+/// The languages `tesseract --list-langs` reports (`DOCLING_TESSERACT`,
+/// `DOCLING_RS_TESSDATA_DIR` honored); `None` when it does not run.
+/// Cached once it ran: installing language data needs a restart.
+pub fn tesseract_langs() -> Option<Vec<String>> {
+    static LANGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    if let Some(l) = LANGS.get() {
+        return Some(l.clone());
+    }
+    let bin = docling_core::env::nonempty("DOCLING_TESSERACT").unwrap_or("tesseract".into());
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--list-langs");
+    if let Some(dir) = docling_core::env::nonempty("DOCLING_RS_TESSDATA_DIR") {
+        cmd.arg("--tessdata-dir").arg(dir);
+    }
+    let out = cmd.output().ok()?;
+    // Listed on stdout (older releases: stderr), after a header line.
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let langs: Vec<String> = text
+        .lines()
+        .filter(|l| !l.contains(' ') && !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .collect();
+    Some(LANGS.get_or_init(|| langs).clone())
+}
+
+/// The Cyrillic script model's name: `script/Cyrillic` in tessdata's own
+/// layout (the docling-rag images), `Cyrillic` where a distribution
+/// package put it beside the languages (Debian's tesseract-ocr-script-cyrl).
+fn cyrillic_script_lang() -> String {
+    tesseract_langs()
+        .and_then(|l| {
+            l.into_iter()
+                .find(|l| l == "script/Cyrillic" || l == "Cyrillic")
+        })
+        .unwrap_or_else(|| "script/Cyrillic".into())
+}
+
+impl OcrLanguage {
+    /// The spelling the collections API uses (`""` = the server's).
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "default" | "server" => Ok(Self::Server),
+            "en" | "english" => Ok(Self::En),
+            "ch" | "chinese" => Ok(Self::Ch),
+            "cyrillic" | "ru" | "rus" => Ok(Self::Cyrillic),
+            "cyrillic-old" | "cyrillic-script" | "script/cyrillic" => Ok(Self::CyrillicScript),
+            other => Err(RagError::config(format!(
+                "unknown OCR language '{other}' (en, ch, cyrillic, cyrillic-old, or empty for \
+                 the server's)"
+            ))),
+        }
+    }
 }
 
 impl ConvertOptions {
-    /// A converter with these enrichments enabled.
+    /// A converter with these switches.
     fn converter(self) -> DocumentConverter {
-        DocumentConverter::new()
+        let mut c = DocumentConverter::new()
             .do_picture_classification(self.enrich_pictures)
             .do_code_enrichment(self.enrich_code)
             .do_formula_enrichment(self.enrich_formulas)
+            .no_table_former(self.no_table_former);
+        if self.force_ocr {
+            c = c.force_full_page_ocr(true);
+        } else if self.text_layer_auto {
+            c = c.text_layer_only(docling::TextLayerOnly::Auto);
+        }
+        match self.ocr {
+            OcrLanguage::Server => c,
+            OcrLanguage::En => c.ocr_lang("en"),
+            OcrLanguage::Ch => c.ocr_lang("ch"),
+            OcrLanguage::Cyrillic => c.ocr_engine("tesseract").ocr_lang("rus+eng"),
+            OcrLanguage::CyrillicScript => {
+                c.ocr_engine("tesseract").ocr_lang(cyrillic_script_lang())
+            }
+        }
+    }
+
+    /// What a checkpoint taken under these options must match to resume.
+    fn signature(self) -> String {
+        format!("{self:?}")
     }
 }
 
@@ -143,6 +492,16 @@ impl Pipeline {
     /// migrated) — how the server shares one database between the pipeline
     /// and its own state ([`crate::store::open`]).
     pub fn with_store(cfg: &RagConfig, store: Arc<dyn VectorStore>) -> Result<Self> {
+        Self::build(cfg, store, None)
+    }
+
+    /// [`Self::with_store`] reusing `embedder` when given (one already
+    /// built for the same embedding configuration).
+    fn build(
+        cfg: &RagConfig,
+        store: Arc<dyn VectorStore>,
+        embedder: Option<Arc<dyn Embedder>>,
+    ) -> Result<Self> {
         // RAG_OCR_LANG maps onto docling-pdf's own language selector
         // (English is both defaults, so only `ch` needs forwarding) —
         // resolved once per process at first PDF use; explicit
@@ -152,8 +511,14 @@ impl Pipeline {
         {
             std::env::set_var("DOCLING_RS_OCR_LANG", "ch");
         }
+        apply_pdf_workers(cfg.pdf_workers);
         let source = source::from_config(cfg)?;
-        let embedder = embed::from_config(cfg)?;
+        let embedder = match embedder {
+            Some(e) => e,
+            None => {
+                Arc::new(embed::CachedEmbedder::new(embed::from_config(cfg)?)) as Arc<dyn Embedder>
+            }
+        };
         let chat = if cfg.llm_configured() {
             Some(llm::from_config(cfg)?)
         } else {
@@ -168,6 +533,8 @@ impl Pipeline {
             chat,
             chunker,
             bm25_cache: Arc::new(crate::retrieve::bm25::Bm25Cache::new()),
+            partial: Arc::default(),
+            warm: docling::WarmPipeline::new(),
         })
     }
 
@@ -176,9 +543,29 @@ impl Pipeline {
     /// settings changed at run time take effect (#1359). The store's
     /// backend, URL and embedding dimension cannot change this way.
     pub fn reconfigured(&self, cfg: &RagConfig) -> Result<Self> {
-        let mut p = Self::with_store(cfg, self.store.clone())?;
+        // The same embedding configuration keeps its embedder: a local
+        // model is not loaded again because the LLM's key changed.
+        let keep =
+            (embed::signature(cfg) == embed::signature(&self.cfg)).then(|| self.embedder.clone());
+        let mut p = Self::build(cfg, self.store.clone(), keep)?;
         p.bm25_cache = self.bm25_cache.clone();
+        p.partial = self.partial.clone();
+        p.warm = self.warm.clone();
         Ok(p)
+    }
+
+    /// The Markdown converted so far of a document being ingested (a PDF
+    /// streams it page by page); `None` once it is done or for one that is
+    /// not being ingested.
+    pub fn partial_markdown(&self, doc_id: &str) -> Option<String> {
+        let buf = self.partial.lock().unwrap().get(doc_id).cloned()?;
+        let text = buf.lock().unwrap().clone();
+        Some(text)
+    }
+
+    /// The embedder in force (shared; a local model is loaded once).
+    pub fn embedder(&self) -> &Arc<dyn Embedder> {
+        &self.embedder
     }
 
     /// The embedder's identity (`ollama:bge-m3`, …): vectors of two
@@ -290,41 +677,93 @@ impl Pipeline {
             "processing document"
         );
 
-        // Remove stale rows for this source first: leftovers from interrupted
-        // runs, or previous versions of a file whose content changed.
-        self.store.delete_documents_by_source(&r.uri).await?;
+        // A PDF converted in windows may resume where a restart cut an
+        // earlier ingest of these same bytes off.
+        let windowed = self.windowed_pages(r, &bytes);
+        let resume = match windowed {
+            Some(pages) => self.find_resume(r, &hash, pages, opts).await,
+            None => None,
+        };
+
+        let (mut doc, resume) = match resume {
+            Some(Resume {
+                mut doc,
+                checkpoint,
+                markdown,
+            }) => {
+                tracing::info!(
+                    uri = %r.uri,
+                    pages_done = checkpoint.pages_done,
+                    pages = checkpoint.pages_total,
+                    chunks = checkpoint.chunks,
+                    "resuming document from its checkpoint"
+                );
+                doc.collection_id = ctx.collection_id.clone();
+                (doc, Some((checkpoint, markdown)))
+            }
+            None => {
+                // Remove stale rows for this source first: leftovers from
+                // interrupted runs, or previous versions of a file whose
+                // content changed.
+                self.store.delete_documents_by_source(&r.uri).await?;
+                // The document row must exist before its chunks (FK). It is
+                // inserted with a sentinel hash — the real hash is written
+                // only on success, so an interrupted run can never satisfy
+                // the dedup check above and the document is reprocessed (or
+                // resumed) next time. Title is refined (first heading) and
+                // metrics attached with the final upsert.
+                let mut doc = Document::new(&r.uri, stem(&r.name), format!("pending:{hash}"))
+                    .with_metadata(serde_json::json!({ "source": r.uri }));
+                doc.collection_id = ctx.collection_id.clone();
+                self.store.upsert_document(&doc).await?;
+                (doc, None)
+            }
+        };
         // Everything below rewrites the corpus, so the keyword index built from
         // it is stale from here on — including the case where a re-ingested
         // document happens to produce exactly as many chunks as it replaced,
         // which the cache's count fingerprint alone would not notice.
         self.invalidate_keyword_index();
-
-        // The document row must exist before its chunks (FK). It is inserted
-        // with a sentinel hash — the real hash is written only on success, so an
-        // interrupted run can never satisfy the dedup check above and the
-        // document is reprocessed next time. Title is refined (first heading)
-        // and metrics attached with the final upsert.
-        let mut doc = Document::new(&r.uri, stem(&r.name), format!("pending:{hash}"))
-            .with_metadata(serde_json::json!({ "source": r.uri }));
-        doc.collection_id = ctx.collection_id.clone();
-        self.store.upsert_document(&doc).await?;
-        ctx.report("converting", 0);
+        let tracker = Tracker::new(ctx, &doc.id);
+        tracker.update(|_, _| {});
 
         // Run the staged pipeline; on failure roll back the document row and any
         // partially-inserted chunks so a retry reprocesses from scratch instead
         // of being skipped by the hash dedup.
-        let staged = match self.cfg.chunker {
-            crate::config::ChunkerKind::Window => {
-                self.ingest_streaming(r, &doc.id, bytes, opts, ctx).await
+        let staged = match (self.cfg.chunker, windowed) {
+            (crate::config::ChunkerKind::Window, Some(pages)) => {
+                self.ingest_windowed(r, &doc, bytes, opts, &tracker, pages, resume)
+                    .await
+            }
+            (crate::config::ChunkerKind::Window, None) => {
+                self.ingest_streaming(r, &doc.id, bytes, opts, &tracker)
+                    .await
             }
             // docling's chunkers walk the finished document tree, so conversion
             // is whole-document — but the chunks stream into embedding as the
             // chunkers produce them.
-            _ => self.ingest_docling(r, &doc.id, bytes, opts, ctx).await,
+            _ => self.ingest_docling(r, &doc.id, bytes, opts, &tracker).await,
         };
         let out = match staged {
             Ok(out) => out,
             Err(e) => {
+                // A checkpointed document whose embedder or store failed
+                // (a server down, not the document) keeps its checkpoint:
+                // the next attempt resumes. A document that does not
+                // convert is rolled back — resuming it would fail again.
+                if windowed.is_some() && !matches!(e, RagError::Conversion(_)) {
+                    let checkpointed = self
+                        .store
+                        .get_document(&doc.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|d| d.metadata.get("checkpoint").is_some());
+                    if checkpointed {
+                        tracing::warn!(uri = %r.uri, error = %e, "ingest failed; its checkpoint is kept to resume");
+                        return Err(e);
+                    }
+                }
                 if let Err(del) = self.store.delete_document(&doc.id).await {
                     tracing::warn!(uri = %r.uri, error = %del, "rollback of failed ingest also failed");
                 }
@@ -409,12 +848,13 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
-        ctx: &IngestContext,
+        tracker: &Arc<Tracker>,
     ) -> Result<StagedOutcome> {
-        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
+        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Work>(4);
+        let embed_worker = self.spawn_embed_worker(chunk_rx, tracker.clone(), None);
 
         let name = r.name.clone();
+        let track = tracker.clone();
         let kind = self.cfg.chunker;
         let tokenizer = self.cfg.chunk_tokenizer.clone();
         let max_tokens = self.cfg.chunk_size;
@@ -432,6 +872,8 @@ impl Pipeline {
                 .convert(src)
                 .map_err(|e| RagError::Conversion(e.to_string()))?;
             let parse_secs = t.elapsed().as_secs_f64();
+            track.parsed();
+            let mut cut = 0usize;
             let markdown = result.document.export_to_markdown();
 
             const BATCH: usize = 64;
@@ -450,20 +892,22 @@ impl Pipeline {
                 max_tokens,
                 &mut |chunk| {
                     backlog.push(chunk);
+                    cut += 1;
                     if backlog.len() < BATCH {
                         return true;
                     }
                     let ts = std::time::Instant::now();
                     // A send failure means the embed worker died; its error wins.
                     disconnected = chunk_tx
-                        .blocking_send(std::mem::take(&mut backlog))
+                        .blocking_send(Work::Chunks(std::mem::take(&mut backlog)))
                         .is_err();
                     send_secs += ts.elapsed().as_secs_f64();
                     !disconnected
                 },
             )?;
+            track.chunked(cut);
             if !disconnected && !backlog.is_empty() {
-                let _ = chunk_tx.blocking_send(backlog);
+                let _ = chunk_tx.blocking_send(Work::Chunks(backlog));
             }
             let chunk_secs = (t.elapsed().as_secs_f64() - send_secs).max(0.0);
             Ok((pages, parse_secs, chunk_secs, markdown))
@@ -490,20 +934,93 @@ impl Pipeline {
 
     /// Spawn the embed + insert worker: chunk batches from `rx` are embedded
     /// and stored concurrently with whatever stage produces them. Resolves to
-    /// `(embed_secs, embedded_words, chunks_inserted)` once `rx` closes.
+    /// `(embed_secs, embedded_words, chunks_inserted)` once `rx` closes —
+    /// totals, a resumed ingest's earlier sessions included.
+    ///
+    /// Without `hold` each batch is stored once embedded; with it the
+    /// embedded chunks wait for the next [`Work::Checkpoint`] (stored, then
+    /// the checkpoint) or [`Work::Finish`] — a channel closed without either
+    /// is a failed ingest, and what it held is dropped.
     fn spawn_embed_worker(
         &self,
-        mut rx: tokio::sync::mpsc::Receiver<Vec<crate::model::Chunk>>,
-        ctx: IngestContext,
+        mut rx: tokio::sync::mpsc::Receiver<Work>,
+        tracker: Arc<Tracker>,
+        hold: Option<Hold>,
     ) -> tokio::task::JoinHandle<Result<(f64, usize, usize)>> {
         let embedder = self.embedder.clone();
         let store = self.store.clone();
         tokio::spawn(async move {
-            let (mut embed_secs, mut embedded_words, mut n_chunks) = (0.0f64, 0usize, 0usize);
-            while let Some(mut batch) = rx.recv().await {
+            let (mut embed_secs, mut embedded_words, mut n_chunks) = match &hold {
+                Some(h) => (h.base.embed_secs, h.base.embedded_words, h.base.chunks),
+                None => (0.0f64, 0usize, 0usize),
+            };
+            let mut held: Vec<crate::model::Chunk> = Vec::new();
+            while let Some(work) = rx.recv().await {
+                let mut batch = match work {
+                    Work::Chunks(batch) => batch,
+                    Work::Finish => {
+                        if !held.is_empty() {
+                            store.insert_chunks(&held).await?;
+                            held.clear();
+                        }
+                        continue;
+                    }
+                    Work::Checkpoint(done) => {
+                        let Some(h) = &hold else { continue };
+                        if !held.is_empty() {
+                            store.insert_chunks(&held).await?;
+                            held.clear();
+                        }
+                        if done.chunker_state.ordinal != n_chunks as i64 {
+                            // Cannot happen (every chunk cut is sent before
+                            // its checkpoint); a checkpoint that did not count
+                            // the stored chunks exactly would resume wrong.
+                            tracing::warn!(
+                                doc = %h.doc.id,
+                                cut = done.chunker_state.ordinal,
+                                stored = n_chunks,
+                                "checkpoint skipped: chunk count mismatch"
+                            );
+                            continue;
+                        }
+                        let cp = Checkpoint {
+                            pages_done: done.pages_done,
+                            chunks: n_chunks,
+                            chunker_state: done.chunker_state,
+                            parse_secs: done.parse_secs,
+                            chunk_secs: done.chunk_secs,
+                            embed_secs,
+                            embedded_words,
+                            ..h.base.clone()
+                        };
+                        let mut doc = h.doc.clone();
+                        doc.metadata = serde_json::json!({
+                            "source": doc.source_uri,
+                            "checkpoint": cp,
+                            "markdown": done.markdown,
+                        });
+                        store.upsert_document(&doc).await?;
+                        tracing::debug!(
+                            doc = %doc.id,
+                            pages = cp.pages_done,
+                            chunks = cp.chunks,
+                            "ingest checkpoint"
+                        );
+                        continue;
+                    }
+                };
                 let texts: Vec<String> = batch.iter().map(|c| c.text.clone()).collect();
                 let t = std::time::Instant::now();
-                let embeddings = embedder.embed(&texts).await?;
+                // Embedded EMBED_STEP texts per request: a local model
+                // serving one request at a time (Ollama) then interleaves a
+                // search's query between two short requests instead of
+                // queueing it behind a whole batch, and the progress moves
+                // with each step.
+                let mut embeddings = Vec::with_capacity(texts.len());
+                for step in texts.chunks(EMBED_STEP) {
+                    embeddings.extend(embedder.embed(step).await?);
+                    tracker.embedded(n_chunks + embeddings.len());
+                }
                 embed_secs += t.elapsed().as_secs_f64();
                 if embeddings.len() != batch.len() {
                     return Err(RagError::Embedding("embedding count mismatch".into()));
@@ -516,8 +1033,12 @@ impl Pipeline {
                     .map(|t| t.split_whitespace().count())
                     .sum::<usize>();
                 n_chunks += batch.len();
-                store.insert_chunks(&batch).await?;
-                ctx.report("embedding", n_chunks);
+                if hold.is_some() {
+                    held.extend(batch);
+                } else {
+                    store.insert_chunks(&batch).await?;
+                }
+                tracker.embedded(n_chunks);
             }
             Ok((embed_secs, embedded_words, n_chunks))
         })
@@ -530,17 +1051,22 @@ impl Pipeline {
         doc_id: &str,
         bytes: Vec<u8>,
         opts: ConvertOptions,
-        ctx: &IngestContext,
+        tracker: &Arc<Tracker>,
     ) -> Result<StagedOutcome> {
         // --- Stage 1: parser thread. Streams Markdown pieces as converted.
         // Bounded channel: a slow consumer applies backpressure to the converter.
         let (md_tx, mut md_rx) = tokio::sync::mpsc::channel::<String>(16);
         let name = r.name.clone();
+        let track = tracker.clone();
         let parser = tokio::task::spawn_blocking(move || -> Result<(Option<usize>, f64)> {
             let ext = name.rsplit('.').next().unwrap_or("");
             let fmt = InputFormat::from_extension(ext)
                 .ok_or_else(|| RagError::Conversion(format!("unsupported extension '.{ext}'")))?;
             let pages = metrics::count_pages(fmt, &bytes);
+            // A PDF streams one piece per page: progress by pages. Other
+            // formats arrive in one piece.
+            let per_page = fmt == InputFormat::Pdf;
+            track.pages(pages.filter(|_| per_page));
             let src = SourceDocument::from_bytes(name, fmt, bytes);
             let mut stream = opts
                 .converter()
@@ -555,6 +1081,9 @@ impl Pipeline {
                 parse_secs += t.elapsed().as_secs_f64();
                 match item {
                     Some(Ok(piece)) => {
+                        if per_page {
+                            track.page_done();
+                        }
                         if md_tx.blocking_send(piece).is_err() {
                             break; // consumer failed; its error wins
                         }
@@ -563,16 +1092,18 @@ impl Pipeline {
                     None => break,
                 }
             }
+            track.parsed();
             Ok((pages, parse_secs))
         });
 
         // --- Stage 2: incremental chunking; completed chunks go to the embedder.
         // --- Stage 3: embed + insert worker, concurrent with stages 1 and 2.
-        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Vec<crate::model::Chunk>>(4);
-        let embed_worker = self.spawn_embed_worker(chunk_rx, ctx.clone());
+        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Work>(4);
+        let embed_worker = self.spawn_embed_worker(chunk_rx, tracker.clone(), None);
+        let mut cut = 0usize;
 
         let mut streaming = self.chunker.streaming(doc_id);
-        let mut markdown = String::new();
+        let partial = PartialGuard::new(&self.partial, doc_id);
         let mut chunk_secs = 0.0f64;
         let mut backlog: Vec<crate::model::Chunk> = Vec::new();
         const BATCH: usize = 64;
@@ -581,11 +1112,12 @@ impl Pipeline {
             let t = std::time::Instant::now();
             let ready = streaming.push(&piece);
             chunk_secs += t.elapsed().as_secs_f64();
-            markdown.push_str(&piece);
+            partial.push(&piece);
+            cut += ready.len();
             backlog.extend(ready);
             while backlog.len() >= BATCH {
                 let batch: Vec<_> = backlog.drain(..BATCH).collect();
-                if chunk_tx.send(batch).await.is_err() {
+                if chunk_tx.send(Work::Chunks(batch)).await.is_err() {
                     consume_failed = true; // embed worker died; surface its error
                     break;
                 }
@@ -598,10 +1130,13 @@ impl Pipeline {
         drop(md_rx);
         if !consume_failed {
             let t = std::time::Instant::now();
-            backlog.extend(streaming.finish());
+            let rest = streaming.finish();
+            cut += rest.len();
+            backlog.extend(rest);
             chunk_secs += t.elapsed().as_secs_f64();
+            tracker.chunked(cut);
             for batch in backlog.chunks(BATCH) {
-                if chunk_tx.send(batch.to_vec()).await.is_err() {
+                if chunk_tx.send(Work::Chunks(batch.to_vec())).await.is_err() {
                     break;
                 }
             }
@@ -623,7 +1158,265 @@ impl Pipeline {
             embed_secs,
             embedded_words,
             chunks: n,
+            markdown: partial.take(),
+        })
+    }
+
+    /// The pages of a PDF this pipeline converts in windows, with
+    /// checkpoints ([`Self::ingest_windowed`]); `None` for everything else
+    /// (another format, the docling chunkers, windows off, no page count).
+    fn windowed_pages(&self, r: &SourceRef, bytes: &[u8]) -> Option<usize> {
+        if self.cfg.chunker != crate::config::ChunkerKind::Window || self.cfg.pdf_window_pages == 0
+        {
+            return None;
+        }
+        let ext = r.name.rsplit('.').next().unwrap_or("");
+        if InputFormat::from_extension(ext) != Some(InputFormat::Pdf) {
+            return None;
+        }
+        metrics::count_pages(InputFormat::Pdf, bytes).filter(|&n| n > 0)
+    }
+
+    /// The pending document a failed ingest of `uri` (content `hash`) left
+    /// with a checkpoint to resume from — the watcher keeps it (and its id
+    /// in the file's entry) instead of clearing the source.
+    pub async fn checkpointed(&self, uri: &str, hash: &str) -> Option<String> {
+        let id = self
+            .store
+            .find_document_by_hash(&format!("pending:{hash}"))
+            .await
+            .ok()??;
+        let d = self.store.get_document(&id).await.ok()??;
+        (d.source_uri == uri && d.metadata.get("checkpoint").is_some()).then_some(id)
+    }
+
+    /// The checkpoint an interrupted ingest of `r` (these bytes) left, when
+    /// it can be resumed here: the same file and page count, the same
+    /// embedder and chunker, and exactly the chunks it counts stored.
+    /// Anything else starts over (the caller deletes the leftovers).
+    async fn find_resume(
+        &self,
+        r: &SourceRef,
+        hash: &str,
+        pages: usize,
+        opts: ConvertOptions,
+    ) -> Option<Resume> {
+        let id = self
+            .store
+            .find_document_by_hash(&format!("pending:{hash}"))
+            .await
+            .ok()??;
+        let doc = self.store.get_document(&id).await.ok()??;
+        if doc.source_uri != r.uri {
+            return None;
+        }
+        let checkpoint: Checkpoint =
+            serde_json::from_value(doc.metadata.get("checkpoint")?.clone()).ok()?;
+        let markdown = doc.metadata.get("markdown")?.as_str()?.to_string();
+        let usable = checkpoint.v == CHECKPOINT_VERSION
+            && checkpoint.pages_total == pages
+            && checkpoint.pages_done < pages
+            && checkpoint.embedder == self.embedder_id()
+            && checkpoint.chunker == self.chunker.signature()
+            && checkpoint.convert == opts.signature()
+            && checkpoint.chunker_state.ordinal == checkpoint.chunks as i64;
+        if !usable {
+            tracing::info!(uri = %r.uri, "checkpoint not resumable here; starting over");
+            return None;
+        }
+        // A crash between storing a window's chunks and its checkpoint
+        // leaves more chunks than counted; they cannot be told apart.
+        let stored = self.store.count_chunks_for(&id).await.ok()?;
+        if stored != checkpoint.chunks {
+            tracing::info!(
+                uri = %r.uri,
+                stored,
+                counted = checkpoint.chunks,
+                "checkpoint does not match the stored chunks; starting over"
+            );
+            return None;
+        }
+        Some(Resume {
+            doc,
+            checkpoint,
             markdown,
+        })
+    }
+
+    /// A PDF converted [`RagConfig::pdf_window_pages`] pages at a time on
+    /// the shared warm pipeline: each window's Markdown is chunked and
+    /// embedded, and once its chunks are stored a [`Checkpoint`] is written
+    /// to the pending document, so a restart resumes at the next window.
+    /// The page workers convert each window in parallel (`RAG_PDF_WORKERS`).
+    ///
+    /// Divergence from the one-pass stream: each window is its own
+    /// conversion, so docling's cross-page passes (a paragraph or table
+    /// continued over a page break) do not join across a window boundary —
+    /// at most one seam per window, which retrieval does not notice.
+    #[allow(clippy::too_many_arguments)]
+    async fn ingest_windowed(
+        &self,
+        r: &SourceRef,
+        doc: &Document,
+        bytes: Vec<u8>,
+        opts: ConvertOptions,
+        tracker: &Arc<Tracker>,
+        pages_total: usize,
+        resume: Option<(Checkpoint, String)>,
+    ) -> Result<StagedOutcome> {
+        let window = self.cfg.pdf_window_pages.max(1);
+        let base = match &resume {
+            Some((cp, _)) => cp.clone(),
+            None => Checkpoint {
+                v: CHECKPOINT_VERSION,
+                pages_done: 0,
+                pages_total,
+                chunks: 0,
+                embedder: self.embedder_id(),
+                chunker: self.chunker.signature(),
+                convert: opts.signature(),
+                chunker_state: ChunkerState::default(),
+                parse_secs: 0.0,
+                chunk_secs: 0.0,
+                embed_secs: 0.0,
+                embedded_words: 0,
+            },
+        };
+        tracker.pages(Some(pages_total));
+        tracker.set_pages_done(base.pages_done);
+        tracker.embedded(base.chunks);
+
+        // --- Stage 1: one conversion per window on a blocking thread.
+        let (md_tx, mut md_rx) = tokio::sync::mpsc::channel::<(String, usize, f64)>(1);
+        let name = r.name.clone();
+        let track = tracker.clone();
+        let warm = self.warm.clone();
+        let first_page = base.pages_done + 1;
+        let parser = tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut first = first_page;
+            while first <= pages_total {
+                let last = (first + window - 1).min(pages_total);
+                let page_track = track.clone();
+                let before = first - 1;
+                let on_page: docling::ProgressCallback = Arc::new(move |e| {
+                    if let docling::ProgressKind::PageCompleted {
+                        completed_pages, ..
+                    } = e.kind
+                    {
+                        page_track.set_pages_done(before + completed_pages);
+                    }
+                });
+                let converter = opts
+                    .converter()
+                    .warm_pipeline(&warm)
+                    .page_range(first, last)
+                    .progress_callback(on_page);
+                let src = SourceDocument::from_bytes(name.clone(), InputFormat::Pdf, bytes.clone());
+                let t = std::time::Instant::now();
+                let result = converter
+                    .convert(src)
+                    .map_err(|e| RagError::Conversion(e.to_string()))?;
+                let secs = t.elapsed().as_secs_f64();
+                let markdown = result.document.export_to_markdown();
+                if md_tx.blocking_send((markdown, last, secs)).is_err() {
+                    break; // consumer failed; its error wins
+                }
+                first = last + 1;
+            }
+            Ok(())
+        });
+
+        // --- Stages 2 + 3: chunk each window; the worker embeds, stores
+        // and checkpoints.
+        let (work_tx, work_rx) = tokio::sync::mpsc::channel::<Work>(4);
+        let embed_worker = self.spawn_embed_worker(
+            work_rx,
+            tracker.clone(),
+            Some(Hold {
+                doc: doc.clone(),
+                base: base.clone(),
+            }),
+        );
+        let (mut streaming, prior) = match resume {
+            Some((cp, markdown)) => (self.chunker.resume(&doc.id, cp.chunker_state), markdown),
+            None => (self.chunker.streaming(&doc.id), String::new()),
+        };
+        let partial = PartialGuard::new(&self.partial, &doc.id);
+        partial.push(&prior);
+        let (mut parse_secs, mut chunk_secs) = (base.parse_secs, base.chunk_secs);
+        let mut cut = base.chunks;
+        const BATCH: usize = 64;
+        let mut worker_gone = false;
+        'windows: while let Some((markdown, last, secs)) = md_rx.recv().await {
+            parse_secs += secs;
+            let piece = format!("{}{markdown}", partial.separator());
+            let t = std::time::Instant::now();
+            let ready = streaming.push(&piece);
+            chunk_secs += t.elapsed().as_secs_f64();
+            partial.push(&piece);
+            cut += ready.len();
+            for batch in ready.chunks(BATCH) {
+                if work_tx.send(Work::Chunks(batch.to_vec())).await.is_err() {
+                    worker_gone = true;
+                    break 'windows;
+                }
+            }
+            if last < pages_total {
+                let done = WindowDone {
+                    pages_done: last,
+                    chunker_state: streaming.state(),
+                    markdown: partial.text(),
+                    parse_secs,
+                    chunk_secs,
+                };
+                if work_tx
+                    .send(Work::Checkpoint(Box::new(done)))
+                    .await
+                    .is_err()
+                {
+                    worker_gone = true;
+                    break;
+                }
+            }
+        }
+        drop(md_rx);
+        // The parser's error (a bad page) wins; the worker then drops what
+        // it holds, leaving the last checkpoint intact.
+        let parsed = parser
+            .await
+            .map_err(|e| RagError::Conversion(format!("convert join: {e}")));
+        if let Err(e) | Ok(Err(e)) = parsed {
+            drop(work_tx);
+            let _ = embed_worker.await;
+            return Err(e);
+        }
+        tracker.parsed();
+        if !worker_gone {
+            let t = std::time::Instant::now();
+            let rest = streaming.finish();
+            chunk_secs += t.elapsed().as_secs_f64();
+            cut += rest.len();
+            tracker.chunked(cut);
+            for batch in rest.chunks(BATCH) {
+                if work_tx.send(Work::Chunks(batch.to_vec())).await.is_err() {
+                    break;
+                }
+            }
+            let _ = work_tx.send(Work::Finish).await;
+        }
+        drop(work_tx);
+        let (embed_secs, embedded_words, n) = embed_worker
+            .await
+            .map_err(|e| RagError::Embedding(format!("embed join: {e}")))??;
+
+        Ok(StagedOutcome {
+            pages: Some(pages_total),
+            parse_secs,
+            chunk_secs,
+            embed_secs,
+            embedded_words,
+            chunks: n,
+            markdown: partial.take(),
         })
     }
 
@@ -729,9 +1522,11 @@ impl Pipeline {
                       reply with the passage numbers ordered from most to least \
                       relevant, comma-separated, and nothing else.";
         let user = format!("Query: {query}\n\nPassages:\n{passages}");
-        let reply = chat
-            .complete(&[Message::system(system), Message::user(&user)])
-            .await?;
+        let reply = crate::timing::timed(
+            crate::timing::Stage::Rerank,
+            chat.complete(&[Message::system(system), Message::user(&user)]),
+        )
+        .await?;
         Ok(apply_ranking(hits, &reply, k))
     }
 
@@ -772,9 +1567,11 @@ impl Pipeline {
                               query, resolving references to the conversation. Reply with \
                               the query only.";
                 let user = format!("Conversation:\n{transcript}\n\nLast question: {question}");
-                let q = chat
-                    .complete(&[Message::system(system), Message::user(&user)])
-                    .await?;
+                let q = crate::timing::timed(
+                    crate::timing::Stage::LlmQuery,
+                    chat.complete(&[Message::system(system), Message::user(&user)]),
+                )
+                .await?;
                 let q = q.trim().trim_matches('"').trim();
                 if q.is_empty() {
                     question.clone()
@@ -815,7 +1612,8 @@ impl Pipeline {
         messages.push(Message::user(format!(
             "Passages:\n{context}\n\nQuestion: {question}"
         )));
-        let text = chat.complete(&messages).await?;
+        let text =
+            crate::timing::timed(crate::timing::Stage::LlmAnswer, chat.complete(&messages)).await?;
         Ok((query, Some(text), hits))
     }
 }
@@ -858,6 +1656,22 @@ fn apply_ranking(hits: Vec<Scored>, reply: &str, k: usize) -> Vec<Scored> {
 /// Mirror a parsed document into the output folder: `<dir>/<rel_path>.md`, with
 /// the source's directory structure preserved and `.md` always appended
 /// (`report.pdf` → `report.pdf.md`, `notes.md` → `notes.md.md`).
+/// `RAG_PDF_WORKERS` / `ingest.pdf_workers` onto docling-pdf's own
+/// `DOCLING_RS_PDF_WORKERS`, which every conversion reads as it starts its
+/// page pool — so a changed setting reaches the next document. Unset puts
+/// back what the process started with (docling's own sizing, or the
+/// operator's explicit `DOCLING_RS_PDF_WORKERS`).
+fn apply_pdf_workers(workers: Option<usize>) {
+    const VAR: &str = "DOCLING_RS_PDF_WORKERS";
+    static ORIGINAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let original = ORIGINAL.get_or_init(|| std::env::var(VAR).ok());
+    match (workers, original) {
+        (Some(n), _) => std::env::set_var(VAR, n.to_string()),
+        (None, Some(v)) => std::env::set_var(VAR, v),
+        (None, None) => std::env::remove_var(VAR),
+    }
+}
+
 async fn dump_markdown(dir: &str, rel_path: &str, markdown: &str) -> Result<()> {
     // Never let a hostile rel_path escape the output root.
     let rel: std::path::PathBuf = std::path::Path::new(rel_path)

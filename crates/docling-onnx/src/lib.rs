@@ -1002,6 +1002,44 @@ fn cuda_usable() -> bool {
     })
 }
 
+/// The provider this process's ML sessions run on, for a log line or a
+/// status page: `cpu`, `cuda`, `tensorrt`, `directml`, `coreml` or
+/// `xnnpack` — and, when `auto` found a GPU provider compiled in that did
+/// not initialize, `cpu` with that reason (an `auto` CUDA build on a host
+/// without a usable device or its libraries converts on CPU silently
+/// otherwise). Probes like the session policies do, once per process (the
+/// probe's CUDA context is the one later sessions reuse); a provider named
+/// outright is reported as named — its sessions fail loudly if it does not
+/// start.
+pub fn effective_provider() -> String {
+    let name = match choice() {
+        Ep::Cpu => "cpu",
+        Ep::Cuda => "cuda",
+        Ep::TensorRt => "tensorrt",
+        Ep::DirectMl => "directml",
+        Ep::CoreMl => "coreml",
+        Ep::Xnnpack => "xnnpack",
+        Ep::Auto => {
+            if cuda_class_chosen() && cuda_usable() {
+                "cuda"
+            } else if is_directml() {
+                "directml"
+            } else if in_auto(Ep::CoreMl) {
+                "coreml"
+            } else if in_auto(Ep::Xnnpack) {
+                "xnnpack"
+            } else if cuda_class_chosen() {
+                return "cpu (the CUDA provider did not initialize: no usable device, driver \
+                        or CUDA/cuDNN libraries)"
+                    .into();
+            } else {
+                "cpu"
+            }
+        }
+    };
+    name.into()
+}
+
 /// Whether DirectML is the provider the sessions run on (#840): named
 /// outright (`DOCLING_RS_EP=directml`, which fails loudly without a device),
 /// or `auto` with it compiled in, no CUDA-class provider ahead of it that
@@ -2030,6 +2068,22 @@ mod cuda_option_tests {
         assert_eq!(warnings.len(), 4, "{warnings:?}");
         // Each names the variable and the value it rejected.
         assert!(warnings.iter().all(|w| w.contains("=\"")), "{warnings:?}");
+    }
+
+    /// A build without a GPU provider says it runs on the CPU.
+    #[test]
+    #[cfg(not(any(
+        feature = "cuda",
+        feature = "tensorrt",
+        feature = "directml",
+        feature = "coreml",
+        feature = "xnnpack"
+    )))]
+    fn a_cpu_build_reports_cpu() {
+        // No GPU provider compiled in: `auto` and unset both resolve to CPU.
+        if docling_core::env::nonempty("DOCLING_RS_EP").is_none() {
+            assert_eq!(super::effective_provider(), "cpu");
+        }
     }
 
     /// The hand-encoded probe graph is a model ONNX Runtime accepts (on the

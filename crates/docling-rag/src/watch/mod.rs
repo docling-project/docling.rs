@@ -35,7 +35,7 @@ use crate::collections::{self, Collection, CollectionStatus};
 use crate::events::Event;
 use crate::meta;
 use crate::model::content_hash;
-use crate::pipeline::{ConvertOptions, IngestContext, IngestOutcome};
+use crate::pipeline::{IngestContext, IngestOutcome};
 use crate::source::SourceRef;
 use crate::{RagError, Result};
 use async_trait::async_trait;
@@ -151,7 +151,9 @@ pub async fn sync(app: &Arc<App>, collection_id: &str, trigger: &str) -> Result<
         Event::new("collection.sync_started", json!({ "trigger": trigger })).collection(&c.id),
     );
 
+    app.live_begin(&c.id);
     let result = run(app, &c).await;
+    app.live_end(&c.id);
 
     let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
     status.last_sync_finished = Some(crate::model::now_rfc3339());
@@ -210,6 +212,15 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         .into_iter()
         .filter_map(|(uri, v)| serde_json::from_value(v).ok().map(|s| (uri, s)))
         .collect();
+    // The counters as the file index has them now (an earlier sync may
+    // have stopped before storing its own).
+    {
+        let mut status = collections::status(app.meta.as_ref(), &c.id).await?;
+        status.files = index.len();
+        status.indexed = index.values().filter(|f| f.status == "indexed").count();
+        status.failed = index.values().filter(|f| f.status == "failed").count();
+        collections::put_status(app.meta.as_ref(), &c.id, &status).await?;
+    }
 
     let gone: Vec<String> = index
         .keys()
@@ -221,6 +232,11 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         match index.get(uri) {
             None => added.push(e.clone()),
             Some(s) if s.version != e.version => changed.push(e.clone()),
+            // Failed with a document kept — a PDF's checkpoint after its
+            // embedder or store failed, or a previous version a read
+            // failure left in place: retried every sync, not only when the
+            // file changes.
+            Some(s) if s.status == "failed" && s.doc_id.is_some() => changed.push(e.clone()),
             Some(s) if s.rel_path != e.rel_path => moved.push(e.clone()),
             Some(_) => {}
         }
@@ -237,6 +253,7 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
             report.renamed += 1;
         }
     }
+    app.live_update(&c.id, |l| l.queued = added.len() + changed.len());
     app.bus.publish(
         Event::new(
             "source.change_detected",
@@ -357,8 +374,47 @@ enum Outcome {
     Failed,
 }
 
-/// Read, then index / record / rename one new or changed file.
+/// [`process_entry_inner`], counted in the collection's live sync state.
 async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
+    let (app, cid, uri) = (job.app.clone(), job.collection.id.clone(), e.uri.clone());
+    let before = job.index.lock().await.get(&uri).map(|s| s.status.clone());
+    let out = process_entry_inner(job, e).await;
+    app.live_update(&cid, |l| {
+        l.files.remove(&uri);
+        match &out {
+            Ok(Outcome::Failed) | Err(_) => l.failed += 1,
+            Ok(_) => l.done += 1,
+        }
+        // The counters as each file lands, until the sync stores them.
+        let after = match &out {
+            Ok(Outcome::Failed) => Some("failed"),
+            Ok(Outcome::Indexed | Outcome::Unchanged) => Some("indexed"),
+            // A rename moves an entry (the old one leaves); a store error
+            // records nothing.
+            Ok(Outcome::Renamed) | Err(_) => None,
+        };
+        if let Some(after) = after {
+            if before.is_none() {
+                l.files_delta += 1;
+            }
+            if before.as_deref() != Some(after) {
+                match before.as_deref() {
+                    Some("indexed") => l.indexed_delta -= 1,
+                    Some("failed") => l.failed_delta -= 1,
+                    _ => {}
+                }
+                match after {
+                    "indexed" => l.indexed_delta += 1,
+                    _ => l.failed_delta += 1,
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Read, then index / record / rename one new or changed file.
+async fn process_entry_inner(job: Arc<Job>, e: Entry) -> Result<Outcome> {
     let (app, c) = (&job.app, &job.collection);
     let _permit = app.ingest_permit().await;
     let previous = job.index.lock().await.get(&e.uri).cloned();
@@ -393,6 +449,19 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
             return Ok(Outcome::Renamed);
         }
     }
+    app.live_update(&c.id, |l| {
+        l.files.insert(
+            e.uri.clone(),
+            crate::app::LiveFile {
+                path: e.rel_path.clone(),
+                started_at: crate::model::now_rfc3339(),
+                progress: crate::pipeline::Progress {
+                    stage: "parsing",
+                    ..Default::default()
+                },
+            },
+        );
+    });
     app.bus.publish(
         Event::new("document.started", json!({ "path": e.rel_path }))
             .collection(&c.id)
@@ -406,7 +475,7 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
     let ctx = ingest_context(app, c, &e);
     let pipeline = app.pipeline();
     match pipeline
-        .ingest_document(&r, bytes, ConvertOptions::default(), &ctx)
+        .ingest_document(&r, bytes, c.conversion.options(), &ctx)
         .await
     {
         Ok(done) => {
@@ -439,9 +508,14 @@ async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
         Err(err) => {
             // An ingest replaces the rows of its source first and rolls its
             // own back on failure; drop whatever is left of the source
-            // anyway, so no document outlives its file entry.
-            pipeline.store().delete_documents_by_source(&e.uri).await?;
-            let s = fail(app, c, &e, Some(hash), None, &err.to_string()).await?;
+            // anyway, so no document outlives its file entry — except a
+            // checkpointed PDF whose embedder or store failed: the next
+            // sync resumes it.
+            let kept = pipeline.checkpointed(&e.uri, &hash).await;
+            if kept.is_none() {
+                pipeline.store().delete_documents_by_source(&e.uri).await?;
+            }
+            let s = fail(app, c, &e, Some(hash), kept, &err.to_string()).await?;
             job.index.lock().await.insert(e.uri.clone(), s);
             Ok(Outcome::Failed)
         }
@@ -454,15 +528,20 @@ fn ingest_context(app: &Arc<App>, c: &Collection, e: &Entry) -> IngestContext {
     if let Some(m) = e.modified {
         extra.insert("modified".into(), json!(m));
     }
-    let bus = app.bus.clone();
     let (cid, uri) = (c.id.clone(), e.uri.clone());
+    let app = app.clone();
     IngestContext {
         collection_id: Some(c.id.clone()),
         source_url: e.url.clone(),
         extra,
         keep_duplicates: true,
         progress: Some(Arc::new(move |p| {
-            bus.publish(
+            app.live_update(&cid, |l| {
+                if let Some(f) = l.files.get_mut(&uri) {
+                    f.progress = p.clone();
+                }
+            });
+            app.bus.publish(
                 Event::new("document.progress", json!(p))
                     .collection(&cid)
                     .uri(&uri),
@@ -608,6 +687,31 @@ async fn rename(
 
 /// Remove everything a collection indexed: its documents (chunks and
 /// vectors with them), its file index and its status.
+/// Mark every file of a collection for re-indexing — after its conversion
+/// settings changed: the next sync converts each file again, replacing its
+/// document as it goes (the old one stays searchable until then). Waits
+/// for a running sync, whose entries would otherwise overwrite these.
+pub async fn mark_for_reindex(app: &Arc<App>, collection_id: &str) -> Result<usize> {
+    let lock = app.sync_lock(collection_id);
+    let _guard = lock.lock().await;
+    let kind = files_kind(collection_id);
+    let files: Vec<(String, FileState)> = app
+        .meta
+        .meta_list(&kind)
+        .await?
+        .into_iter()
+        .filter_map(|(uri, v)| Some((uri, serde_json::from_value(v).ok()?)))
+        .collect();
+    for (uri, mut s) in files.iter().cloned() {
+        // No version matches "", and no hash means the content is not
+        // known to be indexed: the file is converted again.
+        s.version = String::new();
+        s.hash = None;
+        meta::put_typed(app.meta.as_ref(), &kind, &uri, &s).await?;
+    }
+    Ok(files.len())
+}
+
 pub async fn purge(app: &Arc<App>, collection_id: &str) -> Result<usize> {
     let lock = app.sync_lock(collection_id);
     let _guard = lock.lock().await;
@@ -697,10 +801,42 @@ impl Scheduler {
     }
 }
 
+/// Recount a collection's files / indexed / failed from its file index and
+/// store them (the counters are otherwise written when a sync ends, so an
+/// interrupted sync — a restart mid-way — left them behind the files it had
+/// indexed). The running sync's deltas start again from this count.
+pub async fn recount(app: &Arc<App>, collection_id: &str) -> Result<CollectionStatus> {
+    let files: Vec<FileState> =
+        meta::list_typed(app.meta.as_ref(), &files_kind(collection_id)).await?;
+    let mut status = collections::status(app.meta.as_ref(), collection_id).await?;
+    status.files = files.len();
+    status.indexed = files.iter().filter(|f| f.status == "indexed").count();
+    status.failed = files.iter().filter(|f| f.status == "failed").count();
+    collections::put_status(app.meta.as_ref(), collection_id, &status).await?;
+    app.live_update(collection_id, |l| {
+        l.files_delta = 0;
+        l.indexed_delta = 0;
+        l.failed_delta = 0;
+    });
+    Ok(status)
+}
+
 /// A collection with its status, as the API shows it.
 pub async fn with_status(app: &Arc<App>, c: &Collection) -> Result<serde_json::Value> {
-    let status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
+    let mut status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
+    let live = app.live(&c.id);
+    if let Some(l) = &live {
+        // Mid-sync: the stored counters (from the last sync's end) moved by
+        // the files that landed since.
+        let moved = |n: usize, d: i64| (n as i64 + d).max(0) as usize;
+        status.files = moved(status.files, l.files_delta);
+        status.indexed = moved(status.indexed, l.indexed_delta);
+        status.failed = moved(status.failed, l.failed_delta);
+    }
     let mut v = serde_json::to_value(c)?;
     v["status"] = serde_json::to_value(status)?;
+    if let Some(live) = live {
+        v["live"] = serde_json::to_value(live)?;
+    }
     Ok(v)
 }

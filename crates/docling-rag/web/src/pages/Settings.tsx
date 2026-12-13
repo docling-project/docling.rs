@@ -16,6 +16,11 @@ const GROUPS: { prefix: string; title: string; test?: "store" | "embed" | "llm";
   { prefix: "embed.", title: "Embedding model", test: "embed", note: "Changing the model rebuilds the index (vectors of two models do not mix)." },
   { prefix: "llm.", title: "LLM (answers, chat, multi-query, HyDE, rerank)", test: "llm" },
   { prefix: "google.", title: "Google Drive (OAuth client)" },
+  {
+    prefix: "ingest.",
+    title: "PDF conversion",
+    note: "A PDF is converted a window of pages at a time; after each window its chunks are stored with a checkpoint, so a restart resumes the document there. The pages of a window convert in parallel on the page workers.",
+  },
   { prefix: "retrieval.", title: "Search defaults" },
 ];
 
@@ -38,6 +43,27 @@ export function Settings() {
         The environment (<code>.env</code>) is the base; what you save here is stored in the server's database and
         overrides it. Secrets are stored sealed under <code>RAG_MASTER_KEY</code> and never shown again.
       </p>
+      {typeof view.read_only["ml.execution_provider"] === "string" && (
+        <div class="panel small">
+          Document conversion and the local embedder run on{" "}
+          <Badge tone={String(view.read_only["ml.execution_provider"]).startsWith("cpu") ? "muted" : "ok"}>
+            {String(view.read_only["ml.execution_provider"])}
+          </Badge>
+          <span class="muted"> · this build can use: {String(view.read_only["ml.compiled_providers"] ?? "cpu")}</span>
+          {String(view.read_only["ml.compiled_providers"] ?? "") === "cpu" && (
+            <div class="muted">
+              For an NVIDIA GPU, build with <code>--features cuda,onnx-embed</code> (CUDA 13, cuDNN 9) or use the{" "}
+              <code>docling-rs-rag-cuda</code> image.
+            </div>
+          )}
+        </div>
+      )}
+      {view.problem && (
+        <div class="panel err">
+          <b>Stored settings not applied:</b> {view.problem.message}
+          <div class="small">Reset them (or set working values) below: {view.problem.keys.join(", ")}.</div>
+        </div>
+      )}
       {GROUPS.map((g) => (
         <Group key={g.prefix} group={g} settings={view.settings.filter((s) => s.key.startsWith(g.prefix))} onSaved={setView} />
       ))}
@@ -132,6 +158,13 @@ function SettingRow(props: { s: Setting; value: string | null | undefined; onCha
         <div class="mono">{s.key}</div>
         <div class="small muted">
           <Badge tone={s.source === "stored" ? "accent" : s.source === "env" ? "ok" : "muted"}>{s.source}</Badge>{" "}
+          {s.held && (
+            <>
+              <Badge tone="bad" title="stored, but the server could not run with it; the value shown is the one in force">
+                not applied
+              </Badge>{" "}
+            </>
+          )}
           <span title="the environment variable">{s.env}</span>
         </div>
       </div>
@@ -141,7 +174,7 @@ function SettingRow(props: { s: Setting; value: string | null | undefined; onCha
             class="grow"
             type={s.secret ? "password" : "text"}
             value={shown}
-            placeholder={s.secret ? (s.set ? `set${s.display ? ` — ${s.display}` : ""} (type to replace)` : "not set") : ""}
+            placeholder={s.secret ? (s.set ? `set${s.display ? ` — ${s.display}` : ""} (type to replace)` : "not set") : "default"}
             onInput={(e) => props.onChange(e.currentTarget.value)}
             autoComplete="off"
           />

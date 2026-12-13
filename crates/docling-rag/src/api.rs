@@ -151,6 +151,9 @@ pub fn router_for(app: Arc<App>, keys: Vec<String>) -> Result<Router> {
         // /health — the page holds no data; every API call it makes carries
         // the key the user stored in localStorage.
         .route("/", get(web_app))
+        // Browsers ask for it on their own, without the key: answered here,
+        // not by the key check.
+        .route("/favicon.ico", get(favicon))
         .route("/health", get(health))
         // Google's redirect after consent: a browser navigation that carries
         // no API key; the one-time `state` of a started authorization is
@@ -413,6 +416,7 @@ async fn upload_document(
         enrich_pictures: params.enrich_pictures,
         enrich_code: params.enrich_code,
         enrich_formulas: params.enrich_formulas,
+        ..Default::default()
     };
     let pipeline = state.app.pipeline();
     match pipeline
@@ -497,6 +501,15 @@ async fn get_document(State(state): State<Arc<AppState>>, Path(id): Path<String>
             if let Some(obj) = body.as_object_mut() {
                 obj.insert("chunks".into(), json!(chunks));
                 obj.insert("processing".into(), json!(processing));
+                // A watched file being converted: its live progress.
+                let live = doc
+                    .collection_id
+                    .as_deref()
+                    .and_then(|c| state.app.live(c))
+                    .and_then(|l| l.files.get(&doc.source_uri).cloned());
+                if let Some(f) = live {
+                    obj.insert("live".into(), json!(f));
+                }
             }
             Ok(Json(body).into_response())
         }
@@ -529,10 +542,21 @@ async fn document_markdown(
             md.to_string(),
         )
             .into_response()),
-        None => Err(err(
-            StatusCode::NOT_FOUND,
-            "no stored markdown for this document (ingested before markdown was persisted — re-upload to backfill)",
-        )),
+        // Still converting: what is converted so far, marked partial.
+        None => match state.app.pipeline().partial_markdown(&doc.id) {
+            Some(md) => Ok((
+                [
+                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+                    (header::HeaderName::from_static("x-docling-partial"), "true"),
+                ],
+                md,
+            )
+                .into_response()),
+            None => Err(err(
+                StatusCode::NOT_FOUND,
+                "no stored markdown for this document (ingested before markdown was persisted — re-upload to backfill)",
+            )),
+        },
     }
 }
 
@@ -690,17 +714,15 @@ async fn run_search(state: Arc<AppState>, params: SearchParams) -> ApiResult {
         rerank: params.rerank,
         answer: params.answer,
     };
-    let (_, answer, hits) = state
-        .app
-        .pipeline()
-        .chat_in(&history, opts)
-        .await
-        .map_err(llm_or_internal)?;
+    let pipeline = state.app.pipeline();
+    let (outcome, timings) = crate::timing::measure(pipeline.chat_in(&history, opts)).await;
+    let (_, answer, hits) = outcome.map_err(llm_or_internal)?;
     let results = results_json(&state, &hits, params.extend).await;
     let mut out = json!({
         "query": params.query,
         "mode": mode.to_string(),
         "results": results,
+        "timings": timings,
     });
     if let Some(a) = answer {
         out["answer"] = json!(a);
@@ -744,6 +766,11 @@ fn settings_view(state: &AppState) -> serde_json::Value {
     let (docs, vectors) = store.backends();
     view["read_only"]["store.documents"] = json!(docs);
     view["read_only"]["store.vectors"] = json!(vectors);
+    // Where conversion and a local embedder run, and what this build could
+    // use (a CUDA build reports `cpu (…why)` when the GPU did not start).
+    view["read_only"]["ml.execution_provider"] = json!(docling_onnx::effective_provider());
+    view["read_only"]["ml.compiled_providers"] =
+        json!(docling_onnx::compiled_providers().join(", "));
     view["read_only"]["keyword_search"] = json!(if store.has_db_keyword_search() {
         "database"
     } else {
@@ -860,9 +887,10 @@ async fn create_collection(
         .await
         .map_err(internal)?;
     state.app.scheduler.start(&state.app, &c);
-    let body = crate::watch::with_status(&state.app, &c)
+    let mut body = crate::watch::with_status(&state.app, &c)
         .await
         .map_err(internal)?;
+    with_conversion_warning(&mut body, &c).await;
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
@@ -876,9 +904,12 @@ async fn get_collection(State(state): State<Arc<AppState>>, Path(id): Path<Strin
     .into_response())
 }
 
+/// `PUT /api/collections/{id}`; `?reindex=true` also converts every file
+/// again (after its conversion settings changed).
 async fn update_collection(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<ReindexParam>,
     Json(input): Json<CollectionInput>,
 ) -> ApiResult {
     let mut c = load_collection(&state, &id).await?;
@@ -889,12 +920,46 @@ async fn update_collection(
         .map_err(internal)?;
     // Restart its watcher: new root, filters or interval take effect now.
     state.app.scheduler.start(&state.app, &c);
-    Ok(Json(
-        crate::watch::with_status(&state.app, &c)
-            .await
-            .map_err(internal)?,
-    )
-    .into_response())
+    if q.reindex {
+        // Every file converted again under the new settings: marked once
+        // a running sync is done (in the background — that may take a
+        // while), then a sync is queued.
+        let (app, cid) = (state.app.clone(), c.id.clone());
+        tokio::spawn(async move {
+            match crate::watch::mark_for_reindex(&app, &cid).await {
+                Ok(n) => {
+                    tracing::info!(collection = %cid, files = n, "re-indexing the collection");
+                    if !app.scheduler.trigger(&cid) {
+                        if let Err(e) = crate::watch::sync(&app, &cid, "reindex").await {
+                            tracing::warn!(collection = %cid, error = %e, "re-index sync failed");
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(collection = %cid, error = %e, "re-index failed"),
+            }
+        });
+    }
+    let mut body = crate::watch::with_status(&state.app, &c)
+        .await
+        .map_err(internal)?;
+    with_conversion_warning(&mut body, &c).await;
+    Ok(Json(body).into_response())
+}
+
+/// A saved collection's response names what its conversion settings need
+/// and this server lacks (`warning`), so the web app can say so.
+async fn with_conversion_warning(body: &mut serde_json::Value, c: &Collection) {
+    let conversion = c.conversion.clone();
+    let problem = tokio::task::spawn_blocking(move || conversion.problem())
+        .await
+        .ok()
+        .flatten();
+    if let Some(problem) = problem {
+        tracing::warn!(collection = %c.id, "{problem}");
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("warning".into(), json!(problem));
+        }
+    }
 }
 
 /// `DELETE /api/collections/{id}`: stop watching and remove every document
@@ -924,6 +989,11 @@ async fn sync_collection(
     Query(q): Query<WaitParam>,
 ) -> ApiResult {
     let c = load_collection(&state, &id).await?;
+    // The counters right away, from the file index — also while a sync
+    // runs (the requested one waits for it).
+    crate::watch::recount(&state.app, &c.id)
+        .await
+        .map_err(internal)?;
     if q.wait || !state.app.scheduler.trigger(&c.id) {
         let report = crate::watch::sync(&state.app, &c.id, "manual")
             .await
@@ -1475,6 +1545,18 @@ async fn web_app() -> Response {
         .into_response()
 }
 
+/// The app's icon (the page also inlines it).
+async fn favicon() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#2563eb'/><path d='M9 8h8a7 7 0 0 1 0 14h-3v4H9z M14 13v4h3a2 2 0 0 0 0-4z' fill='white'/></svg>",
+    )
+        .into_response()
+}
+
 // -------------------------------------------------------- settings / tests
 
 #[derive(Debug, Deserialize)]
@@ -1521,7 +1603,14 @@ async fn test_settings(
                 ))
             }
             "embed" => {
-                let e = crate::embed::from_config(&cfg)?;
+                // The embedder in force when the test changes nothing about
+                // it: a local model is not loaded a second time.
+                let e =
+                    if crate::embed::signature(&cfg) == crate::embed::signature(current.config()) {
+                        current.embedder().clone()
+                    } else {
+                        crate::embed::from_config(&cfg)?
+                    };
                 let v = e.embed_one("docling-rag connection test").await?;
                 if v.len() == cfg.embed_dim {
                     Ok(format!("{}: {} dimensions", e.id(), v.len()))
@@ -1641,16 +1730,15 @@ async fn chat(State(state): State<Arc<AppState>>, Json(req): Json<ChatRequest>) 
         rerank: req.rerank,
         answer: req.answer,
     };
-    let (query, answer, hits) = pipeline
-        .chat_in(&req.messages, opts)
-        .await
-        .map_err(llm_or_internal)?;
+    let (outcome, timings) = crate::timing::measure(pipeline.chat_in(&req.messages, opts)).await;
+    let (query, answer, hits) = outcome.map_err(llm_or_internal)?;
     let citations = results_json(&state, &hits, req.extend).await;
     Ok(Json(json!({
         "query": query,
         "mode": mode.to_string(),
         "answer": answer,
         "citations": citations,
+        "timings": timings,
     }))
     .into_response())
 }

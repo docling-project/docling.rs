@@ -134,7 +134,7 @@ when the committed build is stale.
 | GET    | `/api/documents`      | all documents with metadata + processing metrics; with `offset` / `limit` one page `{documents, total}`, newest first, filtered by `collection`, `folder`, `ext`, `since`, `until`, `q` (title or path) |
 | POST   | `/api/documents`      | `?name=file.pdf` (+ optional `enrich_pictures`/`enrich_code`/`enrich_formulas=true`), raw file bytes as the body → full ingest (convert, chunk, embed); dedups identical content |
 | GET    | `/api/documents/{id}` | one document by id                              |
-| GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown` |
+| GET    | `/api/documents/{id}/markdown` | the parsed Markdown as stored at ingest, served as `text/markdown`; while the document still converts, the part converted so far with `X-Docling-Partial: true` (`GET /api/documents/{id}` then carries its `live` progress) |
 | DELETE | `/api/documents/{id}` | remove the document and all its chunks          |
 | GET    | `/api/search`         | `?q=…&mode=…&k=…` — mode: `vector`, `bm25`, `hybrid`, `multi-query`, `hyde` |
 | POST   | `/api/search`         | `{"query": "…", "mode": "hybrid", "top_k": 5, "answer": false, "extend": false, "rerank": false, "collection": "…"}` |
@@ -166,7 +166,11 @@ protocol, so any such endpoint works: OpenRouter with `RAG_LLM_API_KEY`
 ids or a list) restricts the search — and the answer — to those collections. Responses are JSON: `{query, mode, results: [{score, chunk, document}], answer?}` — `document` names the hit's document (`id`, `title`, `path`, `source_uri`, `source_url`).
 `"rerank": true` lets the LLM reorder three times `top_k` candidates and
 keeps `top_k` (one completion; numbers it leaves out keep their retrieval
-order). `POST /api/chat` answers the last user message of a conversation:
+order). Both answers carry `timings` — milliseconds per stage: `embed_ms`
+(the query's embedding; `embed_cached` counts those the query cache
+answered), `vector_ms`, `keyword_ms`, `llm_query_ms` (a chat rewrite,
+multi-query, HyDE), `rerank_ms`, `llm_answer_ms`, `total_ms` — which the
+web app shows under each answer. `POST /api/chat` answers the last user message of a conversation:
 with earlier turns it first rewrites the question into a standalone query
 (the answer reports it as `query`), then answers from the passages with the
 recent turns as context, citing `[n]` = `citations[n-1]`; `"answer": false`
@@ -306,7 +310,19 @@ the documents (newest first, the parsed Markdown left in the database);
 keyword search, vector search and the collection filter all run in the
 database; a collection's files are indexed in parallel up to
 `RAG_INGEST_CONCURRENCY`, each file's state stored as it finishes, so an
-interrupted sync resumes where it stopped. At 100 000 documents every
+interrupted sync resumes where it stopped. A large PDF resumes *inside*
+the document too: it converts `RAG_PDF_WINDOW_PAGES` pages at a time
+(default 25; `ingest.pdf_window_pages` in Settings, `0` = one pass), and
+once a window's chunks are stored a checkpoint — pages done, the chunker's
+state, the Markdown so far — is written to the pending document, so after
+a restart the same file continues at the next window instead of page 1
+(a changed file, embedder or chunker starts over). The PDF models load once
+per server and serve every document; the pages of a window convert in
+parallel on `RAG_PDF_WORKERS` page workers (`ingest.pdf_workers`; unset =
+docling's sizing: half the cores on the CPU, one under a CUDA GPU, where
+each extra worker is another set of models in GPU memory). Windows are
+separate conversions, so a paragraph or table running over a window's last
+page is split there — one seam per window. At 100 000 documents every
 search mode answers in 100–200 ms on SQLite and ~110 ms on PostgreSQL
 (vector search alone: 40 ms vs 2 ms — sqlite-vec compares every vector,
 pgvector walks an HNSW index, so a corpus past a few hundred thousand
@@ -318,6 +334,11 @@ chunks wants pgvector, Atlas or Pinecone); the numbers are in
 `docling-rag serve` keeps its own state in the same database (#1359): the
 settings changed at run time, the watched collections and their file
 indexes, the webhooks and their delivery log.
+
+While a collection syncs, `GET /api/collections` carries its `live` state —
+files queued and finished, and each file being converted with its stage and
+percentage (the web app shows them as progress bars); the file index itself
+is written as each file finishes.
 
 **Collections.** A collection is a source the server watches and keeps
 indexed — a directory on the server (`"kind": "folder"`, any mount works)
@@ -332,12 +353,38 @@ curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/collections
 ```
 
+**Conversion settings.** Each collection carries how its PDFs and images
+are converted — the web app's "PDF & image conversion" row, the WASM demo's
+switches:
+
+```json
+"conversion": {"ocr_lang": "cyrillic", "table_former": true,
+               "pdf_structure": true, "force_ocr": false}
+```
+
+`ocr_lang` is empty (the server's `RAG_OCR_LANG`), `en`, `ch` (PP-OCR),
+`cyrillic` (Tesseract `rus+eng` — the PP-OCR models read no Cyrillic) or
+`cyrillic-old` (Tesseract's `script/Cyrillic`: every Cyrillic language and the
+pre-1918 `і`; no Tesseract model knows `ѣ`, which reads as `ћ`/`ъ`). The
+docling-rag images bundle Tesseract with those models; a bare host needs
+`tesseract-ocr` + `tesseract-ocr-rus` / `-script-cyrl`, and a collection saved
+without them answers with a `warning`. `table_former: false` keeps the
+geometric table reconstruction alone; `pdf_structure: false` reads a PDF that
+has a text layer from it alone (no layout model — fast, flat paragraphs; a
+scan still gets the full pipeline); `force_ocr` OCRs every page from its
+image — what a scan carrying someone else's garbled OCR layer needs, since
+that layer is otherwise taken as the text. A change applies to files indexed
+afterwards; `PUT /api/collections/{id}?reindex=true` (the web app's
+checkbox) converts every file again, each document replaced as its file is
+done.
+
 Every `poll_secs` (or at `POST …/sync`) the server lists the folder and
 compares it with the collection's file index: new and changed files are
 converted and indexed, a file whose content reappears under another path is
 a rename (the document keeps its id and chunks), and a file that is gone
 takes its document, chunks and vectors with it. A file that fails to convert
-is recorded with its error and retried once it changes. Files docling cannot
+is recorded with its error and retried once it changes (a PDF whose embedder
+or store failed keeps its checkpoint and is retried every sync). Files docling cannot
 convert are not considered at all. Each document carries its collection
 (`collection_id`) and its way back to the source: `source_uri`, the path
 under the root (`metadata.path`), size and modification time, and a
@@ -380,6 +427,11 @@ tables are created if missing), embeds a sentence or asks the LLM for a word
   else, the store included, is set from the browser. If a stored store no
   longer opens, the server refuses to start and says so; start it once with
   `RAG_RESET_STORE_SETTINGS=1` to drop the `store.*` overrides.
+- A stored setting this build cannot run — `embed.provider = onnx` saved by
+  a build with `onnx-embed`, say — does not stop the server: it starts on
+  the environment's value plus every stored group that still builds, logs a
+  warning, and the settings view reports it (`problem`, `"held": true`; the
+  web app shows it on top of Settings) until it is changed or reset.
 - The server's own database, the embedding dimension, the HTTP address and
   the API keys stay environment-only. Secrets (`*.api_key`,
   `store.database_url`, `google.client_secret`, webhook secrets) are stored
@@ -399,8 +451,10 @@ headers):
 ```
 
 Types: `collection.sync_started`, `source.change_detected`,
-`document.queued`, `document.started`, `document.progress` (`stage`,
-`chunks`), `document.indexed` (`renamed_from` for a rename, `moved_from` for a file
+`document.queued`, `document.started`, `document.progress` (`stage` —
+`parsing`, `chunking`, `embedding` —, `pages_done` / `pages_total` for a
+PDF, `chunks` / `chunks_total`, `percent`: parsing and embedding weigh half
+each, under 100 until `document.indexed`), `document.indexed` (`renamed_from` for a rename, `moved_from` for a file
 renamed or moved in place), `document.failed` (`error`), `document.deleted`,
 `collection.sync_finished` (counts, seconds, `error`), `settings.changed`,
 `connection.created`, `connection.deleted`, `connection.error` (its
@@ -666,6 +720,13 @@ build without a usable GPU falls back to CPU per session:
 cargo build --release -p docling-rag --features cuda,onnx-embed
 DOCLING_RS_EP=cuda target/release/docling-rag ingest   # pin GPU (or auto/cpu)
 ```
+
+`docling-rag serve` logs where the models run at start (`ML execution
+provider provider=cuda compiled=["cpu", "cuda"]`), and the settings view
+says it too (`read_only.ml.execution_provider`; on top of the web app's
+Settings): a CUDA build that finds no usable GPU, driver or CUDA/cuDNN
+libraries reports `cpu (the CUDA provider did not initialize: …)` instead
+of converting on the CPU unnoticed.
 
 HTTP embedders (Ollama/Gemini) are unaffected — their GPU usage is the
 serving side's business. Runtime requirements match the CLI's CUDA build:

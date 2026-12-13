@@ -3,7 +3,8 @@
 // not index, and one document rendered from its Markdown.
 
 import { useEffect, useState } from "preact/hooks";
-import { del, get, upload, type Doc, type FileEntry } from "../api";
+import { del, get, markdown, upload, type Doc, type FileEntry, type Progress } from "../api";
+import { onEvent } from "../events";
 import { ago, Badge, Empty, errorText, Markdown, Pager, Spinner, toast, useDebounced } from "../ui";
 import { CollectionSelect, useCollections } from "./common";
 
@@ -140,8 +141,15 @@ function DocumentList() {
             <tbody style={{ opacity: busy ? 0.6 : 1 }}>
               {page.documents.map((d) => (
                 <tr key={d.id} class="click" onClick={() => (location.hash = `#/documents/${encodeURIComponent(d.id)}`)}>
-                  <td class="wrap">{d.title}</td>
-                  <td class="wrap mono">{d.metadata?.path ?? d.source_uri}</td>
+                  <td class="wrap">
+                    {d.title}{" "}
+                    {d.hash?.startsWith("pending:") && (
+                      <Badge tone="accent" title="being converted and embedded — see Collections for its progress">
+                        indexing…
+                      </Badge>
+                    )}
+                  </td>
+                  <td class="wrap mono">{d.metadata?.path ?? d.source_uri.replace(/^[a-z]+:\/\/\/?/, "/")}</td>
                   <td>{d.collection_id ? names[d.collection_id] ?? <span class="muted">—</span> : <span class="muted">upload</span>}</td>
                   <td class="muted" title={d.created_at}>
                     {ago(d.created_at)}
@@ -254,20 +262,48 @@ function when(v: unknown): string | undefined {
 
 function DocumentView(props: { id: string }) {
   const collections = useCollections();
-  const [doc, setDoc] = useState<Doc | null>(null);
-  const [md, setMd] = useState<string | null>(null);
+  const [doc, setDoc] = useState<(Doc & { live?: { progress: Progress }; processing?: boolean; chunks?: number }) | null>(null);
+  const [md, setMd] = useState<{ text: string; partial: boolean } | null | undefined>(undefined);
   const [error, setError] = useState("");
   const [raw, setRaw] = useState(false);
+  const [live, setLive] = useState<Progress | null>(null);
+  const [tick, setTick] = useState(0);
+
   useEffect(() => {
     setDoc(null);
-    setMd(null);
-    get<Doc>(`/api/documents/${encodeURIComponent(props.id)}`)
-      .then(setDoc)
-      .catch((e) => setError(errorText(e)));
-    get<string>(`/api/documents/${encodeURIComponent(props.id)}/markdown`)
-      .then((t) => setMd(typeof t === "string" ? t : JSON.stringify(t)))
-      .catch(() => setMd(""));
+    setMd(undefined);
+    setLive(null);
   }, [props.id]);
+  useEffect(() => {
+    get<Doc & { live?: { progress: Progress }; processing?: boolean }>(`/api/documents/${encodeURIComponent(props.id)}`)
+      .then((d) => {
+        setDoc(d);
+        setLive(d.live?.progress ?? null);
+      })
+      .catch((e) => setError(errorText(e)));
+    markdown(props.id)
+      .then(setMd)
+      .catch(() => setMd(null));
+  }, [props.id, tick]);
+  // While it converts: progress from the event stream, the content again
+  // every few seconds, everything once more when it is indexed.
+  const converting = !!(doc?.processing || live);
+  useEffect(() => {
+    if (!converting) return;
+    const t = setInterval(() => setTick((n) => n + 1), 4000);
+    const off = onEvent((e) => {
+      if (!doc || e.uri !== doc.source_uri) return;
+      if (e.type === "document.progress") setLive(e.data);
+      if (e.type === "document.indexed" || e.type === "document.failed") {
+        setLive(null);
+        setTick((n) => n + 1);
+      }
+    });
+    return () => {
+      clearInterval(t);
+      off();
+    };
+  }, [converting, doc?.source_uri]);
 
   async function remove() {
     if (!doc || !confirm(`Delete “${doc.title}” and its chunks from the index? A watched file is indexed again when it changes.`)) return;
@@ -282,6 +318,10 @@ function DocumentView(props: { id: string }) {
 
   if (error) return <div class="panel err">{error}</div>;
   if (!doc) return <Spinner />;
+  const stageText = (p: Progress) =>
+    [p.pages_total ? `page ${p.pages_done ?? 0}/${p.pages_total}` : "", p.stage !== "parsing" || p.chunks ? `${p.chunks}${p.chunks_total !== undefined ? `/${p.chunks_total}` : ""} chunks` : ""]
+      .filter(Boolean)
+      .join(" · ");
   const m = doc.metadata ?? {};
   const facts: [string, unknown][] = [
     ["Path", m.path],
@@ -312,6 +352,23 @@ function DocumentView(props: { id: string }) {
           </button>
         </div>
       </div>
+      {converting && (
+        <div class="panel live">
+          <div class="spread small">
+            <span>
+              <span class="spinner" style={{ width: "10px", height: "10px" }} /> Indexing —{" "}
+              <Badge tone="accent">{live?.stage ?? "starting"}</Badge> {live && stageText(live)}
+            </span>
+            <b>{live?.percent ?? 0}%</b>
+          </div>
+          <div class="bar">
+            <div class="fill" style={{ width: `${live?.percent ?? 0}%` }} />
+          </div>
+          <div class="muted small">
+            The passages stored so far are already searchable; the content below is what has been converted so far.
+          </div>
+        </div>
+      )}
       <div class="panel">
         <dl class="kv">
           {facts
@@ -335,14 +392,17 @@ function DocumentView(props: { id: string }) {
             {raw ? "rendered" : "Markdown source"}
           </button>
         </div>
-        {md === null ? (
+        {md === undefined ? (
           <Spinner />
-        ) : md === "" ? (
+        ) : md === null || (!md.text && !converting) ? (
           <Empty>No parsed Markdown stored for this document.</Empty>
-        ) : raw ? (
-          <pre style={{ whiteSpace: "pre-wrap" }}>{md}</pre>
+        ) : !md.text ? (
+          <Empty>Converting the first pages…</Empty>
         ) : (
-          <Markdown text={md} />
+          <>
+            {md.partial && <div class="muted small">Partial — the document is still converting.</div>}
+            {raw ? <pre style={{ whiteSpace: "pre-wrap" }}>{md.text}</pre> : <Markdown text={md.text} />}
+          </>
         )}
       </div>
     </>

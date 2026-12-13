@@ -104,3 +104,13 @@ td.wrap { word-break: break-word; }
   main { padding: 16px; }
   .setting { grid-template-columns: 1fr; }
 }
+.live { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.live-file { border-left: 3px solid var(--accent-soft); padding-left: 10px; }
+.bar { height: 6px; border-radius: 99px; background: var(--code); overflow: hidden; margin-top: 4px; }
+.bar .fill { height: 100%; background: var(--accent); transition: width .4s ease; }
+.bar .fill.bad { background: var(--bad); }
+.wrap { overflow-wrap: anywhere; }
+.panel.answer { border-left: 3px solid var(--accent); }
+.panel.answer .md { margin-top: 8px; }
+.timings { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin: 6px 0 2px; }
+.timings b { color: var(--text); font-weight: 600; }

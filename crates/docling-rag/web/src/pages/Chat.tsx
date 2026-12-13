@@ -4,12 +4,12 @@
 // and its source.
 
 import { useRef, useState } from "preact/hooks";
-import { post, prefs, setPref, type Hit } from "../api";
+import { post, prefs, setPref, type Hit, type Timings } from "../api";
 import { renderAnswer } from "../md";
 import { errorText, Spinner } from "../ui";
-import { CollectionSelect, HitView, LLM_MODES, MODES } from "./common";
+import { CollectionSelect, HitView, LLM_MODES, MODES, TimingsView } from "./common";
 
-type Turn = { role: "user" | "assistant"; content: string; citations?: Hit[]; query?: string; error?: boolean };
+type Turn = { role: "user" | "assistant"; content: string; citations?: Hit[]; query?: string; error?: boolean; timings?: Timings };
 
 export function Chat(props: { llm: boolean }) {
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -35,7 +35,7 @@ export function Chat(props: { llm: boolean }) {
     setBusy(true);
     setTimeout(() => end.current?.scrollIntoView({ behavior: "smooth" }), 0);
     try {
-      const r = await post<{ answer: string | null; citations: Hit[]; query: string }>("/api/chat", {
+      const r = await post<{ answer: string | null; citations: Hit[]; query: string; timings?: Timings }>("/api/chat", {
         // Failed turns are not sent back: the model should not see them.
         messages: history.filter((t) => !t.error).map(({ role, content }) => ({ role, content })),
         mode,
@@ -46,7 +46,7 @@ export function Chat(props: { llm: boolean }) {
         extend: true,
       });
       const content = r.answer ?? `${r.citations.length} passages for “${r.query}”.`;
-      setTurns([...history, { role: "assistant", content, citations: r.citations, query: r.query }]);
+      setTurns([...history, { role: "assistant", content, citations: r.citations, query: r.query, timings: r.timings }]);
     } catch (err) {
       setTurns([...history, { role: "assistant", content: errorText(err), error: true }]);
     } finally {
@@ -122,6 +122,7 @@ export function Chat(props: { llm: boolean }) {
                 />
               )}
               {t.query && t.query !== turns[i - 1]?.content && <div class="muted small">searched: “{t.query}”</div>}
+              <TimingsView t={t.timings} />
               {t.citations && t.citations.length > 0 && (
                 <details open={!answering || focus?.turn === i}>
                   <summary class="muted small">{t.citations.length} sources</summary>

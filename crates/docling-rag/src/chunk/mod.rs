@@ -148,14 +148,28 @@ impl Chunker {
     /// collect completed chunks immediately; call [`StreamingChunker::finish`]
     /// after the last piece.
     pub fn streaming(&self, doc_id: &str) -> StreamingChunker {
+        self.resume(doc_id, ChunkerState::default())
+    }
+
+    /// [`Self::streaming`] picking up where an earlier session's
+    /// [`StreamingChunker::state`] left off — how an ingest interrupted by a
+    /// restart continues from its checkpoint: the chunks it emits are
+    /// exactly those the uninterrupted session would have emitted next.
+    pub fn resume(&self, doc_id: &str, state: ChunkerState) -> StreamingChunker {
         StreamingChunker {
             chunker: self.clone(),
             doc_id: doc_id.to_string(),
-            buffer: String::new(),
-            heading_stack: Vec::new(),
-            ordinal: 0,
-            in_fence: false,
+            buffer: state.buffer,
+            heading_stack: state.heading_stack,
+            ordinal: state.ordinal,
+            in_fence: state.in_fence,
         }
+    }
+
+    /// What the chunks depend on besides the Markdown: a checkpoint taken
+    /// under another signature cannot be resumed.
+    pub fn signature(&self) -> String {
+        format!("window:{}:{}:{:?}", self.size, self.overlap, self.unit)
     }
 
     /// Slide the window over one completed section, appending chunks.
@@ -202,7 +216,27 @@ pub struct StreamingChunker {
     in_fence: bool,
 }
 
+/// A [`StreamingChunker`]'s state between two pieces — what an ingest
+/// checkpoint stores to resume chunking after a restart.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ChunkerState {
+    pub buffer: String,
+    pub heading_stack: Vec<String>,
+    pub ordinal: i64,
+    pub in_fence: bool,
+}
+
 impl StreamingChunker {
+    /// The state to resume from with [`Chunker::resume`].
+    pub fn state(&self) -> ChunkerState {
+        ChunkerState {
+            buffer: self.buffer.clone(),
+            heading_stack: self.heading_stack.clone(),
+            ordinal: self.ordinal,
+            in_fence: self.in_fence,
+        }
+    }
+
     /// Feed the next piece of Markdown; returns chunks for sections it completed.
     pub fn push(&mut self, piece: &str) -> Vec<Chunk> {
         self.buffer.push_str(piece);
@@ -292,6 +326,34 @@ fn is_atx_heading(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A checkpoint's chunker state resumes into the same chunks.
+    #[test]
+    fn a_resumed_chunker_continues_where_its_state_left_off() {
+        let md = "# A\none two three four five six seven\n## B\n```\n# code\n";
+        let tail = "```\neight nine ten\n# C\neleven twelve thirteen fourteen\n";
+        let chunker = Chunker {
+            size: 4,
+            overlap: 0.0,
+            unit: ChunkUnit::Word,
+        };
+        let whole = chunker.chunk("doc", &format!("{md}{tail}"));
+        let mut first = chunker.streaming("doc");
+        let mut got = first.push(md);
+        // Through serde, as the checkpoint stores it.
+        let state: ChunkerState =
+            serde_json::from_value(serde_json::to_value(first.state()).unwrap()).unwrap();
+        drop(first);
+        let mut second = chunker.resume("doc", state);
+        got.extend(second.push(tail));
+        got.extend(second.finish());
+        let texts = |c: &[Chunk]| {
+            c.iter()
+                .map(|c| (c.ordinal, c.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&got), texts(&whole));
+    }
 
     /// Batch chunking and streaming chunking must produce identical chunks
     /// (text, ordinal, metadata) no matter where the input is split.

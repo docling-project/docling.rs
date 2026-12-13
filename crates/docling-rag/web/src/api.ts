@@ -100,6 +100,16 @@ export const put = <T = any>(path: string, body?: unknown, query?: Parameters<ty
   api<T>("PUT", path, body ?? {}, query);
 export const del = <T = any>(path: string) => api<T>("DELETE", path);
 
+/** A document's Markdown and whether it is partial (still converting). */
+export async function markdown(id: string): Promise<{ text: string; partial: boolean } | null> {
+  const r = await fetch(new URL(`/api/documents/${encodeURIComponent(id)}/markdown`, location.origin), {
+    headers: { "X-Api-Key": key() },
+  });
+  if (r.status === 401) unauthorized.forEach((f) => f());
+  if (!r.ok) return null;
+  return { text: await r.text(), partial: r.headers.get("x-docling-partial") === "true" };
+}
+
 /** Upload a file through the ingest pipeline (`POST /api/documents`). */
 export async function upload(file: File, flags: Record<string, boolean>): Promise<any> {
   const url = new URL("/api/documents", location.origin);
@@ -156,6 +166,46 @@ export interface CollectionStatus {
   failed: number;
 }
 
+/** Where a search's time went (ms per stage). */
+export interface Timings {
+  embed_ms: number;
+  embed_cached: number;
+  vector_ms: number;
+  keyword_ms: number;
+  llm_query_ms: number;
+  rerank_ms: number;
+  llm_answer_ms: number;
+  total_ms: number;
+}
+
+export interface Progress {
+  stage: "parsing" | "chunking" | "embedding" | string;
+  doc_id?: string;
+  pages_done?: number;
+  pages_total?: number;
+  chunks: number;
+  chunks_total?: number;
+  percent: number;
+}
+
+export interface LiveSync {
+  started_at: string;
+  queued: number;
+  done: number;
+  failed: number;
+  files: Record<string, { path: string; started_at: string; progress: Progress }>;
+}
+
+export interface Conversion {
+  /** "" = the server's RAG_OCR_LANG, "en", "ch" or "cyrillic" (Tesseract rus+eng). */
+  ocr_lang: string;
+  table_former: boolean;
+  pdf_structure: boolean;
+  force_ocr: boolean;
+}
+
+export const DEFAULT_CONVERSION: Conversion = { ocr_lang: "", table_former: true, pdf_structure: true, force_ocr: false };
+
 export interface Collection {
   id: string;
   name: string;
@@ -167,9 +217,13 @@ export interface Collection {
   exclude: string[];
   poll_secs: number;
   enabled: boolean;
+  /** How its PDFs and images are converted. */
+  conversion?: Conversion;
   created_at: string;
   updated_at: string;
   status: CollectionStatus;
+  /** The sync running now, if any. */
+  live?: LiveSync;
 }
 
 export interface Connection {
@@ -204,10 +258,13 @@ export interface Setting {
   value?: unknown;
   set?: boolean;
   display?: string;
+  /** Stored, but not in force (the server could not start with it). */
+  held?: boolean;
 }
 
 export interface SettingsView {
   settings: Setting[];
+  problem?: { message: string; keys: string[] } | null;
   read_only: Record<string, unknown>;
 }
 

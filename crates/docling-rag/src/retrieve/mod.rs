@@ -100,15 +100,18 @@ impl Retriever {
 
     /// Dense vector search.
     pub async fn vector(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
-        let emb = self.embedder.embed_one(query).await?;
+        let emb = self.embedder.embed_query(query).await?;
         self.search_embedding(&emb, k).await
     }
 
     /// The `k` nearest chunks to an embedding, within the collections.
     async fn search_embedding(&self, emb: &[f32], k: usize) -> Result<Vec<Scored>> {
-        self.store
-            .vector_search_in(emb, k, self.collections.as_deref())
-            .await
+        crate::timing::timed(
+            crate::timing::Stage::Vector,
+            self.store
+                .vector_search_in(emb, k, self.collections.as_deref()),
+        )
+        .await
     }
 
     /// Keyword search: in the database when the store has it (FTS5,
@@ -116,6 +119,10 @@ impl Retriever {
     /// over an in-memory index built on first use and reused while the corpus
     /// is unchanged.
     pub async fn bm25(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
+        crate::timing::timed(crate::timing::Stage::Keyword, self.bm25_inner(query, k)).await
+    }
+
+    async fn bm25_inner(&self, query: &str, k: usize) -> Result<Vec<Scored>> {
         if let Some(hits) = self
             .store
             .keyword_search(query, k, self.collections.as_deref())
@@ -158,7 +165,8 @@ impl Retriever {
             "Rewrite this question into {} diverse search queries:\n\n{}",
             self.multiquery_n, query
         );
-        let raw = chat.ask(system, &user).await?;
+        let raw =
+            crate::timing::timed(crate::timing::Stage::LlmQuery, chat.ask(system, &user)).await?;
         let mut queries: Vec<String> = raw
             .lines()
             .map(|l| {
@@ -190,7 +198,8 @@ impl Retriever {
                       (2-4 sentences) that could plausibly answer the user's question, as \
                       if quoted from a relevant document. Do not hedge or mention that it \
                       is hypothetical.";
-        let hypothetical = chat.ask(system, query).await?;
+        let hypothetical =
+            crate::timing::timed(crate::timing::Stage::LlmQuery, chat.ask(system, query)).await?;
         // Search with the hypothetical document's embedding; fall back to the raw
         // query text if the model returned nothing usable.
         let search_text = if hypothetical.trim().is_empty() {
@@ -198,7 +207,7 @@ impl Retriever {
         } else {
             &hypothetical
         };
-        let emb = self.embedder.embed_one(search_text).await?;
+        let emb = self.embedder.embed_query(search_text).await?;
         self.search_embedding(&emb, k).await
     }
 

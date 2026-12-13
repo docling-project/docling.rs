@@ -196,6 +196,18 @@ pub struct RagConfig {
     /// overrides always win.
     pub ocr_lang: OcrLang,
 
+    // --- PDF conversion ---
+    /// Pages a PDF is converted in at a time (`RAG_PDF_WINDOW_PAGES`,
+    /// default 25; `0` = the whole document in one streaming pass). After
+    /// each window the document's chunks are stored with a checkpoint, so
+    /// an ingest interrupted by a restart resumes at the next window
+    /// instead of page 1.
+    pub pdf_window_pages: usize,
+    /// Page workers converting a PDF in parallel (`RAG_PDF_WORKERS`);
+    /// unset = docling's own sizing (about half the cores on the CPU, one
+    /// under a CUDA-class GPU). Forwarded as `DOCLING_RS_PDF_WORKERS`.
+    pub pdf_workers: Option<usize>,
+
     // --- chunking ---
     pub chunker: ChunkerKind,
     pub chunk_size: usize,
@@ -245,6 +257,15 @@ pub enum OcrLang {
     Ch,
     /// en_PP-OCRv3 (default) — English-only, proper Latin word spacing.
     En,
+}
+
+/// `RAG_PDF_WORKERS` / `ingest.pdf_workers`: 1..=64.
+pub(crate) fn parse_pdf_workers(s: &str) -> Result<usize> {
+    s.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=64).contains(n))
+        .ok_or_else(|| RagError::config(format!("RAG_PDF_WORKERS={s:?} must be 1..=64")))
 }
 
 fn parse_ocr_lang(s: &str) -> Result<OcrLang> {
@@ -333,6 +354,8 @@ impl Default for RagConfig {
             openrouter_base_url: DEFAULT_LLM_BASE_URL.to_string(),
             llm_model: "deepseek/deepseek-chat".to_string(),
             ocr_lang: OcrLang::En,
+            pdf_window_pages: 25,
+            pdf_workers: None,
             chunker: ChunkerKind::Window,
             chunk_size: 300,
             chunk_overlap: 0.05,
@@ -424,6 +447,11 @@ impl RagConfig {
             ocr_lang: match env_str("RAG_OCR_LANG") {
                 Some(s) => parse_ocr_lang(&s)?,
                 None => d.ocr_lang,
+            },
+            pdf_window_pages: env_parse("RAG_PDF_WINDOW_PAGES", d.pdf_window_pages)?,
+            pdf_workers: match env_str("RAG_PDF_WORKERS") {
+                Some(s) => Some(parse_pdf_workers(&s)?),
+                None => d.pdf_workers,
             },
             chunker: match env_str("RAG_CHUNKER") {
                 Some(s) => parse_chunker_kind(&s)?,

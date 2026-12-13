@@ -160,6 +160,57 @@ async fn the_web_apps_api() {
         "{r}"
     );
 
+    // Counters left behind by an interrupted sync (stored ones that miss
+    // files the index holds) are recounted from the file index.
+    let mut stale = docling_rag::collections::status(app.meta.as_ref(), &cid)
+        .await
+        .unwrap();
+    stale.files = 0;
+    stale.indexed = 0;
+    docling_rag::collections::put_status(app.meta.as_ref(), &cid, &stale)
+        .await
+        .unwrap();
+    let fixed = docling_rag::watch::recount(&app, &cid).await.unwrap();
+    assert_eq!((fixed.files, fixed.indexed, fixed.failed), (3, 2, 1));
+
+    // Conversion settings: validated, stored, and on request every file is
+    // converted again — the failed one too (new settings may read it).
+    let (code, bad) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/collections/{cid}"),
+        Some(json!({"conversion": {"ocr_lang": "klingon"}})),
+    )
+    .await;
+    assert_eq!(code, 400, "{bad}");
+    let (code, c) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/collections/{cid}"),
+        Some(json!({"conversion": {"ocr_lang": "RU", "table_former": false}})),
+    )
+    .await;
+    assert_eq!(code, 200, "{c}");
+    assert_eq!(
+        c["conversion"],
+        json!({"ocr_lang": "cyrillic", "table_former": false, "pdf_structure": true, "force_ocr": false})
+    );
+    assert_eq!(
+        sync().await["indexed"],
+        0,
+        "unchanged files stay as indexed"
+    );
+    assert_eq!(
+        docling_rag::watch::mark_for_reindex(&app, &cid)
+            .await
+            .unwrap(),
+        3
+    );
+    let r = sync().await;
+    assert_eq!(
+        (r["indexed"].as_u64(), r["failed"].as_u64()),
+        (Some(2), Some(1)),
+        "{r}"
+    );
+
     // Document filters and the failed files.
     let (_, page) = call(
         reqwest::Method::GET,
@@ -228,6 +279,32 @@ async fn the_web_apps_api() {
     .await;
     assert_eq!(code, 200, "{r}");
     assert_eq!(r["query"], "orchard harvest and spring maintenance");
+    // Where the time went: every stage that ran is in the timings.
+    let t = &r["timings"];
+    for stage in [
+        "llm_query_ms",
+        "keyword_ms",
+        "rerank_ms",
+        "llm_answer_ms",
+        "total_ms",
+    ] {
+        assert!(t[stage].as_f64().unwrap() > 0.0, "{stage}: {t}");
+    }
+    let (_, s) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/search"),
+        Some(json!({"query": "orchard harvest", "mode": "hybrid"})),
+    )
+    .await;
+    let st = &s["timings"];
+    assert!(
+        st["vector_ms"].as_f64().unwrap() > 0.0 && st["keyword_ms"].as_f64().unwrap() > 0.0,
+        "{st}"
+    );
+    assert!(
+        st["embed_ms"].as_f64().unwrap() > 0.0 || st["embed_cached"].as_u64().unwrap() > 0,
+        "the query was embedded: {st}"
+    );
     assert_eq!(r["answer"], "The harvest starts in September [1].");
     assert!(!r["citations"].as_array().unwrap().is_empty());
     let calls = seen.lock().unwrap().clone();
@@ -345,5 +422,75 @@ async fn the_web_apps_api() {
     .await
     .unwrap();
     assert_eq!(again.pipeline().store().count_documents().await.unwrap(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A stored setting this build cannot run (#1362 follow-up: an
+/// `embed.provider = onnx` stored by a build with `onnx-embed`) no longer
+/// keeps the server from starting: it is held back — the server runs on
+/// the environment's value plus the stored settings that still build —
+/// reported in the settings view, and dropped from the problem once reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_setting_this_build_cannot_run_is_held_back() {
+    let dir = temp_dir("held");
+    let url = format!("sqlite://{}/home.db", dir.display());
+    let cfg = || RagConfig {
+        db_backend: DbBackend::Sqlite,
+        database_url: url.clone(),
+        embed_provider: EmbedProvider::Hash,
+        embed_dim: 256,
+        ..RagConfig::default()
+    };
+    let cipher = || Some(Cipher::from_passphrase("integration test master key").unwrap());
+    // Stored by "another build": written straight into the settings table.
+    {
+        let app = App::open_with(cfg(), cipher()).await.unwrap();
+        let stored = |v: &str| json!({ "value": v, "updated_at": "2026-12-12T00:00:00Z" });
+        app.meta
+            .meta_put("setting", "embed.provider", &stored("onnx"))
+            .await
+            .unwrap();
+        app.meta
+            .meta_put("setting", "retrieval.top_k", &stored("7"))
+            .await
+            .unwrap();
+    }
+    let app = App::open_with(cfg(), cipher())
+        .await
+        .expect("starts without the setting it cannot run");
+    assert!(
+        app.pipeline().embedder_id().starts_with("hash"),
+        "the environment's embedder"
+    );
+    assert_eq!(
+        app.pipeline().config().top_k,
+        7,
+        "the other stored settings still apply"
+    );
+    let view = app.settings.view();
+    let problem = &view["problem"];
+    assert!(
+        problem["message"].as_str().unwrap().contains("onnx"),
+        "{problem}"
+    );
+    assert_eq!(problem["keys"], json!(["embed.provider"]));
+    let entry = view["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "embed.provider")
+        .unwrap();
+    assert_eq!(entry["held"], true);
+    assert_eq!(entry["value"], "hash", "the value shown is the one running");
+
+    // An unrelated change goes through; resetting the held one clears it.
+    let mut change = serde_json::Map::new();
+    change.insert("retrieval.top_k".into(), json!(9));
+    app.update_settings(&change, false).await.unwrap();
+    assert!(!app.settings.view()["problem"].is_null(), "still held");
+    let mut reset = serde_json::Map::new();
+    reset.insert("embed.provider".into(), Value::Null);
+    app.update_settings(&reset, false).await.unwrap();
+    assert!(app.settings.view()["problem"].is_null());
     std::fs::remove_dir_all(dir).ok();
 }
