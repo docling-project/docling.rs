@@ -330,9 +330,12 @@ Leptonica; cross-compiled for s390x) — the distro packages are older
 (Debian trixie 5.5.0, Ubuntu 24.04 5.3.4). Its language models come from
 [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) 4.1.0, the
 same LSTM models Debian's `tesseract-ocr-*` packages ship. By default
-(`TESSDATA_LANGS=all`) the image carries every language model — 125 of them,
-`osd` (orientation detection) included, ~340 MB — so any `ocr_lang` combination
-works (`rus+eng`, `deu+fra`, `chi_sim`, …). The build arg, space- or
+(`TESSDATA_LANGS="all script/Cyrillic"`) the image carries every language
+model — 125 of them, `osd` (orientation detection) included, ~340 MB — so any
+`ocr_lang` combination works (`rus+eng`, `deu+fra`, `chi_sim`, …), plus the
+Cyrillic script model (`script/Cyrillic`, a few MB: pre-1918 Russian with its
+`і`, Ukrainian, Belarusian — what docling-rag's "Cyrillic, old orthography"
+collection OCR reads with). The build arg, space- or
 comma-separated, also takes tessdata stems for a slimmer image, and `scripts`
 for the script models (`script/Cyrillic`, `script/Latin`, …; another ~330 MB);
 a stem tessdata_fast does not have fails the build:

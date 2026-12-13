@@ -416,6 +416,7 @@ async fn upload_document(
         enrich_pictures: params.enrich_pictures,
         enrich_code: params.enrich_code,
         enrich_formulas: params.enrich_formulas,
+        ..Default::default()
     };
     let pipeline = state.app.pipeline();
     match pipeline
@@ -886,9 +887,10 @@ async fn create_collection(
         .await
         .map_err(internal)?;
     state.app.scheduler.start(&state.app, &c);
-    let body = crate::watch::with_status(&state.app, &c)
+    let mut body = crate::watch::with_status(&state.app, &c)
         .await
         .map_err(internal)?;
+    with_conversion_warning(&mut body, &c).await;
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
@@ -902,9 +904,12 @@ async fn get_collection(State(state): State<Arc<AppState>>, Path(id): Path<Strin
     .into_response())
 }
 
+/// `PUT /api/collections/{id}`; `?reindex=true` also converts every file
+/// again (after its conversion settings changed).
 async fn update_collection(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<ReindexParam>,
     Json(input): Json<CollectionInput>,
 ) -> ApiResult {
     let mut c = load_collection(&state, &id).await?;
@@ -915,12 +920,46 @@ async fn update_collection(
         .map_err(internal)?;
     // Restart its watcher: new root, filters or interval take effect now.
     state.app.scheduler.start(&state.app, &c);
-    Ok(Json(
-        crate::watch::with_status(&state.app, &c)
-            .await
-            .map_err(internal)?,
-    )
-    .into_response())
+    if q.reindex {
+        // Every file converted again under the new settings: marked once
+        // a running sync is done (in the background — that may take a
+        // while), then a sync is queued.
+        let (app, cid) = (state.app.clone(), c.id.clone());
+        tokio::spawn(async move {
+            match crate::watch::mark_for_reindex(&app, &cid).await {
+                Ok(n) => {
+                    tracing::info!(collection = %cid, files = n, "re-indexing the collection");
+                    if !app.scheduler.trigger(&cid) {
+                        if let Err(e) = crate::watch::sync(&app, &cid, "reindex").await {
+                            tracing::warn!(collection = %cid, error = %e, "re-index sync failed");
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!(collection = %cid, error = %e, "re-index failed"),
+            }
+        });
+    }
+    let mut body = crate::watch::with_status(&state.app, &c)
+        .await
+        .map_err(internal)?;
+    with_conversion_warning(&mut body, &c).await;
+    Ok(Json(body).into_response())
+}
+
+/// A saved collection's response names what its conversion settings need
+/// and this server lacks (`warning`), so the web app can say so.
+async fn with_conversion_warning(body: &mut serde_json::Value, c: &Collection) {
+    let conversion = c.conversion.clone();
+    let problem = tokio::task::spawn_blocking(move || conversion.problem())
+        .await
+        .ok()
+        .flatten();
+    if let Some(problem) = problem {
+        tracing::warn!(collection = %c.id, "{problem}");
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("warning".into(), json!(problem));
+        }
+    }
 }
 
 /// `DELETE /api/collections/{id}`: stop watching and remove every document

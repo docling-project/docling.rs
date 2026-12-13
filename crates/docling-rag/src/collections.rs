@@ -53,6 +53,10 @@ pub struct Collection {
     pub poll_secs: u64,
     /// A paused collection is not polled; its documents stay searchable.
     pub enabled: bool,
+    /// How its PDFs and images are converted (OCR language, TableFormer,
+    /// layout, forced OCR); applies to files indexed after a change.
+    #[serde(default)]
+    pub conversion: Conversion,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -69,6 +73,96 @@ pub struct CollectionInput {
     pub exclude: Option<Vec<String>>,
     pub poll_secs: Option<u64>,
     pub enabled: Option<bool>,
+    /// Replaces the conversion settings as a whole.
+    pub conversion: Option<Conversion>,
+}
+
+/// A collection's conversion settings — the web app's "OCR language",
+/// "TableFormer tables", "PDF structure" and "Force OCR".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Conversion {
+    /// `en`, `ch`, `cyrillic` (Tesseract `rus+eng`), `cyrillic-old`
+    /// (Tesseract's Cyrillic script model: pre-1918 orthography, Ukrainian,
+    /// Belarusian), or empty for the server's `RAG_OCR_LANG`.
+    pub ocr_lang: String,
+    /// Recover table structure with TableFormer (on: the server default).
+    pub table_former: bool,
+    /// Run the layout model on PDFs that carry a text layer, so headings,
+    /// tables and pictures come out (on: the default). Off reads such a
+    /// PDF from its text layer alone — far faster, flat paragraphs; a
+    /// scanned PDF still gets the full pipeline.
+    pub pdf_structure: bool,
+    /// OCR every PDF page, ignoring the text layer.
+    pub force_ocr: bool,
+}
+
+impl Default for Conversion {
+    fn default() -> Self {
+        Conversion {
+            ocr_lang: String::new(),
+            table_former: true,
+            pdf_structure: true,
+            force_ocr: false,
+        }
+    }
+}
+
+impl Conversion {
+    /// Validated: a known OCR language, spelled canonically.
+    fn validated(mut self) -> Result<Self> {
+        self.ocr_lang = match crate::pipeline::OcrLanguage::parse(&self.ocr_lang)? {
+            crate::pipeline::OcrLanguage::Server => "",
+            crate::pipeline::OcrLanguage::En => "en",
+            crate::pipeline::OcrLanguage::Ch => "ch",
+            crate::pipeline::OcrLanguage::Cyrillic => "cyrillic",
+            crate::pipeline::OcrLanguage::CyrillicScript => "cyrillic-old",
+        }
+        .to_string();
+        Ok(self)
+    }
+
+    /// Why these settings cannot read what they promise on this server:
+    /// Cyrillic OCR needs the `tesseract` binary (`DOCLING_TESSERACT`) with
+    /// its language data, which the docling-rag images bundle but a bare
+    /// host may lack — without them the scans index as empty text. Runs
+    /// `tesseract --list-langs` (blocking).
+    pub fn problem(&self) -> Option<String> {
+        let (want, package): (&[&str], &str) = match self.ocr_lang.as_str() {
+            "cyrillic" => (&["rus"], "tesseract-ocr-rus"),
+            "cyrillic-old" => (
+                &["script/Cyrillic", "Cyrillic"],
+                "tesseract-ocr-script-cyrl",
+            ),
+            _ => return None,
+        };
+        let Some(langs) = crate::pipeline::tesseract_langs() else {
+            return Some(format!(
+                "Cyrillic OCR uses Tesseract, which does not run on this server: install \
+                 tesseract-ocr and {package} (or set DOCLING_TESSERACT) — until then scanned \
+                 pages index without text"
+            ));
+        };
+        if !langs.iter().any(|l| want.contains(&l.as_str())) {
+            return Some(format!(
+                "Tesseract runs, but lacks the {} language data: install {package} (or set \
+                 DOCLING_RS_TESSDATA_DIR) and restart — until then Cyrillic is not read",
+                want[0]
+            ));
+        }
+        None
+    }
+
+    /// The pipeline's options for a file of this collection.
+    pub fn options(&self) -> crate::pipeline::ConvertOptions {
+        crate::pipeline::ConvertOptions {
+            ocr: crate::pipeline::OcrLanguage::parse(&self.ocr_lang).unwrap_or_default(),
+            no_table_former: !self.table_former,
+            text_layer_auto: !self.pdf_structure,
+            force_ocr: self.force_ocr,
+            ..Default::default()
+        }
+    }
 }
 
 /// Where a collection's sync stands.
@@ -229,6 +323,7 @@ impl Collection {
                 .unwrap_or(DEFAULT_POLL_SECS)
                 .max(MIN_POLL_SECS),
             enabled: input.enabled.unwrap_or(true),
+            conversion: input.conversion.unwrap_or_default().validated()?,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -273,6 +368,9 @@ impl Collection {
         }
         if let Some(e) = input.enabled {
             self.enabled = e;
+        }
+        if let Some(c) = input.conversion {
+            self.conversion = c.validated()?;
         }
         self.updated_at = crate::model::now_rfc3339();
         Ok(())
@@ -386,6 +484,42 @@ mod tests {
             (c.root.as_str(), c.connection.as_deref()),
             ("1AbC-d_e", Some("c1"))
         );
+    }
+
+    #[test]
+    fn conversion_settings_default_validate_and_map() {
+        // A collection stored before the field existed reads the defaults.
+        let c: Conversion = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(c, Conversion::default());
+        assert_eq!(c.options(), crate::pipeline::ConvertOptions::default());
+        let c = Conversion {
+            ocr_lang: " Cyrillic ".into(),
+            table_former: false,
+            pdf_structure: false,
+            force_ocr: true,
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(c.ocr_lang, "cyrillic");
+        let o = c.options();
+        assert_eq!(o.ocr, crate::pipeline::OcrLanguage::Cyrillic);
+        assert!(o.no_table_former && o.text_layer_auto && o.force_ocr);
+        let old = Conversion {
+            ocr_lang: "script/Cyrillic".into(),
+            ..Conversion::default()
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(old.ocr_lang, "cyrillic-old");
+        assert_eq!(
+            old.options().ocr,
+            crate::pipeline::OcrLanguage::CyrillicScript
+        );
+        let bad = Conversion {
+            ocr_lang: "de".into(),
+            ..Conversion::default()
+        };
+        assert!(bad.validated().is_err());
     }
 
     #[test]

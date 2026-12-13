@@ -35,7 +35,7 @@ use crate::collections::{self, Collection, CollectionStatus};
 use crate::events::Event;
 use crate::meta;
 use crate::model::content_hash;
-use crate::pipeline::{ConvertOptions, IngestContext, IngestOutcome};
+use crate::pipeline::{IngestContext, IngestOutcome};
 use crate::source::SourceRef;
 use crate::{RagError, Result};
 use async_trait::async_trait;
@@ -232,6 +232,11 @@ async fn run(app: &Arc<App>, c: &Collection) -> Result<SyncReport> {
         match index.get(uri) {
             None => added.push(e.clone()),
             Some(s) if s.version != e.version => changed.push(e.clone()),
+            // Failed with a document kept — a PDF's checkpoint after its
+            // embedder or store failed, or a previous version a read
+            // failure left in place: retried every sync, not only when the
+            // file changes.
+            Some(s) if s.status == "failed" && s.doc_id.is_some() => changed.push(e.clone()),
             Some(s) if s.rel_path != e.rel_path => moved.push(e.clone()),
             Some(_) => {}
         }
@@ -470,7 +475,7 @@ async fn process_entry_inner(job: Arc<Job>, e: Entry) -> Result<Outcome> {
     let ctx = ingest_context(app, c, &e);
     let pipeline = app.pipeline();
     match pipeline
-        .ingest_document(&r, bytes, ConvertOptions::default(), &ctx)
+        .ingest_document(&r, bytes, c.conversion.options(), &ctx)
         .await
     {
         Ok(done) => {
@@ -682,6 +687,31 @@ async fn rename(
 
 /// Remove everything a collection indexed: its documents (chunks and
 /// vectors with them), its file index and its status.
+/// Mark every file of a collection for re-indexing — after its conversion
+/// settings changed: the next sync converts each file again, replacing its
+/// document as it goes (the old one stays searchable until then). Waits
+/// for a running sync, whose entries would otherwise overwrite these.
+pub async fn mark_for_reindex(app: &Arc<App>, collection_id: &str) -> Result<usize> {
+    let lock = app.sync_lock(collection_id);
+    let _guard = lock.lock().await;
+    let kind = files_kind(collection_id);
+    let files: Vec<(String, FileState)> = app
+        .meta
+        .meta_list(&kind)
+        .await?
+        .into_iter()
+        .filter_map(|(uri, v)| Some((uri, serde_json::from_value(v).ok()?)))
+        .collect();
+    for (uri, mut s) in files.iter().cloned() {
+        // No version matches "", and no hash means the content is not
+        // known to be indexed: the file is converted again.
+        s.version = String::new();
+        s.hash = None;
+        meta::put_typed(app.meta.as_ref(), &kind, &uri, &s).await?;
+    }
+    Ok(files.len())
+}
+
 pub async fn purge(app: &Arc<App>, collection_id: &str) -> Result<usize> {
     let lock = app.sync_lock(collection_id);
     let _guard = lock.lock().await;

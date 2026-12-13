@@ -196,6 +196,16 @@ export interface LiveSync {
   files: Record<string, { path: string; started_at: string; progress: Progress }>;
 }
 
+export interface Conversion {
+  /** "" = the server's RAG_OCR_LANG, "en", "ch" or "cyrillic" (Tesseract rus+eng). */
+  ocr_lang: string;
+  table_former: boolean;
+  pdf_structure: boolean;
+  force_ocr: boolean;
+}
+
+export const DEFAULT_CONVERSION: Conversion = { ocr_lang: "", table_former: true, pdf_structure: true, force_ocr: false };
+
 export interface Collection {
   id: string;
   name: string;
@@ -207,6 +217,8 @@ export interface Collection {
   exclude: string[];
   poll_secs: number;
   enabled: boolean;
+  /** How its PDFs and images are converted. */
+  conversion?: Conversion;
   created_at: string;
   updated_at: string;
   status: CollectionStatus;

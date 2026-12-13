@@ -113,6 +113,9 @@ struct Checkpoint {
     /// others would mix vector spaces or chunk boundaries.
     embedder: String,
     chunker: String,
+    /// The conversion switches the pages so far were converted with.
+    #[serde(default)]
+    convert: String,
     chunker_state: ChunkerState,
     // The busy times and words so far, so the finished document's metrics
     // cover the whole conversion, not the last session's part of it.
@@ -332,8 +335,10 @@ pub struct Answer {
 }
 
 /// Per-ingest conversion switches — docling's optional enrichment models
-/// (each needs its model files on disk; see download_dependencies.sh).
-/// Off by default: enrichment multiplies conversion time.
+/// (each needs its model files on disk; see download_dependencies.sh) and a
+/// collection's PDF/OCR choices. All off by default = the server's defaults
+/// (full layout pipeline, TableFormer on, OCR only where there is no text
+/// layer); enrichment multiplies conversion time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConvertOptions {
     /// Classify pictures (chart/logo/…) — `.models/picture_classifier.onnx`.
@@ -342,15 +347,124 @@ pub struct ConvertOptions {
     pub enrich_code: bool,
     /// Transcribe formulas to LaTeX with the CodeFormula VLM.
     pub enrich_formulas: bool,
+    /// The OCR recognizer for scanned pages.
+    pub ocr: OcrLanguage,
+    /// Skip TableFormer: tables keep the geometric reconstruction alone.
+    pub no_table_former: bool,
+    /// A PDF with a text layer is read from it alone, no layout model
+    /// (flat paragraphs, fast); a scanned one still gets the full pipeline
+    /// — docling's text-layer-only mode in its `auto` form.
+    pub text_layer_auto: bool,
+    /// OCR every PDF page from its image, ignoring the text layer —
+    /// docling's `force_full_page_ocr` (layers that exist but lie).
+    pub force_ocr: bool,
+}
+
+/// The OCR recognizer a conversion reads scanned pages with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OcrLanguage {
+    /// The server's (`RAG_OCR_LANG`).
+    #[default]
+    Server,
+    /// PP-OCR's English recognizer.
+    En,
+    /// PP-OCR's multilingual (Chinese + Latin) recognizer.
+    Ch,
+    /// Russian + English through Tesseract: the PP-OCR models read no
+    /// Cyrillic. The docling-rag images bundle Tesseract with its language
+    /// models; elsewhere `tesseract` must be on `PATH` (`DOCLING_TESSERACT`).
+    Cyrillic,
+    /// Tesseract's Cyrillic *script* model: every Cyrillic language, the
+    /// pre-1918 Russian orthography's `і` included (Ukrainian, Belarusian,
+    /// old books). No Tesseract model carries `ѣ`; it reads as `ћ`/`ъ`/`б`.
+    CyrillicScript,
+}
+
+/// The languages `tesseract --list-langs` reports (`DOCLING_TESSERACT`,
+/// `DOCLING_RS_TESSDATA_DIR` honored); `None` when it does not run.
+/// Cached once it ran: installing language data needs a restart.
+pub fn tesseract_langs() -> Option<Vec<String>> {
+    static LANGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    if let Some(l) = LANGS.get() {
+        return Some(l.clone());
+    }
+    let bin = docling_core::env::nonempty("DOCLING_TESSERACT").unwrap_or("tesseract".into());
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--list-langs");
+    if let Some(dir) = docling_core::env::nonempty("DOCLING_RS_TESSDATA_DIR") {
+        cmd.arg("--tessdata-dir").arg(dir);
+    }
+    let out = cmd.output().ok()?;
+    // Listed on stdout (older releases: stderr), after a header line.
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let langs: Vec<String> = text
+        .lines()
+        .filter(|l| !l.contains(' ') && !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .collect();
+    Some(LANGS.get_or_init(|| langs).clone())
+}
+
+/// The Cyrillic script model's name: `script/Cyrillic` in tessdata's own
+/// layout (the docling-rag images), `Cyrillic` where a distribution
+/// package put it beside the languages (Debian's tesseract-ocr-script-cyrl).
+fn cyrillic_script_lang() -> String {
+    tesseract_langs()
+        .and_then(|l| {
+            l.into_iter()
+                .find(|l| l == "script/Cyrillic" || l == "Cyrillic")
+        })
+        .unwrap_or_else(|| "script/Cyrillic".into())
+}
+
+impl OcrLanguage {
+    /// The spelling the collections API uses (`""` = the server's).
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "default" | "server" => Ok(Self::Server),
+            "en" | "english" => Ok(Self::En),
+            "ch" | "chinese" => Ok(Self::Ch),
+            "cyrillic" | "ru" | "rus" => Ok(Self::Cyrillic),
+            "cyrillic-old" | "cyrillic-script" | "script/cyrillic" => Ok(Self::CyrillicScript),
+            other => Err(RagError::config(format!(
+                "unknown OCR language '{other}' (en, ch, cyrillic, cyrillic-old, or empty for \
+                 the server's)"
+            ))),
+        }
+    }
 }
 
 impl ConvertOptions {
-    /// A converter with these enrichments enabled.
+    /// A converter with these switches.
     fn converter(self) -> DocumentConverter {
-        DocumentConverter::new()
+        let mut c = DocumentConverter::new()
             .do_picture_classification(self.enrich_pictures)
             .do_code_enrichment(self.enrich_code)
             .do_formula_enrichment(self.enrich_formulas)
+            .no_table_former(self.no_table_former);
+        if self.force_ocr {
+            c = c.force_full_page_ocr(true);
+        } else if self.text_layer_auto {
+            c = c.text_layer_only(docling::TextLayerOnly::Auto);
+        }
+        match self.ocr {
+            OcrLanguage::Server => c,
+            OcrLanguage::En => c.ocr_lang("en"),
+            OcrLanguage::Ch => c.ocr_lang("ch"),
+            OcrLanguage::Cyrillic => c.ocr_engine("tesseract").ocr_lang("rus+eng"),
+            OcrLanguage::CyrillicScript => {
+                c.ocr_engine("tesseract").ocr_lang(cyrillic_script_lang())
+            }
+        }
+    }
+
+    /// What a checkpoint taken under these options must match to resume.
+    fn signature(self) -> String {
+        format!("{self:?}")
     }
 }
 
@@ -567,7 +681,7 @@ impl Pipeline {
         // earlier ingest of these same bytes off.
         let windowed = self.windowed_pages(r, &bytes);
         let resume = match windowed {
-            Some(pages) => self.find_resume(r, &hash, pages).await,
+            Some(pages) => self.find_resume(r, &hash, pages, opts).await,
             None => None,
         };
 
@@ -1080,7 +1194,13 @@ impl Pipeline {
     /// it can be resumed here: the same file and page count, the same
     /// embedder and chunker, and exactly the chunks it counts stored.
     /// Anything else starts over (the caller deletes the leftovers).
-    async fn find_resume(&self, r: &SourceRef, hash: &str, pages: usize) -> Option<Resume> {
+    async fn find_resume(
+        &self,
+        r: &SourceRef,
+        hash: &str,
+        pages: usize,
+        opts: ConvertOptions,
+    ) -> Option<Resume> {
         let id = self
             .store
             .find_document_by_hash(&format!("pending:{hash}"))
@@ -1098,6 +1218,7 @@ impl Pipeline {
             && checkpoint.pages_done < pages
             && checkpoint.embedder == self.embedder_id()
             && checkpoint.chunker == self.chunker.signature()
+            && checkpoint.convert == opts.signature()
             && checkpoint.chunker_state.ordinal == checkpoint.chunks as i64;
         if !usable {
             tracing::info!(uri = %r.uri, "checkpoint not resumable here; starting over");
@@ -1153,6 +1274,7 @@ impl Pipeline {
                 chunks: 0,
                 embedder: self.embedder_id(),
                 chunker: self.chunker.signature(),
+                convert: opts.signature(),
                 chunker_state: ChunkerState::default(),
                 parse_secs: 0.0,
                 chunk_secs: 0.0,

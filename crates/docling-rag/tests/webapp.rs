@@ -173,6 +173,44 @@ async fn the_web_apps_api() {
     let fixed = docling_rag::watch::recount(&app, &cid).await.unwrap();
     assert_eq!((fixed.files, fixed.indexed, fixed.failed), (3, 2, 1));
 
+    // Conversion settings: validated, stored, and on request every file is
+    // converted again — the failed one too (new settings may read it).
+    let (code, bad) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/collections/{cid}"),
+        Some(json!({"conversion": {"ocr_lang": "klingon"}})),
+    )
+    .await;
+    assert_eq!(code, 400, "{bad}");
+    let (code, c) = call(
+        reqwest::Method::PUT,
+        format!("{base}/api/collections/{cid}"),
+        Some(json!({"conversion": {"ocr_lang": "RU", "table_former": false}})),
+    )
+    .await;
+    assert_eq!(code, 200, "{c}");
+    assert_eq!(
+        c["conversion"],
+        json!({"ocr_lang": "cyrillic", "table_former": false, "pdf_structure": true, "force_ocr": false})
+    );
+    assert_eq!(
+        sync().await["indexed"],
+        0,
+        "unchanged files stay as indexed"
+    );
+    assert_eq!(
+        docling_rag::watch::mark_for_reindex(&app, &cid)
+            .await
+            .unwrap(),
+        3
+    );
+    let r = sync().await;
+    assert_eq!(
+        (r["indexed"].as_u64(), r["failed"].as_u64()),
+        (Some(2), Some(1)),
+        "{r}"
+    );
+
     // Document filters and the failed files.
     let (_, page) = call(
         reqwest::Method::GET,

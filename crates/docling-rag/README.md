@@ -353,12 +353,38 @@ curl -s -H 'X-Api-Key: dev-key' -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/collections
 ```
 
+**Conversion settings.** Each collection carries how its PDFs and images
+are converted — the web app's "PDF & image conversion" row, the WASM demo's
+switches:
+
+```json
+"conversion": {"ocr_lang": "cyrillic", "table_former": true,
+               "pdf_structure": true, "force_ocr": false}
+```
+
+`ocr_lang` is empty (the server's `RAG_OCR_LANG`), `en`, `ch` (PP-OCR),
+`cyrillic` (Tesseract `rus+eng` — the PP-OCR models read no Cyrillic) or
+`cyrillic-old` (Tesseract's `script/Cyrillic`: every Cyrillic language and the
+pre-1918 `і`; no Tesseract model knows `ѣ`, which reads as `ћ`/`ъ`). The
+docling-rag images bundle Tesseract with those models; a bare host needs
+`tesseract-ocr` + `tesseract-ocr-rus` / `-script-cyrl`, and a collection saved
+without them answers with a `warning`. `table_former: false` keeps the
+geometric table reconstruction alone; `pdf_structure: false` reads a PDF that
+has a text layer from it alone (no layout model — fast, flat paragraphs; a
+scan still gets the full pipeline); `force_ocr` OCRs every page from its
+image — what a scan carrying someone else's garbled OCR layer needs, since
+that layer is otherwise taken as the text. A change applies to files indexed
+afterwards; `PUT /api/collections/{id}?reindex=true` (the web app's
+checkbox) converts every file again, each document replaced as its file is
+done.
+
 Every `poll_secs` (or at `POST …/sync`) the server lists the folder and
 compares it with the collection's file index: new and changed files are
 converted and indexed, a file whose content reappears under another path is
 a rename (the document keeps its id and chunks), and a file that is gone
 takes its document, chunks and vectors with it. A file that fails to convert
-is recorded with its error and retried once it changes. Files docling cannot
+is recorded with its error and retried once it changes (a PDF whose embedder
+or store failed keeps its checkpoint and is retried every sync). Files docling cannot
 convert are not considered at all. Each document carries its collection
 (`collection_id`) and its way back to the source: `source_uri`, the path
 under the root (`metadata.path`), size and modification time, and a

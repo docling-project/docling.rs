@@ -3,7 +3,7 @@
 // one collection's files.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { del, get, post, put, type Collection, type Connection, type LiveSync, type Progress, type RagEvent } from "../api";
+import { DEFAULT_CONVERSION, del, get, post, put, type Collection, type Connection, type Conversion, type LiveSync, type Progress, type RagEvent } from "../api";
 import { onEvent } from "../events";
 import { ago, Badge, Empty, errorText, lines, Spinner, stateTone, toast } from "../ui";
 import { FileList } from "./Documents";
@@ -164,6 +164,7 @@ export function Collections(props: { id?: string }) {
                   <b>{c.status.failed.toLocaleString()}</b> failed
                 </span>
                 <span class="muted">every {c.poll_secs}s</span>
+                {conversionSummary(c.conversion) && <span class="muted">{conversionSummary(c.conversion)}</span>}
                 <span class="muted">last sync {ago(c.status.last_sync_finished)}</span>
               </div>
               {/* The error is the last finished sync's: a running one supersedes it. */}
@@ -194,6 +195,10 @@ function CollectionForm(props: { initial: Collection | null; onDone: (saved?: Co
   const [mime, setMime] = useState((init?.mime_types ?? []).join("\n"));
   const [poll, setPoll] = useState(init?.poll_secs ?? 300);
   const [enabled, setEnabled] = useState(init?.enabled ?? true);
+  const initialConversion = { ...DEFAULT_CONVERSION, ...init?.conversion };
+  const [conversion, setConversion] = useState<Conversion>(initialConversion);
+  const conversionChanged = JSON.stringify(conversion) !== JSON.stringify(initialConversion);
+  const [reindex, setReindex] = useState(true);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -216,16 +221,20 @@ function CollectionForm(props: { initial: Collection | null; onDone: (saved?: Co
       exclude: lines(exclude),
       poll_secs: poll,
       enabled,
+      conversion,
     };
     if (kind === "gdrive") {
       body.connection = connection;
       body.mime_types = lines(mime);
     }
     try {
+      const again = !!init && conversionChanged && reindex;
       const saved = init
-        ? await put<Collection>(`/api/collections/${init.id}`, body)
+        ? await put<Collection>(`/api/collections/${init.id}`, body, again ? { reindex: true } : undefined)
         : await post<Collection>("/api/collections", { ...body, kind });
-      toast(init ? "Collection saved" : "Collection created — the first sync starts now");
+      toast(init ? (again ? "Saved — every file is converted again" : "Collection saved") : "Collection created — the first sync starts now");
+      const warning = (saved as Collection & { warning?: string }).warning;
+      if (warning) toast(warning, "bad");
       props.onDone(saved);
     } catch (err) {
       setError(errorText(err));
@@ -306,6 +315,13 @@ function CollectionForm(props: { initial: Collection | null; onDone: (saved?: Co
             Watching (unchecked: paused)
           </label>
         </div>
+        <ConversionFields value={conversion} onChange={setConversion} />
+        {init && conversionChanged && (
+          <label class="check">
+            <input type="checkbox" checked={reindex} onChange={(e) => setReindex(e.currentTarget.checked)} />
+            Convert the files already indexed again with these settings (unchecked: only new and changed files use them)
+          </label>
+        )}
         {error && <div class="err">{error}</div>}
         <div class="row">
           <button type="submit" disabled={busy || !root.trim() || (kind === "gdrive" && !connection)}>
@@ -317,6 +333,79 @@ function CollectionForm(props: { initial: Collection | null; onDone: (saved?: Co
         </div>
       </form>
     </>
+  );
+}
+
+/** The non-default conversion switches, for the collection's card. */
+function conversionSummary(c?: Conversion): string {
+  if (!c) return "";
+  const parts: string[] = [];
+  const langs: Record<string, string> = { en: "English", ch: "Chinese + Latin", cyrillic: "Russian + English", "cyrillic-old": "Cyrillic (old orthography)" };
+  if (c.ocr_lang) parts.push(`OCR ${langs[c.ocr_lang] ?? c.ocr_lang}`);
+  if (c.force_ocr) parts.push("force OCR");
+  else if (!c.pdf_structure) parts.push("text layer only");
+  if (!c.table_former) parts.push("no TableFormer");
+  return parts.join(" · ");
+}
+
+/** The collection's PDF / OCR switches — the same four as the WASM demo's. */
+function ConversionFields(props: { value: Conversion; onChange: (c: Conversion) => void }) {
+  const c = props.value;
+  const set = (patch: Partial<Conversion>) => props.onChange({ ...c, ...patch });
+  return (
+    <div>
+      <div class="field small muted">PDF &amp; image conversion</div>
+      <div class="row center">
+        <label class="field" title="Recognition model for scanned pages and images.">
+          OCR language
+          <select value={c.ocr_lang} onChange={(e) => set({ ocr_lang: e.currentTarget.value })}>
+            <option value="">Server default</option>
+            <option value="en">English</option>
+            <option value="cyrillic">Russian + English (Tesseract)</option>
+            <option value="cyrillic-old">Cyrillic, old orthography / Ukrainian / Belarusian (Tesseract)</option>
+            <option value="ch">Chinese + Latin</option>
+          </select>
+        </label>
+        <label
+          class="check"
+          title="Recover table structure with TableFormer. Off: the geometric reconstruction alone — faster, weaker on complex tables."
+        >
+          <input type="checkbox" checked={c.table_former} onChange={(e) => set({ table_former: e.currentTarget.checked })} />
+          TableFormer tables
+        </label>
+        <label
+          class="check"
+          title="For PDFs that carry a text layer: run the layout model too, so headings, tables and pictures come out instead of flat paragraphs. Off: the text layer alone — far faster; scanned PDFs still get the full pipeline."
+        >
+          <input type="checkbox" checked={c.pdf_structure} disabled={c.force_ocr} onChange={(e) => set({ pdf_structure: e.currentTarget.checked })} />
+          PDF structure
+        </label>
+        <label
+          class="check"
+          title="OCR every PDF page from its rendered image, ignoring any embedded text layer — for text layers that exist but lie (broken encodings, scanned forms with a few typed-in fields). Much slower."
+        >
+          <input type="checkbox" checked={c.force_ocr} onChange={(e) => set({ force_ocr: e.currentTarget.checked })} />
+          Force OCR
+        </label>
+      </div>
+      {c.ocr_lang === "cyrillic" && (
+        <p class="small muted">
+          Read by Tesseract (<span class="mono">rus+eng</span>): the docling-rag images include it; elsewhere install <span class="mono">tesseract-ocr</span> and{" "}
+          <span class="mono">tesseract-ocr-rus</span>.
+        </p>
+      )}
+      {c.ocr_lang === "cyrillic-old" && (
+        <p class="small muted">
+          Tesseract's Cyrillic script model: every Cyrillic language and the pre-1918 <span class="mono">і</span>; no model knows{" "}
+          <span class="mono">ѣ</span>, which comes out as <span class="mono">ћ</span>/<span class="mono">ъ</span>. Outside the images: <span class="mono">tesseract-ocr-script-cyrl</span>.
+        </p>
+      )}
+      {(c.ocr_lang === "cyrillic" || c.ocr_lang === "cyrillic-old") && !c.force_ocr && (
+        <p class="small muted">
+          A scan that already carries someone else's OCR text (garbled, letters missing) is read from that text — tick <b>Force OCR</b> to read the page images instead.
+        </p>
+      )}
+    </div>
   );
 }
 
