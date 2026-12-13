@@ -36,10 +36,18 @@ function useRoute(): string[] {
   return route;
 }
 
-function KeyPrompt(props: { onDone: () => void; refused: boolean }) {
+function KeyPrompt(props: { onDone: () => void; onClose?: () => void; refused: boolean }) {
   const [k, setK] = useState(apiKey());
+  // Closable only with a key to go back to (the first visit needs one).
+  const close = props.onClose;
+  useEffect(() => {
+    if (!close) return;
+    const f = (e: KeyboardEvent) => e.key === "Escape" && close();
+    addEventListener("keydown", f);
+    return () => removeEventListener("keydown", f);
+  }, [close]);
   return (
-    <div class="modal-bg">
+    <div class="modal-bg" onClick={(e) => close && e.target === e.currentTarget && close()}>
       <form
         class="modal stack"
         onSubmit={(e) => {
@@ -49,7 +57,14 @@ function KeyPrompt(props: { onDone: () => void; refused: boolean }) {
           props.onDone();
         }}
       >
-        <h2>API key</h2>
+        <div class="spread">
+          <h2 style={{ margin: 0 }}>API key</h2>
+          {close && (
+            <button type="button" class="ghost small" aria-label="Close" title="Close (Esc)" onClick={close}>
+              ✕
+            </button>
+          )}
+        </div>
         <p class="muted small">
           One of the server's <code>RAG_API_KEYS</code>. It stays in this browser (localStorage) and goes with every
           request.
@@ -60,6 +75,11 @@ function KeyPrompt(props: { onDone: () => void; refused: boolean }) {
           <button type="submit" disabled={!k.trim()}>
             Save
           </button>
+          {close && (
+            <button type="button" class="ghost" onClick={close}>
+              Cancel
+            </button>
+          )}
         </div>
       </form>
     </div>
@@ -110,7 +130,7 @@ function App() {
       case "settings":
         return <Settings />;
       default:
-        return <Search llm={health.llm} />;
+        return <Search llm={health.llm} model={health.model} />;
     }
   })();
 
@@ -145,6 +165,7 @@ function App() {
       {askKey && (
         <KeyPrompt
           refused={refused}
+          onClose={apiKey() && !refused ? () => setAskKey(false) : undefined}
           onDone={() => {
             setAskKey(false);
             setRefused(false);

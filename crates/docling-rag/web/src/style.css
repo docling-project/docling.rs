@@ -110,3 +110,5 @@ td.wrap { word-break: break-word; }
 .bar .fill { height: 100%; background: var(--accent); transition: width .4s ease; }
 .bar .fill.bad { background: var(--bad); }
 .wrap { overflow-wrap: anywhere; }
+.panel.answer { border-left: 3px solid var(--accent); }
+.panel.answer .md { margin-top: 8px; }

@@ -4,7 +4,7 @@ import { renderAnswer } from "../md";
 import { Empty, errorText, Spinner } from "../ui";
 import { CollectionSelect, HitView, LLM_MODES, MODES } from "./common";
 
-export function Search(props: { llm: boolean }) {
+export function Search(props: { llm: boolean; model?: string }) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<string>(prefs("search.mode", "hybrid"));
   const [k, setK] = useState<number>(prefs("search.k", 8));
@@ -14,7 +14,7 @@ export function Search(props: { llm: boolean }) {
   const [extend, setExtend] = useState<boolean>(prefs("search.extend", true));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ answer?: string; results: Hit[]; ms: number } | null>(null);
+  const [result, setResult] = useState<{ answer?: string; results: Hit[]; ms: number; mode: string } | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
 
   async function run(e?: Event) {
@@ -34,7 +34,7 @@ export function Search(props: { llm: boolean }) {
         rerank: rerank && props.llm,
         extend,
       });
-      setResult({ ...r, ms: Math.round(performance.now() - t) });
+      setResult({ ...r, ms: Math.round(performance.now() - t), mode });
     } catch (err) {
       setError(errorText(err));
       setResult(null);
@@ -94,23 +94,33 @@ export function Search(props: { llm: boolean }) {
       </form>
       {error && <div class="panel err">{error}</div>}
       {result?.answer && (
-        <div
-          class="panel md"
-          onClick={(e) => {
-            const n = (e.target as HTMLElement).dataset?.cite;
-            if (n) {
-              setFocus(Number(n));
-              document.getElementById(`hit-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-            }
-          }}
-          dangerouslySetInnerHTML={{ __html: renderAnswer(result.answer) }}
-        />
+        <div class="panel answer">
+          <div class="spread">
+            <h2 style={{ margin: 0 }}>LLM answer</h2>
+            <span class="muted small">
+              {props.model ? `${props.model} · ` : ""}
+              {(result.ms / 1000).toFixed(1)} s · numbers cite the passages below
+            </span>
+          </div>
+          <div
+            class="md"
+            onClick={(e) => {
+              const n = (e.target as HTMLElement).dataset?.cite;
+              if (n) {
+                setFocus(Number(n));
+                document.getElementById(`hit-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }
+            }}
+            dangerouslySetInnerHTML={{ __html: renderAnswer(result.answer) }}
+          />
+        </div>
       )}
       {result && (
         <div class="panel">
           <div class="spread small muted">
             <span>
-              {result.results.length} passages · {result.ms} ms
+              {result.results.length} passages · {result.mode}
+              {result.answer ? "" : ` · ${result.ms} ms`}
             </span>
           </div>
           {result.results.length === 0 ? (
