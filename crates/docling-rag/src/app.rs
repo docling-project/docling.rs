@@ -49,6 +49,12 @@ pub struct LiveSync {
     /// Of them, finished (indexed, unchanged or renamed) and failed.
     pub done: usize,
     pub failed: usize,
+    /// How the collection's counters moved since the sync started (they
+    /// are stored when it ends): new files, and files turned indexed or
+    /// failed — what the status shows meanwhile.
+    pub files_delta: i64,
+    pub indexed_delta: i64,
+    pub failed_delta: i64,
     /// The files being converted now, by uri.
     pub files: std::collections::BTreeMap<String, LiveFile>,
 }

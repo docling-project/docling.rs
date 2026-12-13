@@ -363,12 +363,37 @@ enum Outcome {
 /// [`process_entry_inner`], counted in the collection's live sync state.
 async fn process_entry(job: Arc<Job>, e: Entry) -> Result<Outcome> {
     let (app, cid, uri) = (job.app.clone(), job.collection.id.clone(), e.uri.clone());
+    let before = job.index.lock().await.get(&uri).map(|s| s.status.clone());
     let out = process_entry_inner(job, e).await;
     app.live_update(&cid, |l| {
         l.files.remove(&uri);
         match &out {
             Ok(Outcome::Failed) | Err(_) => l.failed += 1,
             Ok(_) => l.done += 1,
+        }
+        // The counters as each file lands, until the sync stores them.
+        let after = match &out {
+            Ok(Outcome::Failed) => Some("failed"),
+            Ok(Outcome::Indexed | Outcome::Unchanged) => Some("indexed"),
+            // A rename moves an entry (the old one leaves); a store error
+            // records nothing.
+            Ok(Outcome::Renamed) | Err(_) => None,
+        };
+        if let Some(after) = after {
+            if before.is_none() {
+                l.files_delta += 1;
+            }
+            if before.as_deref() != Some(after) {
+                match before.as_deref() {
+                    Some("indexed") => l.indexed_delta -= 1,
+                    Some("failed") => l.failed_delta -= 1,
+                    _ => {}
+                }
+                match after {
+                    "indexed" => l.indexed_delta += 1,
+                    _ => l.failed_delta += 1,
+                }
+            }
         }
     });
     out
@@ -734,10 +759,19 @@ impl Scheduler {
 
 /// A collection with its status, as the API shows it.
 pub async fn with_status(app: &Arc<App>, c: &Collection) -> Result<serde_json::Value> {
-    let status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
+    let mut status: CollectionStatus = collections::status(app.meta.as_ref(), &c.id).await?;
+    let live = app.live(&c.id);
+    if let Some(l) = &live {
+        // Mid-sync: the stored counters (from the last sync's end) moved by
+        // the files that landed since.
+        let moved = |n: usize, d: i64| (n as i64 + d).max(0) as usize;
+        status.files = moved(status.files, l.files_delta);
+        status.indexed = moved(status.indexed, l.indexed_delta);
+        status.failed = moved(status.failed, l.failed_delta);
+    }
     let mut v = serde_json::to_value(c)?;
     v["status"] = serde_json::to_value(status)?;
-    if let Some(live) = app.live(&c.id) {
+    if let Some(live) = live {
         v["live"] = serde_json::to_value(live)?;
     }
     Ok(v)
