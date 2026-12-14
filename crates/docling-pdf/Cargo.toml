@@ -121,6 +121,14 @@ flate2 = "1"
 tar = { version = "0.4", optional = true }
 regex = { version = "1.11", optional = true }
 lopdf = "0.45"
+# Not used directly: a floor for the `ctutils` lopdf's digest 0.11 pulls in
+# (lopdf / md-5 / sha2 → digest → ctutils), past RUSTSEC-2026-0385
+# (non-constant-time mask generation and u128 comparisons, fixed in 0.4.4).
+# The fixed releases need Rust 1.87, and the workspace resolves with
+# `incompatible-rust-versions = "fallback"` against docling-core's 1.85, so
+# `cargo update` / `cargo audit fix` keep choosing 0.4.2 without it.
+# docling-core does not depend on it, so its 1.85 floor is untouched.
+ctutils = { version = "0.4.4", default-features = false }
 # Scoped NFKC of Arabic presentation-form runs in extracted text
 # (docling#3929, #1001) — pure Rust, already in the workspace lock (docling).
 unicode-normalization = "0.1"
