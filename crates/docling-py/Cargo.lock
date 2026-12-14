@@ -394,6 +394,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "codepage"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -560,6 +566,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
 ]
 
 [[package]]
@@ -811,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "docling"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -850,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "docling-asr"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
  "docling-core",
  "docling-onnx",
@@ -861,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "docling-cli"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
  "axum",
  "docling",
@@ -876,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "docling-core"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
  "libc",
  "png",
@@ -890,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "docling-onnx"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
  "docling-core",
  "libloading 0.8.9",
@@ -899,8 +914,9 @@ dependencies = [
 
 [[package]]
 name = "docling-pdf"
-version = "2.100.2"
+version = "2.109.0"
 dependencies = [
+ "ctutils",
  "docling-core",
  "docling-onnx",
  "fast_image_resize",
