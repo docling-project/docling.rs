@@ -2506,8 +2506,17 @@ mod tests {
             latex.contains("\\section{Synthèse de $\\mathrm{NH_3}$}"),
             "{latex}"
         );
+        // `\ce` needs mhchem to compile; only a document using it gets it.
+        assert!(latex.contains("\\usepackage[version=4]{mhchem}"), "{latex}");
+        assert!(!convert("Eau : $H_2O$.")
+            .export_to_latex()
+            .contains("mhchem"));
         let typst = doc.export_to_typst();
         assert!(typst.contains("Eau : $H_(2) O$"), "{typst}");
+        assert!(
+            typst.contains("$upright(C H_(4)) ⟶ upright(C O_(2))$"),
+            "{typst}"
+        );
         assert!(typst.contains("[$upright(H_(2) O)$]"), "{typst}");
         assert!(
             typst.contains("== Synthèse de $upright(N H_(3))$"),

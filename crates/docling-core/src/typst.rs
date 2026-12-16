@@ -36,7 +36,8 @@
 //!   [`latex_to_typst_math`] translates (scripts, `\frac`, `\sqrt`, Greek,
 //!   operators, relations, arrows, `\mathbf` & co., `\left…\right` as
 //!   scaling `lr(…)`, the `aligned` / `gather` / `cases` / matrix / `array`
-//!   environments — #1273), else the LaTeX as a `latex` raw block / inline
+//!   environments — #1273; mhchem's `\ce` / `\pu` subset — #1377,
+//!   `crate::mhchem`), else the LaTeX as a `latex` raw block / inline
 //!   raw — never a guess that might not compile.
 
 use crate::document::{DoclingDocument, FieldItem, Node, Table};
@@ -175,7 +176,7 @@ pub fn escape_typst(text: &str, line_start: bool) -> String {
 }
 
 /// A Typst string literal (`"…"`, with `\\`, `\"` and control escapes).
-fn string_lit(s: &str) -> String {
+pub(crate) fn string_lit(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -1656,6 +1657,34 @@ impl MathParser {
         }
     }
 
+    /// A `{…}` argument's source, braces balanced, backslashes allowed —
+    /// mhchem's `\ce{…}` / `\pu{…}`, which have a syntax of their own.
+    fn raw_argument(&mut self) -> Option<String> {
+        self.skip_ws();
+        if self.peek()? != '{' {
+            return None;
+        }
+        self.pos += 1;
+        let start = self.pos;
+        let mut depth = 0usize;
+        while let Some(c) = self.peek() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    let text: String = self.chars[start..self.pos].iter().collect();
+                    self.pos += 1;
+                    return Some(text);
+                }
+                '}' => depth -= 1,
+                // An escaped brace is no group edge.
+                '\\' => self.pos += 1,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        None
+    }
+
     /// An optional `[…]` argument, converted as math: `Some(None)` when
     /// there is none, `None` when it is malformed.
     fn optional_argument(&mut self) -> Option<Option<String>> {
@@ -1999,6 +2028,11 @@ impl MathParser {
                 let base = self.argument()?;
                 format!("\"\"_({sub})^({sup}) {base}")
             }
+            // mhchem (#1377): chemical equations and physical units, the
+            // subset `crate::mhchem` reads; anything else keeps the formula
+            // LaTeX.
+            "ce" => crate::mhchem::ce(&self.raw_argument()?)?,
+            "pu" => crate::mhchem::pu(&self.raw_argument()?)?,
             "mathbf" | "boldsymbol" | "bm" => format!("bold({})", self.call_argument()?),
             "mathit" => format!("italic({})", self.call_argument()?),
             "mathcal" => format!("cal({})", self.call_argument()?),
@@ -2366,8 +2400,13 @@ mod tests {
             Some("\"\"_(6)^(14) \"C\"")
         );
         assert_eq!(t(r"\Delta H^{\ominus}").as_deref(), Some("Δ H^(⊖)"));
-        // mhchem stays LaTeX (a feature of its own).
-        assert_eq!(t(r"\ce{H2O}"), None);
+        // mhchem: the subset `crate::mhchem` reads; outside it, LaTeX.
+        assert_eq!(t(r"\ce{H2O}").as_deref(), Some("upright(H_(2) O)"));
+        assert_eq!(
+            t(r"\Delta H = \pu{25 kJ mol-1}").as_deref(),
+            Some("Δ H = 25 \"kJ\" \"mol\"^(-1)")
+        );
+        assert_eq!(t(r"\chemfig{C(-H)}"), None);
     }
 
     /// #1255: an unbraced argument is one token, `\boxed` frames.

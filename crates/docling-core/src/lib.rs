@@ -35,6 +35,7 @@ mod markdown;
 mod mathml;
 pub mod memory;
 pub mod metadata;
+mod mhchem;
 pub mod ocr_status;
 pub mod pandoc;
 pub mod pdf_repair;
