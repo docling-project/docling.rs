@@ -88,6 +88,12 @@ enum El {
     /// A display formula that is a paragraph of its own (`$$…$$`): a
     /// `formula` item, as the LaTeX backend makes of a `displaymath`.
     Formula(String),
+    /// An inline formula (`$x$`, Pandoc's `tex_math_dollars` rule, #1377):
+    /// a `formula` item among the paragraph's runs — the inline group the
+    /// HTML backend makes of docling#5536's `data-math-tex` span. A
+    /// deliberate divergence: marko has no math, so docling keeps `$x$` as
+    /// text (and its Markdown export escapes the `_` inside).
+    InlineFormula(String),
 }
 
 impl El {
@@ -126,6 +132,7 @@ impl El {
                 | El::CodeSpan(_)
                 | El::LineBreak { .. }
                 | El::Formula(_)
+                | El::InlineFormula(_)
                 | El::InlineHtml(_)
         ) || matches!(self, El::Other(c) if c.is_empty())
     }
@@ -136,13 +143,16 @@ fn parse(text: &str) -> El {
     // Neighbouring text events merge into one `RawText` — across an escape
     // too, whose offset gap is the backslash (docling#4991, see below).
     // Math on, then folded back into text except for a standalone display
-    // formula (`markdown.rs`): the text runs come out as marko's.
+    // formula and an inline one (`markdown.rs`): the text runs come out as
+    // marko's.
     let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let raw: Vec<(Event, std::ops::Range<usize>)> =
         Parser::new_ext(text, options).into_offset_iter().collect();
     let raw = super::markdown::marko_strikethrough(raw, text);
-    let raw =
-        super::markdown::link_bare_urls(super::markdown::fold_math_into_text(raw, text), text);
+    let raw = super::markdown::link_bare_urls(
+        super::markdown::fold_math_into_text(raw, text, super::markdown::InlineMath::Keep),
+        text,
+    );
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());
     let mut k = 0;
     while k < raw.len() {
@@ -215,6 +225,10 @@ fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
             }
             Event::DisplayMath(t) => {
                 out.push(El::Formula(t.trim().to_string()));
+                *i += 1;
+            }
+            Event::InlineMath(t) => {
+                out.push(El::InlineFormula(t.trim().to_string()));
                 *i += 1;
             }
             Event::SoftBreak => {
@@ -391,6 +405,11 @@ fn cell_plain_text(el: &El, out: &mut String) {
             out.push_str(t);
             out.push_str("$$");
         }
+        El::InlineFormula(t) => {
+            out.push('$');
+            out.push_str(t);
+            out.push('$');
+        }
         other => other
             .children()
             .iter()
@@ -406,6 +425,7 @@ fn is_rich(el: &El) -> bool {
         El::Strong(_)
             | El::Emphasis(_)
             | El::CodeSpan(_)
+            | El::InlineFormula(_)
             | El::Link { .. }
             | El::Image { .. }
             | El::Strike(_)
@@ -678,6 +698,21 @@ impl Walker<'_> {
                 if !text.is_empty() {
                     let kind =
                         text_kind("text", &text, formatting, hyperlink.as_deref(), None, None);
+                    self.tree.add(Some(parent), None, kind);
+                    *items += 1;
+                }
+                return;
+            }
+            El::InlineFormula(latex) => {
+                if !latex.is_empty() {
+                    let kind = text_kind(
+                        "formula",
+                        latex,
+                        formatting,
+                        hyperlink.as_deref(),
+                        None,
+                        None,
+                    );
                     self.tree.add(Some(parent), None, kind);
                     *items += 1;
                 }
@@ -1048,6 +1083,44 @@ impl Walker<'_> {
                     ),
                 );
             }
+            El::InlineFormula(latex) if !latex.is_empty() => {
+                if !self.creation_stack.is_empty() {
+                    // A heading or list item opening with a formula: the
+                    // container is made with the formula as its text, as a
+                    // code span's is.
+                    let text = format!("${latex}$");
+                    self.flush_creation_stack(&text, parent, formatting, hyperlink.as_deref());
+                    return;
+                }
+                if self.pending_hard_breaks > 0 || self.pending_soft_break {
+                    // The break's separator is a plain run of its own, never
+                    // part of the formula.
+                    let sep = if self.pending_hard_breaks > 0 {
+                        "\n".repeat(self.pending_hard_breaks)
+                    } else {
+                        " ".to_string()
+                    };
+                    self.tree.add(
+                        parent,
+                        None,
+                        text_kind("text", &sep, None, None, None, None),
+                    );
+                }
+                self.pending_hard_breaks = 0;
+                self.pending_soft_break = false;
+                self.tree.add(
+                    parent,
+                    None,
+                    text_kind(
+                        "formula",
+                        latex,
+                        formatting,
+                        hyperlink.as_deref(),
+                        None,
+                        None,
+                    ),
+                );
+            }
             El::CodeSpan(code) => {
                 let snippet = code.trim().to_string();
                 if !self.creation_stack.is_empty() && !snippet.is_empty() {
@@ -1141,6 +1214,7 @@ impl Walker<'_> {
             | El::ListItem(_)
             | El::CodeBlock { .. }
             | El::Formula(_)
+            | El::InlineFormula(_)
             | El::Document(_)
             | El::Paragraph(_)
             | El::Other(_)
@@ -1517,11 +1591,13 @@ mod tests {
 
     /// A raw HTML block means upstream re-converts through the HTML backend;
     /// no tree is built (the flat export stays).
-    /// A standalone display formula is a `formula` item; math inside prose
-    /// leaves the runs as they were (one text run, not three around `$`).
+    /// A standalone display formula is a `formula` item; prices in prose
+    /// leave the runs as they were (one text run, not three around `$`),
+    /// while an inline formula is a `formula` item of the paragraph's
+    /// inline group (#1377).
     #[test]
     fn display_math_is_a_formula_item() {
-        let t = tree("Costs $5 and $6 with $x$.\n\n$$\nE = mc^2\n$$\n\nAfter.\n");
+        let t = tree("Costs $5 and $6 with $x_1$.\n\n$$\nE = mc^2\n$$\n\nAfter.\n");
         let items: Vec<(String, String)> = t
             .items
             .iter()
@@ -1530,7 +1606,10 @@ mod tests {
         assert_eq!(
             items,
             [
-                ("text".to_string(), "Costs $5 and $6 with $x$.".to_string()),
+                ("inline:group".to_string(), String::new()),
+                ("text".to_string(), "Costs $5 and $6 with ".to_string()),
+                ("formula".to_string(), "x_1".to_string()),
+                ("text".to_string(), ".".to_string()),
                 ("formula".to_string(), "E = mc^2".to_string()),
                 ("text".to_string(), "After.".to_string()),
             ]

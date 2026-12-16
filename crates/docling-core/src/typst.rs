@@ -1387,6 +1387,24 @@ fn math_symbol(name: &str) -> Option<&'static str> {
         "to" | "rightarrow" => "→",
         "leftarrow" | "gets" => "←",
         "leftrightarrow" => "↔",
+        // Reaction arrows (#1377: chemistry in Markdown math).
+        "longrightarrow" => "⟶",
+        "longleftarrow" => "⟵",
+        "longleftrightarrow" => "⟷",
+        "Longrightarrow" => "⟹",
+        "Longleftarrow" => "⟸",
+        "Longleftrightarrow" => "⟺",
+        "rightleftharpoons" => "⇌",
+        "leftrightharpoons" => "⇋",
+        "rightleftarrows" => "⇄",
+        "leftrightarrows" => "⇆",
+        "rightharpoonup" => "⇀",
+        "rightharpoondown" => "⇁",
+        "leftharpoonup" => "↼",
+        "leftharpoondown" => "↽",
+        "nearrow" => "↗",
+        "searrow" => "↘",
+        "ominus" => "⊖",
         "Rightarrow" | "implies" => "⇒",
         "Leftarrow" => "⇐",
         "Leftrightarrow" | "iff" => "⇔",
@@ -1638,6 +1656,35 @@ impl MathParser {
         }
     }
 
+    /// An optional `[…]` argument, converted as math: `Some(None)` when
+    /// there is none, `None` when it is malformed.
+    fn optional_argument(&mut self) -> Option<Option<String>> {
+        self.skip_ws();
+        if self.peek() != Some('[') {
+            return Some(None);
+        }
+        self.pos += 1;
+        let start = self.pos;
+        let mut depth = 0usize;
+        while let Some(c) = self.peek() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.checked_sub(1)?,
+                ']' if depth == 0 => break,
+                _ => {}
+            }
+            self.pos += 1;
+        }
+        self.peek()?;
+        let raw: String = self.chars[start..self.pos].iter().collect();
+        self.pos += 1;
+        let math = latex_to_typst_math(&raw)?;
+        if math.contains([',', ';']) {
+            return None;
+        }
+        Some(Some(math))
+    }
+
     /// A function call's argument: [`Self::argument`], refused when it
     /// holds a top-level `,` / `;` (they would split the call's arguments).
     fn call_argument(&mut self) -> Option<String> {
@@ -1686,7 +1733,17 @@ impl MathParser {
         let c = self.peek()?;
         self.pos += 1;
         Some(match c {
-            '{' => self.seq(true)?.trim().to_string(),
+            // An empty group is TeX's empty base: `\to {}^{234}_{90}Th`
+            // scripts the nothing after the arrow, not the arrow (#1377,
+            // isotopes) — so it stays an atom, the empty string.
+            '{' => {
+                let group = self.seq(true)?.trim().to_string();
+                if group.is_empty() {
+                    "\"\"".to_string()
+                } else {
+                    group
+                }
+            }
             '\\' => return self.macro_atom(),
             c if c.is_ascii_digit() => {
                 let start = self.pos - 1;
@@ -1902,6 +1959,46 @@ impl MathParser {
                     format!("sqrt({})", self.call_argument()?)
                 }
             }
+            // An arrow labelled above (and, in the optional `[…]`, below):
+            // `limits` sets the labels over and under it, as TeX does
+            // (#1377: reaction conditions).
+            "xrightarrow" | "xleftarrow" | "xleftrightarrow" | "xRightarrow" | "xLeftarrow"
+            | "xrightleftharpoons" => {
+                let below = self.optional_argument()?;
+                let above = self.argument()?;
+                let arrow = match name.as_str() {
+                    "xrightarrow" => "⟶",
+                    "xleftarrow" => "⟵",
+                    "xleftrightarrow" => "⟷",
+                    "xRightarrow" => "⟹",
+                    "xLeftarrow" => "⟸",
+                    _ => "⇌",
+                };
+                let mut out = format!("limits({arrow})");
+                if !above.is_empty() {
+                    out.push_str(&format!("^({above})"));
+                }
+                if let Some(below) = below.filter(|b| !b.is_empty()) {
+                    out.push_str(&format!("_({below})"));
+                }
+                out
+            }
+            // `\overset{a}{b}` / `\stackrel{a}{b}`: `a` set over `b`;
+            // `\underset{a}{b}` under it.
+            "overset" | "stackrel" | "underset" => {
+                let label = self.argument()?;
+                let base = self.call_argument()?;
+                let script = if name == "underset" { '_' } else { '^' };
+                format!("limits({base}){script}({label})")
+            }
+            // `\prescript{sup}{sub}{X}` (mathtools): scripts on the left of
+            // `X`, attached to an empty base — isotopes, `¹⁴₆C`.
+            "prescript" => {
+                let sup = self.argument()?;
+                let sub = self.argument()?;
+                let base = self.argument()?;
+                format!("\"\"_({sub})^({sup}) {base}")
+            }
             "mathbf" | "boldsymbol" | "bm" => format!("bold({})", self.call_argument()?),
             "mathit" => format!("italic({})", self.call_argument()?),
             "mathcal" => format!("cal({})", self.call_argument()?),
@@ -1909,9 +2006,22 @@ impl MathParser {
             "mathfrak" => format!("frak({})", self.call_argument()?),
             "mathsf" => format!("sans({})", self.call_argument()?),
             "mathtt" => format!("mono({})", self.call_argument()?),
-            "mathrm" | "text" | "textrm" | "textit" | "textbf" | "mbox" => {
-                string_lit(&self.text_argument()?)
+            // `\mathrm{H_2O}` (#1377: chemical formulas) is upright *math*
+            // — its `_` a subscript — so an argument with sub/superscripts
+            // or groups converts as math inside `upright(…)`; a plain word
+            // (`\mathrm{d}`, `\mathrm{max}`) stays the upright string it
+            // always was. The text-mode macros keep their argument a string.
+            "mathrm" => {
+                let start = self.pos;
+                match self.text_argument() {
+                    Some(word) if !word.contains(['_', '^', '{']) => string_lit(&word),
+                    _ => {
+                        self.pos = start;
+                        format!("upright({})", self.call_argument()?)
+                    }
+                }
             }
+            "text" | "textrm" | "textit" | "textbf" | "mbox" => string_lit(&self.text_argument()?),
             "operatorname" => format!("op({})", string_lit(&self.text_argument()?)),
             "hat" | "widehat" => format!("hat({})", self.call_argument()?),
             "bar" | "overline" => format!("overline({})", self.call_argument()?),
@@ -2221,6 +2331,43 @@ mod tests {
         assert_eq!(latex_to_typst_math(r"\frac{a,b}{c}"), None);
         assert_eq!(latex_to_typst_math(r"\unknownmacro x"), None);
         assert_eq!(latex_to_typst_math("{a"), None);
+    }
+
+    /// #1377: chemistry in Markdown math — `\mathrm` with scripts is
+    /// upright math, reaction arrows (plain, labelled, stacked) and the
+    /// empty base of an isotope's scripts.
+    #[test]
+    fn chemical_formulas_translate() {
+        let t = |s: &str| latex_to_typst_math(s);
+        assert_eq!(t(r"\mathrm{H_2O}").as_deref(), Some("upright(H_(2) O)"));
+        assert_eq!(
+            t(r"\mathrm{SO_4^{2-}}").as_deref(),
+            Some("upright(S O_(4)^(2 -))")
+        );
+        assert_eq!(t(r"\mathrm{d}x").as_deref(), Some("\"d\" x"));
+        assert_eq!(
+            t(r"\mathrm{N_2} + 3\mathrm{H_2} \rightleftharpoons 2\mathrm{NH_3}").as_deref(),
+            Some("upright(N_(2)) + 3 upright(H_(2)) ⇌ 2 upright(N H_(3))")
+        );
+        assert_eq!(
+            t(r"\mathrm{A} \xrightarrow[\text{Pt}]{\mathrm{H_2}} \mathrm{B}").as_deref(),
+            Some("\"A\" limits(⟶)^(upright(H_(2)))_(\"Pt\") \"B\"")
+        );
+        assert_eq!(
+            t(r"\mathrm{Cl_2} \overset{h\nu}{\rightarrow} 2\mathrm{Cl}").as_deref(),
+            Some("upright(C l_(2)) limits(→)^(h ν) 2 \"Cl\"")
+        );
+        assert_eq!(
+            t(r"\mathrm{U} \rightarrow {}^{234}_{90}\mathrm{Th}").as_deref(),
+            Some("\"U\" → \"\"^(234)_(90) \"Th\"")
+        );
+        assert_eq!(
+            t(r"\prescript{14}{6}{\mathrm{C}}").as_deref(),
+            Some("\"\"_(6)^(14) \"C\"")
+        );
+        assert_eq!(t(r"\Delta H^{\ominus}").as_deref(), Some("Δ H^(⊖)"));
+        // mhchem stays LaTeX (a feature of its own).
+        assert_eq!(t(r"\ce{H2O}"), None);
     }
 
     /// #1255: an unbraced argument is one token, `\boxed` frames.
