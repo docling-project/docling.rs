@@ -27,25 +27,25 @@
         "$ref": "#/texts/1"
       },
       {
-        "$ref": "#/texts/2"
-      },
-      {
-        "$ref": "#/texts/3"
-      },
-      {
-        "$ref": "#/texts/4"
-      },
-      {
-        "$ref": "#/texts/5"
-      },
-      {
-        "$ref": "#/texts/6"
-      },
-      {
         "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/texts/10"
+        "$ref": "#/texts/9"
+      },
+      {
+        "$ref": "#/groups/1"
+      },
+      {
+        "$ref": "#/texts/15"
+      },
+      {
+        "$ref": "#/texts/16"
+      },
+      {
+        "$ref": "#/groups/2"
+      },
+      {
+        "$ref": "#/texts/22"
       }
     ],
     "content_layer": "body",
@@ -60,13 +60,77 @@
       },
       "children": [
         {
+          "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/3"
+        },
+        {
+          "$ref": "#/texts/4"
+        },
+        {
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/texts/6"
+        },
+        {
           "$ref": "#/texts/7"
         },
         {
           "$ref": "#/texts/8"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/10"
         },
         {
-          "$ref": "#/texts/9"
+          "$ref": "#/texts/11"
+        },
+        {
+          "$ref": "#/texts/12"
+        },
+        {
+          "$ref": "#/texts/13"
+        },
+        {
+          "$ref": "#/texts/14"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/17"
+        },
+        {
+          "$ref": "#/texts/18"
+        },
+        {
+          "$ref": "#/texts/19"
+        },
+        {
+          "$ref": "#/texts/20"
+        },
+        {
+          "$ref": "#/texts/21"
         }
       ],
       "content_layer": "body",
@@ -102,17 +166,89 @@
     {
       "self_ref": "#/texts/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "The entropy of a distribution $y$ is the expected number of bits under the optimal code, with $\\log \\frac{1}{y_i}$ bits for the $i$-th symbol:",
-      "text": "The entropy of a distribution $y$ is the expected number of bits under the optimal code, with $\\log \\frac{1}{y_i}$ bits for the $i$-th symbol:"
+      "orig": "The entropy of a distribution ",
+      "text": "The entropy of a distribution "
     },
     {
       "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "y",
+      "text": "y"
+    },
+    {
+      "self_ref": "#/texts/4",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " is the expected number of bits under the optimal code, with ",
+      "text": " is the expected number of bits under the optimal code, with "
+    },
+    {
+      "self_ref": "#/texts/5",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "\\log \\frac{1}{y_i}",
+      "text": "\\log \\frac{1}{y_i}"
+    },
+    {
+      "self_ref": "#/texts/6",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " bits for the ",
+      "text": " bits for the "
+    },
+    {
+      "self_ref": "#/texts/7",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "i",
+      "text": "i"
+    },
+    {
+      "self_ref": "#/texts/8",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "-th symbol:",
+      "text": "-th symbol:"
+    },
+    {
+      "self_ref": "#/texts/9",
       "parent": {
         "$ref": "#/body"
       },
@@ -124,19 +260,67 @@
       "text": "H(y) = \\sum_i y_i \\log \\frac{1}{y_i} = -\\sum_i y_i \\log y_i"
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/10",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Encoding symbols from $y$ with the wrong tool $\\hat{y}$ costs more; the cost is $0.10 per bit and $5 per message.",
-      "text": "Encoding symbols from $y$ with the wrong tool $\\hat{y}$ costs more; the cost is $0.10 per bit and $5 per message."
+      "orig": "Encoding symbols from ",
+      "text": "Encoding symbols from "
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/11",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "y",
+      "text": "y"
+    },
+    {
+      "self_ref": "#/texts/12",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " with the wrong tool ",
+      "text": " with the wrong tool "
+    },
+    {
+      "self_ref": "#/texts/13",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "\\hat{y}",
+      "text": "\\hat{y}"
+    },
+    {
+      "self_ref": "#/texts/14",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " costs more; the cost is $0.10 per bit and $5 per message.",
+      "text": " costs more; the cost is $0.10 per bit and $5 per message."
+    },
+    {
+      "self_ref": "#/texts/15",
       "parent": {
         "$ref": "#/body"
       },
@@ -149,7 +333,7 @@
       "level": 1
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/16",
       "parent": {
         "$ref": "#/body"
       },
@@ -161,21 +345,45 @@
       "text": "\\mbox{KL}(y~||~\\hat{y})\n= \\sum_i y_i \\log \\frac{1}{\\hat{y}_i} - \\sum_i y_i \\log \\frac{1}{y_i}\n= \\sum_i y_i \\log \\frac{y_i}{\\hat{y}_i}"
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/17",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "It is never negative, and it is 0 only when $y = \\hat{y}$ — see ",
-      "text": "It is never negative, and it is 0 only when $y = \\hat{y}$ — see "
+      "orig": "It is never negative, and it is 0 only when ",
+      "text": "It is never negative, and it is 0 only when "
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/18",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "formula",
+      "prov": [],
+      "orig": "y = \\hat{y}",
+      "text": "y = \\hat{y}"
+    },
+    {
+      "self_ref": "#/texts/19",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " — see ",
+      "text": " — see "
+    },
+    {
+      "self_ref": "#/texts/20",
+      "parent": {
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -186,9 +394,9 @@
       "hyperlink": "https://en.wikipedia.org/wiki/Mass%E2%80%93energy_equivalence"
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/21",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -198,7 +406,7 @@
       "text": " for a formula that stays inline."
     },
     {
-      "self_ref": "#/texts/10",
+      "self_ref": "#/texts/22",
       "parent": {
         "$ref": "#/body"
       },

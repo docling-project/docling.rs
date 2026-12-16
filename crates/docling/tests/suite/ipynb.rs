@@ -154,7 +154,9 @@ fn language_raw_cells_and_title_follow_the_metadata() {
 
 /// Display formulas are formula items — `$$latex$$` in Markdown, a
 /// `formula` item in JSON, MathML in HTML — whether on one line or three;
-/// inline math, dollar amounts and a formula inside a link stay prose.
+/// inline math is a `formula` item of its paragraph's inline group in the
+/// JSON (#1377) and stays `$…$` in the Markdown; dollar amounts and a
+/// formula inside a link stay prose.
 #[test]
 fn display_formulas_become_formula_items() {
     let r = convert("cross_entropy_notes.ipynb");
@@ -192,7 +194,11 @@ fn display_formulas_become_formula_items() {
     );
 
     let json = r.document.export_to_json();
-    assert_eq!(json.matches("\"label\": \"formula\"").count(), 2, "{json}");
+    // The two display formulas and the six inline ones (`$y$`,
+    // `$\log \frac{1}{y_i}$`, `$i$`, `$y$`, `$\hat{y}$`, `$y = \hat{y}$`);
+    // `$0.10 per bit and $5` is no formula.
+    assert_eq!(json.matches("\"label\": \"formula\"").count(), 8, "{json}");
+    assert!(json.contains("\"text\": \"\\\\hat{y}\""), "{json}");
     let (html, _) = r
         .document
         .export_to_html_with_images(docling::ImageMode::Placeholder, "artifacts");

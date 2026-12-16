@@ -69,6 +69,7 @@ const PACKAGES: [&str; 11] = [
     r"\usepackage{graphicx}       % graphics",
     r"\usepackage[normalem]{ulem} % strikethrough",
 ];
+const MHCHEM: &str = r"\usepackage[version=4]{mhchem} % chemical equations";
 const IMAGE_PLACEHOLDER: &str = "% image";
 
 thread_local! {
@@ -164,6 +165,13 @@ pub fn to_latex(doc: &DoclingDocument) -> String {
 
     let mut preamble: Vec<&str> = vec![DOCUMENT_CLASS, ""];
     preamble.extend(PACKAGES);
+    // Beyond upstream (#1377): a formula using mhchem's `\ce` / `\pu` (a
+    // Markdown or LaTeX source's chemistry) gets its package, or the export
+    // does not compile. Prose cannot produce the commands — its `\` is
+    // escaped — so documents without them keep upstream's preamble.
+    if body.contains("\\ce{") || body.contains("\\pu{") {
+        preamble.push(MHCHEM);
+    }
     let mut header = preamble.join("\n");
     if let Some(t) = &title_cmd {
         header.push('\n');

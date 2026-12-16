@@ -513,17 +513,68 @@ pub(super) fn link_bare_urls<'a>(
     out
 }
 
+/// Opening / closing marks of an inline formula folded into a text event in
+/// [`InlineMath::Mark`] mode (#1377): Unicode private-use characters no
+/// source text carries, so [`escape_outside_math`] can tell the formula's
+/// LaTeX — kept verbatim — from the prose around it, which is escaped.
+pub(super) const MATH_OPEN: char = '\u{E000}';
+pub(super) const MATH_CLOSE: char = '\u{E001}';
+
+/// What [`fold_math_into_text`] makes of an inline formula (`$x$` that
+/// passes [`tex_math_dollars`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineMath {
+    /// Folded into the text, its source wrapped in [`MATH_OPEN`] /
+    /// [`MATH_CLOSE`]: the flat walk, whose runs merge across it.
+    Mark,
+    /// Left an `InlineMath` event: the item tree, where it is a formula item.
+    Keep,
+}
+
+/// Pandoc's `tex_math_dollars` rule for an inline `$…$` at `range` (its
+/// delimiters included): a non-space right after the opening `$`, a
+/// non-space right before the closing one, and no digit right after it —
+/// what tells a formula from prices (`$9 million ($158 million today)` is
+/// text). pulldown's own rule lacks the digit test. Neither delimiter may
+/// touch another `$` outside the span either: pulldown pairs a price with
+/// half of a `$$…$$` further on (`a price of $5 … [$$E=mc^2$$](…)`), which
+/// is neither.
+pub(super) fn tex_math_dollars(text: &str, range: &std::ops::Range<usize>) -> bool {
+    let Some(src) = text.get(range.clone()) else {
+        return false;
+    };
+    let Some(inner) = src
+        .strip_prefix('$')
+        .and_then(|s| s.strip_suffix('$'))
+        .filter(|s| !s.is_empty() && !s.starts_with('$'))
+    else {
+        return false;
+    };
+    let edge = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    edge(inner.chars().next())
+        && edge(inner.chars().next_back())
+        && !text[range.end..].starts_with(|c: char| c.is_ascii_digit() || c == '$')
+        && !text[..range.start].ends_with('$')
+}
+
 /// Math (`ENABLE_MATH`): a display formula that is a paragraph of its own —
 /// `Start(Paragraph) DisplayMath End(Paragraph)` — stays an event for the
-/// block parser to make a formula item of; every other math event (inline
-/// `$x$`, a `$$…$$` run inside prose, a formula in a link or a cell) is
-/// folded back into a text event spelled exactly as the source — delimiters
-/// included — so the contiguity merge that follows, and every output, see
-/// the text they always did (`costs $5 and $6` is one run, not three). Used
-/// by both parsers.
+/// block parser to make a formula item of; an inline formula `$x$` (#1377)
+/// is marked or kept as `inline` says; every other math event (a `$$…$$`
+/// run inside prose, a formula in a link, a `$` pulldown paired that
+/// Pandoc's rule does not) is folded back into a text event spelled exactly
+/// as the source — delimiters included — so the contiguity merge that
+/// follows, and every output, see the text they always did (`costs $5 and
+/// $6` is one run, not three). Used by both parsers.
+///
+/// Before #1377 inline formulas were folded too, as docling's marko does
+/// (it has no math): the text was then Markdown-escaped like any other, so
+/// `$H_2O$` reached every export as `$H\_2O$` and `->` as `-&gt;`, and the
+/// LaTeX / Typst exporters' formula scan received corrupted LaTeX.
 pub(super) fn fold_math_into_text<'a>(
     raw: Vec<(Event<'a>, std::ops::Range<usize>)>,
     text: &'a str,
+    inline: InlineMath,
 ) -> Vec<(Event<'a>, std::ops::Range<usize>)> {
     let raw = split_display_math_paragraphs(raw);
     let standalone = |k: usize| {
@@ -536,6 +587,13 @@ pub(super) fn fold_math_into_text<'a>(
         .enumerate()
         .map(|(k, (event, range))| match event {
             Event::DisplayMath(_) if standalone(k) => (event.clone(), range.clone()),
+            Event::InlineMath(_) if tex_math_dollars(text, range) => match inline {
+                InlineMath::Keep => (event.clone(), range.clone()),
+                InlineMath::Mark => (
+                    Event::Text(format!("{MATH_OPEN}{}{MATH_CLOSE}", &text[range.clone()]).into()),
+                    range.clone(),
+                ),
+            },
             Event::InlineMath(_) | Event::DisplayMath(_) => (
                 Event::Text(text.get(range.clone()).unwrap_or("").into()),
                 range.clone(),
@@ -543,6 +601,31 @@ pub(super) fn fold_math_into_text<'a>(
             _ => (event.clone(), range.clone()),
         })
         .collect()
+}
+
+/// docling-core's text escape (`\_`, `& < >`) applied outside the inline
+/// formulas [`InlineMath::Mark`] wrapped; a formula is copied verbatim,
+/// its marks dropped. `escape` is the escape the run would get whole.
+pub(super) fn escape_outside_math(text: &str, escape: impl Fn(&str) -> String) -> String {
+    if !text.contains(MATH_OPEN) {
+        return escape(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find(MATH_OPEN) {
+        out.push_str(&escape(&rest[..open]));
+        let after = &rest[open + MATH_OPEN.len_utf8()..];
+        let close = after.find(MATH_CLOSE).unwrap_or(after.len());
+        out.push_str(&after[..close]);
+        rest = after.get(close + MATH_CLOSE.len_utf8()..).unwrap_or("");
+    }
+    out.push_str(&escape(rest));
+    out
+}
+
+/// [`escape_outside_math`] with no escape: the marks dropped.
+pub(super) fn strip_math_marks(text: &str) -> String {
+    text.replace([MATH_OPEN, MATH_CLOSE], "")
 }
 
 /// #1344: a display formula on lines of its own inside a paragraph — the
@@ -1348,7 +1431,7 @@ impl DeclarativeBackend for MarkdownBackend {
         let raw: Vec<(Event, std::ops::Range<usize>)> =
             Parser::new_ext(text, opts).into_offset_iter().collect();
         let raw = marko_strikethrough(raw, text);
-        let raw = link_bare_urls(fold_math_into_text(raw, text), text);
+        let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
         let mut events: Vec<Event> = Vec::with_capacity(raw.len());
         let mut k = 0;
         while k < raw.len() {
@@ -1819,7 +1902,8 @@ impl MarkdownBackend {
             // A cell with an image is rich (#1346): its picture is a block of
             // the cell, as docling's `RichTableCell` holds it, so the exports
             // that render a cell's blocks (Typst, LaTeX, DocLang) carry the
-            // image; the Markdown keeps the cell's `<!-- image -->` text.
+            // image; the Markdown keeps the cell's `<!-- image -->` text. A
+            // cell with an inline formula is rich too (#1377).
             let cell_blocks = blocks
                 .iter()
                 .flatten()
@@ -1856,11 +1940,22 @@ impl MarkdownBackend {
             match &events[*i] {
                 Event::Start(Tag::TableCell) => {
                     *i += 1;
+                    // An inline formula in the cell (#1377): the exports
+                    // that read a plain cell's text literally (LaTeX, Typst
+                    // — a `$` in a docx cell is a price) render its blocks.
+                    let formula = events[*i..]
+                        .iter()
+                        .take_while(|e| !matches!(e, Event::End(TagEnd::TableCell)))
+                        .any(|e| matches!(e, Event::Text(t) if t.contains(MATH_OPEN)));
                     let (runs, pictures) = collect_images(|| self.collect_inline(events, i, true));
                     consume_end(events, i);
                     let text = self.join_runs(&runs, true);
-                    blocks.push(if pictures.is_empty() {
+                    blocks.push(if pictures.is_empty() && !formula {
                         Vec::new()
+                    } else if pictures.is_empty() {
+                        vec![docling_core::rich_cell_group(vec![Node::Paragraph {
+                            text: text.clone(),
+                        }])]
                     } else {
                         // The cell's text without its image placeholders,
                         // then its pictures.
@@ -2090,22 +2185,23 @@ impl MarkdownBackend {
         if table {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
-                runs.push(trimmed.to_string());
+                runs.push(strip_math_marks(trimmed));
             }
         } else if self.strict {
             if !text.is_empty() {
-                runs.push(text.to_string());
+                runs.push(strip_math_marks(text));
             }
         } else if !text.is_empty() {
             // The raw fragment, its edge whitespace kept: that is the run
             // boundary docling's runs carry since docling#3891 (`Foo
             // *emph* bar` → `"Foo "`, `"emph"`, `" bar"`), and a
             // whitespace-only fragment between runs is significant. Block
-            // edges are trimmed by [`Self::block_text`].
+            // edges are trimmed by [`Self::block_text`]. An inline formula
+            // keeps its LaTeX as written (#1377).
             let (lead, core, trail) = docling_core::inline::split_edges(text);
             runs.push(format!(
                 "{lead}{}{trail}",
-                escape_html(&escape_underscores(core))
+                escape_outside_math(core, |t| escape_html(&escape_underscores(t)))
             ));
         }
     }
@@ -2369,6 +2465,76 @@ mod tests {
         .unwrap();
         doc.strict_markdown = true;
         doc
+    }
+
+    /// #1377: an inline formula keeps its LaTeX as written — no `\_`, no
+    /// `&gt;` — in the node text every flat export reads, the LaTeX and
+    /// Typst exports render it as math, a table cell holding one is rich
+    /// (so those exports render it there too), and the JSON / Pandoc see a
+    /// `formula` item. Prices and `$$` halves stay prose.
+    #[test]
+    fn inline_math_keeps_its_latex_in_every_export() {
+        let md = "Eau : $H_2O$, $\\ce{CH4 -> CO2}$ et a_b.\n\n\
+                  Price: $9 million ($158 million today).\n\n\
+                  | Espèce | Formule |\n|---|---|\n| Eau | $\\mathrm{H_2O}$ |\n\n\
+                  ## Synthèse de $\\mathrm{NH_3}$\n";
+        let doc = convert(md);
+        let texts: Vec<String> = doc
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } | Node::Heading { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Eau : $H_2O$, $\\ce{CH4 -> CO2}$ et a\\_b.",
+                "Price: $9 million ($158 million today).",
+                "Synthèse de $\\mathrm{NH_3}$",
+            ]
+        );
+        let latex = doc.export_to_latex();
+        assert!(
+            latex.contains("Eau : $H_2O$, $\\ce{CH4 -> CO2}$ et a\\_b."),
+            "{latex}"
+        );
+        assert!(latex.contains("Price: \\$9 million (\\$158"), "{latex}");
+        assert!(latex.contains("Eau & $\\mathrm{H_2O}$"), "{latex}");
+        assert!(
+            latex.contains("\\section{Synthèse de $\\mathrm{NH_3}$}"),
+            "{latex}"
+        );
+        // `\ce` needs mhchem to compile; only a document using it gets it.
+        assert!(latex.contains("\\usepackage[version=4]{mhchem}"), "{latex}");
+        assert!(!convert("Eau : $H_2O$.")
+            .export_to_latex()
+            .contains("mhchem"));
+        let typst = doc.export_to_typst();
+        assert!(typst.contains("Eau : $H_(2) O$"), "{typst}");
+        assert!(
+            typst.contains("$upright(C H_(4)) ⟶ upright(C O_(2))$"),
+            "{typst}"
+        );
+        assert!(typst.contains("[$upright(H_(2) O)$]"), "{typst}");
+        assert!(
+            typst.contains("== Synthèse de $upright(N H_(3))$"),
+            "{typst}"
+        );
+        assert!(typst.contains("Price: \\$9 million"), "{typst}");
+        let (items, _) = json_texts(md);
+        assert!(
+            items.contains(&("formula".into(), "H_2O".into())),
+            "{items:?}"
+        );
+        assert!(
+            items.contains(&("formula".into(), "\\ce{CH4 -> CO2}".into())),
+            "{items:?}"
+        );
+        let pandoc = doc.export_to_pandoc_json();
+        assert!(pandoc.contains(r#"{"t":"InlineMath"},"H_2O"]"#), "{pandoc}");
+        assert!(pandoc.contains(r#""t":"Str","c":"($158""#), "{pandoc}");
     }
 
     /// The JSON's text items as `(label, text)` and its group labels.

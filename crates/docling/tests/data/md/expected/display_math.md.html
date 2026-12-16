@@ -174,12 +174,14 @@
 <body>
 <div class='page'>
 <h1>Display math</h1>
-<p>Inline math like $E = mc^2$ and a price of $5 stay in the prose; so does<br>[$$E=mc^2$$](https://en.wikipedia.org/wiki/Albert_Einstein) inside a link.</p>
+<span class='inline-group'>Inline math like <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><mi>E</mi><mo>&#x0003D;</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow><annotation encoding="TeX">E = mc^2</annotation></math> and a price of $5 stay in the prose; so does<br>[$$E=mc^2$$](https://en.wikipedia.org/wiki/Albert_Einstein) inside a link.</span>
 <div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mi>H</mi><mo stretchy="false">&#x00028;</mo><mi>y</mi><mo stretchy="false">&#x00029;</mo><mo>&#x0003D;</mo><mo>&#x02212;</mo><munder><mo>&#x02211;</mo><mi>i</mi></munder><msub><mi>y</mi><mi>i</mi></msub><mi>log</mi><msub><mi>y</mi><mi>i</mi></msub></mrow><annotation encoding="TeX">H(y) = -\sum_i y_i \log y_i</annotation></math></div>
 <p>A one-line block:</p>
 <div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><mstyle displaystyle="false" scriptlevel="0"><mtext>KL</mtext></mstyle><mo stretchy="false">&#x00028;</mo><mi>y</mi><mtext>&#x000A0;</mtext><mo stretchy="false">&#x0007C;</mo><mo stretchy="false">&#x0007C;</mo><mtext>&#x000A0;</mtext><mover accent="true"><mrow><mi>y</mi></mrow><mo>&#x0005E;</mo></mover><mo stretchy="false">&#x00029;</mo><mo>&#x0003D;</mo><munder><mo>&#x02211;</mo><mi>i</mi></munder><msub><mi>y</mi><mi>i</mi></msub><mi>log</mi><mfrac><mrow><msub><mi>y</mi><mi>i</mi></msub></mrow><mrow><msub><mover accent="true"><mrow><mi>y</mi></mrow><mo>&#x0005E;</mo></mover><mi>i</mi></msub></mrow></mfrac></mrow><annotation encoding="TeX">\mbox{KL}(y~||~\hat{y}) = \sum_i y_i \log \frac{y_i}{\hat{y}_i}</annotation></math></div>
 <ul>
-<li>a list item with $x^2$ inline</li>
+<li>
+<span class='inline-group'>a list item with <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow><annotation encoding="TeX">x^2</annotation></math> inline</span>
+</li>
 <li>and a block in an item: $$a^2 + b^2 = c^2$$</li>
 </ul>
 </div>
