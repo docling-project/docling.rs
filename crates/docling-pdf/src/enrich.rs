@@ -176,6 +176,17 @@ const IMAGE_SEQ_LEN: usize = 64; // visual tokens per tile
 const IMAGE_TOKEN_ID: i64 = 100270; // <image>
 const EOS_ID: i64 = 100338; // <end_of_utterance>
 const MODEL_MAX_LEN: usize = 8192;
+/// docling's `CodeFormulaVlmModel` generates at most 2048 new tokens per
+/// element (`max_new_tokens=2048`).
+const MAX_NEW_TOKENS: usize = 2048;
+/// docling's `TailRepetitionStopper` defaults (`stop_on_repetition=True`): a
+/// generation stops once the decoded tail of its last `REPEAT_LOOKBACK_TOKENS`
+/// tokens repeats one unit of at most `REPEAT_MAX_UNIT` characters at least
+/// `REPEAT_MIN_REPEATS` times over at least `REPEAT_MIN_SPAN` characters.
+const REPEAT_MIN_REPEATS: usize = 16;
+const REPEAT_MIN_SPAN: usize = 320;
+const REPEAT_MAX_UNIT: usize = 64;
+const REPEAT_LOOKBACK_TOKENS: usize = 640;
 const HIDDEN: usize = 576;
 const N_LAYERS: usize = 30;
 const N_KV: usize = 3;
@@ -305,8 +316,13 @@ impl CodeFormula {
                 .copy_from_slice(&feats[v * HIDDEN..(v + 1) * HIDDEN]);
         }
 
-        // Greedy KV-cache decode until <end_of_utterance> (docling caps
-        // generation at the model's 8192 context). The K/V caches stay owned
+        // Greedy KV-cache decode until <end_of_utterance>, at most
+        // MAX_NEW_TOKENS new tokens (and within the model's 8192 context), or
+        // until the tail loops (docling's TailRepetitionStopper, checked after
+        // every token like its transformers stopping criterion: on the last
+        // REPEAT_LOOKBACK_TOKENS ids of prompt + output, special tokens kept).
+        // A looping crop otherwise decodes to the cap with an ever-longer
+        // KV cache — minutes per formula on CPU. The K/V caches stay owned
         // `ort` values fed straight back into the next step — never extracted
         // or copied (they grow every step, so per-step copies would be
         // O(steps²) float traffic; same pattern as the TableFormer decoder).
@@ -328,7 +344,8 @@ impl CodeFormula {
         let mut x = embeds;
         let mut x_seq = seq;
         let mut out_ids: Vec<u32> = Vec::new();
-        let max_new = MODEL_MAX_LEN.saturating_sub(seq);
+        let max_new = MODEL_MAX_LEN.saturating_sub(seq).min(MAX_NEW_TOKENS);
+        let prompt_ids: Vec<u32> = ids.iter().map(|&t| t as u32).collect();
         for _ in 0..max_new {
             let embeds_t = Tensor::from_array(([1usize, x_seq, HIDDEN], x))
                 .map_err(|e| format!("code-formula: embeds: {e}"))?;
@@ -372,6 +389,9 @@ impl CodeFormula {
                 break;
             }
             out_ids.push(next as u32);
+            if self.tail_repeats(&prompt_ids, &out_ids) {
+                break;
+            }
             x = self.embed_ids(&[next])?;
             x_seq = 1;
             positions = vec![past_len as i64];
@@ -381,7 +401,23 @@ impl CodeFormula {
             .tokenizer
             .decode(&out_ids, false)
             .map_err(|e| format!("code-formula: decode: {e}"))?;
-        Ok(post_process(&text))
+        // docling removes the repeated tail after post-processing.
+        Ok(strip_repeated_tail(&post_process(&text)))
+    }
+
+    /// docling's `HFStoppingCriteriaWrapper` + `TailRepetitionStopper`: decode
+    /// the last `REPEAT_LOOKBACK_TOKENS` ids of the whole sequence (prompt,
+    /// then output) and test that tail for a loop.
+    fn tail_repeats(&self, prompt: &[u32], out: &[u32]) -> bool {
+        let from_out = out.len().min(REPEAT_LOOKBACK_TOKENS);
+        let from_prompt = (REPEAT_LOOKBACK_TOKENS - from_out).min(prompt.len());
+        let mut window = Vec::with_capacity(from_prompt + from_out);
+        window.extend_from_slice(&prompt[prompt.len() - from_prompt..]);
+        window.extend_from_slice(&out[out.len() - from_out..]);
+        match self.tokenizer.decode(&window, false) {
+            Ok(text) => repeated_tail(&text.chars().collect::<Vec<_>>()).is_some(),
+            Err(_) => false,
+        }
     }
 
     fn embed_ids(&mut self, ids: &[i64]) -> Result<Vec<f32>, String> {
@@ -517,6 +553,49 @@ fn post_process(text: &str) -> String {
     t.trim_start().to_string()
 }
 
+/// docling's `find_repeated_tail` with the `TailRepetitionStopper` defaults,
+/// over chars like Python's `str` slicing: the shortest unit length (at most
+/// `REPEAT_MAX_UNIT`) whose last `max(REPEAT_MIN_SPAN, unit *
+/// REPEAT_MIN_REPEATS)` characters are periodic with that period, if any.
+fn repeated_tail(text: &[char]) -> Option<usize> {
+    for unit in 1..=REPEAT_MAX_UNIT {
+        let span = REPEAT_MIN_SPAN.max(unit * REPEAT_MIN_REPEATS);
+        if span > text.len() {
+            break;
+        }
+        let tail = &text[text.len() - span..];
+        if tail[unit..] == tail[..span - unit] {
+            return Some(unit);
+        }
+    }
+    None
+}
+
+/// docling's `TailRepetitionStopper.strip`: `text` without its repeated tail
+/// (unchanged when the tail does not repeat). The periodic run is extended as
+/// far back as it goes, trailing whitespace is dropped, and so is a lone
+/// backslash whose escaped character was part of the removed run.
+fn strip_repeated_tail(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let Some(unit) = repeated_tail(&chars) else {
+        return text.to_string();
+    };
+    let mut start = chars.len() - unit;
+    while start > 0 && chars[start - 1] == chars[start - 1 + unit] {
+        start -= 1;
+    }
+    let mut kept = chars[..start]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    while kept.ends_with('\\') && (kept.len() - kept.trim_end_matches('\\').len()) % 2 == 1 {
+        kept.pop();
+        kept = kept.trim_end().to_string();
+    }
+    kept
+}
+
 /// docling's `_extract_code_language`: an output beginning with
 /// `<_language_>` yields `(remainder, Some(language))`.
 pub fn extract_code_language(s: &str) -> (String, Option<String>) {
@@ -557,6 +636,49 @@ mod tests {
             extract_code_language("<_x_y_> t"),
             ("<_x_y_> t".to_string(), None)
         );
+    }
+
+    fn chars(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    #[test]
+    fn repeated_tail_detects_loops() {
+        // A loop of one short unit, long enough: found, shortest period.
+        let looped = "x = 1".to_owned() + &" \\quad".repeat(60);
+        assert_eq!(repeated_tail(&chars(&looped)), Some(6));
+        // Interrupted mid-unit: still periodic.
+        assert_eq!(repeated_tail(&chars(&(looped.clone() + " \\qu"))), Some(6));
+        // Legitimate short repetition (under REPEAT_MIN_SPAN chars): not a loop.
+        let short = "a".to_owned() + &" \\quad".repeat(20);
+        assert_eq!(repeated_tail(&chars(&short)), None);
+        // Text shorter than the span, and ordinary LaTeX: nothing.
+        assert_eq!(repeated_tail(&chars("\\frac{a}{b}")), None);
+        assert_eq!(
+            repeated_tail(&chars(&"\\sum_{i=1}^{n} x_i + y_i - z_i ".repeat(3))),
+            None
+        );
+        // A unit longer than REPEAT_MAX_UNIT is never reported.
+        let long_unit: String = (0..70u8).map(|i| char::from(b'!' + i)).collect(); // 70 distinct chars
+        assert_eq!(repeated_tail(&chars(&long_unit.repeat(20))), None);
+        // Multi-byte characters count as one, like Python's str.
+        assert_eq!(repeated_tail(&chars(&"α".repeat(400))), Some(1));
+    }
+
+    #[test]
+    fn strip_repeated_tail_matches_docling() {
+        // The whole run goes (also the copies before the detection window),
+        // with the trailing whitespace before it.
+        let looped = "P(x) = 1".to_owned() + &" \\quad".repeat(80);
+        assert_eq!(strip_repeated_tail(&looped), "P(x) = 1");
+        // A dangling backslash left by the cut is dropped too.
+        let escaped = "y = 2 \\".to_owned() + &"\\ ".repeat(200);
+        assert_eq!(strip_repeated_tail(&escaped), "y = 2");
+        // An even run of backslashes (an escaped backslash) stays.
+        let even = "a \\\\".to_owned() + &" b".repeat(200);
+        assert_eq!(strip_repeated_tail(&even), "a \\\\");
+        // No loop: unchanged, whitespace included.
+        assert_eq!(strip_repeated_tail("x^2 + y^2 "), "x^2 + y^2 ");
     }
 
     #[test]
