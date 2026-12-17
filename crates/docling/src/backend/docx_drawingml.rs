@@ -42,6 +42,16 @@
 //!
 //! The shape model this builds ([`Shape`]: identity, text, connection sites
 //! and arrow ends) is what the opt-in Mermaid extraction reads.
+//!
+//! #1382: the same DrawingML is drawn wherever Office writes it. A slide's
+//! shapes (`p:sp`, `p:cxnSp`, `p:grpSp`) and the shapes Office caches for a
+//! SmartArt graphic (`dsp:sp` in the `diagramDrawing` part a `dgm:relIds`
+//! names, [`smart_art_drawings`]) differ from Word's only in their wrappers:
+//! the non-visual properties sit in `nvSpPr` / `nvCxnSpPr` (`cNvCxnSpPr`
+//! holding the connection sites) and the text is a DrawingML `txBody` of
+//! `a:p` paragraphs. [`render_shapes`] draws a slide's group or its shapes
+//! joined by connectors; a Word paragraph's SmartArt goes through
+//! [`render`] like any other drawing.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -50,6 +60,7 @@ use docling_core::PictureImage;
 use roxmltree::Node as XmlNode;
 
 use super::docx::attr;
+use super::ooxml::{resolve, Package};
 
 /// 96 px to the inch: 914 400 / 96.
 pub(super) const EMU_PER_PX: f64 = 9525.0;
@@ -135,6 +146,16 @@ impl Theme {
         self
     }
 
+    /// The size, in points, of a label that sets none of its own:
+    /// PowerPoint's is the presentation's default text style
+    /// (`p:defaultTextStyle`'s first level, [`presentation_text_size`]).
+    pub(super) fn with_default_size(mut self, size_pt: f64) -> Theme {
+        if size_pt > 0.0 {
+            self.default_size_pt = size_pt;
+        }
+        self
+    }
+
     /// A scheme colour by its DrawingML name: `tx1`/`bg1`/`tx2`/`bg2` are
     /// the aliases Word writes for `dk1`/`lt1`/`dk2`/`lt2`. `phClr` (the
     /// style matrix placeholder) resolves to nothing here; the caller
@@ -149,6 +170,86 @@ impl Theme {
         };
         self.colors.get(key).map(String::as_str)
     }
+}
+
+/// PowerPoint's default text size, in points, when the presentation names
+/// none.
+const POWERPOINT_FONT_PT: f64 = 18.0;
+
+/// The text size of the presentation's default text style
+/// (`p:defaultTextStyle/a:lvl1pPr/a:defRPr/@sz`, hundredths of a point) —
+/// what a slide shape's label without a size of its own is set in;
+/// PowerPoint's 18 pt when the presentation names none.
+pub(super) fn presentation_text_size(presentation_xml: &str) -> f64 {
+    roxmltree::Document::parse(presentation_xml)
+        .ok()
+        .and_then(|dom| {
+            let style = dom
+                .descendants()
+                .find(|n| n.has_tag_name("defaultTextStyle"))?;
+            let level = style.children().find(|n| n.has_tag_name("lvl1pPr"))?;
+            let run = level.children().find(|n| n.has_tag_name("defRPr"))?;
+            attr(run, "sz")?.parse::<f64>().ok()
+        })
+        .filter(|sz| *sz > 0.0)
+        .map_or(POWERPOINT_FONT_PT, |sz| sz / 100.0)
+}
+
+// ---------------------------------------------------------------------------
+// SmartArt (#1382).
+// ---------------------------------------------------------------------------
+
+/// The drawings Office caches for a part's SmartArt graphics, by the
+/// relationship id of each graphic's data part — the `r:dm` of its
+/// `dgm:relIds` — as the `dsp:drawing` XML.
+pub(super) type SmartArt = HashMap<String, String>;
+
+/// Every SmartArt graphic of `part` (a Word document, a slide) with the
+/// drawing Office cached for it. A SmartArt graphic is data
+/// (`diagramData`), a layout, colours and a style that Office lays out
+/// itself; what Word and PowerPoint show is the `diagramDrawing` part they
+/// save beside them, DrawingML shapes (`dsp:sp`) in the graphic's frame. The
+/// data part names that part's relationship (`dsp:dataModelExt/@relId`, a
+/// relationship of `part`); without one, a part with a single drawing has
+/// it. A graphic Office saved no drawing for (an old file, another writer)
+/// has none, and stays the placeholder it was.
+pub(super) fn smart_art_drawings<B: AsRef<[u8]>>(pkg: &mut Package<B>, part: &str) -> SmartArt {
+    let dir = part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    let rels = pkg.rels_for(part);
+    let drawings: HashMap<&str, String> = rels
+        .iter()
+        .filter(|r| !r.external && r.rel_type.ends_with("/diagramDrawing"))
+        .map(|r| (r.id.as_str(), resolve(&dir, &r.target)))
+        .collect();
+    if drawings.is_empty() {
+        return SmartArt::new();
+    }
+    let mut out = SmartArt::new();
+    for data in rels
+        .iter()
+        .filter(|r| !r.external && r.rel_type.ends_with("/diagramData"))
+    {
+        let named = pkg
+            .read(&resolve(&dir, &data.target))
+            .and_then(|xml| {
+                let dom = roxmltree::Document::parse(&xml).ok()?;
+                let ext = dom.descendants().find(|n| n.has_tag_name("dataModelExt"))?;
+                attr(ext, "relId").map(str::to_string)
+            })
+            .and_then(|id| drawings.get(id.as_str()));
+        let drawing = match named {
+            Some(path) => path,
+            None if drawings.len() == 1 => drawings.values().next().unwrap(),
+            None => continue,
+        };
+        if let Some(xml) = pkg.read(drawing) {
+            out.insert(
+                data.id.clone(),
+                super::mc::resolve_alternate_content(&xml).into_owned(),
+            );
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +433,13 @@ fn frame<'a, 'i>(drawing: XmlNode<'a, 'i>) -> Option<Frame<'a, 'i>> {
 /// The SVG under construction.
 struct Canvas<'t> {
     theme: &'t Theme,
+    /// The SmartArt graphics' cached drawings a `dgm:relIds` resolves
+    /// through (#1382).
+    smart_art: &'t SmartArt,
+    /// Drawing a SmartArt graphic's cached shapes: a `dgm:relIds` inside
+    /// them is not followed again (a crafted part naming itself would
+    /// recurse without end).
+    in_smart_art: bool,
     body: String,
     shapes: Vec<Shape>,
     diagnostics: Vec<String>,
@@ -340,7 +448,11 @@ struct Canvas<'t> {
 /// Render the paragraph's blip-less drawings into one picture. `None` when
 /// none of them has a frame or a shape to draw — the picture then stays the
 /// payload-less placeholder it was.
-pub(super) fn render(drawings: &[XmlNode], theme: &Theme) -> Option<Rendered> {
+pub(super) fn render(
+    drawings: &[XmlNode],
+    theme: &Theme,
+    smart_art: &SmartArt,
+) -> Option<Rendered> {
     let frames: Vec<Frame> = drawings.iter().filter_map(|d| frame(*d)).collect();
     if frames.is_empty() {
         return None;
@@ -389,13 +501,7 @@ pub(super) fn render(drawings: &[XmlNode], theme: &Theme) -> Option<Rendered> {
         .map(|(f, p)| p.1 - min_y + f.cy)
         .fold(0.0, f64::max);
 
-    let mut canvas = Canvas {
-        theme,
-        body: String::new(),
-        shapes: Vec::new(),
-        diagnostics: Vec::new(),
-    };
-    let mut drawn = 0usize;
+    let mut items = Vec::new();
     for (f, p) in frames.iter().zip(&placed) {
         let root = Xform {
             ox: p.0 - min_x + f.inset.0,
@@ -410,15 +516,114 @@ pub(super) fn render(drawings: &[XmlNode], theme: &Theme) -> Option<Rendered> {
         else {
             continue;
         };
-        for child in data.children().filter(|n| n.is_element()) {
-            drawn += canvas.element(child, &root);
-        }
+        items.extend(
+            data.children()
+                .filter(|n| n.is_element())
+                .map(|child| (child, root)),
+        );
+    }
+    draw(&items, width, height, theme, smart_art)
+}
+
+/// A slide's drawing (#1382): a group (`p:grpSp`), or shapes and the
+/// connectors that join them, drawn on the canvas their boxes bound — the
+/// slide's EMU moved to the drawing's top-left corner. `None` when no shape
+/// has a box or none draws.
+pub(super) fn render_shapes(
+    shapes: &[XmlNode],
+    theme: &Theme,
+    smart_art: &SmartArt,
+) -> Option<Rendered> {
+    let [l, t, r, b] = shapes
+        .iter()
+        .filter_map(|s| element_box(*s))
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })?;
+    let root = Xform {
+        ox: -l,
+        oy: -t,
+        sx: 1.0,
+        sy: 1.0,
+    };
+    let items: Vec<(XmlNode, Xform)> = shapes.iter().map(|s| (*s, root)).collect();
+    draw(&items, r - l, b - t, theme, smart_art)
+}
+
+/// A slide's SmartArt graphic (#1382): its frame's `a:graphicData` — the
+/// `dgm:relIds` whose cached drawing [`smart_art_drawings`] read — drawn
+/// in the frame's `cx × cy` EMU, where Office placed the cached shapes.
+pub(super) fn render_frame(
+    graphic_data: XmlNode,
+    (cx, cy): (f64, f64),
+    theme: &Theme,
+    smart_art: &SmartArt,
+) -> Option<Rendered> {
+    let root = Xform {
+        ox: 0.0,
+        oy: 0.0,
+        sx: 1.0,
+        sy: 1.0,
+    };
+    let items: Vec<(XmlNode, Xform)> = graphic_data
+        .children()
+        .filter(|n| n.is_element())
+        .map(|c| (c, root))
+        .collect();
+    draw(&items, cx, cy, theme, smart_art)
+}
+
+/// A shape's or a group's box in its parent's space, `[left, top, right,
+/// bottom]` EMU: the `a:xfrm` of its `spPr` / `grpSpPr`.
+fn element_box(el: XmlNode) -> Option<[f64; 4]> {
+    let xfrm = el
+        .children()
+        .find(|c| c.has_tag_name("spPr") || c.has_tag_name("grpSpPr"))?
+        .children()
+        .find(|c| c.has_tag_name("xfrm"))?;
+    let pair = |name: &str, a: &str, b: &str| -> Option<(f64, f64)> {
+        let n = xfrm.children().find(|c| c.has_tag_name(name))?;
+        Some((emu(n, a)?, emu(n, b)?))
+    };
+    let (x, y) = pair("off", "x", "y")?;
+    let (cx, cy) = pair("ext", "cx", "cy")?;
+    Some([x, y, x + cx, y + cy])
+}
+
+/// Draw `items` — each a `graphicData` child or a slide shape, with the
+/// transform from its space to the canvas — into one `width × height` EMU
+/// SVG picture. `None` when nothing in them draws.
+fn draw(
+    items: &[(XmlNode, Xform)],
+    width: f64,
+    height: f64,
+    theme: &Theme,
+    smart_art: &SmartArt,
+) -> Option<Rendered> {
+    // A straight line alone has an empty side; one pixel keeps it drawn.
+    let (width, height) = (width.max(EMU_PER_PX), height.max(EMU_PER_PX));
+    let mut canvas = Canvas {
+        theme,
+        smart_art,
+        in_smart_art: false,
+        body: String::new(),
+        shapes: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let mut drawn = 0usize;
+    for (el, root) in items {
+        drawn += canvas.element(*el, root);
     }
     if drawn == 0 {
         return None;
     }
     for d in &canvas.diagnostics {
-        docling_core::debug_log!("docx drawingml: {d}");
+        docling_core::debug_log!("drawingml: {d}");
     }
     let (w_px, h_px) = (width / EMU_PER_PX, height / EMU_PER_PX);
     let mut svg = String::with_capacity(canvas.body.len() + 256);
@@ -465,19 +670,45 @@ impl Canvas<'_> {
                     .map(|c| self.element(c, &inner))
                     .sum()
             }
-            "wsp" => {
+            // Word's shape, and PowerPoint's and SmartArt's (#1382).
+            "wsp" | "sp" | "cxnSp" => {
                 self.shape(el, xform);
                 1
             }
+            // A SmartArt graphic (#1382): the shapes Office cached for it,
+            // placed in the graphic's frame.
+            "relIds" if !self.in_smart_art => {
+                let smart_art = self.smart_art;
+                let Some(xml) = attr(el, "dm").and_then(|id| smart_art.get(id)) else {
+                    return 0;
+                };
+                let Ok(dom) = roxmltree::Document::parse(xml) else {
+                    return 0;
+                };
+                let Some(tree) = dom.descendants().find(|n| n.has_tag_name("spTree")) else {
+                    return 0;
+                };
+                self.in_smart_art = true;
+                let drawn = tree
+                    .children()
+                    .filter(|n| n.is_element())
+                    .map(|c| self.element(c, xform))
+                    .sum();
+                self.in_smart_art = false;
+                drawn
+            }
             // A picture inside a group has a blip and goes through the
-            // picture path; anything else (a chart frame, SmartArt) is
-            // not drawn here.
+            // picture path; anything else (a chart frame) is not drawn
+            // here.
             _ => 0,
         }
     }
 
     fn shape(&mut self, wsp: XmlNode, xform: &Xform) {
-        let props = wsp.children().find(|c| c.has_tag_name("cNvPr"));
+        let props = non_visual(wsp, "cNvPr");
+        // A connector: Word's `wps:cNvCnPr`, PowerPoint's `p:cxnSp` with
+        // its `p:cNvCxnSpPr` (#1382); both hold the connection sites.
+        let connection = non_visual(wsp, "cNvCnPr").or_else(|| non_visual(wsp, "cNvCxnSpPr"));
         let mut shape = Shape {
             id: props
                 .and_then(|p| attr(p, "id"))
@@ -487,10 +718,10 @@ impl Canvas<'_> {
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(str::to_string),
-            connector: wsp.children().any(|c| c.has_tag_name("cNvCnPr")),
+            connector: connection.is_some() || wsp.has_tag_name("cxnSp"),
             ..Shape::default()
         };
-        if let Some(cn) = wsp.children().find(|c| c.has_tag_name("cNvCnPr")) {
+        if let Some(cn) = connection {
             let site = |name: &str| {
                 cn.children()
                     .find(|c| c.has_tag_name(name))
@@ -666,9 +897,40 @@ impl Canvas<'_> {
         }
 
         // --- text ---
-        let text = text_body(wsp, self.theme.default_size_pt);
+        // Word's `wps:txbx`, or a slide's or SmartArt's DrawingML
+        // `txBody` (#1382), whose `a:bodyPr` it holds itself.
+        let tx_body = wsp.children().find(|c| c.has_tag_name("txBody"));
+        let text = match tx_body {
+            Some(body) => self.drawingml_text(body),
+            None => text_body(wsp, self.theme.default_size_pt),
+        };
         shape.text = text.iter().map(|p| p.lines.join(" ")).collect();
-        let body_pr = wsp.children().find(|c| c.has_tag_name("bodyPr"));
+        let body_pr = wsp
+            .children()
+            .find(|c| c.has_tag_name("bodyPr"))
+            .or_else(|| tx_body.and_then(|b| b.children().find(|c| c.has_tag_name("bodyPr"))));
+        // A SmartArt shape lays its text in a box of its own (`dsp:txXfrm`:
+        // an arrow's shaft, a chevron's inner part), in the shape's space.
+        let text_box = wsp
+            .children()
+            .find(|c| c.has_tag_name("txXfrm"))
+            .and_then(|t| {
+                let pair = |name: &str, a: &str, b: &str| -> Option<(f64, f64)> {
+                    let n = t.children().find(|c| c.has_tag_name(name))?;
+                    Some((emu(n, a)?, emu(n, b)?))
+                };
+                let (ox, oy) = pair("off", "x", "y")?;
+                let (ex, ey) = pair("ext", "cx", "cy")?;
+                let (x0, y0) = xform.apply(ox, oy);
+                let (x1, y1) = xform.apply(ox + ex, oy + ey);
+                Some((
+                    x0.min(x1) / EMU_PER_PX,
+                    y0.min(y1) / EMU_PER_PX,
+                    (x1 - x0).abs() / EMU_PER_PX,
+                    (y1 - y0).abs() / EMU_PER_PX,
+                ))
+            })
+            .unwrap_or((x, y, w, h));
 
         // --- emit ---
         let cx = x + w / 2.0;
@@ -751,10 +1013,10 @@ impl Canvas<'_> {
             self.text(
                 &text,
                 body_pr,
-                x,
-                y,
-                w,
-                h,
+                text_box.0,
+                text_box.1,
+                text_box.2,
+                text_box.3,
                 &font_color,
                 flip_h,
                 flip_v,
@@ -764,6 +1026,74 @@ impl Canvas<'_> {
         }
         self.body.push_str("  </g>\n");
         self.shapes.push(shape);
+    }
+
+    /// A DrawingML text body (`p:txBody`, SmartArt's `dsp:txBody`: `a:p`
+    /// of `a:r`, #1382) as the paragraphs [`text_body`] reads from Word's:
+    /// each one's text (runs and fields joined, an `a:br` starting a new
+    /// line, a paragraph with an `a:buChar` led by a bullet), its first
+    /// run's size (`sz`, hundredths of a point), weight, slant and colour,
+    /// the paragraph's alignment (`algn`). Empty paragraphs are dropped.
+    fn drawingml_text(&self, body: XmlNode) -> Vec<TextPara> {
+        let mut out = Vec::new();
+        for p in body.children().filter(|c| c.has_tag_name("p")) {
+            let mut lines: Vec<String> = vec![String::new()];
+            let mut first_rpr: Option<XmlNode> = None;
+            for run in p.children().filter(|n| n.is_element()) {
+                match run.tag_name().name() {
+                    "r" | "fld" => {
+                        if first_rpr.is_none() {
+                            first_rpr = run.children().find(|c| c.has_tag_name("rPr"));
+                        }
+                        if let Some(t) = run.children().find(|c| c.has_tag_name("t")) {
+                            lines.last_mut().unwrap().push_str(t.text().unwrap_or(""));
+                        }
+                    }
+                    "br" => lines.push(String::new()),
+                    _ => {}
+                }
+            }
+            let mut lines: Vec<String> = lines
+                .iter()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|l| !l.is_empty())
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            let ppr = p.children().find(|c| c.has_tag_name("pPr"));
+            if ppr.is_some_and(|pp| pp.children().any(|c| c.has_tag_name("buChar"))) {
+                lines[0] = format!("\u{2022} {}", lines[0]);
+            }
+            let rpr = first_rpr
+                .or_else(|| ppr.and_then(|pp| pp.children().find(|c| c.has_tag_name("defRPr"))));
+            let flag = |name: &str| {
+                rpr.and_then(|r| attr(r, name))
+                    .is_some_and(|v| v == "1" || v == "true")
+            };
+            let size_pt = rpr
+                .and_then(|r| attr(r, "sz"))
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| *v > 0.0)
+                .map_or(self.theme.default_size_pt, |hundredths| hundredths / 100.0);
+            let color = rpr
+                .and_then(|r| r.children().find(|c| c.has_tag_name("solidFill")))
+                .and_then(|f| self.color_of(f, None));
+            let align = match ppr.and_then(|pp| attr(pp, "algn")) {
+                Some("ctr") => "center",
+                Some("r") => "right",
+                _ => "left",
+            };
+            out.push(TextPara {
+                lines,
+                size_pt,
+                bold: flag("b"),
+                italic: flag("i"),
+                color,
+                align: align.to_string(),
+            });
+        }
+        out
     }
 
     fn theme_line_width(&self, line_ref: &Option<(u32, Option<String>)>) -> Option<f64> {
@@ -972,6 +1302,21 @@ impl Canvas<'_> {
     }
 }
 
+/// A shape's non-visual property element (`cNvPr`, `cNvCnPr`,
+/// `cNvCxnSpPr`): Word writes it on the shape itself, PowerPoint and
+/// SmartArt's cached drawing inside `nvSpPr` / `nvCxnSpPr` (#1382).
+fn non_visual<'a, 'i>(shape: XmlNode<'a, 'i>, name: &str) -> Option<XmlNode<'a, 'i>> {
+    shape.children().filter(|c| c.is_element()).find_map(|c| {
+        if c.has_tag_name(name) {
+            Some(c)
+        } else if c.has_tag_name("nvSpPr") || c.has_tag_name("nvCxnSpPr") {
+            c.children().find(|g| g.has_tag_name(name))
+        } else {
+            None
+        }
+    })
+}
+
 fn fill_ref_color(fill_ref: &Option<(u32, Option<String>)>) -> Option<String> {
     fill_ref.as_ref().and_then(|(_, c)| c.clone())
 }
@@ -1096,7 +1441,7 @@ pub(super) fn diagram(
             Ok(text) => Some(("mermaid".to_string(), text)),
             Err(reason) => {
                 docling_core::debug_log!(
-                    "docx drawingml: no mermaid graph extracted — {reason}; the picture stays"
+                    "drawingml: no mermaid graph extracted — {reason}; the picture stays"
                 );
                 None
             }
@@ -2009,7 +2354,7 @@ mod tests {
             .descendants()
             .filter(|n| n.has_tag_name("drawing"))
             .collect();
-        render(&drawings, &Theme::default()).expect("a rendered drawing")
+        render(&drawings, &Theme::default(), &SmartArt::new()).expect("a rendered drawing")
     }
 
     /// A 96×96 px rectangle shape as a drawing's `a:graphic`.
@@ -2091,7 +2436,7 @@ mod tests {
             .descendants()
             .filter(|n| n.has_tag_name("drawing"))
             .collect();
-        render(&drawings, &theme).expect("a rendered drawing")
+        render(&drawings, &theme, &SmartArt::new()).expect("a rendered drawing")
     }
 
     /// #858 acceptance A/B: the supported fixture is one SVG picture of the
@@ -2401,5 +2746,156 @@ mod tests {
         assert_eq!(LineEnd::parse(Some("oval")), LineEnd::Oval);
         assert_eq!(LineEnd::parse(Some("none")), LineEnd::None);
         assert!(!LineEnd::Diamond.is_arrow());
+    }
+
+    /// A PresentationML shape, as a slide writes it (#1382): `p:nvSpPr`
+    /// names it, `p:txBody` holds its text.
+    fn slide_box(id: u32, name: &str, x: i64, text: &str) -> String {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="914400"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="flowChartProcess"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1400" b="1"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:rPr><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
+        )
+    }
+
+    /// The slide shapes of `xml` (a `p:spTree`'s children), rendered.
+    fn render_slide_shapes(xml: &str, theme: &Theme) -> Rendered {
+        let xml = format!(r#"<p:spTree xmlns:p="p" xmlns:a="a">{xml}</p:spTree>"#);
+        let dom = roxmltree::Document::parse(&xml).unwrap();
+        let shapes: Vec<XmlNode> = dom
+            .root_element()
+            .children()
+            .filter(|n| n.is_element())
+            .collect();
+        render_shapes(&shapes, theme, &SmartArt::new()).expect("a rendered drawing")
+    }
+
+    /// #1382: a slide's shapes and the connector that joins them are drawn
+    /// as Word's are — the canvas is the box they bound, the labels keep
+    /// their run's size, weight and theme colour, the connector's sites and
+    /// arrow end make the flowchart.
+    #[test]
+    fn slide_shapes_and_connectors_draw_like_word_shapes() {
+        let theme = Theme::parse(
+            r#"<a:theme xmlns:a="a"><a:themeElements><a:clrScheme name="t"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1></a:clrScheme></a:themeElements></a:theme>"#,
+        )
+        .with_default_size(18.0);
+        let connector = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="4" name="Arrow"/><p:cNvCxnSpPr><a:stCxn id="2" idx="3"/><a:endCxn id="3" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="1828800" y="1143000"/><a:ext cx="914400" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></p:spPr></p:cxnSp>"#;
+        let r = render_slide_shapes(
+            &format!(
+                "{}{}{connector}",
+                slide_box(2, "Start", 914400, "Start"),
+                slide_box(3, "Finish", 2743200, "Finish")
+            ),
+            &theme,
+        );
+        // From x 1 in to 4 in, y 1 in to 1.5 in: 288 × 48 px.
+        assert_eq!((r.image.width, r.image.height), (288, 48));
+        let svg = String::from_utf8(r.image.data.clone()).unwrap();
+        assert!(svg.contains(r##"fill="#4472C4""##), "{svg}");
+        assert!(
+            svg.contains(r##"font-size="18.67" text-anchor="middle" fill="#FFFFFF" font-weight="bold">Start</text>"##),
+            "{svg}"
+        );
+        assert_eq!(r.shapes.len(), 3);
+        assert!(r.shapes[2].connector);
+        assert_eq!((r.shapes[2].start, r.shapes[2].end), (Some(2), Some(3)));
+        assert_eq!(
+            mermaid(&r.shapes).unwrap(),
+            "flowchart TD\n  Start[\"Start\"] --> Finish[\"Finish\"]"
+        );
+        // Without a size of its own a label takes the deck's default.
+        let plain = render_slide_shapes(
+            &slide_box(2, "A", 0, "Plain").replace(r#" sz="1400" b="1""#, ""),
+            &theme,
+        );
+        let svg = String::from_utf8(plain.image.data).unwrap();
+        assert!(svg.contains(r#"font-size="24""#), "{svg}");
+    }
+
+    /// A slide's group is drawn through its child space, as Word's.
+    #[test]
+    fn a_slide_group_maps_its_child_space() {
+        let group = format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="1828800" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="457200"/></a:xfrm></p:grpSpPr>{}</p:grpSp>"#,
+            slide_box(2, "A", 0, "A").replace(r#"y="914400""#, r#"y="0""#)
+        );
+        let r = render_slide_shapes(&group, &Theme::default());
+        // The group's box, 2 in × 1 in, its one child scaled up to fill it.
+        assert_eq!((r.image.width, r.image.height), (192, 96));
+        let svg = String::from_utf8(r.image.data).unwrap();
+        assert!(
+            svg.contains(r#"<path d="M0 0 L192 0 L192 96 L0 96 Z""#),
+            "{svg}"
+        );
+    }
+
+    /// The drawing Office caches for a SmartArt graphic, `dsp:sp` shapes
+    /// in the graphic's frame.
+    const SMART_ART: &str = r#"<dsp:drawing xmlns:dsp="dsp" xmlns:a="a"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/><dsp:sp modelId="{1}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="chevron"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="5B9BD5"/></a:solidFill></dsp:spPr><dsp:txBody><a:bodyPr anchor="ctr"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="1200"/><a:t>Plan</a:t></a:r></a:p></dsp:txBody><dsp:txXfrm><a:off x="228600" y="0"/><a:ext cx="457200" cy="914400"/></dsp:txXfrm></dsp:sp><dsp:sp modelId="{2}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="chevron"><a:avLst/></a:prstGeom></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Do</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"#;
+
+    /// #1382: a SmartArt graphic is drawn from the shapes Office cached for
+    /// it, in its frame, its labels in their text boxes (`dsp:txXfrm`);
+    /// without a cached drawing it draws nothing, and a cached drawing
+    /// that names a graphic again is not followed.
+    #[test]
+    fn smart_art_draws_its_cached_shapes() {
+        let xml = r#"<a:graphicData xmlns:a="a" xmlns:dgm="dgm" xmlns:r="r"><dgm:relIds r:dm="rId5" r:lo="rId6" r:qs="rId7" r:cs="rId8"/></a:graphicData>"#;
+        let dom = roxmltree::Document::parse(xml).unwrap();
+        let data = dom.root_element();
+        let cached = SmartArt::from([("rId5".to_string(), SMART_ART.to_string())]);
+        let r = render_frame(data, (2_743_200.0, 914_400.0), &Theme::default(), &cached)
+            .expect("drawn");
+        // The frame's 3 in × 1 in.
+        assert_eq!((r.image.width, r.image.height), (288, 96));
+        let svg = String::from_utf8(r.image.data).unwrap();
+        assert!(svg.contains(r##"fill="#5B9BD5""##), "{svg}");
+        // `Plan` is centred in its text box (x 24–72 px), not the chevron's.
+        assert!(svg.contains(r#"<text x="48" "#), "{svg}");
+        assert!(
+            svg.contains(">Plan</text>") && svg.contains(">Do</text>"),
+            "{svg}"
+        );
+        assert!(render_frame(
+            data,
+            (914_400.0, 914_400.0),
+            &Theme::default(),
+            &SmartArt::new()
+        )
+        .is_none());
+        let looping = SMART_ART.replace(
+            "<dsp:grpSpPr/>",
+            r#"<dsp:grpSpPr/><dgm:relIds xmlns:dgm="dgm" xmlns:r="r" r:dm="rId5"/>"#,
+        );
+        let looping = SmartArt::from([("rId5".to_string(), looping)]);
+        let r = render_frame(data, (2_743_200.0, 914_400.0), &Theme::default(), &looping)
+            .expect("drawn once");
+        assert_eq!(r.shapes.len(), 2);
+    }
+
+    /// A Word paragraph's SmartArt graphic goes through [`render`] like
+    /// its other drawings (#1382).
+    #[test]
+    fn a_word_smart_art_graphic_is_drawn() {
+        let xml = r#"<w:p xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:dgm="dgm" xmlns:r="r"><w:r><w:drawing><wp:inline><wp:extent cx="2743200" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="rId5"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+        let dom = roxmltree::Document::parse(xml).unwrap();
+        let drawings: Vec<XmlNode> = dom
+            .descendants()
+            .filter(|n| n.has_tag_name("drawing"))
+            .collect();
+        let cached = SmartArt::from([("rId5".to_string(), SMART_ART.to_string())]);
+        let r = render(&drawings, &Theme::default(), &cached).expect("drawn");
+        assert_eq!((r.image.width, r.image.height), (288, 96));
+        assert!(render(&drawings, &Theme::default(), &SmartArt::new()).is_none());
+    }
+
+    #[test]
+    fn the_deck_default_text_size_is_read() {
+        let deck = |sz: &str| {
+            format!(
+                r#"<p:presentation xmlns:p="p" xmlns:a="a"><p:defaultTextStyle><a:lvl1pPr><a:defRPr{sz}/></a:lvl1pPr></p:defaultTextStyle></p:presentation>"#
+            )
+        };
+        assert_eq!(presentation_text_size(&deck(r#" sz="2000""#)), 20.0);
+        assert_eq!(presentation_text_size(&deck("")), 18.0);
+        assert_eq!(presentation_text_size("not xml"), 18.0);
     }
 }

@@ -1624,7 +1624,7 @@ impl Walker {
     fn handle_drawingml(&mut self, drawings: &[XmlNode], ctx: &Ctx) {
         let level = self.get_level();
         let parent = self.parent_at(level - 1);
-        let rendered = super::docx_drawingml::render(drawings, ctx.theme);
+        let rendered = super::docx_drawingml::render(drawings, ctx.theme, ctx.smart_art);
         let diagram = rendered
             .as_ref()
             .and_then(|r| super::docx_drawingml::diagram(r, ctx.extract_diagrams));
@@ -2729,7 +2729,8 @@ impl Walker {
             let rels = part_rels(pkg, &part);
             let images = pkg.image_rels(&part, "word");
             let charts = chart_rels(pkg, &part);
-            let part_ctx = ctx.for_part(&rels, &images, &charts);
+            let smart_art = super::docx_drawingml::smart_art_drawings(pkg, &part);
+            let part_ctx = ctx.for_part(&rels, &images, &charts, &smart_art);
             self.walk_linear(root, &part_ctx);
         }
         self.force_new_code_block = true;

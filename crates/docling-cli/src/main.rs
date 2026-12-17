@@ -59,6 +59,10 @@
 //!                      after a drawing's picture with the flowchart its
 //!                      connectors describe, when every connector names its
 //!                      two end shapes (the default); none = the picture alone.
+//!   --render-drawings  Slide decks (#1382): a slide's drawings (a group of
+//!                      shapes, shapes joined by connectors, SmartArt) are
+//!                      also SVG pictures, with their flowchart per
+//!                      --extract-diagrams; off = docling's texts alone.
 //!   --no-outline-level-headings
 //!                      Word (DOCX/DOC): a style's outline level alone no
 //!                      longer makes a heading (docling's
@@ -668,6 +672,10 @@ FORMAT OPTIONS
                           its shapes and connectors describe — only when every connector
                           names its two end shapes; a drawing laid by eye gets no graph.
                           none = the picture alone
+  --render-drawings       PPTX (#1382): a slide's drawings — a group of shapes, the
+                          shapes connectors join, a SmartArt graphic — are also SVG
+                          pictures (before their texts), with their flowchart per
+                          --extract-diagrams; off (default) = docling's texts alone
   --no-outline-level-headings  Word (DOCX/DOC): an outline level alone no longer makes a
                           heading (docling's use_outline_level_for_headings=False) — for
                           templates whose body styles carry one only for the TOC
@@ -1305,6 +1313,8 @@ fn main() -> ExitCode {
             // other options.
             // docling#4480's `use_outline_level_for_headings=False`.
             "--no-outline-level-headings" => opts.use_outline_level_for_headings = Some(false),
+            // #1382: slide drawings as SVG pictures.
+            "--render-drawings" => opts.render_drawings = Some(true),
             "--extract-diagrams" => match args.next() {
                 Some(v) => opts.extract_diagrams = Some(v),
                 None => {

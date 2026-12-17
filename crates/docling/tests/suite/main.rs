@@ -61,6 +61,7 @@ mod mets_gbs;
 mod no_text_layer;
 mod numbers;
 mod odf_upstream;
+mod office_drawings;
 mod options_inventory;
 mod padded_crops;
 mod page_breaks;

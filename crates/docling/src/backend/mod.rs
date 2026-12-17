@@ -187,6 +187,7 @@ pub(crate) use palmdoc::looks_like_palmdoc;
 pub use palmdoc::PalmDocBackend;
 pub use ppt::PptBackend;
 pub use pptx::PptxBackend;
+pub(crate) use pptx::PptxOptions;
 pub use print_file::PrnBackend;
 pub use quattro::QuattroBackend;
 pub use ris::RisBackend;

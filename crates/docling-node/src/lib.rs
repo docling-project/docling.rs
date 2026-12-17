@@ -74,6 +74,11 @@ pub struct ConverterOptions {
     /// names its two end shapes; a drawing laid by eye gets no graph.
     /// `"none"` turns the extraction off.
     pub extract_diagrams: Option<String>,
+    /// Slide decks (#1382): a slide's drawings — a group of shapes, the
+    /// shapes connectors join, a SmartArt graphic — are also SVG pictures,
+    /// with their flowchart per `extractDiagrams`. Default `false`:
+    /// docling's reading, their texts alone.
+    pub render_drawings: Option<bool>,
     /// Word (DOCX / DOC): a style's `w:outlineLvl` alone makes it a heading
     /// (docling's `use_outline_level_for_headings`, docling#4480; default
     /// `true`). `false` for templates whose body styles carry an outline
@@ -513,6 +518,9 @@ pub struct ConvertOptions {
     /// Diagram extraction (#858): `"mermaid"` (default) | `"none"`; see
     /// [`ConverterOptions::extract_diagrams`].
     pub extract_diagrams: Option<String>,
+    /// Slide drawings as SVG pictures (#1382; default `false`); see
+    /// [`ConverterOptions::render_drawings`].
+    pub render_drawings: Option<bool>,
     /// Outline-level headings (docling#4480; default `true`); see
     /// [`ConverterOptions::use_outline_level_for_headings`].
     pub use_outline_level_for_headings: Option<bool>,

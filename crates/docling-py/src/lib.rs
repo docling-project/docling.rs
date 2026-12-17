@@ -517,6 +517,10 @@ impl PyDocumentConverter {
     ///   with the flowchart its labelled shapes and connectors describe —
     ///   only when every connector names its two end shapes; a drawing laid
     ///   by eye gets no graph. `"none"` turns the extraction off.
+    /// * `render_drawings` — slide decks (#1382): `True` draws a slide's
+    ///   drawings (a group of shapes, the shapes connectors join, a SmartArt
+    ///   graphic) to SVG pictures too, with their flowchart per
+    ///   `extract_diagrams`. Default `False`: docling's texts alone.
     /// * `use_outline_level_for_headings` — Word (DOCX / DOC): a style's
     ///   `w:outlineLvl` alone makes it a heading (docling's
     ///   `MsWordBackendOptions` field, docling#4480; default `True`).
@@ -589,6 +593,7 @@ impl PyDocumentConverter {
         metadata = None,
         track_changes = None,
         extract_diagrams = None,
+        render_drawings = None,
         use_outline_level_for_headings = true,
         video_frames = None,
         video_scene_threshold = None,
@@ -683,6 +688,7 @@ impl PyDocumentConverter {
         metadata: Option<String>,
         track_changes: Option<String>,
         extract_diagrams: Option<String>,
+        render_drawings: Option<bool>,
         use_outline_level_for_headings: bool,
         video_frames: Option<usize>,
         video_scene_threshold: Option<f32>,
@@ -758,6 +764,7 @@ impl PyDocumentConverter {
             metadata,
             track_changes,
             extract_diagrams,
+            render_drawings,
             use_outline_level_for_headings: Some(use_outline_level_for_headings),
             use_web_browser: Some(use_web_browser),
             xbrl_taxonomy: xbrl_taxonomy.map(|p| p.to_string_lossy().into_owned()),
