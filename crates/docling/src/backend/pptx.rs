@@ -833,6 +833,12 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                     caption: title.clone(),
                     location: Some(location),
                 });
+            } else if let Some(rid) =
+                ole_preview_rid(shape).filter(|rid| ctx.valid_imgs.contains(rid))
+            {
+                // An embedded OLE object (a Visio drawing, a ChemDraw
+                // structure): its preview, the picture PowerPoint shows.
+                push_picture(shape, &rid, location, ctx, out);
             }
         }
         "pic" => {
@@ -860,6 +866,19 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
         }
         _ => {}
     }
+}
+
+/// The relationship id of an OLE object frame's preview picture: the
+/// `p:pic` PowerPoint 2010 and later write inside its `p:oleObj` (`mc.rs`
+/// keeps that branch of the frame's `mc:AlternateContent`).
+fn ole_preview_rid(frame: XmlNode) -> Option<String> {
+    let pic = descendant(frame, "oleObj")?
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "pic")?;
+    descendant(pic, "blip")?
+        .attributes()
+        .find(|a| a.name() == "embed")
+        .map(|a| a.value().to_string())
 }
 
 /// The relationship id of a `p:sp`'s embedded picture fill:

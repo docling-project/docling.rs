@@ -25,6 +25,8 @@ use roxmltree::{Document, Node};
 
 /// The markup-compatibility namespace of `mc:AlternateContent` and friends.
 pub(super) const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+/// PresentationML's namespace (`p:oleObj`, `p:pic`).
+const PML_NS: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 
 /// The namespaces whose markup the DOCX backends read, so a `Choice`
 /// requiring them is taken over the fallback: docling's own
@@ -244,8 +246,24 @@ fn qname_end(src: &str, start: usize) -> usize {
 /// The branch a reader with [`SUPPORTED`] takes: the first `mc:Choice` whose
 /// `Requires` prefixes (resolved in the choice's own scope — an unknown
 /// prefix matches nothing) are all supported, else the `mc:Fallback`.
+///
+/// One exception: PowerPoint 2010 and later write an embedded OLE object (a
+/// Visio drawing, a ChemDraw structure, an Excel sheet) as a `v` Choice whose
+/// preview lives in the slide's VML drawing, and a Fallback whose `p:oleObj`
+/// holds the same preview as a `p:pic`. The Fallback is taken: its picture is
+/// the only one a reader of the slide's shapes can show.
 fn select_branch<'a, 'i>(alt: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     let mc = |n: &Node, name: &str| n.is_element() && n.tag_name() == (MC_NS, name).into();
+    let ole_preview = alt.children().find(|n| {
+        mc(n, "Fallback")
+            && n.descendants().any(|o| {
+                o.has_tag_name((PML_NS, "oleObj"))
+                    && o.children().any(|p| p.has_tag_name((PML_NS, "pic")))
+            })
+    });
+    if ole_preview.is_some() {
+        return ole_preview;
+    }
     alt.children()
         .filter(|n| mc(n, "Choice"))
         .find(|choice| {
@@ -364,6 +382,29 @@ mod tests {
         let a = doc.descendants().find(|n| n.has_tag_name("a")).unwrap();
         assert_eq!(a.tag_name().namespace(), Some("urn:x"));
         assert_eq!(a.attribute(("urn:y", "k")), Some("1"));
+    }
+
+    /// PowerPoint's OLE object: the `v` Choice is supported, but the
+    /// Fallback's `p:oleObj` holds the preview picture, so it is the branch.
+    #[test]
+    fn an_ole_objects_fallback_with_its_preview_is_taken() {
+        let slide = |fallback: &str| {
+            format!(
+                r#"<p:sld xmlns:p="{PML_NS}" xmlns:mc="{MC_NS}" xmlns:v="urn:schemas-microsoft-com:vml"><mc:AlternateContent><mc:Choice Requires="v"><p:oleObj progId="Visio.Drawing.15"><p:embed/></p:oleObj></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent></p:sld>"#
+            )
+        };
+        let with = resolve_alternate_content(&slide(
+            r#"<p:oleObj progId="Visio.Drawing.15"><p:embed/><p:pic/></p:oleObj>"#,
+        ))
+        .into_owned();
+        assert!(with.contains("<p:pic/>"), "{with}");
+        // Without a preview in the Fallback, the supported Choice stays.
+        let without = resolve_alternate_content(&slide(
+            r#"<p:oleObj progId="Visio.Drawing.15"><p:embed/></p:oleObj><p:sp/>"#,
+        ))
+        .into_owned();
+        assert!(!without.contains("<p:sp/>"), "{without}");
+        assert!(without.contains("oleObj"), "{without}");
     }
 
     #[test]
