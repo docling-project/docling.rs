@@ -24,10 +24,15 @@ const DIM: usize = 256;
 #[allow(dead_code)]
 static PG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A database file of its own: the tests run in parallel, and two of them
+/// reading the clock in the same tick used to share one file — and race
+/// each other's migration ("duplicate column name: collection_id").
 fn temp_db() -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "rag-stores-{}-{}",
+        "rag-stores-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

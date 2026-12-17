@@ -124,16 +124,6 @@ fn row_to_chunk(row: &sqlx::sqlite::SqliteRow) -> Result<Chunk> {
     })
 }
 
-async fn table_exists(pool: &SqlitePool, name: &str) -> Result<bool> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
-    )
-    .bind(name)
-    .fetch_one(pool)
-    .await?;
-    Ok(n > 0)
-}
-
 /// The FTS5 query for keyword `terms`: each quoted (so no term reads as an
 /// operator), any of them matching.
 fn fts_query(terms: &[String]) -> String {
@@ -146,7 +136,15 @@ fn fts_query(terms: &[String]) -> String {
 
 #[async_trait]
 impl DocStore for SqliteDocs {
+    /// The schema, created or brought up to date in one write transaction
+    /// (`BEGIN IMMEDIATE`): SQLite's DDL is transactional, so a second
+    /// migration of the same database at once — two processes opening it
+    /// first, two tests sharing a file — waits for this one (the busy
+    /// timeout) and finds the schema done. Migrated statement by statement,
+    /// its checks and their `ALTER` / `CREATE` raced: "duplicate column
+    /// name: collection_id", "table chunks_fts already exists".
     async fn migrate(&self) -> Result<()> {
+        let mut tx = write_tx(&self.pool).await?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY,
@@ -154,21 +152,23 @@ impl DocStore for SqliteDocs {
                 title TEXT NOT NULL,
                 hash TEXT NOT NULL,
                 metadata TEXT NOT NULL DEFAULT 'null',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                collection_id TEXT
             )",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         // #1359: the watched collection a document came from. Added in place
-        // to databases created before it.
+        // to databases created before it (SQLite has no `ADD COLUMN IF NOT
+        // EXISTS`).
         let has_collection: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'collection_id'",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         if has_collection == 0 {
             sqlx::query("ALTER TABLE documents ADD COLUMN collection_id TEXT")
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
         }
         for ddl in [
@@ -187,22 +187,29 @@ impl DocStore for SqliteDocs {
             )",
             "CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id, ordinal)",
         ] {
-            sqlx::query(ddl).execute(&self.pool).await?;
+            sqlx::query(ddl).execute(&mut *tx).await?;
         }
         // #1360: keyword search in the database. The FTS rows share the
         // chunks' rowids; a database from before gets its chunks indexed once.
-        if !table_exists(&self.pool, "chunks_fts").await? {
+        let has_fts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') \
+             AND name = 'chunks_fts'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_fts == 0 {
             sqlx::query(
                 "CREATE VIRTUAL TABLE chunks_fts USING fts5(
                     text, tokenize = 'unicode61 remove_diacritics 2'
                 )",
             )
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
             sqlx::query("INSERT INTO chunks_fts (rowid, text) SELECT rowid, text FROM chunks")
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -571,7 +578,11 @@ fn declared_dim(sql: &str) -> Option<usize> {
 
 #[async_trait]
 impl VectorIndex for SqliteVec {
+    /// In one write transaction, as [`SqliteDocs`]' migration is: a second
+    /// migration of the same database waits and finds `chunk_vectors` made
+    /// (and a pre-#1360 `chunks_vec` moved) instead of racing to make it.
     async fn migrate(&self) -> Result<()> {
+        let mut tx = write_tx(&self.pool).await?;
         // Collection id ↔ the integer key the vectors carry ('' = none).
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS vector_collections (
@@ -579,11 +590,11 @@ impl VectorIndex for SqliteVec {
                 id TEXT NOT NULL UNIQUE
             )",
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         let existing: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = 'chunk_vectors'")
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?;
         match existing {
             Some(sql) => {
@@ -608,16 +619,22 @@ impl VectorIndex for SqliteVec {
                     )",
                     self.dim
                 ))
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 // A database from before #1360 kept embeddings in
                 // `chunks_vec` (same rowids, no collection): move them.
-                if table_exists(&self.pool, "chunks_vec").await? {
+                let has_legacy: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') \
+                     AND name = 'chunks_vec'",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                if has_legacy > 0 {
                     sqlx::query(
                         "INSERT OR IGNORE INTO vector_collections (id)
                          SELECT DISTINCT COALESCE(collection_id, '') FROM documents",
                     )
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await?;
                     sqlx::query(
                         "INSERT INTO chunk_vectors (rowid, embedding, collection_key)
@@ -627,14 +644,15 @@ impl VectorIndex for SqliteVec {
                          JOIN documents d ON d.id = c.doc_id
                          JOIN vector_collections k ON k.id = COALESCE(d.collection_id, '')",
                     )
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await?;
                     sqlx::query("DROP TABLE chunks_vec")
-                        .execute(&self.pool)
+                        .execute(&mut *tx)
                         .await?;
                 }
             }
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1002,6 +1020,53 @@ mod tests {
             .is_empty());
         store.clear().await.unwrap();
         assert!(store.vector_search(&q, 2).await.unwrap().is_empty());
+    }
+
+    /// Two migrations of one database at once — two processes opening it
+    /// first, two tests sharing a file — both succeed: each runs in one
+    /// write transaction, so the second finds the schema the first made. A database from before `collection_id` takes
+    /// the `ALTER` path, a new one creates the column with the table.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_migrations_of_one_database_both_succeed() {
+        for round in 0..20 {
+            let dir =
+                std::env::temp_dir().join(format!("rag-sqlite-race-{}", crate::model::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let url = format!("sqlite://{}", dir.join("race.db").display());
+            if round % 2 == 0 {
+                let old = SqliteDocs::connect(&url).await.unwrap();
+                sqlx::query(
+                    "CREATE TABLE documents (id TEXT PRIMARY KEY, source_uri TEXT NOT NULL,
+                        title TEXT NOT NULL, hash TEXT NOT NULL,
+                        metadata TEXT NOT NULL DEFAULT 'null', created_at TEXT NOT NULL)",
+                )
+                .execute(old.pool())
+                .await
+                .unwrap();
+                old.pool().close().await;
+            }
+            let (a, b) = tokio::join!(SqliteDocs::connect(&url), SqliteDocs::connect(&url));
+            let (a, b) = (a.unwrap(), b.unwrap());
+            let (ra, rb) = tokio::join!(a.migrate(), b.migrate());
+            ra.unwrap();
+            rb.unwrap();
+            // The vector index's migration races the same way.
+            let (va, vb) = (
+                SqliteVec::new(a.pool().clone(), 8),
+                SqliteVec::new(b.pool().clone(), 8),
+            );
+            let (ra, rb) = tokio::join!(va.migrate(), vb.migrate());
+            ra.unwrap();
+            rb.unwrap();
+            let columns: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('documents') WHERE name = 'collection_id'",
+            )
+            .fetch_one(a.pool())
+            .await
+            .unwrap();
+            assert_eq!(columns, 1);
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[tokio::test]
