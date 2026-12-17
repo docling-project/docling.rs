@@ -467,7 +467,10 @@ fn zip_kind(bytes: &[u8]) -> Option<InputFormat> {
         _ if mime.starts_with("application/vnd.oasis.opendocument.spreadsheet") => {
             Some(InputFormat::Ods)
         }
-        _ if mime.starts_with("application/vnd.oasis.opendocument.presentation") => {
+        // A drawing reads like a presentation (`odf.rs`).
+        _ if mime.starts_with("application/vnd.oasis.opendocument.presentation")
+            || mime.starts_with("application/vnd.oasis.opendocument.graphics") =>
+        {
             Some(InputFormat::Odp)
         }
         _ => None,

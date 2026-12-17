@@ -378,7 +378,8 @@ impl InputFormat {
             "application/vnd.ms-powerpoint" => InputFormat::Ppt,
             "application/vnd.oasis.opendocument.text" => InputFormat::Odt,
             "application/vnd.oasis.opendocument.spreadsheet" => InputFormat::Ods,
-            "application/vnd.oasis.opendocument.presentation" => InputFormat::Odp,
+            "application/vnd.oasis.opendocument.presentation"
+            | "application/vnd.oasis.opendocument.graphics" => InputFormat::Odp,
             "application/rtf" | "text/rtf" => InputFormat::Rtf,
             "application/epub+zip" => InputFormat::Epub,
             "text/html" | "application/xhtml+xml" => InputFormat::Html,
@@ -610,6 +611,14 @@ const EXTENSIONS: &[(&str, InputFormat)] = {
         ("sxi", Odp),
         ("sti", Odp),
         ("fodp", Odp),
+        // OpenDocument drawings (Draw) and their OpenOffice 1.x / template /
+        // flat variants — a docling.rs extension (#1390): the same
+        // `<draw:page>`s as a presentation, read by its walk.
+        ("odg", Odp),
+        ("otg", Odp),
+        ("fodg", Odp),
+        ("sxd", Odp),
+        ("std", Odp),
         ("json", JsonDocling),
         ("jsonl", Jsonl),
         ("ndjson", Jsonl),
