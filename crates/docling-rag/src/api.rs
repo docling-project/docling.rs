@@ -1839,14 +1839,11 @@ async fn folder_dirs(Query(p): Query<DirParams>) -> ApiResult {
             .collect();
         return Ok(Json(json!({ "path": null, "parent": null, "dirs": dirs })).into_response());
     };
-    let canonical = std::fs::canonicalize(path)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{path}: {e}")))?;
-    if !roots.iter().any(|r| canonical.starts_with(r)) {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            format!("{path} is outside RAG_FOLDER_ROOTS"),
-        ));
-    }
+    // Resolved and confined before anything about it is answered: one
+    // refusal, one status, whether the path is missing, a file or outside
+    // the roots (no oracle for what exists outside RAG_FOLDER_ROOTS).
+    let canonical = collections::resolve_server_dir(path, collections::allowed_roots().as_deref())
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
     let parent = canonical
         .parent()
         .filter(|p| roots.iter().any(|r| p.starts_with(r)))

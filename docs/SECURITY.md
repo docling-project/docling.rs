@@ -436,6 +436,13 @@ collections, webhooks — lives in the same database (`rag_meta`):
   service account can read; set `RAG_FOLDER_ROOTS` (comma-separated) to
   confine collections to those trees. The walk follows no symlink, and a
   file is read only after its canonical path is checked against the root.
+  A collection's root and the folder picker's `path` are resolved (`..`
+  and symbolic links) and checked against the roots before anything about
+  them is answered, and every refusal is the same `400` — a missing path,
+  a file and a directory outside the roots read alike, so the API reveals
+  nothing about what exists outside `RAG_FOLDER_ROOTS`. Unset, an API-key
+  holder can index (and read back) any directory the service can read:
+  set it on any server others can reach.
 - **Google Drive connections** (#1361). The OAuth flow asks for
   `drive.readonly` only — the server can read what the account can see and
   change nothing in Drive. It runs the authorization-code flow with PKCE

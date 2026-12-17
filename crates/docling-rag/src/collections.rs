@@ -189,7 +189,7 @@ pub const KINDS: &[&str] = &["folder", "gdrive"];
 
 /// `RAG_FOLDER_ROOTS`: when set, `folder` collections must be rooted inside
 /// one of these comma-separated directories.
-fn allowed_roots() -> Option<Vec<std::path::PathBuf>> {
+pub(crate) fn allowed_roots() -> Option<Vec<std::path::PathBuf>> {
     docling_core::env::nonempty("RAG_FOLDER_ROOTS").map(|v| {
         v.split(',')
             .map(str::trim)
@@ -206,20 +206,7 @@ fn validate_root(kind: &str, root: &str) -> Result<String> {
     }
     match kind {
         "folder" => {
-            let path = Path::new(root);
-            if !path.is_dir() {
-                return Err(RagError::config(format!(
-                    "collection root '{root}' is not a directory on the server"
-                )));
-            }
-            let canonical = std::fs::canonicalize(path)?;
-            if let Some(allowed) = allowed_roots() {
-                if !allowed.iter().any(|a| canonical.starts_with(a)) {
-                    return Err(RagError::config(format!(
-                        "collection root '{root}' is outside RAG_FOLDER_ROOTS"
-                    )));
-                }
-            }
+            let canonical = resolve_server_dir(root, allowed_roots().as_deref())?;
             Ok(canonical.to_string_lossy().into_owned())
         }
         // A Drive id: letters, digits, `-` and `_` (or the alias `root`).
@@ -241,6 +228,41 @@ fn validate_root(kind: &str, root: &str) -> Result<String> {
             KINDS.join(", ")
         ))),
     }
+}
+
+/// A server directory an API caller named (a folder collection's root, the
+/// folder picker's `path`), resolved: canonical — `..` and symbolic links
+/// resolved — and, when `roots` (`RAG_FOLDER_ROOTS`) confine them, inside
+/// one of them.
+///
+/// The confinement is decided on the canonical path *before* anything
+/// about the path is reported, and every refusal under `roots` is the same
+/// error: a missing path, a file, an unreadable one and one outside the
+/// roots cannot be told apart, so the API is no oracle for what exists
+/// outside `RAG_FOLDER_ROOTS` (CodeQL `rust/path-injection`, alert 698:
+/// `is_dir` used to run, and answer, before the roots were checked).
+/// Without `roots` the server is unconfined by configuration, and the
+/// error says what is wrong.
+pub(crate) fn resolve_server_dir(
+    path: &str,
+    roots: Option<&[std::path::PathBuf]>,
+) -> Result<std::path::PathBuf> {
+    let refused = || match roots {
+        Some(_) => RagError::config(format!(
+            "'{path}' is not a directory under RAG_FOLDER_ROOTS on the server"
+        )),
+        None => RagError::config(format!("'{path}' is not a directory on the server")),
+    };
+    let canonical = std::fs::canonicalize(Path::new(path)).map_err(|_| refused())?;
+    if let Some(roots) = roots {
+        if !roots.iter().any(|r| canonical.starts_with(r)) {
+            return Err(refused());
+        }
+    }
+    if !canonical.is_dir() {
+        return Err(refused());
+    }
+    Ok(canonical)
 }
 
 fn validate_mime_types(types: Vec<String>) -> Result<Vec<String>> {
@@ -520,6 +542,51 @@ mod tests {
             ..Conversion::default()
         };
         assert!(bad.validated().is_err());
+    }
+
+    /// Under `RAG_FOLDER_ROOTS` a missing directory, a file and a directory
+    /// outside the roots are refused alike, so nothing about the paths
+    /// outside them is revealed; inside, `..` and symbolic links resolve
+    /// before the check.
+    #[test]
+    fn server_dirs_outside_the_roots_are_refused_alike() {
+        let base = std::env::temp_dir().join(format!("rag-roots-{}", crate::model::new_id()));
+        let inside = base.join("library");
+        let outside = base.join("secret");
+        std::fs::create_dir_all(inside.join("books")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("file.txt"), b"x").unwrap();
+        let roots = vec![std::fs::canonicalize(&inside).unwrap()];
+        let roots = Some(roots.as_slice());
+        let msg = |p: &std::path::Path| {
+            let p = p.display().to_string();
+            match resolve_server_dir(&p, roots) {
+                Ok(_) => "ok".to_string(),
+                Err(e) => e.to_string().replace(&p, "<path>"),
+            }
+        };
+        assert_eq!(msg(&inside.join("books")), "ok");
+        let refusal = msg(&outside);
+        assert!(refusal.contains("under RAG_FOLDER_ROOTS"), "{refusal}");
+        for p in [
+            outside.join("missing"),
+            base.join("missing"),
+            inside.join("missing"),
+            inside.join("file.txt"),
+            inside.join("..").join("secret"),
+        ] {
+            assert_eq!(msg(&p), refusal, "{}", p.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, inside.join("escape")).unwrap();
+            assert_eq!(msg(&inside.join("escape")), refusal);
+        }
+        // Unconfined: the error names the problem plainly.
+        let p = base.join("missing").display().to_string();
+        let e = resolve_server_dir(&p, None).unwrap_err().to_string();
+        assert!(e.contains("not a directory on the server"), "{e}");
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
