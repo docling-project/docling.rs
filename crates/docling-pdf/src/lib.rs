@@ -14,6 +14,11 @@
 // build still flags genuinely dead code).
 #![cfg_attr(not(feature = "ml"), allow(dead_code))]
 
+// Not used directly: `Cargo.toml`'s floor past RUSTSEC-2026-0385 for the
+// `ctutils` lopdf's digest pulls in. Named here so cargo's
+// `unused_dependencies` lint knows it is meant.
+use ctutils as _;
+
 mod adobe_glyph_list;
 // Reading-order assembly. Public under `ocr-prep` so the browser pipeline can
 // reuse the geometric table reconstruction and its reliability gate (#157).
