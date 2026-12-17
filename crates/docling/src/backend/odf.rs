@@ -150,6 +150,9 @@ pub(super) struct Styles {
     /// Embedded chart objects by name (`Object 1` → chart). Empty for documents
     /// with no charts.
     pub(super) charts: HashMap<String, ChartInfo>,
+    /// Embedded LibreOffice Math objects by name (`Object 2` → LaTeX,
+    /// #1386): an object part whose `content.xml` is a MathML `<math>`.
+    pub(super) formulas: HashMap<String, String>,
     /// The package's decodable bitmap parts by name (`Pictures/x.png` →
     /// pixels), read for the JSON item tree: docling's `_add_odf_images`
     /// adds a picture only when PIL can open the part, and writes its
@@ -266,7 +269,9 @@ pub(crate) fn convert_odf(
         styles.policy = policy.clone();
         if let Some(pkg) = pkg.as_mut() {
             styles.parts = Some(pkg.names().map(str::to_string).collect());
-            styles.charts = load_charts(pkg, &content_dom, &styles);
+            let (charts, formulas) = load_objects(pkg, &content_dom, &styles);
+            styles.charts = charts;
+            styles.formulas = formulas;
             let names: Vec<String> = pkg
                 .names()
                 .filter(|n| n.starts_with("Pictures/"))
@@ -457,6 +462,7 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
         map,
         lists,
         charts: HashMap::new(),
+        formulas: HashMap::new(),
         images: HashMap::new(),
         parts: None,
         policy: ImagePolicy::default(),
@@ -564,30 +570,50 @@ pub(super) fn section_is_hidden(section: XmlNode) -> bool {
     attr(section, "display") == Some("none")
 }
 
-/// Load every embedded chart object a `<draw:object>` references. Each object is
-/// a sub-package part `{name}/content.xml` holding a `<chart:chart>`; we keep its
-/// classification and data `<table:table>` (parsed like any ODF table). Objects
-/// that are not charts (or fail to parse) are skipped.
-fn load_charts(
+/// Load every embedded chart and formula object a `<draw:object>` references.
+/// Each object is a sub-package part `{name}/content.xml`. A `<chart:chart>`
+/// keeps its classification and data `<table:table>` (parsed like any ODF
+/// table); a MathML `<math>` root — a LibreOffice Math formula (#1386) — its
+/// LaTeX. Other objects (or ones that fail to parse) are skipped.
+fn load_objects(
     pkg: &mut Package,
     content: &Document,
     styles: &Styles,
-) -> HashMap<String, ChartInfo> {
+) -> (HashMap<String, ChartInfo>, HashMap<String, String>) {
     let mut charts = HashMap::new();
+    let mut formulas = HashMap::new();
     for obj in content.descendants().filter(|n| n.has_tag_name("object")) {
         let Some(href) = attr(obj, "href") else {
             continue;
         };
         let name = href.trim_start_matches("./");
-        if charts.contains_key(name) {
+        if charts.contains_key(name) || formulas.contains_key(name) {
             continue;
         }
         let Some(xml) = pkg.read(&format!("{name}/content.xml")) else {
             continue;
         };
-        let Ok(dom) = Document::parse(&xml) else {
+        // LibreOffice writes a formula part with a `<!DOCTYPE math:math …>`
+        // (its `math.dtd`), which the default options refuse; the DTD is
+        // external, so allowing it only lets the declaration through. The
+        // part is user input: its nesting is capped like every other part's.
+        if super::xml_depth::check(&xml, "odf").is_err() {
+            continue;
+        }
+        let opts = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        let Ok(dom) = Document::parse_with_options(&xml, opts) else {
             continue;
         };
+        if super::mathml::is_math(dom.root_element()) {
+            let latex = super::mathml::to_latex(dom.root_element());
+            if !latex.is_empty() {
+                formulas.insert(name.to_string(), latex);
+            }
+            continue;
+        }
         if !dom.descendants().any(|n| n.has_tag_name("chart")) {
             continue;
         }
@@ -613,7 +639,19 @@ fn load_charts(
             charts.insert(name.to_string(), ChartInfo { kind, table, title });
         }
     }
-    charts
+    (charts, formulas)
+}
+
+/// The LaTeX of a `<draw:object>` that is a LibreOffice Math formula
+/// (#1386): the packaged object part's, or — flat ODF (#215) — the MathML
+/// `<math>` inlined in the object.
+pub(super) fn object_formula(obj: XmlNode, styles: &Styles) -> Option<String> {
+    let name = attr(obj, "href").unwrap_or("").trim_start_matches("./");
+    if let Some(latex) = styles.formulas.get(name) {
+        return Some(latex.clone());
+    }
+    let math = obj.descendants().find(|n| super::mathml::is_math(*n))?;
+    Some(super::mathml::to_latex(math)).filter(|l| !l.is_empty())
 }
 
 /// Map an ODF `chart:class` (`chart:bar`, `chart:line`, …) to docling's
@@ -764,6 +802,10 @@ pub(super) struct Run {
     /// The `<text:a xlink:href>` target the run sits under (docling#3949,
     /// 2.120): rendered as a Markdown link around the run.
     pub(super) href: Option<String>,
+    /// The run is an embedded LibreOffice Math formula (#1386): `text` is
+    /// its LaTeX — `$…$` in Markdown, a `formula` item in the JSON tree.
+    /// Never merged with a neighbour.
+    pub(super) formula: bool,
 }
 
 /// docling's `_odf_hyperlink_from_href`: a parseable absolute URL is kept
@@ -973,6 +1015,7 @@ fn collect_runs_linked(
         text,
         fmt,
         href: href.map(str::to_string),
+        formula: false,
     };
     for child in el.children() {
         if child.is_text() {
@@ -1006,7 +1049,17 @@ fn collect_runs_linked(
                 // separate parts (an empty `<draw:object xlink:href=…/>` here),
                 // so skipping the subtree makes both envelopes read the same.
                 // `<office:binary-data>` is an inline image's base64 payload.
-                "object" | "binary-data" => {}
+                // A LibreOffice Math object is the exception (#1386): its
+                // formula is part of the sentence, a run of its own.
+                "object" => {
+                    if let Some(latex) = object_formula(child, styles) {
+                        out.push(Run {
+                            formula: true,
+                            ..run(latex, base)
+                        });
+                    }
+                }
+                "binary-data" => {}
                 // A footnote/endnote's citation marker and body live inside
                 // this element, but neither belongs in the citing sentence's
                 // own text (docling#4375): the body can be arbitrarily long,
@@ -1405,7 +1458,7 @@ fn runs_to_text(mut runs: Vec<Run>) -> String {
     let mut merged: Vec<Run> = Vec::new();
     for r in runs.drain(..) {
         if let Some(last) = merged.last_mut() {
-            if last.fmt == r.fmt && last.href == r.href {
+            if last.fmt == r.fmt && last.href == r.href && !last.formula && !r.formula {
                 last.text.push_str(&r.text);
                 continue;
             }
@@ -1415,11 +1468,40 @@ fn runs_to_text(mut runs: Vec<Run>) -> String {
     docling_core::inline::trim_run_edges(merged, |r| r.text.as_str(), |r, t| r.text = t, |_| true)
         .iter()
         .map(|r| {
+            if r.formula {
+                // LaTeX, printed as it is — the Markdown serializer passes
+                // an inline `$…$` through untouched.
+                return format!("${}$", r.text);
+            }
             docling_core::inline::hoist(&r.text, |core| {
                 serialize_run(core, r.fmt, r.href.as_deref())
             })
         })
         .collect()
+}
+
+/// The formulas of a paragraph that holds embedded LibreOffice Math
+/// formulas and nothing else but whitespace (#1386): each is a display
+/// formula of its own (`$$…$$`, a `formula` item), as the DOCX backend
+/// treats a paragraph of `oMath` only. `None` for any other paragraph.
+pub(super) fn standalone_formulas(runs: &[Run]) -> Option<Vec<String>> {
+    let only_formulas = runs.iter().all(|r| r.formula || r.text.trim().is_empty());
+    let formulas: Vec<String> = runs
+        .iter()
+        .filter(|r| r.formula)
+        .map(|r| r.text.clone())
+        .collect();
+    (only_formulas && !formulas.is_empty()).then_some(formulas)
+}
+
+fn push_formulas(doc: &mut DoclingDocument, formulas: Vec<String>) {
+    for latex in formulas {
+        doc.push(Node::Formula {
+            orig: latex.clone(),
+            latex,
+            location: None,
+        });
+    }
 }
 
 /// The structured [`InlineRun`]s for a paragraph — one per format group, the
@@ -1431,7 +1513,7 @@ fn runs_to_inline(runs: Vec<Run>) -> Vec<InlineRun> {
     let mut merged: Vec<Run> = Vec::new();
     for r in runs {
         if let Some(last) = merged.last_mut() {
-            if last.fmt == r.fmt && last.href == r.href {
+            if last.fmt == r.fmt && last.href == r.href && !last.formula && !r.formula {
                 last.text.push_str(&r.text);
                 continue;
             }
@@ -1447,7 +1529,10 @@ fn runs_to_inline(runs: Vec<Run>) -> Vec<InlineRun> {
     merged
         .into_iter()
         .filter(|r| !r.text.is_empty())
-        .map(|r| r.fmt.to_inline_run(&r.text))
+        .map(|r| InlineRun {
+            formula: r.formula,
+            ..r.fmt.to_inline_run(&r.text)
+        })
         .collect()
 }
 
@@ -1802,6 +1887,12 @@ fn handle_shown_block(
             if text.is_empty() {
                 // A paragraph that only anchors a text box still yields the
                 // box's blocks (#831).
+                walk_text_boxes(el, styles, doc);
+                return;
+            }
+            if let Some(formulas) = standalone_formulas(&runs) {
+                push_formulas(doc, formulas);
+                wrap_last_commented(doc, comment_slots_in(std::iter::once(el), styles));
                 walk_text_boxes(el, styles, doc);
                 return;
             }
@@ -3446,6 +3537,9 @@ fn walk_slide_frame(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument, 
                 location: None,
             });
             chart_count += 1;
+        } else if let Some(latex) = object_formula(obj, styles) {
+            // A LibreOffice Math object placed on the slide (#1386).
+            push_formulas(doc, vec![latex]);
         }
     }
     // An inline chart's data table lives under the `<draw:object>` (flat ODF)
@@ -3510,7 +3604,9 @@ fn walk_textbox_children<'a, 'i: 'a>(
                 if text.is_empty() {
                     continue;
                 }
-                if is_title {
+                if let Some(formulas) = standalone_formulas(&runs) {
+                    push_formulas(doc, formulas);
+                } else if is_title {
                     doc.push(Node::Heading { level: 1, text });
                 } else {
                     doc.push(inline_paragraph_node(text, runs_to_inline(runs), false));
@@ -4545,6 +4641,69 @@ mod tests {
         let md = doc.export_to_markdown();
         assert!(md.contains("## Flat"), "{md}");
         assert!(md.contains("No zip here."), "{md}");
+    }
+
+    /// #1386: a LibreOffice Math object is LaTeX — `$…$` inside a sentence,
+    /// a `$$…$$` formula alone in its paragraph, a `formula` item in the
+    /// JSON — read from flat ODF's inline `<math>` as from a package part
+    /// (`tests/data/odf/sources/odt_math_formulas.odt`).
+    #[test]
+    fn flat_math_objects_are_latex_formulas() {
+        let frame = |body: &str| {
+            format!(
+                r#"<draw:frame><draw:object><math:math display="block"><math:semantics>{body}<math:annotation encoding="StarMath 5.0">src</math:annotation></math:semantics></math:math></draw:object></draw:frame>"#
+            )
+        };
+        let xml = format!(
+            r#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:math="http://www.w3.org/1998/Math/MathML">
+            <office:body><office:text>
+              <text:p>The square {} grows.</text:p>
+              <text:p>{}</text:p>
+            </office:text></office:body></office:document>"#,
+            frame("<math:msup><math:mi>x</math:mi><math:mn>2</math:mn></math:msup>"),
+            frame("<math:mfrac><math:mi>a</math:mi><math:mi>b</math:mi></math:mfrac>"),
+        );
+        let source =
+            SourceDocument::from_bytes("math.fodt", crate::InputFormat::Odt, xml.into_bytes());
+        let doc = OdfBackend.convert(&source).unwrap();
+        let md = doc.export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "The square $x^{2}$ grows.\n\n$$\\frac{a}{b}$$",
+            "{md}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let texts: Vec<(&str, &str)> = json["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["label"].as_str().unwrap(), t["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("text", "The square "),
+                ("formula", "x^{2}"),
+                ("text", " grows."),
+                ("formula", "\\frac{a}{b}"),
+            ]
+        );
+    }
+
+    /// #1386: a formula object placed on a slide is a formula.
+    #[test]
+    fn slide_math_object_is_a_formula() {
+        let xml = r#"<root xmlns:draw="d"><draw:frame><draw:object><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>π</mi><mi>r</mi></math></draw:object></draw:frame></root>"#;
+        let dom = Document::parse(xml).unwrap();
+        let styles = parse_styles(&dom, None);
+        let mut doc = DoclingDocument::new("s");
+        let frame = dom.descendants().find(|n| n.has_tag_name("frame")).unwrap();
+        walk_slide_frame(frame, &styles, &mut doc, false);
+        assert!(
+            matches!(&doc.nodes[..], [Node::Formula { latex, .. }] if latex == "\\pi r"),
+            "{:?}",
+            doc.nodes
+        );
     }
 
     /// Flat ODF embeds chart objects inline: the `<draw:object>` wraps a whole
