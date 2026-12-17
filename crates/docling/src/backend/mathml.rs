@@ -26,8 +26,11 @@ pub(super) const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// Nesting the converter follows before it stops descending; a formula a
 /// person writes is a few dozen levels deep at most, the XML parser's own
-/// depth cap (`xml_depth`) is higher, and recursion here is per level.
-const MAX_DEPTH: usize = 200;
+/// depth cap (`xml_depth`) is higher, and recursion here is per level —
+/// three frames a level (`conv` → `mrow` → `conv_children`), ~8 KiB a level
+/// in a debug build. At 64 the deepest formula converts in under 512 KiB,
+/// well inside a 2 MiB worker thread; the former 200 took ~1.6 MiB there.
+const MAX_DEPTH: usize = 64;
 
 /// Whether `n` is a MathML `<math>` element.
 pub(super) fn is_math(n: XmlNode) -> bool {
@@ -846,10 +849,43 @@ mod tests {
         assert_eq!(latex("<mi>{</mi><mo>%</mo>"), "\\{\\%");
     }
 
+    /// `body` (a `<math>`'s content) parsed on a thread with room for
+    /// roxmltree's own per-level recursion — production input is capped
+    /// by `DOCLING_RS_MAX_XML_DEPTH` before it gets here — then converted
+    /// on a thread with `stack` bytes, as a runtime worker would.
+    fn latex_on_stack(body: String, stack: usize) -> String {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let xml = format!(r#"<math xmlns="{MATHML_NS}">{body}</math>"#);
+                let doc = roxmltree::Document::parse(&xml).unwrap();
+                let root = doc.root_element();
+                std::thread::scope(|scope| {
+                    std::thread::Builder::new()
+                        .stack_size(stack)
+                        .spawn_scoped(scope, || to_latex(root))
+                        .unwrap()
+                        .join()
+                        .expect("no stack overflow")
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// Nothing past the depth cap is read, and nothing overflows — the
+    /// conversion on a 1 MiB thread, in a debug build too.
     #[test]
     fn deep_nesting_is_bounded() {
-        let body = "<mrow>".repeat(400) + "<mi>x</mi>" + &"</mrow>".repeat(400);
-        // Nothing past the depth cap is read, and nothing overflows.
-        assert_eq!(latex(&body), "");
+        let deep = "<mrow><msqrt>".repeat(200) + "<mi>x</mi>" + &"</msqrt></mrow>".repeat(200);
+        let out = latex_on_stack(deep, 1 << 20);
+        assert!(!out.contains('x'), "past the cap: {out}");
+        // A deep but real formula — fractions nested 20 levels, 40 MathML
+        // levels — converts in full on the same small stack.
+        let frac = "<mfrac><mi>a</mi>".repeat(20) + "<mi>b</mi>" + &"</mfrac>".repeat(20);
+        let out = latex_on_stack(frac, 1 << 20);
+        assert_eq!(out.matches("\\frac").count(), 20, "{out}");
+        assert!(out.contains('b'), "{out}");
     }
 }
