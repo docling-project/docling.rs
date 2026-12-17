@@ -37,7 +37,11 @@ headline below.
 
 ## Current state
 
-**10 / 21 strict** against upstream's groundtruth — **358 diff lines**
+**10 / 21 strict** against upstream's groundtruth — **250 diff lines**
+since #1388 (2026-12-17: `_match_hyperlink` on every text label, not
+footnotes only — `elsevier-00` 234 → 126, its journal homepage and ~50
+reference entries now linked as docling links them; snapshots 101/101 with
+`elsevier-00`'s refreshed). Before it 358
 (re-measured 2026-12-05 on the docling-parse 7.28 mirror, #1291: docling#5558
 regenerated seven files — `2206.01062`, `2305.03393v1`, `redp5110_sampled`
 JSON and pages meta, and `newspaper-00`'s Markdown, which lost the stray
@@ -75,7 +79,7 @@ Against **live docling 2.156.0** (docling-parse 7.28.0, docling-core
 2.109.0, docling-ibm-models 4.0.5, torch 2.15 CPU; measured 2026-12-06)
 the score is the groundtruth's: live docling reproduces upstream's
 committed groundtruth byte for byte on all 21 files, so the 21 score
-**10 / 21 strict, 358 diff lines** against it too, file for file the
+**10 / 21 strict, 250 diff lines** against it too, file for file the
 left column below. `base14_fonts` and `docling-rs-demotion-repro`, our own
 fixtures without a groundtruth, are exact against it as well. With the
 *runtime* defaults instead of the pinned conformance set (int8 models, the
@@ -113,7 +117,7 @@ two references are one again.
 | multi_page | **exact** | **exact** | only the groundtruth's `∞` list bullets (`- ∞ IBM MT/ST …`), docling-parse ≤ 7.25's reading of the MacRoman `SymbolMT` bullet; docling-parse 7.26 (docling-parse#370, #1152) reads `•` and docling drops it as the marker, as we do |
 | redp5110_sampled | 26 | 26 | monospace code docling-parse spaces around punctuation (`EMPLOYEES .`, `( SESSION_USER , 'MGR' )`); a list bullet docling-parse reads as its CID (`r`), we as `�`; the groundtruth's private-use arrows (`\uF0AE HR\_SCHEMA`), which live docling reads like us — `→ HR\_SCHEMA→` (#1113) |
 | table_mislabeled_as_picture | 24 | 24 | the survey over-detected as tables; blank cells docling keeps |
-| elsevier-00 | 234 | 234 | roughly a third: soft hyphens — docling keeps a line-final U+00AD and a space (`excep­ tionally`, 57 paragraphs), we join the word; a fifth: hyperlinks — docling's `_match_hyperlink` now links every text label, not footnotes only (the journal homepage, ~50 reference entries); the rest: the two-column body's paragraph order (adjacent `Geological importance` / `Educational potential` paragraphs swapped, affiliations one item off), letter-spaced headings (`A B S T R A C T`, which we join), one table's columns |
+| elsevier-00 | 126 | 126 | roughly two thirds: soft hyphens — docling keeps a line-final U+00AD and a space (`excep­ tionally`, 57 paragraphs), we join the word; the rest: the two-column body's paragraph order (adjacent `Geological importance` / `Educational potential` paragraphs swapped, affiliations one item off), letter-spaced headings (`A B S T R A C T`, which we join), one table's columns. The hyperlinks (the journal homepage, ~50 reference entries) match since #1388 |
 
 The two Korean pages `skipped_1page` / `skipped_2pages` carry no Markdown
 groundtruth and are not scored: docling keeps them out of its end-to-end
@@ -370,7 +374,7 @@ diff history of each port lives in the git log of these files).
 | `form` / `key_value_region` containers (docling#4064) | everything > 80 % inside is a child (page headers and footers never), ordered among itself and written where the container sits as its `form_area` / `key_value_area` group (#1233; an empty container an empty group). The bucket is de-overlapped first and a container coinciding with a table dropped after, in docling's order — on the corpus every group and its children match live docling with the fp32 layout model | `assemble::order_with_containers`, `assemble::close_container_group`, `assemble::resolve` |
 | a picture ≥ 80 % inside a TableFormer table (docling#3906) | nested in the cell covering it: the cell reads `text  <!-- image -->`, the JSON grid keeps the text | `assemble::match_table_pictures` |
 | `ListItemMarkerProcessor` | a leading `-` / bullet / `N.` / `a)` marker is split off the item text; a compound `3.a.` rides in the text (Markdown); the JSON has `orig` with the marker, `text` without, `marker` and `enumerated` as docling writes them (#1111) | `docling-core` list-item processing |
-| `_match_hyperlink` | the URI whose annotation rects cover ≥ 0.5 of the region, accumulated per URI, on **footnote** items only — both committed groundtruth generations carry the link into the document only there. The item is a `footnote` text whose JSON carries the raw text plus `hyperlink` (the Markdown wraps it as `[text](uri)`); a footnote is a merge skip-label, so a paragraph continuing across one is merged past it | `assemble` footnote items (`Node::LabeledText`) |
+| `_match_hyperlink` | the URI whose annotation rects cover ≥ 0.5 of the region, accumulated per URI, on every text element (#1388; footnotes only before, after an older groundtruth generation). A linked paragraph or footnote is a `Node::LabeledText` (`text` / `footnote` label, JSON `hyperlink` beside the raw text, Markdown `[text](uri)`), a list item carries `href` (JSON `hyperlink`, Markdown `- [text](uri)`), a caption its `href`. Not yet: section headers (`Node::Heading` has no link field) and page headers/footers (furniture, JSON only). A footnote is a merge skip-label, so a paragraph continuing across one is merged past it; a linked paragraph is not merged across a page break | `assemble` (`region_hyperlink`) |
 | forced OCR (docling#4061) | `--force-full-page-ocr` / `ocr_mode=full_page\|layout_regions` skip the text-layer decode outright | `pdfium_backend::for_each_page(extract_text = false)` |
 | RapidOCR's text detection (#429) | the `PP-OCRv6_det_small` DB detector runs over a bitmap page alongside layout (or ahead of the orientation probe, which reuses its boxes, #571) and adds the lines no recognized cell covers (> 30 % overlap = covered, cumulatively) as orphan cells (confidence 1.0); boxes are ordered by RapidOCR's exact `sorted_boxes` (top edge, then adjacent swaps within 10 px — the first port chained rows transitively and scrambled a two-column newspaper's lines once the boxes became the crops, #570); input capped at RapidOCR's `max_side_len`, 2000 px (`DOCLING_RS_OCR_DET_MAX_SIDE`; 960 was the pre-#570 budget, ~⅓ the time, −0.02 FUNSD recall), and on a scanned PDF page render budgeted under it to the page's own text size (#945, `ocr_det::scan_budget`: the 25th-percentile projection line height kept at 20 px, never under 960 — the scanned PDF fixtures read byte-identically, a 72-dpi form's small print keeps the cap; standalone images, read at 3 px/pt, stay at the cap, their output moves under any input change; `DOCLING_RS_OCR_DET_BUDGET=full` = always the cap); on a page with a text layer the text-less regions (#931) are detected on their own crops at render resolution (a line two overlapping padded crops both found is kept once, the copy its crop did not cut, #1133) and the orientation probe (#936) at the 960 px cap, and the page workers share one detector session, so its ~250 MB activation arena is held once per process, not per worker (#945); without the model OCR stays region-scoped on projection strips | `ocr_det.rs`, `Worker::detect_alongside` |
 | `OcrOptions.scale` = 3 + RapidOCR's `max_side_len` = 2000 on image inputs | a standalone image (its own scale-1.0 page) is read by OCR at 3 px/pt shrunk to a 2000 px longer side — docling's effective resolution (#570; a 754 × 1000 form at 2.0); rendered PDF pages keep the 2.0 px/pt render the baselines are pinned to (docling would read them at 2.52 on Letter — a deliberate divergence, kept for the baselines; `--ocr-scale` overrides either) | `page_ocr_scale` |
@@ -856,8 +860,9 @@ and are closed with these residuals):
    (docling-parse#431): a symbolic font's code that no table resolves
    reads as a glyph marker there, its Latin-table letter here.
 5. **Features not ported yet**: AcroForm form fields (`extract_form_fields`,
-   `acroform_sample`), hyperlinks on every text label (`_match_hyperlink`;
-   ported for footnotes only, the parity table above).
+   `acroform_sample`), hyperlinks on section headers and page
+   headers/footers (`_match_hyperlink`; every other text label since #1388,
+   the parity table above).
 6. **The model-input renderer** (#478). The default build renders with the
    pure-Rust renderer, mean |Δ| ≈ 1 / 255 against docling-parse's — close,
    not identical, so heron's borderline labels move on the ML-borderline
