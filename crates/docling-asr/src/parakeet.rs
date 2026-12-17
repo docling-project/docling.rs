@@ -37,6 +37,8 @@
 //! where the fp32 one is 2.4 GB); `DOCLING_RS_FP32=1` — or a GPU execution
 //! provider, as for the PDF models — prefers the fp32 files when present.
 
+use std::path::{Path, PathBuf};
+
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -79,8 +81,22 @@ fn resolve(rel: &str) -> std::path::PathBuf {
 /// provider), falling back to whichever of the two exists.
 fn graph(preset: &str, stem: &str) -> Option<std::path::PathBuf> {
     let d = dir(preset);
-    let int8 = resolve(&format!("{d}/{stem}.int8.onnx"));
-    let fp32 = resolve(&format!("{d}/{stem}.onnx"));
+    pick_graph(
+        resolve(&format!("{d}/{stem}.int8.onnx")),
+        resolve(&format!("{d}/{stem}.onnx")),
+    )
+}
+
+/// [`graph`] in a directory the caller names: no asset resolution.
+fn graph_in(dir: &Path, stem: &str) -> Option<PathBuf> {
+    pick_graph(
+        dir.join(format!("{stem}.int8.onnx")),
+        dir.join(format!("{stem}.onnx")),
+    )
+}
+
+/// The int8 export unless fp32 is preferred, else whichever of the two exists.
+fn pick_graph(int8: PathBuf, fp32: PathBuf) -> Option<PathBuf> {
     let fp32_first = docling_core::env::flag("DOCLING_RS_FP32") || docling_onnx::prefers_fp32();
     let order = if fp32_first {
         [fp32, int8]
@@ -95,6 +111,15 @@ pub fn models_available(preset: &str) -> bool {
     graph(preset, "encoder-model").is_some()
         && graph(preset, "decoder_joint-model").is_some()
         && resolve(&format!("{}/vocab.txt", dir(preset))).exists()
+}
+
+/// Whether `dir` holds a Parakeet export: the encoder and the decoder-joint
+/// graphs (int8 or fp32) and `vocab.txt`, as [`Parakeet::load_from_dir`]
+/// reads them.
+pub fn models_available_in(dir: &Path) -> bool {
+    graph_in(dir, "encoder-model").is_some()
+        && graph_in(dir, "decoder_joint-model").is_some()
+        && dir.join("vocab.txt").is_file()
 }
 
 /// One emitted token: vocabulary id, encoder frame and predicted duration.
@@ -127,8 +152,30 @@ impl Parakeet {
         };
         let enc = graph(preset, "encoder-model").ok_or_else(missing)?;
         let dec = graph(preset, "decoder_joint-model").ok_or_else(missing)?;
-        let vocab_path = resolve(&format!("{d}/vocab.txt"));
-        let raw = std::fs::read_to_string(&vocab_path)
+        Self::from_files(&enc, &dec, &resolve(&format!("{d}/vocab.txt")))
+    }
+
+    /// [`load`](Self::load) from a directory the caller names instead of the
+    /// asset chain (`.models/asr/<preset>/`, `DOCLING_RS_MODELS_DIR`): for an
+    /// embedder that keeps its models in a directory of its own and cannot set
+    /// the process environment. `dir` holds the files of one export
+    /// (`encoder-model[.int8].onnx`, `decoder_joint-model[.int8].onnx`,
+    /// `vocab.txt`); the Silero VAD is found as for [`load`](Self::load).
+    pub fn load_from_dir(dir: &Path) -> Result<Self, String> {
+        let missing = || {
+            format!(
+                "asr: Parakeet model files not found under {}/",
+                dir.display()
+            )
+        };
+        let enc = graph_in(dir, "encoder-model").ok_or_else(missing)?;
+        let dec = graph_in(dir, "decoder_joint-model").ok_or_else(missing)?;
+        Self::from_files(&enc, &dec, &dir.join("vocab.txt"))
+    }
+
+    /// The model from its encoder, decoder-joint and vocabulary files.
+    fn from_files(enc: &Path, dec: &Path, vocab_path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(vocab_path)
             .map_err(|e| format!("asr: reading {}: {e}", vocab_path.display()))?;
         let vocab = parse_vocab(&raw)?;
         let blank = vocab
@@ -141,8 +188,8 @@ impl Parakeet {
             dec.display(),
             vocab.len()
         );
-        let encoder = crate::session(&enc)?;
-        let decoder = crate::session(&dec)?;
+        let encoder = crate::session(enc)?;
+        let decoder = crate::session(dec)?;
         let vad = load_vad()?;
         Ok(Self {
             encoder,
@@ -561,6 +608,38 @@ mod tests {
     }
 
     #[test]
+    fn a_named_directory_is_read_as_is_int8_first() {
+        let dir = std::env::temp_dir().join(format!("parakeet-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!models_available_in(&dir));
+        let err = Parakeet::load_from_dir(&dir).err().unwrap();
+        assert!(err.contains(&dir.display().to_string()), "{err}");
+        for name in [
+            "encoder-model.onnx",
+            "encoder-model.int8.onnx",
+            "decoder_joint-model.onnx",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        // No vocabulary yet.
+        assert!(!models_available_in(&dir));
+        std::fs::write(dir.join("vocab.txt"), "<blk> 0\n").unwrap();
+        assert!(models_available_in(&dir));
+        if !docling_core::env::flag("DOCLING_RS_FP32") && !docling_onnx::prefers_fp32() {
+            assert_eq!(
+                graph_in(&dir, "encoder-model"),
+                Some(dir.join("encoder-model.int8.onnx"))
+            );
+            // Only the fp32 export of the decoder-joint: that one.
+            assert_eq!(
+                graph_in(&dir, "decoder_joint-model"),
+                Some(dir.join("decoder_joint-model.onnx"))
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn vocab_parses_and_validates_ids() {
         let v = parse_vocab("<unk> 0\n▁the 1\n<blk> 2\n").unwrap();
         assert_eq!(v, vocab(&["<unk>", "▁the", "<blk>"]));
@@ -728,6 +807,41 @@ mod tests {
 
     /// The public entry point (model-gated): `[time: s-e] text` paragraphs,
     /// and an explicit language is ignored with a warning, not an error.
+    /// The export in a directory named by the caller transcribes as the one the
+    /// asset chain finds.
+    #[test]
+    fn a_named_directory_transcribes_as_the_asset_chain() {
+        if !models_ready() {
+            eprintln!(
+                "skipping: Parakeet export missing under .models/asr/{}/",
+                PRESETS[0]
+            );
+            return;
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.models/asr")
+            .join(PRESETS[0]);
+        assert!(models_available_in(&dir));
+        let samples = fixture("sample_10s.mp3");
+        let from_dir = Parakeet::load_from_dir(&dir)
+            .expect("models load")
+            .transcribe(&samples)
+            .expect("transcribes");
+        let from_chain = Parakeet::load(PRESETS[0])
+            .expect("models load")
+            .transcribe(&samples)
+            .expect("transcribes");
+        let text = |segments: &[Segment]| {
+            segments
+                .iter()
+                .map(|s| s.text.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(text(&from_dir), text(&from_chain));
+        assert!(text(&from_dir).to_lowercase().contains("oscar wilde"));
+    }
+
     #[test]
     fn convert_audio_routes_the_preset_and_ignores_asr_lang() {
         if !models_ready() {
