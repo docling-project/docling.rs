@@ -323,7 +323,7 @@ fn normalize_runs(runs: Vec<Run>) -> Vec<Run> {
             continue;
         }
         if let Some(last) = merged.last_mut() {
-            if last.fmt == run.fmt && last.href == run.href {
+            if last.fmt == run.fmt && last.href == run.href && !last.formula && !run.formula {
                 last.text.push_str(&run.text);
                 continue;
             }
@@ -331,6 +331,22 @@ fn normalize_runs(runs: Vec<Run>) -> Vec<Run> {
         merged.push(run);
     }
     docling_core::inline::trim_run_edges(merged, |r| r.text.as_str(), |r, t| r.text = t, |_| true)
+}
+
+/// A run's item: a `formula` for an embedded LibreOffice Math formula
+/// (#1386) — the DOCX tree's item for an inline `oMath` — else a `label`
+/// text with the run's formatting and link.
+fn run_kind(run: &Run, label: &str) -> TreeKind {
+    if run.formula {
+        text_kind("formula", &run.text, None, None)
+    } else {
+        text_kind(
+            label,
+            &run.text,
+            formatting_of(run.fmt),
+            run.href.as_deref(),
+        )
+    }
 }
 
 /// `_odf_text_from_runs`.
@@ -670,29 +686,11 @@ impl<'s> Walker<'s> {
     ) -> Option<usize> {
         match runs {
             [] => None,
-            [run] => Some(self.tree.add(
-                parent,
-                layer,
-                text_kind(
-                    label,
-                    &run.text,
-                    formatting_of(run.fmt),
-                    run.href.as_deref(),
-                ),
-            )),
+            [run] => Some(self.tree.add(parent, layer, run_kind(run, label))),
             _ => {
                 let group = self.inline_group(parent, layer);
                 for run in runs {
-                    self.tree.add(
-                        Some(group),
-                        layer,
-                        text_kind(
-                            label,
-                            &run.text,
-                            formatting_of(run.fmt),
-                            run.href.as_deref(),
-                        ),
-                    );
+                    self.tree.add(Some(group), layer, run_kind(run, label));
                 }
                 Some(group)
             }
@@ -733,16 +731,7 @@ impl<'s> Walker<'s> {
                 let item = self.tree.add(parent, layer, block("", None, None));
                 let group = self.inline_group(Some(item), layer);
                 for run in runs {
-                    self.tree.add(
-                        Some(group),
-                        layer,
-                        text_kind(
-                            "text",
-                            &run.text,
-                            formatting_of(run.fmt),
-                            run.href.as_deref(),
-                        ),
-                    );
+                    self.tree.add(Some(group), layer, run_kind(run, "text"));
                 }
             }
         }
@@ -908,6 +897,7 @@ impl<'s> Walker<'s> {
                         text: stripped.clone(),
                         fmt: Fmt::default(),
                         href: None,
+                        formula: false,
                     }]
                 };
                 text = stripped;
@@ -917,6 +907,15 @@ impl<'s> Walker<'s> {
             return;
         }
         if chart_count > 0 && (text.contains("ObjectReplacements") || text.is_empty()) {
+            return;
+        }
+        // A paragraph of formulas alone is one `formula` item each (#1386),
+        // as a DOCX paragraph holding only `oMath`.
+        if let Some(formulas) = super::odf::standalone_formulas(&runs) {
+            for latex in formulas {
+                self.tree
+                    .add(parent, layer, text_kind("formula", &latex, None, None));
+            }
             return;
         }
         let names = paragraph_style_names(self.styles, attr(el, "style-name"));
@@ -1147,6 +1146,7 @@ impl<'s> Walker<'s> {
                     text,
                     fmt: Fmt::default(),
                     href: None,
+                    formula: false,
                 });
             }
         }
@@ -1154,7 +1154,8 @@ impl<'s> Walker<'s> {
     }
 
     /// One `list_item` of `group`: a single run is the item itself, several
-    /// an empty item over an `inline` group of `text` runs; `text` is the
+    /// an empty item over an `inline` group of `text` runs — and of
+    /// `formula` items, a lone formula included (#1386); `text` is the
     /// fallback for an item without runs.
     fn add_list_item(
         &mut self,
@@ -1164,7 +1165,7 @@ impl<'s> Walker<'s> {
         text: &str,
         meta: ListMeta,
     ) -> usize {
-        if runs.len() <= 1 {
+        if runs.len() <= 1 && !runs.iter().any(|r| r.formula) {
             let (t, f, h) = match runs.first() {
                 Some(r) => (r.text.clone(), formatting_of(r.fmt), r.href.clone()),
                 None => (text.to_string(), None, None),
@@ -1198,16 +1199,7 @@ impl<'s> Walker<'s> {
             );
             let inline = self.inline_group(Some(id), layer);
             for run in runs {
-                self.tree.add(
-                    Some(inline),
-                    layer,
-                    text_kind(
-                        "text",
-                        &run.text,
-                        formatting_of(run.fmt),
-                        run.href.as_deref(),
-                    ),
-                );
+                self.tree.add(Some(inline), layer, run_kind(run, "text"));
             }
             id
         }
@@ -1554,6 +1546,17 @@ impl<'s> Walker<'s> {
     /// `_walk_slide_frame`: charts, then tables, then images, then text boxes.
     fn walk_slide_frame(&mut self, frame: XmlNode, slide: usize, is_title: bool) {
         let charts = self.add_charts(frame, Some(slide), None);
+        // A LibreOffice Math object placed on the slide (#1386).
+        if charts == 0 {
+            if let Some(latex) = frame
+                .children()
+                .find(|c| c.has_tag_name("object"))
+                .and_then(|obj| super::odf::object_formula(obj, self.styles))
+            {
+                self.tree
+                    .add(Some(slide), None, text_kind("formula", &latex, None, None));
+            }
+        }
         let tables: Vec<XmlNode> = frame
             .descendants()
             .filter(|n| n.has_tag_name("table") && !n.ancestors().any(|a| a.has_tag_name("object")))
