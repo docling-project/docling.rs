@@ -1937,6 +1937,58 @@ fn list_item_node(text: &str, loc: [u16; 4], first_in_list: bool) -> Node {
     }
 }
 
+/// The strict-mode anchor pairs an item's whole-item link supersedes: the
+/// pairs of `uri` whose anchor is part of the item's text.
+fn drop_covered_anchors(links: &mut Vec<(String, String)>, uri: &str, item_text: &str) {
+    links.retain(|(anchor, href)| !(href == uri && item_text.contains(anchor.as_str())));
+}
+
+/// A list item with docling's item `hyperlink` (#1388): the JSON writes it as
+/// the item's `hyperlink` beside the raw `text`, the Markdown wraps the item's
+/// text as `[text](uri)` (docling-core's serializer links the text after the
+/// marker), and DocLang emits the `<href>` with the link markup stripped —
+/// the [`Node::ListItem::href`] contract the HTML backend set up.
+fn with_list_hyperlink(node: Node, hyperlink: Option<String>) -> Node {
+    let Some(uri) = hyperlink else {
+        return node;
+    };
+    match node {
+        Node::ListItem {
+            ordered,
+            number,
+            first_in_list,
+            text,
+            level,
+            marker,
+            location,
+            split,
+            dclx,
+            layer,
+            ..
+        } => {
+            let linked = docling_core::hyperlink::markdown_link(&text, &uri);
+            let dclx = dclx.map(|mut d| {
+                d.text = docling_core::hyperlink::markdown_link(&d.text, &uri);
+                d
+            });
+            Node::ListItem {
+                ordered,
+                number,
+                first_in_list,
+                text: linked,
+                level,
+                marker,
+                location,
+                split,
+                dclx,
+                href: Some(uri),
+                layer,
+            }
+        }
+        other => other,
+    }
+}
+
 fn parse_ordered_marker(s: &str) -> Option<(u64, String)> {
     let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
@@ -4616,7 +4668,18 @@ pub fn assemble_page(
             // for an `N.` marker and `- a) text` for any other marker holding a
             // letter or digit (see [`list_item_node`]). The symbol-font bullets
             // docling-parse filters out of its cells are stripped first.
-            "list_item" => nodes.push(list_item_node(&text, loc, false)),
+            // A list item covered by a link annotation carries it (#1388,
+            // docling's `_match_hyperlink` runs on every text element).
+            "list_item" => {
+                let hyperlink = region_hyperlink(region, &page.links);
+                if let Some(uri) = &hyperlink {
+                    drop_covered_anchors(&mut links, uri, &region_texts[i]);
+                }
+                nodes.push(with_list_hyperlink(
+                    list_item_node(&text, loc, false),
+                    hyperlink,
+                ));
+            }
             // TableFormer structure (cells + spans, text matched from word cells)
             // when available; otherwise geometric grid reconstruction; finally a
             // single cell.
@@ -4828,13 +4891,19 @@ pub fn assemble_page(
             // picture/table/code above): docling keeps it in the body as a
             // `caption` item (#1091), not `text` — the Markdown is the same
             // line either way.
-            "caption" => nodes.push(located(
-                loc,
-                Node::Caption {
-                    text: md_escape(&text),
-                    href: None,
-                },
-            )),
+            "caption" => {
+                let hyperlink = region_hyperlink(region, &page.links);
+                if let Some(uri) = &hyperlink {
+                    drop_covered_anchors(&mut links, uri, &region_texts[i]);
+                }
+                nodes.push(located(
+                    loc,
+                    Node::Caption {
+                        text: md_escape(&text),
+                        href: hyperlink,
+                    },
+                ))
+            }
             // text, footnote → paragraph
             _ => {
                 // docling parity (`PageAssembleModel._match_hyperlink`): when
@@ -4845,34 +4914,32 @@ pub fn assemble_page(
                 // citation links stay below the 0.5 coverage threshold and
                 // remain plain text, exactly like docling.
                 //
-                // Scope: **footnote regions only.** Upstream's page_assemble
-                // matches every TEXT_ELEM label, but published docling
-                // observably carries the hyperlink into the document only for
-                // footnote items — in both committed groundtruth generations
-                // (docling-JSON and Markdown, independent runs) the fully
-                // covered plain-text DOI line of 2206.01062 page 1 has
-                // `hyperlink: None` while the equally covered footnotes carry
-                // theirs. The corpus is the conformance reference, so match
-                // the observed behavior; widen the label set if a future
-                // groundtruth refresh starts linking plain text too.
+                // Every text region, as upstream's page_assemble matches every
+                // TEXT_ELEM label (#1388). This used to be footnotes only, after
+                // an older groundtruth generation that linked nothing else;
+                // upstream's current files link plain text and list items too
+                // (`elsevier-00`'s references, `acroform_sample`), and a
+                // linked paragraph or list item used to lose its URL — the
+                // reporter's FDA slides kept none of their seven.
                 let escaped = md_escape(&text);
-                let hyperlink = (region.label == "footnote")
-                    .then(|| region_hyperlink(region, &page.links))
-                    .flatten();
+                let hyperlink = region_hyperlink(region, &page.links);
                 if let Some(uri) = &hyperlink {
-                    // The strict-mode anchor pairs this item covers are
-                    // superseded by the whole-item link.
-                    links.retain(|(anchor, href)| {
-                        !(href == uri && region_texts[i].contains(anchor.as_str()))
-                    });
+                    drop_covered_anchors(&mut links, uri, &region_texts[i]);
                 }
-                // A footnote keeps docling's label and carries its link as
+                // A linked item keeps docling's label and carries its link as
                 // the item's `hyperlink` (the JSON's `text` stays the raw
-                // footnote, not Markdown); every other serializer renders it
-                // as the `[text](uri)` paragraph it was before.
-                let node = if region.label == "footnote" {
+                // text, not Markdown); every other serializer renders it as
+                // the `[text](uri)` paragraph docling's Markdown writes.
+                let node = if region.label == "footnote" || hyperlink.is_some() {
                     Node::LabeledText {
-                        label: "footnote".into(),
+                        // docling's own label; anything else reaching this
+                        // arm is a paragraph, written as a `text` item.
+                        label: if region.label == "footnote" {
+                            "footnote"
+                        } else {
+                            "text"
+                        }
+                        .into(),
                         text: escaped,
                         href: hyperlink,
                     }
@@ -6602,6 +6669,105 @@ mod tests {
         assert_eq!(image.mimetype, "image/png");
         assert_eq!((image.width, image.height), (100, 60), "region × scale");
         assert!(!image.data.is_empty(), "PNG bytes were encoded");
+    }
+
+    /// #1388: docling's `_match_hyperlink` runs on every text element — a
+    /// list item, a paragraph and a caption whose box a link annotation
+    /// covers carry the link (Markdown `[text](uri)`, JSON `hyperlink` with
+    /// the raw `text`); one the link covers too little of stays plain. Only
+    /// footnotes were linked before, so the reporter's slides lost all seven.
+    #[cfg(feature = "ocr-prep")]
+    #[test]
+    fn link_annotations_link_list_items_paragraphs_and_captions() {
+        let line = |text: &str, t: f32| cell(text, 50.0, t, 300.0, t + 12.0);
+        let annot = |t: f32, uri: &str| LinkAnnot {
+            l: 40.0,
+            t: t - 2.0,
+            r: 320.0,
+            b: t + 14.0,
+            uri: uri.into(),
+        };
+        let mut page = PdfPage::from_cells(
+            600.0,
+            800.0,
+            2.0,
+            vec![
+                line("• See FDA website at:", 100.0),
+                line("Plain paragraph text", 200.0),
+                line("Linked paragraph text", 300.0),
+                line("Figure 1. Linked caption", 400.0),
+                line("Barely linked text", 500.0),
+            ],
+        );
+        page.links = vec![
+            annot(100.0, "https://www.fda.gov/media/128446/download"),
+            annot(300.0, "https://example.org"),
+            annot(400.0, "https://example.org/fig"),
+            LinkAnnot {
+                l: 40.0,
+                t: 498.0,
+                r: 80.0,
+                b: 514.0,
+                uri: "https://example.org/barely".into(),
+            },
+        ];
+        let box_at = |label, t: f32| region(label, 0.9, 48.0, t - 1.0, 302.0, t + 13.0);
+        let regions = vec![
+            box_at("list_item", 100.0),
+            box_at("text", 200.0),
+            box_at("text", 300.0),
+            box_at("caption", 400.0),
+            box_at("text", 500.0),
+        ];
+        let n = regions.len();
+        let (nodes, _) = super::assemble_page(&page, regions, &vec![None; n], &vec![None; n], None);
+        let mut doc = docling_core::DoclingDocument::new("t");
+        doc.nodes = nodes;
+        let md = doc.export_to_markdown();
+        for line in [
+            "- [See FDA website at:](https://www.fda.gov/media/128446/download)",
+            "Plain paragraph text",
+            "[Linked paragraph text](https://example.org/)",
+            "[Figure 1. Linked caption](https://example.org/fig)",
+            "Barely linked text",
+        ] {
+            assert!(md.lines().any(|l| l == line), "missing {line:?} in:\n{md}");
+        }
+        let json = doc.export_to_json_value();
+        let links: Vec<(&str, &str, Option<&str>)> = json["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["label"].as_str().unwrap(),
+                    t["text"].as_str().unwrap(),
+                    t["hyperlink"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    "list_item",
+                    "See FDA website at:",
+                    Some("https://www.fda.gov/media/128446/download")
+                ),
+                ("text", "Plain paragraph text", None),
+                (
+                    "text",
+                    "Linked paragraph text",
+                    Some("https://example.org/")
+                ),
+                (
+                    "caption",
+                    "Figure 1. Linked caption",
+                    Some("https://example.org/fig")
+                ),
+                ("text", "Barely linked text", None),
+            ]
+        );
     }
 
     #[test]

@@ -3142,6 +3142,7 @@ impl Builder {
             text,
             location,
             split,
+            href,
             ..
         } = node
         else {
@@ -3170,7 +3171,7 @@ impl Builder {
             }
         };
         let prov = self.take_prov(orig.chars().count());
-        self.texts.push(Item::json(json!({
+        let mut item = json!({
             "self_ref": self_ref,
             "parent": { "$ref": parent },
             "children": [],
@@ -3179,9 +3180,17 @@ impl Builder {
             "prov": prov,
             "orig": orig,
             "text": raw,
-            "enumerated": enumerated,
-            "marker": marker,
-        })));
+        });
+        // A page pipeline's linked item (#1388): docling's `hyperlink`,
+        // between `text` and `enumerated` as its field order has it. Only
+        // there — another backend's `href` is DocLang's alone, its JSON
+        // comes from the item tree.
+        if let (Some(url), Some(_)) = (href, split) {
+            item["hyperlink"] = json!(url);
+        }
+        item["enumerated"] = json!(enumerated);
+        item["marker"] = json!(marker);
+        self.texts.push(Item::json(item));
         self_ref
     }
 
