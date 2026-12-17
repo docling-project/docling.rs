@@ -7,9 +7,9 @@ use crate::backend::{
     is_deepseek_markdown, AbwBackend, AsciiDocBackend, CalendarBackend, CsvBackend,
     DeclarativeBackend, DeepSeekBackend, DocBackend, DoclingJsonBackend, DocxBackend,
     EbcdicBackend, EmailBackend, EpubBackend, InterchangeBackend, JatsBackend, LatexBackend,
-    LotusBackend, MarkdownBackend, MhtmlBackend, PptBackend, PptxBackend, QuattroBackend,
-    RtfBackend, StarOffice5Backend, UsptoBackend, VisioBackend, WebVttBackend, WpdBackend,
-    WpsBackend, XlsBackend, XlsxBackend,
+    LotusBackend, MarkdownBackend, MhtmlBackend, PptBackend, QuattroBackend, RtfBackend,
+    StarOffice5Backend, UsptoBackend, VisioBackend, WebVttBackend, WpdBackend, WpsBackend,
+    XlsBackend, XlsxBackend,
 };
 
 /// Drop the embedded image bytes from every picture — the flat nodes and the
@@ -442,6 +442,8 @@ pub struct DocumentConverter {
     track_changes: Option<crate::TrackChanges>,
     /// [`Self::extract_diagrams`].
     extract_diagrams: crate::DiagramFormat,
+    /// [`Self::render_drawings`].
+    render_drawings: bool,
     /// [`Self::use_outline_level_for_headings`].
     use_outline_level_for_headings: bool,
     /// Directory referenced-mode streaming writes images into (#80).
@@ -754,6 +756,7 @@ impl Default for DocumentConverter {
             ipynb_outputs: crate::IpynbOutputs::None,
             track_changes: None,
             extract_diagrams: crate::DiagramFormat::default(),
+            render_drawings: false,
             use_outline_level_for_headings: true,
             artifacts_dir: "artifacts".to_string(),
             document_timeout: None,
@@ -1181,6 +1184,19 @@ impl DocumentConverter {
     /// extraction off. The CLI's `--extract-diagrams mermaid|none`.
     pub fn extract_diagrams(mut self, format: crate::DiagramFormat) -> Self {
         self.extract_diagrams = format;
+        self
+    }
+
+    /// Slide decks (#1382): draw a slide's drawings — a group of shapes,
+    /// the shapes connectors join (`a:stCxn` / `a:endCxn`), a SmartArt
+    /// graphic (from the drawing Office caches for it) — to SVG pictures as
+    /// a Word document's DrawingML drawings are (#858), each picture before
+    /// the drawing's texts and followed by the flowchart
+    /// [`Self::extract_diagrams`] reads. Off by default: docling reads those
+    /// shapes as their texts alone and drops a SmartArt graphic. The CLI's
+    /// `--render-drawings`.
+    pub fn render_drawings(mut self, on: bool) -> Self {
+        self.render_drawings = on;
         self
     }
 
@@ -3379,7 +3395,11 @@ impl DocumentConverter {
                     skip_empty: self.skip_empty_cells,
                 }
                 .convert(source)?,
-                InputFormat::Pptx => PptxBackend.convert(source)?,
+                InputFormat::Pptx => crate::backend::PptxOptions {
+                    render_drawings: self.render_drawings,
+                    extract_diagrams: self.extract_diagrams,
+                }
+                .convert(source)?,
                 // RTF (#209): a docling.rs extension — docling reaches RTF only via
                 // LibreOffice; here it parses natively (hand-rolled tokenizer).
                 InputFormat::Rtf => RtfBackend.convert(source)?,

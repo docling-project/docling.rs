@@ -95,6 +95,8 @@ impl DeclarativeBackend for DocxBackend {
         // Embedded images, by relationship id (for image export).
         let images = pkg.image_rels("word/document.xml", "word");
         let charts = chart_rels(&mut pkg, "word/document.xml");
+        // The drawings Office cached for the SmartArt graphics (#1382).
+        let smart_art = super::docx_drawingml::smart_art_drawings(&mut pkg, "word/document.xml");
         // The theme's colours and line widths, for the DrawingML shapes
         // (#858) whose fills and outlines reference them.
         let theme = pkg
@@ -130,6 +132,7 @@ impl DeclarativeBackend for DocxBackend {
             rels: &rels,
             images: &images,
             charts: &charts,
+            smart_art: &smart_art,
             theme: &theme,
             even_and_odd_headers,
             table_depth: std::cell::Cell::new(0),
@@ -400,7 +403,8 @@ pub(super) fn visit_notes(pkg: &mut Package, ctx: &Ctx, mut visit: impl FnMut(Do
         let rels = part_rels(pkg, &part);
         let images = pkg.image_rels(&part, "word");
         let charts = chart_rels(pkg, &part);
-        let note_ctx = ctx.for_part(&rels, &images, &charts);
+        let smart_art = super::docx_drawingml::smart_art_drawings(pkg, &part);
+        let note_ctx = ctx.for_part(&rels, &images, &charts, &smart_art);
         for note in dom
             .root_element()
             .children()
@@ -458,7 +462,8 @@ fn emit_header_footer_part(pkg: &mut Package, part: &str, ctx: &Ctx, doc: &mut D
     let rels = part_rels(pkg, part);
     let images = pkg.image_rels(part, "word");
     let charts = chart_rels(pkg, part);
-    let part_ctx = ctx.for_part(&rels, &images, &charts);
+    let smart_art = super::docx_drawingml::smart_art_drawings(pkg, part);
+    let part_ctx = ctx.for_part(&rels, &images, &charts, &smart_art);
     let mut sub = DoclingDocument::new("");
     let mut state = ListState::default();
     for node in root.children().filter(XmlNode::is_element) {
@@ -613,6 +618,9 @@ pub(super) struct Ctx<'a> {
     /// `word/theme/theme1.xml` (#858): the scheme colours and line widths
     /// a DrawingML shape's style references resolve through.
     pub(super) theme: &'a super::docx_drawingml::Theme,
+    /// The part's SmartArt graphics with the drawings Office cached for
+    /// them (#1382), by the `r:dm` relationship id of their data.
+    pub(super) smart_art: &'a super::docx_drawingml::SmartArt,
     /// `word/settings.xml` has `<w:evenAndOddHeaders/>`: the sections' even-page
     /// headers/footers are in use (#590).
     pub(super) even_and_odd_headers: bool,
@@ -645,6 +653,7 @@ impl<'a> Ctx<'a> {
         rels: &'a HashMap<String, String>,
         images: &'a HashMap<String, PictureImage>,
         charts: &'a HashMap<String, (String, Option<String>, docling_core::Table)>,
+        smart_art: &'a super::docx_drawingml::SmartArt,
     ) -> Ctx<'a> {
         Ctx {
             style_names: self.style_names,
@@ -660,6 +669,7 @@ impl<'a> Ctx<'a> {
             rels,
             images,
             charts,
+            smart_art,
             theme: self.theme,
             even_and_odd_headers: self.even_and_odd_headers,
             table_depth: std::cell::Cell::new(0),
@@ -683,7 +693,7 @@ impl<'a> Ctx<'a> {
     pub(super) fn with_bookmarks(&self, bookmarks: &'a HashMap<String, String>) -> Ctx<'a> {
         Ctx {
             bookmarks,
-            ..self.for_part(self.rels, self.images, self.charts)
+            ..self.for_part(self.rels, self.images, self.charts, self.smart_art)
         }
     }
 }
@@ -1657,7 +1667,7 @@ fn drawing_images(node: XmlNode, ctx: &Ctx, skip_textbox: bool) -> Vec<Drawn> {
         })
         .collect();
     if !drawings.is_empty() {
-        let rendered = super::docx_drawingml::render(&drawings, ctx.theme);
+        let rendered = super::docx_drawingml::render(&drawings, ctx.theme, ctx.smart_art);
         let diagram = rendered
             .as_ref()
             .and_then(|r| super::docx_drawingml::diagram(r, ctx.extract_diagrams));

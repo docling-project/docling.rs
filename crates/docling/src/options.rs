@@ -147,6 +147,14 @@ pub struct ConvertOptions {
     /// `DOCLING_RS_DEBUG` diagnostic says why), never an invented one. The
     /// picture stays either way. `"none"` turns the extraction off.
     pub extract_diagrams: Option<String>,
+    /// Slide decks (#1382): a slide's drawings — a group of shapes, the
+    /// shapes connectors join (`a:stCxn` / `a:endCxn`), a SmartArt graphic
+    /// (from the drawing Office caches for it) — are also SVG pictures, as a
+    /// Word document's DrawingML drawings are (#858), each with the
+    /// flowchart `extract_diagrams` reads after it. Off by default: docling
+    /// reads those shapes as their texts alone and drops a SmartArt
+    /// graphic. The texts stay either way.
+    pub render_drawings: Option<bool>,
     /// Word (DOCX / DOC): a paragraph style's `w:outlineLvl` alone makes it
     /// a heading (docling's `MsWordBackendOptions.use_outline_level_for_headings`,
     /// docling#4480; default `true`) — how a localized or custom heading
@@ -661,6 +669,7 @@ pub const OPTIONS: &[OptionInfo] = &[
     row("metadata"),
     row("track_changes"),
     row("extract_diagrams"),
+    row("render_drawings"),
     OptionInfo {
         cli: Some("--no-outline-level-headings"),
         ..row("use_outline_level_for_headings")
@@ -1478,6 +1487,9 @@ impl ConvertOptions {
         }
         if let Some(format) = self.extract_diagrams()? {
             c = c.extract_diagrams(format);
+        }
+        if let Some(v) = self.render_drawings {
+            c = c.render_drawings(v);
         }
         if let Some(v) = self.use_outline_level_for_headings {
             c = c.use_outline_level_for_headings(v);

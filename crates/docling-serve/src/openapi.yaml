@@ -158,6 +158,7 @@ paths:
         - { $ref: "#/components/parameters/metadata" }
         - { $ref: "#/components/parameters/track_changes" }
         - { $ref: "#/components/parameters/extract_diagrams" }
+        - { $ref: "#/components/parameters/render_drawings" }
         - { $ref: "#/components/parameters/use_outline_level_for_headings" }
         - { $ref: "#/components/parameters/video_frames" }
         - { $ref: "#/components/parameters/video_scene_threshold" }
@@ -271,6 +272,7 @@ paths:
                 metadata: { $ref: "#/components/schemas/MetadataOutput" }
                 track_changes: { $ref: "#/components/schemas/TrackChanges" }
                 extract_diagrams: { $ref: "#/components/schemas/DiagramFormat" }
+                render_drawings: { type: boolean }
                 use_outline_level_for_headings: { type: boolean }
                 video_frames: { oneOf: [{ type: integer, minimum: 0 }, { type: string, enum: ["all"] }] }
                 video_scene_threshold: { type: number, minimum: 0, maximum: 1 }
@@ -1562,6 +1564,10 @@ components:
         metadata: { $ref: "#/components/schemas/MetadataOutput" }
         track_changes: { $ref: "#/components/schemas/TrackChanges" }
         extract_diagrams: { $ref: "#/components/schemas/DiagramFormat" }
+        render_drawings:
+          type: boolean
+          default: false
+          description: Slide decks (#1382) — a slide's drawings (a group of shapes, shapes joined by connectors, SmartArt) are also SVG pictures, with their flowchart per extract_diagrams.
         use_outline_level_for_headings: { type: boolean }
         video_frames:
           oneOf:
@@ -2130,6 +2136,8 @@ components:
       { name: track_changes, in: query, schema: { $ref: "#/components/schemas/TrackChanges" } }
     extract_diagrams:
       { name: extract_diagrams, in: query, schema: { $ref: "#/components/schemas/DiagramFormat" } }
+    render_drawings:
+      { name: render_drawings, in: query, schema: { type: boolean, default: false } }
     use_outline_level_for_headings:
       { name: use_outline_level_for_headings, in: query, schema: { type: boolean, default: true } }
     video_frames:

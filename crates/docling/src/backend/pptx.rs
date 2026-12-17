@@ -35,6 +35,7 @@ use rayon::prelude::*;
 use roxmltree::{Document, Node as XmlNode};
 
 use crate::backend::docx::format_enum_counter;
+use crate::backend::docx_drawingml::{self, Rendered, SmartArt, Theme};
 use crate::backend::media::{media_ref, MediaKind};
 use crate::backend::ooxml::{
     content_type, image_dpi, is_metafile, picture_image, resolve, Package,
@@ -47,6 +48,34 @@ use crate::source::SourceDocument;
 pub struct PptxBackend;
 
 impl DeclarativeBackend for PptxBackend {
+    fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+        PptxOptions::default().convert(source)
+    }
+}
+
+/// A deck's conversion options: what its drawings become (#1382). docling
+/// reads a slide's shapes as their texts alone and drops a SmartArt
+/// graphic; with `render_drawings` on, a drawing — a group of shapes, the
+/// shapes that connectors join, a SmartArt graphic — is also one SVG
+/// picture (`docx_drawingml`, as a Word drawing is, #858) before its texts,
+/// and its flowchart, when its connectors name the shapes they join, an
+/// `extract_diagrams` code item after it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PptxOptions {
+    /// `render_drawings`: off by default, docling's reading.
+    pub(crate) render_drawings: bool,
+    /// `extract_diagrams`.
+    pub(crate) extract_diagrams: crate::DiagramFormat,
+}
+
+/// The drawing context of a deck converted with `render_drawings` (#1382):
+/// the theme its shapes' colours resolve through, and the diagram format.
+struct DeckDrawings {
+    theme: Theme,
+    diagrams: crate::DiagramFormat,
+}
+
+impl DeclarativeBackend for PptxOptions {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let mut pkg = Package::open(&source.bytes)
             .ok_or_else(|| ConversionError::Parse("pptx: bad zip".into()))?;
@@ -71,6 +100,22 @@ impl DeclarativeBackend for PptxBackend {
             .map(|r| (r.id.clone(), resolve("ppt", &r.target)))
             .collect();
         let authors = comment_authors(&mut pkg);
+        // #1382: the presentation's theme (its relationship from
+        // `presentation.xml`) and default text size, for the drawings.
+        let deck_drawings = self.render_drawings.then(|| {
+            let theme = pkg
+                .rels_for("ppt/presentation.xml")
+                .iter()
+                .find(|r| !r.external && r.rel_type.ends_with("/theme"))
+                .and_then(|r| pkg.read(&resolve("ppt", &r.target)))
+                .map(|xml| Theme::parse(&xml))
+                .unwrap_or_default()
+                .with_default_size(docx_drawingml::presentation_text_size(&presentation));
+            DeckDrawings {
+                theme,
+                diagrams: self.extract_diagrams,
+            }
+        });
 
         // Slides are independent, so they convert in parallel — each worker
         // clones the package (cheap: shared bytes + zip central directory)
@@ -89,7 +134,15 @@ impl DeclarativeBackend for PptxBackend {
         let frags: Vec<Option<SlideFrag>> = slides
             .par_iter()
             .map(|(ix, part)| {
-                convert_slide(pkg.clone(), part, *ix, slide_size, &content_types, &authors)
+                convert_slide(
+                    pkg.clone(),
+                    part,
+                    *ix,
+                    slide_size,
+                    &content_types,
+                    &authors,
+                    deck_drawings.as_ref(),
+                )
             })
             .collect();
         let mut tree = ItemTree::default();
@@ -171,6 +224,12 @@ struct SlideCtx<'a> {
     phmap: &'a PhMap,
     /// 1-based slide number — docling's `page_no`.
     page_no: usize,
+    /// `render_drawings` (#1382): the deck's theme and diagram format;
+    /// `None` = docling's reading, the drawings as their texts alone.
+    drawings: Option<&'a DeckDrawings>,
+    /// The slide's SmartArt graphics with the drawings Office cached for
+    /// them (#1382), read only under `render_drawings`.
+    smart_art: &'a SmartArt,
 }
 
 /// What every shape handler on a slide writes: the flat nodes and the tree
@@ -239,6 +298,7 @@ fn convert_slide(
     slide_size: (i64, i64),
     content_types: &str,
     authors: &HashMap<String, (String, String)>,
+    drawings: Option<&DeckDrawings>,
 ) -> Option<SlideFrag> {
     // Placeholder geometry inherited from the slide's layout → master,
     // for shapes that carry no own `<a:xfrm>` (python-pptx resolves
@@ -320,6 +380,12 @@ fn convert_slide(
         }
     }
 
+    let smart_art = if drawings.is_some() {
+        docx_drawingml::smart_art_drawings(&mut pkg, part)
+    } else {
+        SmartArt::new()
+    };
+
     let xml = pkg.read(part)?;
     // `mc:AlternateContent` settled before parsing, as the DOCX backends do
     // (`mc.rs`): PowerPoint stores a text box holding an equation as an
@@ -343,6 +409,8 @@ fn convert_slide(
         slide_size,
         phmap: &phmap,
         page_no,
+        drawings,
+        smart_art: &smart_art,
     };
     let mut out = SlideOut {
         doc: DoclingDocument::new("slide"),
@@ -359,7 +427,19 @@ fn convert_slide(
         },
     );
     if let Some(tree) = descendant(slide.root_element(), "spTree") {
+        // #1382: the shapes connectors join outside any group, each set
+        // drawn before the first of its shapes in reading order.
+        let joined = match ctx.drawings {
+            Some(_) => joined_shapes(tree),
+            None => Vec::new(),
+        };
+        let mut drawn = vec![false; joined.len()];
         for shape in shapes_by_position(tree, &phmap) {
+            if let Some(set) = joined.iter().position(|set| set.contains(&shape)) {
+                if !std::mem::replace(&mut drawn[set], true) {
+                    push_joined_drawing(&joined[set], &ctx, &mut out);
+                }
+            }
             handle_shape(shape, &ctx, &mut out);
         }
     }
@@ -730,6 +810,22 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
     let location = shape_location(shape, ctx.slide_size, ctx.phmap);
     match shape.tag_name().name() {
         "grpSp" => {
+            // #1382: a slide's group of shapes is one drawing, a picture
+            // before its texts (a group inside it is part of it).
+            if let Some(drawings) = ctx.drawings {
+                let on_slide = shape.parent().is_some_and(|p| p.has_tag_name("spTree"));
+                let drawable = shape
+                    .descendants()
+                    .any(|n| n.has_tag_name("sp") || n.has_tag_name("cxnSp"));
+                if on_slide && drawable {
+                    if let Some(rendered) =
+                        docx_drawingml::render_shapes(&[shape], &drawings.theme, ctx.smart_art)
+                    {
+                        let alt = shape_alt(shape);
+                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), location, ctx, out);
+                    }
+                }
+            }
             // Group children re-sort in visual order too (docling#3393); their
             // coordinates share the group's child space, so relative order is
             // well-defined. Groups carry no placeholder geometry — the phmap
@@ -839,6 +935,19 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                 // An embedded OLE object (a Visio drawing, a ChemDraw
                 // structure): its preview, the picture PowerPoint shows.
                 push_picture(shape, &rid, location, ctx, out);
+            } else if let Some(drawings) = ctx.drawings {
+                // #1382: a SmartArt graphic, drawn from the shapes Office
+                // cached for it, in its frame.
+                let data = descendant(shape, "relIds").and_then(|r| r.parent_element());
+                let frame = xfrm_geom(shape).map(|[_, _, cx, cy]| (cx as f64, cy as f64));
+                if let (Some(data), Some(frame)) = (data, frame) {
+                    if let Some(rendered) =
+                        docx_drawingml::render_frame(data, frame, &drawings.theme, ctx.smart_art)
+                    {
+                        let alt = shape_alt(shape);
+                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), location, ctx, out);
+                    }
+                }
             }
         }
         "pic" => {
@@ -865,6 +974,171 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
             handle_text_shape(shape, location, ctx, out)
         }
         _ => {}
+    }
+}
+
+/// The shapes connectors join on a slide, outside any group (#1382): each
+/// `p:cxnSp` whose `a:stCxn` / `a:endCxn` name shapes of the slide joins
+/// them, and a set of shapes joined that way, with its connectors, is one
+/// drawing — kept in z-order, as they are drawn. A shape takes part when it
+/// has a box of its own (a placeholder that inherits its box is text) and
+/// is not hidden; a set needs two shapes.
+fn joined_shapes<'a>(tree: XmlNode<'a, 'a>) -> Vec<Vec<XmlNode<'a, 'a>>> {
+    let items: Vec<XmlNode<'a, 'a>> = tree
+        .children()
+        .filter(|n| {
+            (n.has_tag_name("cxnSp") || (n.has_tag_name("sp") && xfrm_geom(*n).is_some()))
+                && !is_hidden_shape(*n)
+        })
+        .collect();
+    let id_of = |n: XmlNode<'a, 'a>| descendant(n, "cNvPr").and_then(|c| c.attribute("id"));
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..items.len()).collect();
+    for (i, connector) in items.iter().enumerate() {
+        if !connector.has_tag_name("cxnSp") {
+            continue;
+        }
+        for site in ["stCxn", "endCxn"] {
+            let Some(id) = descendant(*connector, site).and_then(|s| s.attribute("id")) else {
+                continue;
+            };
+            let joined = items
+                .iter()
+                .position(|n| n.has_tag_name("sp") && id_of(*n) == Some(id));
+            if let Some(j) = joined {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[b] = a;
+            }
+        }
+    }
+    let mut sets: Vec<(usize, Vec<XmlNode<'a, 'a>>)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let r = root(&mut parent, i);
+        match sets.iter_mut().find(|(root, _)| *root == r) {
+            Some((_, set)) => set.push(*item),
+            None => sets.push((r, vec![*item])),
+        }
+    }
+    sets.into_iter()
+        .map(|(_, set)| set)
+        .filter(|set| set.iter().filter(|n| n.has_tag_name("sp")).count() >= 2)
+        .collect()
+}
+
+/// A drawing of shapes joined by connectors (#1382, [`joined_shapes`]):
+/// its picture over the box they bound.
+fn push_joined_drawing(set: &[XmlNode], ctx: &SlideCtx, out: &mut SlideOut) {
+    let Some(drawings) = ctx.drawings else {
+        return;
+    };
+    let Some(rendered) = docx_drawingml::render_shapes(set, &drawings.theme, ctx.smart_art) else {
+        return;
+    };
+    let [l, t, r, b] = set
+        .iter()
+        .map(|s| shape_box(*s, ctx.slide_size, ctx.phmap))
+        .map(|[l, t, r, b]| [l.min(r), t.min(b), l.max(r), t.max(b)])
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .unwrap_or([0.0, 0.0, ctx.slide_size.0 as f64, ctx.slide_size.1 as f64]);
+    let prov = TreeProv {
+        page_no: ctx.page_no,
+        bbox: [l, t, r, b],
+        bottom_left: false,
+        charspan: [0, 0],
+    };
+    let location = box_location([l, t, r, b], ctx.slide_size);
+    push_drawing(rendered, None, prov, location, ctx, out);
+}
+
+/// The author's alt text of a group or a graphic frame (#676): its
+/// `p:cNvPr/@descr`.
+fn shape_alt(shape: XmlNode) -> Option<String> {
+    descendant(shape, "cNvPr").and_then(crate::backend::ooxml::alt_text_of)
+}
+
+/// A drawing's picture (#1382): its SVG, the author's alt text, and the
+/// flowchart its connectors describe as a code item after it
+/// (`extract_diagrams`).
+fn push_drawing(
+    rendered: Rendered,
+    alt: Option<String>,
+    prov: TreeProv,
+    location: [u16; 4],
+    ctx: &SlideCtx,
+    out: &mut SlideOut,
+) {
+    let diagram = ctx
+        .drawings
+        .and_then(|d| docx_drawingml::diagram(&rendered, d.diagrams));
+    let image = rendered.image;
+    out.tree.add_with_prov(
+        Some(out.slide),
+        None,
+        TreeKind::Picture {
+            captions: Vec::new(),
+            image: Some(image.clone()),
+            extra_classes: Vec::new(),
+            classification: None,
+            description: alt.clone().map(PictureDescription::alt_text),
+            confidence: None,
+            chart: None,
+            dpi: None,
+        },
+        prov.clone(),
+    );
+    push_located(
+        &mut out.doc,
+        location,
+        Node::Picture {
+            caption: None,
+            caption_href: None,
+            image: Some(image),
+            classification: None,
+            description: alt.map(PictureDescription::alt_text),
+            caption_parent: Default::default(),
+            caption_location: None,
+        },
+    );
+    if let Some((language, text)) = diagram {
+        out.tree.add_with_prov(
+            Some(out.slide),
+            None,
+            TreeKind::Code {
+                text: text.clone(),
+                orig: None,
+                language: Some(language.clone()),
+                formatting: None,
+                hyperlink: None,
+                captions: Vec::new(),
+            },
+            TreeProv {
+                charspan: [0, text.chars().count()],
+                ..prov
+            },
+        );
+        push_located(
+            &mut out.doc,
+            location,
+            Node::Code {
+                language: Some(language),
+                text,
+                orig: None,
+                pretty: None,
+            },
+        );
     }
 }
 
@@ -1141,7 +1415,11 @@ fn slide_size(presentation: &str) -> (i64, i64) {
 /// against docling's. A shape at x = 0 EMU keeps its own box (docling#3990,
 /// 2.120).
 fn shape_location(shape: XmlNode, (w, h): (i64, i64), phmap: &PhMap) -> [u16; 4] {
-    let [left, top, right, bottom] = shape_box(shape, (w, h), phmap);
+    box_location(shape_box(shape, (w, h), phmap), (w, h))
+}
+
+/// A slide box's DocLang `<location>` ([`shape_location`]).
+fn box_location([left, top, right, bottom]: [f64; 4], (w, h): (i64, i64)) -> [u16; 4] {
     let n = |v: f64, dim: i64| -> u16 {
         if dim == 0 {
             return 0;
