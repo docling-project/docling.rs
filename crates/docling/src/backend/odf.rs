@@ -132,13 +132,16 @@ pub(super) fn odf_marker(counter: i64, level: Option<&OdfLevel>) -> String {
 /// List style name → level (1-based) → level rendering.
 type ListStyles = HashMap<String, HashMap<i64, OdfLevel>>;
 
-/// An embedded chart object: its docling classification (`bar_chart`, …) and
-/// data grid, keyed in [`Styles::charts`] by the object name a `<draw:object>`
-/// references (e.g. `Object 1`).
+/// An embedded chart object: its docling classification (`bar_chart`, …),
+/// data grid and title, keyed in [`Styles::charts`] by the object name a
+/// `<draw:object>` references (e.g. `Object 1`).
 #[derive(Clone)]
 pub(super) struct ChartInfo {
     pub(super) kind: String,
     pub(super) table: Table,
+    /// The chart's own `chart:title` (docling#4463), its picture's caption
+    /// (docling#4529); `None` when the chart shows none.
+    pub(super) title: Option<String>,
 }
 
 pub(super) struct Styles {
@@ -606,7 +609,8 @@ fn load_charts(
             continue;
         };
         if let Some(table) = parse_table(table_node, styles) {
-            charts.insert(name.to_string(), ChartInfo { kind, table });
+            let title = chart_title(dom.root());
+            charts.insert(name.to_string(), ChartInfo { kind, table, title });
         }
     }
     charts
@@ -1920,7 +1924,7 @@ fn emit_frame_graphic(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument
             doc.push(Node::Chart {
                 kind: info.kind,
                 table: info.table,
-                caption: None,
+                caption: info.title,
                 location: None,
             });
             return true;
@@ -1961,7 +1965,32 @@ pub(super) fn inline_chart(obj: XmlNode, styles: &Styles) -> Option<ChartInfo> {
         .unwrap_or("other_chart")
         .to_string();
     let table_node = obj.descendants().find(|n| n.has_tag_name("table"))?;
-    parse_table(table_node, styles).map(|table| ChartInfo { kind, table })
+    let title = chart_title(obj);
+    parse_table(table_node, styles).map(|table| ChartInfo { kind, table, title })
+}
+
+/// docling's `_odf_chart_title` (docling#4463): the text of the first
+/// `chart:title` below `root` that is not blank, stripped — a `title` inside
+/// a `chart` element of its own namespace, so never a `dc:title`.
+fn chart_title(root: XmlNode) -> Option<String> {
+    root.descendants()
+        .filter(|n| {
+            n.tag_name().name() == "title"
+                && n.ancestors().any(|a| {
+                    a.tag_name().name() == "chart"
+                        && a.tag_name().namespace() == n.tag_name().namespace()
+                })
+        })
+        .map(|title| {
+            title
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .find(|text| !text.is_empty())
 }
 
 /// Continuation state carried across sibling `<text:list>` elements — docling's
@@ -3413,7 +3442,7 @@ fn walk_slide_frame(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument, 
             doc.push(Node::Chart {
                 kind: info.kind,
                 table: info.table,
-                caption: None,
+                caption: info.title,
                 location: None,
             });
             chart_count += 1;
@@ -3765,6 +3794,59 @@ mod tests {
         assert!(md.contains("Before the dangling object."), "{md}");
         assert!(md.contains("After the dangling object."), "{md}");
         assert!(!md.contains("<!-- image -->"), "no phantom picture:\n{md}");
+    }
+
+    /// docling#4529: in a packaged document, the chart object's title is a
+    /// caption — in Markdown, and in the JSON as a caption item listed before
+    /// the chart's picture, which references it.
+    #[test]
+    fn a_packaged_charts_title_is_a_caption_item_of_its_picture() {
+        let content = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+              xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+              xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+              xmlns:xlink="http://www.w3.org/1999/xlink">
+            <office:body><office:text>
+              <text:p><draw:frame draw:name="Object 1">
+                <draw:object xlink:href="./Object 1"/></draw:frame></text:p>
+            </office:text></office:body></office:document-content>"#;
+        let chart = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+              xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+              xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+              xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0">
+            <office:body><office:chart><chart:chart chart:class="chart:bar">
+              <chart:title><text:p>Chart Title</text:p></chart:title>
+              <table:table table:name="local-table"><table:table-row>
+                <table:table-cell office:value-type="string"><text:p>Q1</text:p></table:table-cell>
+                <table:table-cell office:value-type="float" office:value="10"><text:p>10</text:p></table:table-cell>
+              </table:table-row></table:table>
+            </chart:chart></office:chart></office:body></office:document-content>"#;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        use std::io::Write;
+        for (name, part) in [
+            ("mimetype", "application/vnd.oasis.opendocument.text"),
+            ("content.xml", content),
+            ("Object 1/content.xml", chart),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(part.as_bytes()).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let source = crate::SourceDocument::from_bytes("chart.odt", crate::InputFormat::Odt, bytes);
+        let doc = OdfBackend.convert(&source).unwrap();
+        let md = doc.export_to_markdown();
+        assert!(md.contains("Chart Title"), "{md}");
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let captions: Vec<&str> = json["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["label"] == "caption")
+            .map(|t| t["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(captions, ["Chart Title"], "{json}");
+        let picture = &json["pictures"][0];
+        assert_eq!(picture["captions"][0]["$ref"], "#/texts/0", "{picture}");
     }
 
     /// docling PR #3852 / #178: content inside a `<text:section>` (including a
@@ -4507,6 +4589,52 @@ mod tests {
         assert!(
             !doc.nodes.iter().any(|n| matches!(n, Node::Table(_))),
             "the chart's data table is not doubled as a standalone table"
+        );
+    }
+
+    /// docling#4463 / #4529: an embedded chart's own `chart:title` is its
+    /// caption — the first one that is not blank, never a `dc:title` — and a
+    /// chart without one gets none.
+    #[test]
+    fn a_charts_own_title_is_its_caption() {
+        let chart = |title: &str| {
+            format!(
+                r#"<root xmlns:draw="d" xmlns:chart="c" xmlns:table="t" xmlns:text="x" xmlns:office="o" xmlns:dc="m">
+              <draw:frame><draw:object><office:document>
+                <office:meta><dc:title>File title</dc:title></office:meta>
+                <chart:chart chart:class="chart:line">{title}
+                  <table:table><table:table-row>
+                    <table:table-cell office:value-type="string"><text:p>Q1</text:p></table:table-cell>
+                    <table:table-cell office:value-type="float"><text:p>10</text:p></table:table-cell>
+                  </table:table-row></table:table>
+                </chart:chart>
+              </office:document></draw:object></draw:frame></root>"#
+            )
+        };
+        let caption = |title: &str| {
+            let xml = chart(title);
+            let dom = Document::parse(&xml).unwrap();
+            let styles = parse_styles(&dom, None);
+            let mut doc = DoclingDocument::new("c");
+            let frame = dom.descendants().find(|n| n.has_tag_name("frame")).unwrap();
+            walk_slide_frame(frame, &styles, &mut doc, false);
+            match doc.nodes.as_slice() {
+                [Node::Chart { caption, .. }] => caption.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            caption("<chart:title><text:p> Sales per quarter </text:p></chart:title>"),
+            Some("Sales per quarter".to_string())
+        );
+        assert_eq!(
+            caption("<chart:title><text:p> </text:p></chart:title><chart:title><text:p>Second</text:p></chart:title>"),
+            Some("Second".to_string())
+        );
+        assert_eq!(
+            caption(""),
+            None,
+            "no title, no caption: not the file's dc:title"
         );
     }
 

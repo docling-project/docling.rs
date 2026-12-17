@@ -799,11 +799,28 @@ impl<'s> Walker<'s> {
             let Some(info) = info else {
                 continue;
             };
+            // docling#4529: the chart's title is a caption item added before
+            // the picture that references it; no title, no caption.
+            let caption = info.title.map(|text| {
+                self.tree.add(
+                    parent,
+                    layer,
+                    TreeKind::Text {
+                        label: "caption".into(),
+                        text,
+                        orig: None,
+                        formatting: None,
+                        hyperlink: None,
+                        level: None,
+                        list: None,
+                    },
+                )
+            });
             self.tree.add(
                 parent,
                 layer,
                 TreeKind::Picture {
-                    captions: Vec::new(),
+                    captions: caption.into_iter().collect(),
                     image: None,
                     extra_classes: Vec::new(),
                     classification: Some(info.kind),
