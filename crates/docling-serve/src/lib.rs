@@ -136,7 +136,7 @@
 //!   (default) adds a `mermaid` code item after a drawing's picture with the
 //!   flowchart its connectors describe, when every connector names its two
 //!   end shapes | `none` (the picture alone)
-//! - `render_drawings` — slide decks (#1382): `true` draws a slide's
+//! - `render_drawings` — slide decks and OpenDocument files (#1382): `true` draws a slide's
 //!   drawings (a group of shapes, shapes joined by connectors, SmartArt) to
 //!   SVG pictures too, with their flowchart per `extract_diagrams`; default
 //!   `false`, docling's texts alone

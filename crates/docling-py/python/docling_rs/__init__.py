@@ -494,10 +494,11 @@ class DocumentConverter:
       with the flowchart its labelled shapes and connectors describe — only
       when every connector names its two end shapes; a drawing laid by eye
       gets no graph. ``"none"`` turns the extraction off.
-    * ``render_drawings`` — slide decks (#1382): ``True`` draws a slide's
-      drawings (a group of shapes, the shapes connectors join, a SmartArt
-      graphic) to SVG pictures too, with their flowchart per
-      ``extract_diagrams``. Default ``False``: docling's texts alone.
+    * ``render_drawings`` — slide decks and OpenDocument files (#1382):
+      ``True`` draws their drawings (a group of shapes, the shapes
+      connectors join, a SmartArt graphic) to SVG pictures too, with their
+      flowchart per ``extract_diagrams``. Default ``False``: docling's texts
+      alone.
     * ``use_outline_level_for_headings`` — Word (DOCX / DOC): a style's
       ``w:outlineLvl`` alone makes it a heading (docling's
       ``MsWordBackendOptions`` field, docling#4480; default ``True``).

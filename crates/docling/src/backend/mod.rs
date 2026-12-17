@@ -92,6 +92,7 @@ mod numbers_iwa;
 mod numbers_xml;
 mod numfmt;
 mod odf;
+mod odf_drawing;
 mod odf_tree;
 pub(crate) mod offcrypto;
 mod officeart;

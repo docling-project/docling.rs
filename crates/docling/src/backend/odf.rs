@@ -28,6 +28,7 @@ use roxmltree::{Document, Node as XmlNode};
 
 use crate::backend::images::ImagePolicy;
 use crate::backend::markdown::escape_text;
+use crate::backend::odf_drawing::OdfDrawings;
 use crate::backend::ooxml::Package;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
@@ -179,11 +180,14 @@ pub(super) struct Styles {
     /// stream — what a [`Node::Commented`] wrapper on the annotated node
     /// points at. Set per `<office:text>` before its walk; empty otherwise.
     comment_slots: HashMap<roxmltree::NodeId, usize>,
+    /// `render_drawings` (#1382): the document's drawings are SVG pictures
+    /// too; `None` = docling's reading, their texts alone.
+    pub(super) drawings: Option<OdfDrawings>,
 }
 
 impl DeclarativeBackend for OdfBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
-        convert_odf(source, &ImagePolicy::default(), None)
+        convert_odf(source, &ImagePolicy::default(), None, None)
     }
 }
 
@@ -209,6 +213,7 @@ pub(crate) fn convert_odf(
     source: &SourceDocument,
     policy: &ImagePolicy,
     track_changes: Option<TrackChanges>,
+    drawings: Option<crate::DiagramFormat>,
 ) -> Result<DoclingDocument, ConversionError> {
     // The ODF reader gives the accepted view (#851): the text as the
     // document shows it with its `text:tracked-changes` region skipped —
@@ -298,6 +303,21 @@ pub(crate) fn convert_odf(
         else {
             return Ok(doc);
         };
+        // #1382 (`render_drawings`, here the diagram format): the shapes'
+        // graphic styles, and the label size of a presentation or another
+        // document.
+        if let Some(diagrams) = drawings {
+            let presentation = body
+                .children()
+                .any(|c| c.has_tag_name("presentation") || c.has_tag_name("page"))
+                || attr(content_dom.root_element(), "class") == Some("presentation");
+            styles.drawings = Some(OdfDrawings::read(
+                &content_dom,
+                styles_dom.as_ref(),
+                presentation,
+                diagrams,
+            ));
+        }
         // The JSON serializes docling's item tree, built by a call-for-call
         // port of upstream's walk ([`super::odf_tree`]) over the same
         // container the flat walk reads; the flat nodes stay the source for
@@ -468,6 +488,7 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
         policy: ImagePolicy::default(),
         hidden_pages,
         comment_slots: HashMap::new(),
+        drawings: None,
     }
 }
 
@@ -1880,6 +1901,7 @@ fn handle_shown_block(
             // docling's `_add_odf_paragraph` emits a paragraph's pictures before
             // its text.
             emit_paragraph_images(el, styles, doc);
+            emit_drawings(|| OdfDrawings::find(el, true), styles, doc);
             let names = paragraph_style_names(styles, attr(el, "style-name"));
             let mut runs = Vec::new();
             collect_runs(el, styles, Fmt::default(), &mut runs);
@@ -1939,7 +1961,44 @@ fn handle_shown_block(
             emit_frame_graphic(el, styles, doc);
             walk_text_boxes(el, styles, doc);
         }
-        _ => {}
+        // #1382: a drawing anchored to the page, among the body's blocks.
+        _ => emit_drawings(
+            || OdfDrawings::starting_at(el).into_iter().collect(),
+            styles,
+            doc,
+        ),
+    }
+}
+
+/// #1382 (`render_drawings`): each drawing `find` finds, its SVG picture
+/// then the flowchart its connectors describe as a code item. Nothing (and
+/// no search) without the option.
+fn emit_drawings<'a, 'i: 'a>(
+    find: impl FnOnce() -> Vec<Vec<XmlNode<'a, 'i>>>,
+    styles: &Styles,
+    doc: &mut DoclingDocument,
+) {
+    let Some(context) = &styles.drawings else {
+        return;
+    };
+    for drawn in find().iter().filter_map(|d| context.draw(d)) {
+        doc.push(Node::Picture {
+            caption: None,
+            caption_href: None,
+            image: Some(drawn.image),
+            classification: None,
+            description: None,
+            caption_parent: Default::default(),
+            caption_location: None,
+        });
+        if let Some((language, text)) = drawn.diagram {
+            doc.push(Node::Code {
+                language: Some(language),
+                text,
+                orig: None,
+                pretty: None,
+            });
+        }
     }
 }
 
@@ -2834,6 +2893,8 @@ fn walk_spreadsheet(sheet: XmlNode, styles: &Styles, doc: &mut DoclingDocument) 
         let start = doc.nodes.len();
         let repeats = fit_sheet_repeats(table, &mut remaining);
         add_ods_sheet(table, styles, doc, &repeats);
+        // #1382: the sheet's drawings, after its tables.
+        emit_drawings(|| OdfDrawings::find(table, true), styles, doc);
         // A hidden sheet (`table:display="false"`) is kept on the invisible
         // layer, as the JSON tree has it (#753).
         if attr(table, "display") == Some("false") {
@@ -3455,6 +3516,12 @@ fn walk_slide(page: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
         if has_text {
             seen_text = true;
         }
+        // #1382: a drawing's picture before its shapes' texts.
+        emit_drawings(
+            || OdfDrawings::starting_at(el).into_iter().collect(),
+            styles,
+            doc,
+        );
         walk_slide_element(el, styles, doc, is_title);
     }
 }

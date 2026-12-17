@@ -1187,14 +1187,14 @@ impl DocumentConverter {
         self
     }
 
-    /// Slide decks (#1382): draw a slide's drawings — a group of shapes,
-    /// the shapes connectors join (`a:stCxn` / `a:endCxn`), a SmartArt
-    /// graphic (from the drawing Office caches for it) — to SVG pictures as
-    /// a Word document's DrawingML drawings are (#858), each picture before
-    /// the drawing's texts and followed by the flowchart
-    /// [`Self::extract_diagrams`] reads. Off by default: docling reads those
-    /// shapes as their texts alone and drops a SmartArt graphic. The CLI's
-    /// `--render-drawings`.
+    /// Slide decks and OpenDocument files (#1382): draw their drawings — a
+    /// group of shapes, the shapes connectors join (`a:stCxn` / `a:endCxn`,
+    /// `draw:start-shape` / `draw:end-shape`), a SmartArt graphic (from the
+    /// drawing Office caches for it) — to SVG pictures as a Word document's
+    /// DrawingML drawings are (#858), each picture followed by the
+    /// flowchart [`Self::extract_diagrams`] reads. Off by default: docling
+    /// reads those shapes as their texts alone and drops a SmartArt graphic.
+    /// The CLI's `--render-drawings`.
     pub fn render_drawings(mut self, on: bool) -> Self {
         self.render_drawings = on;
         self
@@ -3569,7 +3569,12 @@ impl DocumentConverter {
                     }
                 }
                 InputFormat::Odt | InputFormat::Ods | InputFormat::Odp => {
-                    crate::backend::convert_odf(source, &self.image_policy(), self.track_changes)?
+                    crate::backend::convert_odf(
+                        source,
+                        &self.image_policy(),
+                        self.track_changes,
+                        self.render_drawings.then_some(self.extract_diagrams),
+                    )?
                 }
                 // DocLang back in: bare XML (`.dclg`/`.dclg.xml`) or the OPC
                 // archive `--to dclx` writes.

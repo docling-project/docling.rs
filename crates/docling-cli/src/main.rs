@@ -59,7 +59,7 @@
 //!                      after a drawing's picture with the flowchart its
 //!                      connectors describe, when every connector names its
 //!                      two end shapes (the default); none = the picture alone.
-//!   --render-drawings  Slide decks (#1382): a slide's drawings (a group of
+//!   --render-drawings  PPTX and OpenDocument (#1382): drawings (a group of
 //!                      shapes, shapes joined by connectors, SmartArt) are
 //!                      also SVG pictures, with their flowchart per
 //!                      --extract-diagrams; off = docling's texts alone.
@@ -672,10 +672,10 @@ FORMAT OPTIONS
                           its shapes and connectors describe — only when every connector
                           names its two end shapes; a drawing laid by eye gets no graph.
                           none = the picture alone
-  --render-drawings       PPTX (#1382): a slide's drawings — a group of shapes, the
+  --render-drawings       PPTX, ODT/ODP/ODS (#1382): drawings — a group of shapes, the
                           shapes connectors join, a SmartArt graphic — are also SVG
-                          pictures (before their texts), with their flowchart per
-                          --extract-diagrams; off (default) = docling's texts alone
+                          pictures, with their flowchart per --extract-diagrams;
+                          off (default) = docling's texts alone
   --no-outline-level-headings  Word (DOCX/DOC): an outline level alone no longer makes a
                           heading (docling's use_outline_level_for_headings=False) — for
                           templates whose body styles carry one only for the TOC
