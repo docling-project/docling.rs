@@ -4654,13 +4654,29 @@ pub fn assemble_page(
             )),
             // docling renders both the document title and section headers as
             // `##` (it never emits a top-level `#` for PDFs), so match that.
-            "title" | "section_header" => nodes.push(located(
-                loc,
-                Node::Heading {
-                    level: 2,
-                    text: md_escape(&text),
-                },
-            )),
+            // A heading a link annotation covers carries it (#1397 — docling's
+            // `_match_hyperlink` runs on section headers and titles too): a
+            // level-2 `section_header` [`Node::LabeledText`], `## [text](uri)`
+            // in the Markdown, the raw text and `hyperlink` in the JSON.
+            "title" | "section_header" => {
+                let hyperlink = region_hyperlink(region, &page.links);
+                if let Some(uri) = &hyperlink {
+                    drop_covered_anchors(&mut links, uri, &region_texts[i]);
+                }
+                let text = md_escape(&text);
+                nodes.push(located(
+                    loc,
+                    match hyperlink {
+                        Some(uri) => Node::LabeledText {
+                            label: "section_header".into(),
+                            text,
+                            href: Some(uri),
+                            level: Some(2),
+                        },
+                        None => Node::Heading { level: 2, text },
+                    },
+                ))
+            }
             // docling's `ListItemMarkerProcessor.process_list_item` runs on
             // every PDF list item: a leading bullet glyph or enumeration marker
             // followed by whitespace is split off into the item's `marker`, and
@@ -4942,6 +4958,7 @@ pub fn assemble_page(
                         .into(),
                         text: escaped,
                         href: hyperlink,
+                        level: None,
                     }
                 } else {
                     // The wrap hyphen rides on the open paragraph (#919).
@@ -6766,6 +6783,82 @@ mod tests {
                     Some("https://example.org/fig")
                 ),
                 ("text", "Barely linked text", None),
+            ]
+        );
+    }
+
+    /// #1397: a section header a link annotation covers carries the link
+    /// too — docling's `_match_hyperlink` matches headings like any text
+    /// element: `## [text](uri)` in the Markdown, a `section_header` with the
+    /// raw text, `hyperlink` and `level` in the JSON; an unlinked heading is
+    /// unchanged. The FDA slides' `· Medication Guides:` heading lost it.
+    #[cfg(feature = "ocr-prep")]
+    #[test]
+    fn link_annotations_link_section_headers() {
+        let line = |text: &str, t: f32| cell(text, 50.0, t, 300.0, t + 12.0);
+        let mut page = PdfPage::from_cells(
+            600.0,
+            800.0,
+            2.0,
+            vec![
+                line("· Medication Guides:", 100.0),
+                line("Plain heading", 200.0),
+            ],
+        );
+        page.links = vec![LinkAnnot {
+            l: 40.0,
+            t: 98.0,
+            r: 320.0,
+            b: 114.0,
+            uri: "https://www.fda.gov/drugs/drug-safety-and-availability/medication-guides".into(),
+        }];
+        let box_at = |label, t: f32| region(label, 0.9, 48.0, t - 1.0, 302.0, t + 13.0);
+        let regions = vec![
+            box_at("section_header", 100.0),
+            box_at("section_header", 200.0),
+        ];
+        let n = regions.len();
+        let (nodes, links) =
+            super::assemble_page(&page, regions, &vec![None; n], &vec![None; n], None);
+        assert!(
+            links.is_empty(),
+            "the heading link supersedes its anchors: {links:?}"
+        );
+        let mut doc = docling_core::DoclingDocument::new("t");
+        doc.nodes = nodes;
+        let md = doc.export_to_markdown();
+        for line in [
+            "## [· Medication Guides:](https://www.fda.gov/drugs/drug-safety-and-availability/medication-guides)",
+            "## Plain heading",
+        ] {
+            assert!(md.lines().any(|l| l == line), "missing {line:?} in:\n{md}");
+        }
+        let json = doc.export_to_json_value();
+        let heads: Vec<(&str, &str, Option<&str>, u64)> = json["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["label"].as_str().unwrap(),
+                    t["text"].as_str().unwrap(),
+                    t["hyperlink"].as_str(),
+                    t["level"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                (
+                    "section_header",
+                    "· Medication Guides:",
+                    Some(
+                        "https://www.fda.gov/drugs/drug-safety-and-availability/medication-guides"
+                    ),
+                    1
+                ),
+                ("section_header", "Plain heading", None, 1),
             ]
         );
     }

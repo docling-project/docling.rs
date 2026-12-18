@@ -294,10 +294,19 @@ pub enum Node {
     /// exactly that (label, raw text, `hyperlink`); every other serializer
     /// renders it as the paragraph [`Self::labeled_markdown`] spells —
     /// docling's Markdown wraps a linked item's whole text, `[text](uri)`.
+    ///
+    /// `level` makes it a heading (#1397: a PDF `section_header` / `title`
+    /// region a link annotation covers — docling's `SectionHeaderItem` with
+    /// its `hyperlink`): the JSON writes the heading item with the link, the
+    /// other serializers render the [`Node::Heading`] of that level whose
+    /// text is the `[text](uri)` link (`## [text](uri)`, as docling-core's
+    /// Markdown heading serializer links the text inside the hashes).
+    /// `None` for a body text item.
     LabeledText {
         label: String,
         text: String,
         href: Option<String>,
+        level: Option<u8>,
     },
     /// A chart (docling's `PictureItem` classified as a chart, carrying a
     /// `PictureTabularChartData` annotation). Markdown and JSON render it exactly
@@ -956,16 +965,26 @@ pub struct ListItemSplit {
 
 impl Node {
     /// The paragraph a [`Node::LabeledText`] renders as outside the JSON:
-    /// its text, wrapped as `[text](uri)` when it carries a hyperlink. Any
-    /// other node is returned unchanged.
+    /// its text, wrapped as `[text](uri)` when it carries a hyperlink — or,
+    /// for one with a heading `level` (#1397), the [`Node::Heading`] of that
+    /// level with the linked text. Any other node is returned unchanged.
     pub fn labeled_as_paragraph(&self) -> std::borrow::Cow<'_, Node> {
         match self {
-            Node::LabeledText { text, href, .. } => std::borrow::Cow::Owned(Node::Paragraph {
-                text: match href {
+            Node::LabeledText {
+                text, href, level, ..
+            } => {
+                let text = match href {
                     Some(uri) => crate::hyperlink::markdown_link(text, uri),
                     None => text.clone(),
-                },
-            }),
+                };
+                std::borrow::Cow::Owned(match level {
+                    Some(level) => Node::Heading {
+                        level: *level,
+                        text,
+                    },
+                    None => Node::Paragraph { text },
+                })
+            }
             other => std::borrow::Cow::Borrowed(other),
         }
     }

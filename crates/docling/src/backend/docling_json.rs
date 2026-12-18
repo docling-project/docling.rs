@@ -525,6 +525,7 @@ fn push_footnotes(item: &Value, root: &Value, doc: &mut DoclingDocument) {
             label: "footnote".into(),
             text,
             href: None,
+            level: None,
         });
     }
 }
@@ -906,13 +907,24 @@ fn text_node(
     // its `VERIFY_GROUP_FOR_USER`, not `VERIFY\_GROUP\_FOR\_USER`.
     let raw = || item["text"].as_str().unwrap_or("").to_string();
     match label {
-        "title" => doc.push(Node::Heading { level: 1, text }),
-        "section_header" => {
-            let lvl = item["level"].as_u64().unwrap_or(1) as u8;
-            doc.push(Node::Heading {
-                level: lvl + 1,
-                text,
-            });
+        "title" | "section_header" => {
+            let level = if label == "title" {
+                1
+            } else {
+                item["level"].as_u64().unwrap_or(1) as u8 + 1
+            };
+            // A linked heading keeps its link as the item's `hyperlink`
+            // (#1397), as a linked text item does (#1014) — the Markdown is
+            // the same `## [x](url)` either way.
+            match item["hyperlink"].as_str() {
+                Some(url) if !has_formatting(item) => doc.push(Node::LabeledText {
+                    label: label.to_string(),
+                    text: escape_text(item["text"].as_str().unwrap_or("")),
+                    href: Some(url.to_string()),
+                    level: Some(level),
+                }),
+                _ => doc.push(Node::Heading { level, text }),
+            }
         }
         "code" => {
             doc.push(Node::Code {
@@ -981,6 +993,7 @@ fn text_node(
                 label: label.to_string(),
                 text: escape_text(item["text"].as_str().unwrap_or("")),
                 href: Some(url.to_string()),
+                level: None,
             }),
             _ => doc.push(Node::Paragraph { text }),
         },

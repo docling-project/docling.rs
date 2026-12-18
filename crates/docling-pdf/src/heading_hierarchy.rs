@@ -961,7 +961,14 @@ fn collect(nodes: &[Node], with_list_items: bool) -> Vec<HeadingRef> {
                 page_h = *height;
             }
             Node::Located { location, inner } => {
-                if let Node::Heading { text, .. } = inner.as_ref() {
+                // A linked heading (#1397) is a heading here too.
+                if let Node::Heading { text, .. }
+                | Node::LabeledText {
+                    text,
+                    level: Some(_),
+                    ..
+                } = inner.as_ref()
+                {
                     out.push(HeadingRef {
                         node_idx: idx,
                         text: text.clone(),
@@ -971,7 +978,12 @@ fn collect(nodes: &[Node], with_list_items: bool) -> Vec<HeadingRef> {
                     });
                 }
             }
-            Node::Heading { text, .. } => out.push(HeadingRef {
+            Node::Heading { text, .. }
+            | Node::LabeledText {
+                text,
+                level: Some(_),
+                ..
+            } => out.push(HeadingRef {
                 node_idx: idx,
                 text: text.clone(),
                 page_no,
@@ -1145,11 +1157,10 @@ pub(crate) fn apply(
 fn set_heading_level(node: &mut Node, new_level: u8) {
     match node {
         Node::Heading { level, .. } => *level = new_level,
-        Node::Located { inner, .. } => {
-            if let Node::Heading { level, .. } = inner.as_mut() {
-                *level = new_level;
-            }
-        }
+        Node::LabeledText {
+            level: Some(level), ..
+        } => *level = new_level,
+        Node::Located { inner, .. } => set_heading_level(inner, new_level),
         _ => {}
     }
 }
@@ -1492,6 +1503,41 @@ mod tests {
         };
         apply(&mut nodes, &[], &HashMap::new(), &o);
         assert_eq!(levels(&nodes), vec![2, 3, 3, 2, 3, 3]);
+    }
+
+    /// #1397: a linked heading (a `LabeledText` with a heading level) is a
+    /// heading to the stage — it is numbered and leveled with the others.
+    #[test]
+    fn a_linked_heading_takes_its_level() {
+        let linked = |loc: [u16; 4], text: &str| Node::Located {
+            location: loc,
+            inner: Box::new(Node::LabeledText {
+                label: "section_header".into(),
+                text: text.into(),
+                href: Some("https://example.com/".into()),
+                level: Some(2),
+            }),
+        };
+        let mut nodes = vec![
+            page(1),
+            heading([10, 10, 200, 20], "1. Scope"),
+            linked([10, 40, 200, 50], "1.1 Linked detail"),
+            heading([10, 70, 200, 80], "2. Terms"),
+        ];
+        let o = HeadingHierarchyOptions {
+            enabled: true,
+            use_style: false,
+            ..HeadingHierarchyOptions::default()
+        };
+        apply(&mut nodes, &[], &HashMap::new(), &o);
+        let Node::Located { inner, .. } = &nodes[2] else {
+            panic!("{:?}", nodes[2]);
+        };
+        assert!(matches!(
+            inner.as_ref(),
+            Node::LabeledText { level: Some(3), .. }
+        ));
+        assert_eq!(levels(&nodes), vec![2, 2]);
     }
 
     #[test]

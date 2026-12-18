@@ -919,6 +919,17 @@ impl Walker<'_> {
                 let self_ref = self.alloc.text();
                 self.emit_inline(text, self_ref);
             }
+            // A linked heading (#1397) is a heading to the chunker, under its
+            // own text — docling's chunker reads a heading's `text`, never
+            // the Markdown link around it.
+            Node::LabeledText {
+                text,
+                level: Some(level),
+                ..
+            } => self.one(&Node::Heading {
+                level: *level,
+                text: text.clone(),
+            }),
             Node::LabeledText { .. } => self.one(&node.labeled_as_paragraph()),
             Node::CheckboxItem { checked, text } => {
                 let self_ref = self.alloc.text();
@@ -1741,6 +1752,11 @@ fn cell_chunk_text(
 fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
     match node {
         Node::Paragraph { text } | Node::ListText { text, .. } => unescape_text(text),
+        Node::LabeledText {
+            text,
+            level: Some(_),
+            ..
+        } => unescape_text(text),
         Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph(), tables),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
         Node::Code { language, text, .. } => crate::markdown::code_fence(
