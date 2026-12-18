@@ -27,6 +27,8 @@ use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind, TreeNote, Tre
 use docling_core::{ContentLayer, PictureDescription, PictureImage, Script, Table, TableCell};
 use roxmltree::Node as XmlNode;
 
+use super::odf_drawing::OdfDrawings;
+
 use super::odf::{
     attr, cell_has_image, collect_runs, comment_threads, dense_table_width, element_has_text,
     fit_repeats, image_can_be_bitmap, in_text_box, inline_chart, is_list_tag, is_rich_cell,
@@ -253,6 +255,8 @@ pub(super) fn build_spreadsheet(sheet: XmlNode, styles: &Styles) -> Built {
         );
         let first = w.tree.items.len();
         w.convert_sheet(table, group, page_no, layer);
+        // #1382: the sheet's drawings, after its tables.
+        w.add_drawings(|| OdfDrawings::find(table, true), Some(group), layer);
         w.sheet_repeats = None;
         // `_find_page_size` (docling#5300, #1173): the largest right and
         // bottom edge of the page's items, every content layer, in cell
@@ -885,6 +889,8 @@ impl<'s> Walker<'s> {
             .filter(|n| n.has_tag_name("image") && !in_text_box(*n, el))
             .collect();
         let image_count = self.add_images(&images, parent, layer, chart_count > 0);
+        // #1382: the paragraph's drawings, after its pictures.
+        self.add_drawings(|| OdfDrawings::find(el, true), parent, layer);
         let mut runs = runs_of(el, self.styles);
         let mut text = text_from_runs(&runs);
         if !images.is_empty() {
@@ -1115,12 +1121,63 @@ impl<'s> Walker<'s> {
                 self.add_text_boxes(el, parent, layer);
             }
             _ => {
+                // #1382: a drawing anchored to the page, among the blocks.
+                self.add_drawings(
+                    || OdfDrawings::starting_at(el).into_iter().collect(),
+                    parent,
+                    layer,
+                );
                 // Any other element with images (a `draw:custom-shape`, …).
                 let images: Vec<XmlNode> = el
                     .descendants()
                     .filter(|n| n.has_tag_name("image"))
                     .collect();
                 self.add_images(&images, parent, layer, false);
+            }
+        }
+    }
+
+    /// #1382 (`render_drawings`): each drawing `find` finds, its SVG
+    /// picture then the flowchart its connectors describe as a code item,
+    /// as the flat walk's `emit_drawings`. Nothing (and no search) without
+    /// the option.
+    fn add_drawings<'a, 'i: 'a>(
+        &mut self,
+        find: impl FnOnce() -> Vec<Vec<XmlNode<'a, 'i>>>,
+        parent: Option<usize>,
+        layer: Option<ContentLayer>,
+    ) {
+        let Some(context) = &self.styles.drawings else {
+            return;
+        };
+        for drawn in find().iter().filter_map(|d| context.draw(d)) {
+            self.tree.add(
+                parent,
+                layer,
+                TreeKind::Picture {
+                    captions: Vec::new(),
+                    image: Some(drawn.image),
+                    extra_classes: Vec::new(),
+                    classification: None,
+                    description: None,
+                    confidence: None,
+                    chart: None,
+                    dpi: None,
+                },
+            );
+            if let Some((language, text)) = drawn.diagram {
+                self.tree.add(
+                    parent,
+                    layer,
+                    TreeKind::Code {
+                        text,
+                        orig: None,
+                        language: Some(language),
+                        formatting: None,
+                        hyperlink: None,
+                        captions: Vec::new(),
+                    },
+                );
             }
         }
     }
@@ -1486,6 +1543,12 @@ impl<'s> Walker<'s> {
             if has_text {
                 seen_text = true;
             }
+            // #1382: a drawing's picture before its shapes' texts.
+            self.add_drawings(
+                || OdfDrawings::starting_at(el).into_iter().collect(),
+                Some(slide),
+                None,
+            );
             self.walk_slide_element(el, slide, is_title);
         }
     }

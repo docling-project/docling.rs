@@ -147,11 +147,12 @@ pub struct ConvertOptions {
     /// `DOCLING_RS_DEBUG` diagnostic says why), never an invented one. The
     /// picture stays either way. `"none"` turns the extraction off.
     pub extract_diagrams: Option<String>,
-    /// Slide decks (#1382): a slide's drawings — a group of shapes, the
-    /// shapes connectors join (`a:stCxn` / `a:endCxn`), a SmartArt graphic
-    /// (from the drawing Office caches for it) — are also SVG pictures, as a
-    /// Word document's DrawingML drawings are (#858), each with the
-    /// flowchart `extract_diagrams` reads after it. Off by default: docling
+    /// Slide decks and OpenDocument files (#1382): their drawings — a group
+    /// of shapes, the shapes connectors join, a SmartArt graphic (from the
+    /// drawing Office caches for it), an ODF `draw:g` or custom shapes and
+    /// `draw:connector`s — are also SVG pictures, as a Word document's
+    /// DrawingML drawings are (#858), each with the flowchart
+    /// `extract_diagrams` reads after it. Off by default: docling
     /// reads those shapes as their texts alone and drops a SmartArt
     /// graphic. The texts stay either way.
     pub render_drawings: Option<bool>,

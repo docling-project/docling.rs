@@ -604,9 +604,9 @@ constructor; output options (`to`, `imageMode`, `artifactsDir`) are per call.
   flowchart its labelled shapes and connectors describe, only when every
   connector names its two end shapes (a drawing laid by eye gets no graph,
   never an invented one); `"none"` turns the extraction off.
-- `renderDrawings`: slide decks (#1382) — `true` draws a slide's drawings (a
-  group of shapes, the shapes connectors join, a SmartArt graphic) to SVG
-  pictures too, before their texts, with their flowchart per
+- `renderDrawings`: slide decks and OpenDocument files (#1382) — `true`
+  draws their drawings (a group of shapes, the shapes connectors join, a
+  SmartArt graphic) to SVG pictures too, with their flowchart per
   `extractDiagrams`; default `false`, docling's texts alone.
 - `useOutlineLevelForHeadings`: Word (DOCX / DOC) — a style's `w:outlineLvl`
   alone makes it a heading (docling's `use_outline_level_for_headings`,

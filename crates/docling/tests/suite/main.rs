@@ -60,6 +60,7 @@ mod mets_gbs;
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 mod no_text_layer;
 mod numbers;
+mod odf_drawings;
 mod odf_upstream;
 mod office_drawings;
 mod options_inventory;

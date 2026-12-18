@@ -1567,7 +1567,7 @@ components:
         render_drawings:
           type: boolean
           default: false
-          description: Slide decks (#1382) — a slide's drawings (a group of shapes, shapes joined by connectors, SmartArt) are also SVG pictures, with their flowchart per extract_diagrams.
+          description: Slide decks and OpenDocument files (#1382) — a slide's drawings (a group of shapes, shapes joined by connectors, SmartArt) are also SVG pictures, with their flowchart per extract_diagrams.
         use_outline_level_for_headings: { type: boolean }
         video_frames:
           oneOf:
