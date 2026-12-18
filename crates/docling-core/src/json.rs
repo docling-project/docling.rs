@@ -2361,10 +2361,25 @@ impl Builder {
             }
             // A PDF footnote: docling's own label, and its link as the item's
             // `hyperlink` rather than Markdown baked into the text.
-            Node::LabeledText { label, text, href } => {
-                let extra = match href {
+            // A linked heading (#1397) adds its `level` after the link, in
+            // docling's `SectionHeaderItem` field order; a title has none.
+            Node::LabeledText {
+                label,
+                text,
+                href,
+                level,
+            } => {
+                let mut extra = match href {
                     Some(url) => json!({ "hyperlink": url }),
                     None => json!({}),
+                };
+                let label = match level {
+                    Some(1) => "title",
+                    Some(level) => {
+                        extra["level"] = json!(level.saturating_sub(1));
+                        "section_header"
+                    }
+                    None => label.as_str(),
                 };
                 Some(self.add_text(label, text, parent, extra))
             }
@@ -5571,6 +5586,41 @@ mod tests {
     /// `footnote` label, the raw text and the link as `hyperlink`; the
     /// Markdown still wraps the whole item as `[text](uri)`, and the plain
     /// text drops the link like docling-core's `export_to_text`.
+    /// #1397: a linked heading — the JSON writes docling's `section_header`
+    /// with the raw text, then `hyperlink`, then `level` (a level-1 one is a
+    /// `title`); the Markdown links the text inside the hashes and the
+    /// chunker heads its chunks with the plain text.
+    #[test]
+    fn a_linked_heading_is_a_section_header_with_its_hyperlink() {
+        let mut doc = DoclingDocument::new("t");
+        doc.push(Node::LabeledText {
+            label: "section_header".into(),
+            text: "Medication\\_Guides".into(),
+            href: Some("https://example.com/mg".into()),
+            level: Some(2),
+        });
+        doc.push(Node::Paragraph {
+            text: "Body.".into(),
+        });
+        let v: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let t = &v["texts"][0];
+        assert_eq!(t["label"], "section_header");
+        assert_eq!(t["text"], "Medication_Guides");
+        assert_eq!(t["hyperlink"], "https://example.com/mg");
+        assert_eq!(t["level"], 1);
+        let keys: Vec<&str> = t.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        let pos = |k| keys.iter().position(|x| *x == k).unwrap();
+        assert!(pos("text") < pos("hyperlink") && pos("hyperlink") < pos("level"));
+        assert!(doc
+            .export_to_markdown()
+            .starts_with("## [Medication\\_Guides](https://example.com/mg)\n"));
+        let chunks = crate::chunker::HierarchicalChunker.chunk(&doc);
+        assert_eq!(
+            chunks[0].headings,
+            Some(vec!["Medication_Guides".to_string()])
+        );
+    }
+
     #[test]
     fn a_labeled_text_keeps_its_label_and_hyperlink_out_of_the_text() {
         let mut doc = DoclingDocument::new("t");
@@ -5578,11 +5628,13 @@ mod tests {
             label: "footnote".into(),
             text: "1 https://example.com/a\\_b".into(),
             href: Some("https://example.com/a_b".into()),
+            level: None,
         });
         doc.push(Node::LabeledText {
             label: "footnote".into(),
             text: "© 2022 the authors".into(),
             href: None,
+            level: None,
         });
         let v: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
         let t = &v["texts"][0];
@@ -5653,6 +5705,7 @@ mod tests {
                 label: "footnote".into(),
                 text: format!("1[Note text]({url})"),
                 href: None,
+                level: None,
             }),
             runs: vec![
                 run("1", Script::Super, None),

@@ -715,10 +715,11 @@ fn marked(plain: Node, mut runs: Vec<docling_core::ScriptRun>) -> Node {
         }
     }
     let inner = match plain {
-        Node::LabeledText { label, .. } => Node::LabeledText {
+        Node::LabeledText { label, level, .. } => Node::LabeledText {
             label,
             text: md,
             href: None,
+            level,
         },
         _ => Node::Paragraph { text: md },
     };
