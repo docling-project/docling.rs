@@ -197,7 +197,7 @@ warning.
 |---|---|
 | Text & markup | Markdown, AsciiDoc, HTML, MHTML, LaTeX (multi-file arXiv projects, math, tables); plain text and source code (`.py`, `.yaml`, `.log`, … — any text file, as a code block or paragraphs), generic JSON / JSON Lines and XML (kept as code blocks); RSS / Atom / RDF feeds (`.rss`, `.atom`, `.rdf` or a bare `.xml`: the feed's title, each item's heading, date and body); Jupyter notebooks (`.ipynb`: markdown cells, code cells in the kernel's language, outputs on request) |
 | Word processing | DOCX, Word 97–2004 `.doc` (and Word 6/95, 1.x/2.0), ODT, OpenOffice / StarWriter, AbiWord, WordPerfect, MS Works, Hancom HWP / HWPX, Lotus Word Pro, MacWrite / Word for Mac / ClarisWorks, T602, Palm e-texts, print files (`.prn`), EPUB, RTF |
-| Presentations | PPTX, PowerPoint 97–2003, ODP, OpenOffice / StarImpress |
+| Presentations | PPTX, PowerPoint 97–2003, ODP and OpenDocument drawings (`.odg`, read like slides), OpenOffice / StarImpress |
 | Spreadsheets | XLSX, XLSB, Excel 97–2004, ODS, CSV / TSV, dBase, DIF, SYLK, Lotus 1-2-3, Quattro Pro, MS Works, Kingsoft `.et` |
 | Diagrams · Apple iWork | Visio, SVG, CGM (its text) · Pages, Numbers, Keynote |
 | PDF & images | PDF (layout, TableFormer, OCR), PNG, JPEG, TIFF, BMP, WebP, GIF, HEIC, METS/GBS scans, DjVu |

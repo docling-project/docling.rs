@@ -62,6 +62,7 @@ mod no_text_layer;
 mod numbers;
 mod odf_drawings;
 mod odf_upstream;
+mod odg;
 mod office_drawings;
 mod options_inventory;
 mod padded_crops;

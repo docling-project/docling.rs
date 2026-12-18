@@ -1,5 +1,6 @@
 //! OpenDocument backend (`.odt`/`.ods`/`.odp`) — a port of docling's
-//! `OpenDocument*` backends. ODF is a ZIP whose `content.xml` holds the body;
+//! `OpenDocument*` backends; a drawing (`.odg`, a docling.rs extension) reads
+//! like a presentation. ODF is a ZIP whose `content.xml` holds the body;
 //! `styles.xml` plus `content.xml`'s automatic styles define text/paragraph/list
 //! styles. Paragraph styles map to Title/Subtitle/Heading; `<text:h>` maps to a
 //! heading by outline level; runs (`<text:span>`) carry bold/italic/strike/sub-
@@ -342,7 +343,11 @@ pub(crate) fn convert_odf(
                     walk_spreadsheet(office, &styles, &mut doc);
                     built = Some(super::odf_tree::build_spreadsheet(office, &styles));
                 }
-                "presentation" => {
+                // A drawing (`.odg`, #1390) holds the same `<draw:page>`s as a
+                // presentation, without the presentation-only elements
+                // (placeholder classes, notes, transitions): its pages read
+                // as slides. docling has no OpenDocument drawing reader.
+                "presentation" | "drawing" => {
                     walk_presentation(office, &styles, &mut doc);
                     built = Some(super::odf_tree::build_presentation(office, &styles));
                 }
@@ -353,7 +358,8 @@ pub(crate) fn convert_odf(
         if !wrapped {
             // OpenOffice 1.x (#215): `<office:body>` *is* the content container.
             // The document kind comes from the root's `office:class`; a body
-            // holding `<draw:page>`s is a presentation regardless.
+            // holding `<draw:page>`s is a presentation regardless (a Draw
+            // document's, `office:class="drawing"`, too).
             let class = attr(content_dom.root_element(), "class");
             if class == Some("presentation") || body.children().any(|c| c.has_tag_name("page")) {
                 walk_presentation(body, &styles, &mut doc);
