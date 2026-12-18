@@ -298,6 +298,7 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
     let mut b = Builder {
         note_keys,
         inline_run_items: doc.inline_run_items,
+        layer_items: doc.layer_items,
         ..Builder::default()
     };
     // A backend that built docling's item tree ([`crate::tree`]) has already
@@ -1538,6 +1539,8 @@ struct Builder {
     note_keys: bool,
     /// [`DoclingDocument::inline_run_items`] (#1347).
     inline_run_items: bool,
+    /// [`DoclingDocument::layer_items`].
+    layer_items: bool,
     texts: Vec<Item>,
     groups: Vec<Value>,
     tables: Vec<TableItem>,
@@ -2611,24 +2614,28 @@ impl Builder {
             }
             // A fully hidden paragraph (#1348): docling keeps it on the
             // `invisible` layer, the item and everything under it.
+            // A document read from docling JSON writes back every layer
+            // ([`DoclingDocument::layer_items`]), so each item keeps its ref.
             Node::Furniture {
-                layer: ContentLayer::Invisible,
+                layer: layer @ (ContentLayer::Invisible | ContentLayer::Background),
                 inner,
-            } if self.inline_run_items => {
+            } if self.layer_items
+                || (self.inline_run_items && *layer == ContentLayer::Invisible) =>
+            {
                 let mark = (self.texts.len(), self.groups.len());
                 let item = self.add_node(inner, parent)?;
                 let (t, g) = mark;
                 for (k, text) in self.texts[t..].iter_mut().enumerate() {
                     if let Some(obj) = text.value_mut(t + k).as_object_mut() {
-                        obj.insert("content_layer".into(), json!("invisible"));
+                        obj.insert("content_layer".into(), json!(layer.value()));
                     }
                 }
                 for group in &mut self.groups[g..] {
                     if let Some(obj) = group.as_object_mut() {
-                        obj.insert("content_layer".into(), json!("invisible"));
+                        obj.insert("content_layer".into(), json!(layer.value()));
                     }
                 }
-                self.set_layer(&item, "invisible");
+                self.set_layer(&item, layer.value());
                 Some(item)
             }
             Node::Furniture { .. } => None,

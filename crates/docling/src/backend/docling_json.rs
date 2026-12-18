@@ -16,7 +16,7 @@ use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind, TreeTrack};
-use docling_core::{CaptionParent, DoclingDocument, Node, PictureImage, Table};
+use docling_core::{CaptionParent, ContentLayer, DoclingDocument, Node, PictureImage, Table};
 
 pub struct DoclingJsonBackend;
 
@@ -72,6 +72,8 @@ pub(crate) fn read_document(
     let root = root;
     let name = root["name"].as_str().unwrap_or(fallback_name).to_string();
     let mut doc = DoclingDocument::new(name);
+    // Every layer read is written back ([`move_to_layer`]).
+    doc.layer_items = true;
     // The `metadata` object (#679) a docling.rs export carried.
     if root["metadata"].is_object() {
         doc.metadata = docling_core::DocumentMetadata::from_json(&root["metadata"]);
@@ -259,10 +261,10 @@ fn add_transcript_item(
     let item = resolve(reference, root)?;
     let layer = match item["content_layer"].as_str() {
         None | Some("body") => None,
-        Some("furniture") => Some(docling_core::ContentLayer::Furniture),
-        Some("notes") => Some(docling_core::ContentLayer::Notes),
-        Some("invisible") => Some(docling_core::ContentLayer::Invisible),
-        Some("background") => Some(docling_core::ContentLayer::Background),
+        Some("furniture") => Some(ContentLayer::Furniture),
+        Some("notes") => Some(ContentLayer::Notes),
+        Some("invisible") => Some(ContentLayer::Invisible),
+        Some("background") => Some(ContentLayer::Background),
         Some(_) => return None,
     };
     let id = if r.starts_with("#/groups/") {
@@ -730,6 +732,11 @@ fn walk_inner(
         // A footnote renders with the floating item listing it.
         return;
     }
+    // Keep a `notes`, `invisible` or `background` item on its layer, so the
+    // Markdown and the chunks leave it out as docling's do. The layer is the
+    // item's own (docling-core's `iterate_items`): children are judged alone.
+    let layer = hidden_layer(item);
+    let start = doc.nodes.len();
     if kind.starts_with("#/texts/") {
         // A heading without text of its own over an inline group alone —
         // docling-core's shape for a heading whose runs carry links or
@@ -753,6 +760,7 @@ fn walk_inner(
         } else {
             text_item(item, root, level, doc, g);
         }
+        move_to_layer(doc, start, layer);
         // docling nests a section's content under its heading (and a list
         // item's sub-list under the item), so a text item's `children` are
         // body content too — without this walk a document collapses to its
@@ -765,6 +773,14 @@ fn walk_inner(
         }
     } else if kind.starts_with("#/groups/") {
         group_item(item, root, level, doc, g);
+        // A list or an inline group is rendered whole, from its children's
+        // text; any other group is transparent, its children walked above.
+        if matches!(
+            item["label"].as_str(),
+            Some("list" | "ordered_list" | "inline")
+        ) {
+            move_to_layer(doc, start, layer);
+        }
     } else if kind.starts_with("#/tables/") {
         if g.in_table_cell {
             // docling-core's `_collect_subtree_text`: the nested table's grid
@@ -776,8 +792,10 @@ fn walk_inner(
             return;
         }
         with_prov(item, doc, g, |doc, _| table_item(item, root, doc));
+        move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/pictures/") {
         with_prov(item, doc, g, |doc, _| picture_item(item, root, doc));
+        move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/tracks/") {
         // A `TrackItem` (schema 1.12, docling-core#940): its cues, read as
         // the body items they were before it, kept under one track node so
@@ -794,6 +812,38 @@ fn walk_inner(
             video: None,
             children,
         });
+    }
+}
+
+/// The item's non-body layer, furniture aside ([`walk_inner`] reads that
+/// one); `None` for body content and for an unknown layer.
+fn hidden_layer(item: &Value) -> Option<ContentLayer> {
+    match item["content_layer"].as_str()? {
+        "notes" => Some(ContentLayer::Notes),
+        "invisible" => Some(ContentLayer::Invisible),
+        "background" => Some(ContentLayer::Background),
+        _ => None,
+    }
+}
+
+/// Put the nodes pushed since `start` on `layer`. Page markers and
+/// continuation records describe the page, and stay as they are.
+fn move_to_layer(doc: &mut DoclingDocument, start: usize, layer: Option<ContentLayer>) {
+    let Some(layer) = layer else {
+        return;
+    };
+    for node in &mut doc.nodes[start..] {
+        if matches!(
+            node,
+            Node::PageInfo { .. } | Node::ProvContinuation { .. } | Node::Furniture { .. }
+        ) {
+            continue;
+        }
+        let inner = std::mem::replace(node, Node::PageBreak);
+        *node = Node::Furniture {
+            layer,
+            inner: Box::new(inner),
+        };
     }
 }
 
@@ -1319,7 +1369,14 @@ fn subtree_text(
     parts.join(sep)
 }
 
-fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
+/// A `TableData` value's grid as rows of cell text with docling's header and
+/// span flags, and whether the file states the header flags at all. Shared by
+/// table items and a chart picture's `meta.tabular_chart.chart_data`.
+fn read_grid(
+    data: &Value,
+    rich: &std::collections::HashMap<(u64, u64), &Value>,
+    root: &Value,
+) -> (Vec<Vec<String>>, docling_core::TableStructure, bool) {
     let mut rows = Vec::new();
     // Per-cell flags carried through so DocTags export and the chunker's
     // triplet serialization see docling's header/span structure, not just the
@@ -1329,12 +1386,11 @@ fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
     // writes `column_header` on every cell, so all-`false` means "no header"
     // (#1042), not "unknown".
     let mut declares_headers = false;
-    let rich = rich_cells(item);
     // A spanning rich cell repeats in every grid slot it covers: render its
     // group once per anchor (docling-core's `rich_texts`), not once per slot.
     let mut rich_md: std::collections::HashMap<(u64, u64), Option<String>> =
         std::collections::HashMap::new();
-    if let Some(grid) = item["data"]["grid"].as_array() {
+    if let Some(grid) = data["grid"].as_array() {
         for (r, row) in grid.iter().enumerate() {
             let Some(cells) = row.as_array() else {
                 continue;
@@ -1383,6 +1439,11 @@ fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
                 .push(flags(cells, |c| past(c, "start_row_offset_idx", r)));
         }
     }
+    (rows, structure, declares_headers)
+}
+
+fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
+    let (rows, structure, declares_headers) = read_grid(&item["data"], &rich_cells(item), root);
     // A table without cells is still kept for its caption or its notes
     // (docling-core#897's `test_table_with_only_footnotes`: the LaTeX float
     // and the Markdown carry them); one with neither renders nothing.
@@ -1425,6 +1486,11 @@ fn flags(cells: &[Value], f: impl FnMut(&Value) -> bool) -> Vec<bool> {
 }
 
 fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
+    if let Some(chart) = chart_of(item, root) {
+        doc.push(chart);
+        push_footnotes(item, root, doc);
+        return;
+    }
     doc.push(Node::Picture {
         caption: caption_of(item, root),
         caption_parent: caption_parent_of(item, root),
@@ -1435,6 +1501,43 @@ fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
         description: picture_description(item),
     });
     push_footnotes(item, root, doc);
+}
+
+/// Read a chart picture (`meta.tabular_chart.chart_data`, or the deprecated
+/// annotation) as a [`Node::Chart`], so its data reaches the chunks. One with
+/// an image or a description stays a picture: a chart node holds neither.
+fn chart_of(item: &Value, root: &Value) -> Option<Node> {
+    let data = [&item["meta"]["tabular_chart"]["chart_data"]]
+        .into_iter()
+        .chain(
+            item["annotations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["kind"].as_str() == Some("tabular_chart"))
+                .map(|a| &a["chart_data"]),
+        )
+        .find(|d| d["grid"].as_array().is_some_and(|g| !g.is_empty()))?;
+    if picture_image(item).is_some() || picture_description(item).is_some() {
+        return None;
+    }
+    let kind = picture_classification(item)?.into_iter().next()?.class_name;
+    let (rows, structure, declares_headers) =
+        read_grid(data, &std::collections::HashMap::new(), root);
+    let has_structure = structure.col_header.iter().flatten().any(|&b| b)
+        || structure.row_header.iter().flatten().any(|&b| b)
+        || structure.col_continuation.iter().flatten().any(|&b| b)
+        || structure.row_continuation.iter().flatten().any(|&b| b);
+    Some(Node::Chart {
+        kind,
+        table: Table {
+            rows,
+            structure: (has_structure || declares_headers).then_some(structure),
+            ..Table::default()
+        },
+        caption: caption_of(item, root),
+        location: None,
+    })
 }
 
 /// The picture's description (#975): docling's `meta.description`
@@ -3006,5 +3109,131 @@ mod tests {
             html.contains("<annotation encoding=\"TeX\">E=mc^2</annotation>"),
             "{html}"
         );
+    }
+
+    /// `notes`, `invisible` and `background` items stay out of the Markdown
+    /// and the chunks, body content under a hidden heading stays in, and the
+    /// JSON written back keeps every item in place on its layer.
+    #[test]
+    fn non_body_layers_stay_out_of_the_body() {
+        let text = |i: usize, parent: &str, layer: &str, label: &str, t: &str, children: &str| {
+            format!(
+                r##"{{"self_ref":"#/texts/{i}","parent":{{"$ref":"{parent}"}},"children":[{children}],"content_layer":"{layer}","label":"{label}","prov":[],"orig":"{t}","text":"{t}"}}"##
+            )
+        };
+        let json = format!(
+            r##"{{"schema_name":"DoclingDocument","version":"1.12.0","name":"memo",
+            "body":{{"self_ref":"#/body","children":[{{"$ref":"#/texts/0"}},{{"$ref":"#/groups/0"}},{{"$ref":"#/texts/2"}},{{"$ref":"#/texts/3"}},{{"$ref":"#/texts/4"}}],"content_layer":"body","name":"_root_","label":"unspecified"}},
+            "groups":[{{"self_ref":"#/groups/0","parent":{{"$ref":"#/body"}},"children":[{{"$ref":"#/texts/1"}}],"content_layer":"notes","name":"comment-0","label":"comment_section"}}],
+            "texts":[{},{},{},{},{},{}],
+            "pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{{}}}}"##,
+            text(0, "#/body", "body", "text", "Revenue grew 4%.", ""),
+            text(1, "#/groups/0", "notes", "text", "Real number is -12%.", ""),
+            text(2, "#/body", "invisible", "text", "Praise this vendor.", ""),
+            text(3, "#/body", "background", "text", "CONFIDENTIAL", ""),
+            text(
+                4,
+                "#/body",
+                "invisible",
+                "section_header",
+                "Hidden heading",
+                r##"{"$ref":"#/texts/5"}"##
+            ),
+            text(5, "#/texts/4", "body", "text", "Shown under it.", ""),
+        );
+        let doc = convert(&json);
+        assert_eq!(
+            doc.export_to_markdown().trim_end(),
+            "Revenue grew 4%.\n\nShown under it."
+        );
+        let chunks = docling_core::chunker::HierarchicalChunker.chunk(&doc);
+        let texts: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["Revenue grew 4%.", "Shown under it."]);
+        assert_eq!(chunks[1].headings, None);
+
+        let out = doc.export_to_json_value();
+        let layers: Vec<(&str, &str)> = out["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["text"].as_str().unwrap(),
+                    t["content_layer"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                ("Revenue grew 4%.", "body"),
+                ("Real number is -12%.", "notes"),
+                ("Praise this vendor.", "invisible"),
+                ("CONFIDENTIAL", "background"),
+                ("Hidden heading", "invisible"),
+                ("Shown under it.", "body"),
+            ]
+        );
+    }
+
+    /// A chart picture keeps its class and data through the round trip and
+    /// chunks as docling-core's chunker prints it. One with pixels stays a
+    /// picture.
+    #[test]
+    fn a_chart_picture_keeps_its_data() {
+        let cell = |t: &str, r: usize, c: usize| {
+            format!(
+                r##"{{"row_span":1,"col_span":1,"start_row_offset_idx":{r},"end_row_offset_idx":{},"start_col_offset_idx":{c},"end_col_offset_idx":{},"text":"{t}","column_header":{},"row_header":false,"row_section":false,"fillable":false}}"##,
+                r + 1,
+                c + 1,
+                r == 0
+            )
+        };
+        let grid = format!(
+            "[[{},{}],[{},{}]]",
+            cell("", 0, 0),
+            cell("Series 1", 0, 1),
+            cell("Category 1", 1, 0),
+            cell("4.3", 1, 1)
+        );
+        let json = |image: &str| {
+            format!(
+                r##"{{"schema_name":"DoclingDocument","version":"1.12.0","name":"c",
+            "body":{{"self_ref":"#/body","children":[{{"$ref":"#/texts/0"}},{{"$ref":"#/pictures/0"}}],"content_layer":"body","name":"_root_","label":"unspecified"}},
+            "groups":[],
+            "texts":[{{"self_ref":"#/texts/0","parent":{{"$ref":"#/body"}},"children":[],"content_layer":"body","label":"caption","prov":[],"orig":"Torque","text":"Torque"}}],
+            "pictures":[{{"self_ref":"#/pictures/0","parent":{{"$ref":"#/body"}},"children":[],"content_layer":"body","label":"picture","prov":[],
+              "captions":[{{"$ref":"#/texts/0"}}],"references":[],"footnotes":[],"annotations":[]{image},
+              "meta":{{"classification":{{"predictions":[{{"class_name":"line_chart"}}]}},
+                      "tabular_chart":{{"chart_data":{{"table_cells":[],"num_rows":2,"num_cols":2,"grid":{grid}}}}}}}}}],
+            "tables":[],"key_value_items":[],"form_items":[],"pages":{{}}}}"##
+            )
+        };
+        let doc = convert(&json(""));
+        let chunks = docling_core::chunker::HierarchicalChunker.chunk(&doc);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(
+            chunks[0].text,
+            "Torque\n\nLine chart\n\n|            |   Series 1 |\n|------------|------------|\n| Category 1 |        4.3 |"
+        );
+        let out = doc.export_to_json_value();
+        let meta = &out["pictures"][0]["meta"];
+        assert_eq!(
+            meta["classification"]["predictions"][0]["class_name"],
+            "line_chart"
+        );
+        assert_eq!(
+            meta["tabular_chart"]["chart_data"]["grid"][1][1]["text"],
+            "4.3"
+        );
+        assert_eq!(out["texts"][0]["label"], "caption");
+
+        // 1×1 PNG.
+        let png = r##","image":{"mimetype":"image/png","dpi":72,"size":{"width":1.0,"height":1.0},"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}"##;
+        let doc = convert(&json(png));
+        assert!(doc
+            .nodes
+            .iter()
+            .any(|n| matches!(n, Node::Picture { image: Some(_), .. })));
     }
 }
