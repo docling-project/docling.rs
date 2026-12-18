@@ -82,10 +82,27 @@ impl SqliteDocs {
         // An in-memory database exists per connection: one connection keeps
         // every query on the same one.
         let max = if url.contains(":memory:") { 1 } else { 4 };
-        let pool = SqlitePoolOptions::new()
-            .max_connections(max)
-            .connect_with(opts)
-            .await?;
+        // Each connection switches the file to WAL as it opens, which takes
+        // an exclusive lock SQLite does not wait for (the busy timeout does
+        // not cover a journal-mode change): two processes opening a new
+        // database at once — or two connections of a test — get
+        // "database is locked" from the second. The switch is made once per
+        // file, so a short retry finds it done.
+        let mut attempt = 0u32;
+        let pool = loop {
+            match SqlitePoolOptions::new()
+                .max_connections(max)
+                .connect_with(opts.clone())
+                .await
+            {
+                Err(e) if is_busy(&e) && attempt < 20 => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(25 * u64::from(attempt)))
+                        .await;
+                }
+                other => break other?,
+            }
+        };
         Ok(SqliteDocs { pool })
     }
 
@@ -122,6 +139,12 @@ fn row_to_chunk(row: &sqlx::sqlite::SqliteRow) -> Result<Chunk> {
         metadata: serde_json::from_str(&metadata).unwrap_or(serde_json::Value::Null),
         embedding: None,
     })
+}
+
+/// SQLite's `SQLITE_BUSY` (5) / `SQLITE_LOCKED` (6): another connection
+/// holds the lock.
+fn is_busy(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if matches!(db.code().as_deref(), Some("5" | "6")))
 }
 
 /// The FTS5 query for keyword `terms`: each quoted (so no term reads as an
@@ -946,6 +969,29 @@ mod tests {
             assert_eq!(store.count_chunks().await.unwrap(), 3, "round {round}");
             store.delete_document(&id).await.unwrap();
             assert_eq!(store.count_chunks().await.unwrap(), 1, "round {round}");
+        }
+    }
+
+    /// Connections opening a new file at once — two processes starting, a
+    /// pool's connections — all succeed: each switches the file to WAL,
+    /// and SQLite answers the losers of that lock "database is locked" at
+    /// once (no busy wait while both hold a shared lock), which
+    /// `SqliteDocs::connect` retries.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_connects_to_a_new_file_all_succeed() {
+        for _ in 0..30 {
+            let dir =
+                std::env::temp_dir().join(format!("rag-sqlite-busy-{}", crate::model::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let url = format!("sqlite://{}", dir.join("busy.db").display());
+            let opens = (0..8).map(|_| {
+                let url = url.clone();
+                tokio::spawn(async move { SqliteDocs::connect(&url).await.map(|_| ()) })
+            });
+            for open in opens.collect::<Vec<_>>() {
+                open.await.unwrap().expect("connected");
+            }
+            std::fs::remove_dir_all(&dir).ok();
         }
     }
 
