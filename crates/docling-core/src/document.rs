@@ -48,6 +48,10 @@ pub struct DoclingDocument {
     /// without an item tree whose runs are the source's own (the legacy
     /// `.doc` reader), where docling reads the document's `.docx` save.
     pub inline_run_items: bool,
+    /// The JSON export writes `invisible` and `background`
+    /// [`Node::Furniture`] nodes as items on that layer instead of leaving
+    /// them out. Set for a document read from docling JSON.
+    pub layer_items: bool,
     /// What the file says about itself (#679): an EPUB's Dublin Core, an
     /// Office package's properties, a photo's EXIF, an audio file's tags —
     /// see [`crate::metadata`]. Read by the converter when
@@ -1804,6 +1808,7 @@ impl DoclingDocument {
             picture_alt_text: false,
             pandoc_citations: false,
             inline_run_items: false,
+            layer_items: false,
             metadata: Default::default(),
             metadata_output: Default::default(),
             page_break_placeholder: None,
