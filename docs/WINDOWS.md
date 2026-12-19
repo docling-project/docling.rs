@@ -3,7 +3,8 @@
 The pipeline runs natively on Windows — no WSL required, and usually faster
 than under it: ONNX Runtime's prebuilt Windows binaries (pulled automatically
 by the `ort` crate at build time) use the same AVX2/VNNI kernels, without the
-VM/filesystem overhead.
+VM/filesystem overhead. A Linux build under WSL2 works too, NVIDIA GPU
+included: [GPU under WSL2 (CUDA)](#gpu-under-wsl2-cuda).
 
 ## Prerequisites
 
@@ -81,7 +82,65 @@ directml`; `DirectML.dll` lands in `target\release\`. The defaults it
 changes (one page worker, per-page layout, fp32 models) and the
 measurements are in [MODELS.md](MODELS.md#gpu-execution-providers-optional-off-by-default).
 NVIDIA's CUDA provider builds on Windows too (`--features cuda`, CUDA 13 +
-cuDNN on the PATH); no CUDA zip is prebuilt.
+cuDNN on the PATH); no CUDA zip is prebuilt. Under WSL2 it takes the steps
+below.
+
+## GPU under WSL2 (CUDA)
+
+A Linux build inside WSL2 (Ubuntu) runs the CUDA provider on the Windows
+machine's NVIDIA GPU. The CUDA build needs the CUDA 13 runtime and cuDNN 9,
+and through them an NVIDIA driver of 580 or later — the driver is the
+**Windows** one (WSL2 passes it through); never install a Linux NVIDIA
+driver inside WSL.
+
+1. **Windows: the driver.** Update the NVIDIA driver (Game Ready / Studio,
+   or the NVIDIA App) to 580 or later, then `wsl --shutdown`. In WSL,
+   `nvidia-smi` then reports a CUDA (UMD) version of 13 or later; an older
+   driver shows `CUDA Version: 12.x`, and CUDA 13 will not load.
+2. **WSL: the CUDA 13 libraries**, from NVIDIA's WSL repository (it ships no
+   driver):
+
+   ```bash
+   wget https://developer.download.nvidia.com/compute/cuda/repos/wsl-ubuntu/x86_64/cuda-keyring_1.1-1_all.deb
+   sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt update
+   sudo apt install cuda-libraries-13-0
+   ```
+
+3. **WSL: cuDNN 9.** The WSL repository has no cuDNN. Take the one package
+   `libcudnn9-cuda-13` from the Ubuntu repository (for 24.04,
+   `.../cuda/repos/ubuntu2404/x86_64/`, the newest
+   `libcudnn9-cuda-13_*_amd64.deb` there; it depends on `zlib1g` alone)
+   rather than adding that repository, which replaces the WSL one and
+   offers the Linux driver packages:
+
+   ```bash
+   # the version current as of 2026-12; list the directory for a newer one
+   wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/libcudnn9-cuda-13_9.29.0.40-1_amd64.deb
+   sudo apt install ./libcudnn9-cuda-13_9.29.0.40-1_amd64.deb
+   sudo ldconfig
+   ```
+
+   (`apt` notes that the download "is performed unsandboxed as root" when
+   the file is in your home directory — harmless.)
+4. **Check** that the loader sees all three:
+
+   ```bash
+   ldconfig -p | grep -E "libcublasLt.so.13|libcudart.so.13|libcudnn.so.9"
+   ```
+
+   If cuBLAS / cudart are missing, add `/usr/local/cuda-13.0/lib64` to
+   `/etc/ld.so.conf.d/` and run `sudo ldconfig`.
+5. **Build and run:**
+
+   ```bash
+   DOCLING_RS_EP=cuda cargo run --release -p docling-cli --features cuda -- paper.pdf
+   ```
+
+   `DOCLING_RS_EP=cuda` fails instead of falling back to the CPU, so a
+   missing library shows up — `libcublasLt.so.13: cannot open shared object
+   file` is step 2 or 4, a `libcudnn` one step 3; `docling-rs` appears in
+   `nvidia-smi`'s processes while it converts. The provider's tuning
+   variables are in [MODELS.md](MODELS.md#gpu-execution-providers-optional-off-by-default).
 
 ## Notes & limits
 
