@@ -160,7 +160,7 @@ impl HierarchicalChunker {
         tables: TableFormat,
         sink: &mut dyn FnMut(DocChunk) -> bool,
     ) {
-        let mut mapper = RefMapper::new(&doc.export_to_json_value());
+        let mut mapper = RefMapper::new(&doc.export_to_json_value(), doc.tree.is_none());
         Self::walk_nodes(doc, tables, &mut |c| sink(mapper.remap(c)));
     }
 
@@ -217,6 +217,16 @@ impl HierarchicalChunker {
 /// unmatched; an item repeated across the chunks it is split into maps to
 /// the same items again. An item that matches nothing is left out rather
 /// than pointed at the wrong item.
+///
+/// A document *without* an item tree is exported from the very nodes the
+/// walk numbers, so there the walk's own ref is taken first whenever the
+/// export's item under it agrees — same kind, and for a text one the walk's
+/// text renders or is a piece of (#1400). The search is only the fallback
+/// there: a PDF that repeats its captions, footnotes and table layout on
+/// every page gives it identical candidates a page apart, and one piece
+/// matched to the next page's copy pulled every later match a page ahead,
+/// until the real items fell out of the window and chunks lost their
+/// `doc_items`.
 struct RefMapper {
     /// The export's items in reading order: `(ref, kind, normalized text)`.
     order: Vec<(String, ChunkItemKind, String)>,
@@ -229,6 +239,9 @@ struct RefMapper {
     /// One past the latest match.
     last: usize,
     seen: std::collections::HashMap<(String, ChunkItemKind, String), Vec<usize>>,
+    /// Ref → position in `order`, when the walk's refs are the export's
+    /// numbering (no item tree) and are tried first.
+    own: Option<std::collections::HashMap<String, usize>>,
 }
 
 impl RefMapper {
@@ -236,7 +249,9 @@ impl RefMapper {
     const NEAR: usize = 16;
     const MIN_CONTAINED: usize = 4;
 
-    fn new(doc: &serde_json::Value) -> Self {
+    /// `own_refs`: the walk numbers the nodes the export was written from
+    /// (no item tree), so its refs are tried before the search.
+    fn new(doc: &serde_json::Value, own_refs: bool) -> Self {
         use serde_json::Value;
         let mut index: std::collections::HashMap<&str, &Value> = std::collections::HashMap::new();
         for key in [
@@ -330,6 +345,13 @@ impl RefMapper {
         }
         let n = order.len();
         marked.resize(n, None);
+        let own = own_refs.then(|| {
+            order
+                .iter()
+                .enumerate()
+                .map(|(i, (r, _, _))| (r.clone(), i))
+                .collect()
+        });
         RefMapper {
             order,
             marked,
@@ -337,7 +359,28 @@ impl RefMapper {
             low: 0,
             last: 0,
             seen: std::collections::HashMap::new(),
+            own,
         }
+    }
+
+    /// The walk's own ref, when the export's item under it is what the walk
+    /// emitted: the same kind and, for a text, the text it renders or one
+    /// the walk's piece was split off (#1400). A table or picture has no
+    /// text to compare; with the numbering shared its ref is the item.
+    fn own_ref(&self, item: &ChunkItem, text: &str) -> Option<usize> {
+        let i = *self.own.as_ref()?.get(item.self_ref.as_str())?;
+        if self.order[i].1 != item.kind {
+            return None;
+        }
+        if item.kind != ChunkItemKind::Text {
+            return Some(i);
+        }
+        let plain = plain(text);
+        let t = &self.order[i].2;
+        let agrees = self.matches(i, text, &plain)
+            || (!plain.is_empty() && t.contains(plain.as_str()))
+            || (!text.is_empty() && t.contains(text));
+        agrees.then_some(i)
     }
 
     /// Untaken items of `kind` in `[lo, hi)`, nearest-first: forward from
@@ -394,7 +437,14 @@ impl RefMapper {
     /// exactly, or a long one the rendering contains — what is left when the
     /// walk skipped more of the export than the window spans (a large
     /// region it does not chunk). Short texts never match this far.
-    fn find_far(&self, used: &[usize], kind: ChunkItemKind, text: &str) -> Option<usize> {
+    /// `contained`: the containment pass instead of the exact one.
+    fn find_far(
+        &self,
+        used: &[usize],
+        kind: ChunkItemKind,
+        text: &str,
+        contained: bool,
+    ) -> Option<usize> {
         const FAR_CONTAINED: usize = 16;
         // Bounded, so a document whose walk emits many items the export
         // lacks stays linear.
@@ -406,11 +456,12 @@ impl RefMapper {
         let free = |i: &usize| !self.taken[*i] && !used.contains(i) && self.order[*i].1 == kind;
         let end = self.order.len().min(self.last + FAR);
         let far = || (self.last..end).filter(free);
-        far().find(|&i| self.matches(i, text, &plain)).or_else(|| {
-            far().find(|&i| {
-                let t = &self.order[i].2;
-                t.chars().count() >= FAR_CONTAINED && text.contains(t.as_str())
-            })
+        if !contained {
+            return far().find(|&i| self.matches(i, text, &plain));
+        }
+        far().find(|&i| {
+            let t = &self.order[i].2;
+            t.chars().count() >= FAR_CONTAINED && text.contains(t.as_str())
         })
     }
 
@@ -432,6 +483,12 @@ impl RefMapper {
         let near_lo = lo.max(self.last.saturating_sub(Self::NEAR));
         let near_hi = hi.min(self.last + Self::NEAR);
         (near_lo..near_hi).find(|&i| !self.taken[i] && contains(i))
+    }
+
+    /// How far item `i` lies from the mapping's position: the item at
+    /// `last` (the natural next one) is 0, the latest match 1.
+    fn distance(&self, i: usize) -> usize {
+        i.abs_diff(self.last)
     }
 
     /// The text items after a containment match that the same rendering
@@ -469,16 +526,32 @@ impl RefMapper {
         for item in std::mem::take(&mut chunk.doc_items) {
             let text = norm(&item.text);
             let key = (item.self_ref.clone(), item.kind, text.clone());
-            let mut runs = self
-                .seen
-                .get(&key)
-                .filter(|r| !r.iter().any(|h| used.contains(h)))
-                .cloned();
+            let mut runs = self.own_ref(&item, &text).map(|h| vec![h]).or_else(|| {
+                self.seen
+                    .get(&key)
+                    .filter(|r| !r.iter().any(|h| used.contains(h)))
+                    .cloned()
+            });
             if runs.is_none() && lo < hi {
                 let hit = self
                     .find((lo, hi), &used, item.kind, &text)
-                    .or_else(|| self.find_far(&used, item.kind, &text));
-                if let Some(hit) = hit {
+                    .or_else(|| self.find_far(&used, item.kind, &text, false));
+                // A piece of an item (#1400: a line holding two footnotes,
+                // split by the walk's inline parser) belongs to that item
+                // when it is closer than what the piece merely contains — a
+                // lookalike further on (the next page's copy of one of the
+                // footnotes) moves `last`, and every later repeat follows it
+                // a page ahead.
+                let part = (item.kind == ChunkItemKind::Text
+                    && hit.is_none_or(|h| !self.matches(h, &text, &plain(&text))))
+                .then(|| self.part_of(lo, hi, &text))
+                .flatten()
+                .filter(|&p| hit.is_none_or(|h| self.distance(p) < self.distance(h)));
+                if let Some(h) = part {
+                    runs = Some(vec![h]);
+                } else if let Some(hit) =
+                    hit.or_else(|| self.find_far(&used, item.kind, &text, true))
+                {
                     let mut r = vec![hit];
                     if item.kind == ChunkItemKind::Text && !self.matches(hit, &text, &plain(&text))
                     {
@@ -486,8 +559,6 @@ impl RefMapper {
                     }
                     self.seen.insert(key, r.clone());
                     runs = Some(r);
-                } else if item.kind == ChunkItemKind::Text {
-                    runs = self.part_of(lo, hi, &text).map(|h| vec![h]);
                 }
             }
             let Some(runs) = runs else {
@@ -1890,7 +1961,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
     pub fn chunk_with(&self, doc: &DoclingDocument, sink: &mut dyn FnMut(DocChunk) -> bool) {
         // The refs are mapped onto the JSON export last, on the chunks as
         // emitted: the splitting re-serializes the walk's items (#1041).
-        let mut mapper = RefMapper::new(&doc.export_to_json_value());
+        let mut mapper = RefMapper::new(&doc.export_to_json_value(), doc.tree.is_none());
         let sink = &mut |c: DocChunk| sink(mapper.remap(c));
         let mut merger = PeerMerger::default();
         let mut alive = true;
@@ -3312,6 +3383,189 @@ mod tests {
                 vec!["#/texts/4".to_string()],
             ]
         );
+    }
+
+    /// #1400's document: six pages repeating the caption, the footnotes
+    /// and the table layout, the two footnotes on one line on page 1 only.
+    fn repeated_pages() -> Vec<Node> {
+        let footnote = |t: &str| Node::LabeledText {
+            label: "footnote".into(),
+            text: t.into(),
+            href: None,
+            level: None,
+        };
+        let mut nodes = Vec::new();
+        for p in 1..=6 {
+            if p > 1 {
+                nodes.push(Node::PageBreak);
+            }
+            nodes.push(Node::Heading {
+                level: 2,
+                text: format!("Section {p}"),
+            });
+            nodes.push(Node::Paragraph {
+                text: format!("Unique paragraph of page {p} about topic number {p}."),
+            });
+            nodes.push(Node::Table(Table {
+                rows: vec![
+                    vec!["Col 1".into(), "Col 2".into()],
+                    vec![".".into(), format!("delta {p}")],
+                    vec![".".into(), format!("tau {p}")],
+                ],
+                caption: Some("Table: quarterly figures (synthetic)".into()),
+                ..Table::default()
+            }));
+            if p == 1 {
+                nodes.push(footnote(
+                    "* Note A: values are rounded to one decimal place. * Note B: data is synthetic.",
+                ));
+            } else {
+                nodes.push(footnote(
+                    "* Note A: values are rounded to one decimal place.",
+                ));
+                nodes.push(footnote("* Note B: data is synthetic."));
+            }
+            nodes.push(Node::Paragraph {
+                text: "Legend: a, b, c.".into(),
+            });
+        }
+        nodes
+    }
+
+    /// Every chunk item names an export item that holds what the chunk took
+    /// from it: a text the item's text contains, a table the item's cells.
+    fn assert_items_are_their_sources(doc: &DoclingDocument, chunks: &[DocChunk]) {
+        let json = doc.export_to_json_value();
+        for (n, c) in chunks.iter().enumerate() {
+            assert!(!c.doc_items.is_empty(), "chunk {n} has no doc_items: {c:?}");
+            for it in &c.doc_items {
+                let item = json
+                    .pointer(it.self_ref.trim_start_matches('#'))
+                    .unwrap_or_else(|| panic!("chunk {n}: no {}", it.self_ref));
+                if it.kind == ChunkItemKind::Table {
+                    let cells = item["data"]["table_cells"].to_string();
+                    let delta = it.text.split("delta ").nth(1).unwrap_or("?");
+                    let delta = &delta[..1];
+                    assert!(
+                        cells.contains(&format!("delta {delta}")),
+                        "chunk {n}: {} is not the table of {:?}",
+                        it.self_ref,
+                        it.text
+                    );
+                } else {
+                    let piece = plain(&norm(&it.text));
+                    let own = norm(item["text"].as_str().unwrap_or(""));
+                    assert!(
+                        own.contains(piece.trim()),
+                        "chunk {n}: {} ({own:?}) does not hold {:?}",
+                        it.self_ref,
+                        it.text
+                    );
+                }
+            }
+        }
+    }
+
+    /// #1400: a document without an item tree is exported from the nodes
+    /// the walk numbers — the walk's own refs stand, so a caption, footnote
+    /// or table repeated on every page maps to its own page's copy and no
+    /// chunk loses its `doc_items`.
+    #[test]
+    fn repeated_page_content_keeps_the_walks_refs() {
+        let doc = doc_with(repeated_pages());
+        let mut walk = Vec::new();
+        HierarchicalChunker::walk_nodes(&doc, TableFormat::Triplet, &mut |c| {
+            walk.push(c);
+            true
+        });
+        let refs = |cs: &[DocChunk]| -> Vec<Vec<String>> {
+            cs.iter()
+                .map(|c| {
+                    let mut v: Vec<String> = Vec::new();
+                    for i in &c.doc_items {
+                        if !v.contains(&i.self_ref) {
+                            v.push(i.self_ref.clone());
+                        }
+                    }
+                    v
+                })
+                .collect()
+        };
+        let hier = HierarchicalChunker.chunk(&doc);
+        assert_eq!(refs(&hier), refs(&walk));
+        assert_items_are_their_sources(&doc, &hier);
+        for budget in [12, 20, 40, 400] {
+            let hybrid = HybridChunker::new(WordTok(budget)).chunk(&doc);
+            assert_items_are_their_sources(&doc, &hybrid);
+        }
+    }
+
+    /// #1400 with an item tree (the search alone maps the refs): the page-1
+    /// footnote line the walk splits in two stays with its own item instead
+    /// of matching page 2's copy, which pulled every later repeat a page
+    /// ahead and stranded the last pages' items.
+    #[test]
+    fn repeated_page_content_maps_onto_an_item_tree() {
+        use crate::tree::{ItemTree, TreeKind};
+        let text = |label: &str, t: &str| TreeKind::Text {
+            label: label.into(),
+            text: t.into(),
+            orig: None,
+            formatting: None,
+            hyperlink: None,
+            level: None,
+            list: None,
+        };
+        let nodes = repeated_pages();
+        let mut t = ItemTree::default();
+        // A furniture title first, so the walk's numbering is off by one.
+        t.add(
+            None,
+            Some(crate::ContentLayer::Furniture),
+            text("page_header", "Report"),
+        );
+        for n in &nodes {
+            match n {
+                Node::Heading { text: s, .. } => {
+                    t.add(None, None, text("section_header", s));
+                }
+                Node::Paragraph { text: s } => {
+                    t.add(None, None, text("text", s));
+                }
+                Node::LabeledText { text: s, .. } => {
+                    t.add(None, None, text("footnote", s));
+                }
+                Node::Table(table) => {
+                    let cap = t.add(
+                        None,
+                        None,
+                        text("caption", table.caption.as_deref().unwrap_or("")),
+                    );
+                    t.add(
+                        None,
+                        None,
+                        TreeKind::Table {
+                            // The caption is the tree's item above.
+                            table: Table {
+                                caption: None,
+                                ..table.clone()
+                            },
+                            rich_cells: Vec::new(),
+                            captions: vec![cap],
+                            footnotes: Vec::new(),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        let mut doc = doc_with(nodes);
+        doc.tree = Some(t);
+        assert_items_are_their_sources(&doc, &HierarchicalChunker.chunk(&doc));
+        for budget in [12, 20, 40, 400] {
+            let hybrid = HybridChunker::new(WordTok(budget)).chunk(&doc);
+            assert_items_are_their_sources(&doc, &hybrid);
+        }
     }
 
     /// A picture's children are never chunked, but they take `#/texts/N`

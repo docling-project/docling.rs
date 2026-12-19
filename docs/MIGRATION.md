@@ -2013,7 +2013,18 @@ corpus 0 of 5,308 text refs resolve to an item whose text their chunk lacks
 captions, whose flat text and tree text differ), and of the 624 chunk records
 whose text matches docling's, 592 list exactly docling's `doc_items` (345 /
 622 before). The mapping builds the JSON export once per chunking (+90 ms
-on `wiki_duck`).
+on `wiki_duck`). Without an item tree (PDF, a docling-JSON import, RTF, the
+feeds, …) the export is written from the very nodes the walk numbers, so
+there the walk's own ref is kept whenever the export's item under it
+agrees (same kind; for a text, the text it renders or one the walk's piece
+was split off) and the search is only the fallback; and a split piece goes
+to the item that holds it before a lookalike further on that it merely
+contains (#1400: a PDF repeating its caption, footnotes and table layout on
+every page had its refs pulled a page ahead, and the last pages' chunks
+listed no item). Over every declarative source and every format's
+groundtruth JSON (Hierarchical + Hybrid chunker), chunks without
+`doc_items` went 577 → 167 and items whose text neither holds nor sits in
+their chunk's 23 → 4, no document worse.
 
 On the Python side, the engine chunks a re-imported copy of the document whose
 item numbering drifts from the caller's (empty items dropped, HTML/DOCX item
