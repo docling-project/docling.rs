@@ -7,7 +7,6 @@ edition.workspace = true
 # list in data/adobe-glyph-list/ are BSD-3-Clause.
 license = "MIT AND BSD-3-Clause"
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
