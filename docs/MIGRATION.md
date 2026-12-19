@@ -222,7 +222,9 @@ swallows a raising one. `docling_pdf::Pipeline::set_progress` is the
 per-page hook underneath (`PageProgress` with the page number, on every
 walk — buffered, streaming, images). Every surface carries it: `--progress`
 / `--no-progress` on the CLI (docling's flags; on by default when stderr is
-a terminal, the pre-#783 batch dot progress replaced by the bars),
+a terminal and the document is not printed to a terminal on stdout, where
+the bar would be drawn over it; the pre-#783 batch dot progress replaced by
+the bars),
 `progress_callback` / `show_progress` and the `docling_rs.progress` classes
 in Python (docling's names, `convert_all` numbering `document_index`),
 `progressCallback` on the async Node conversions and `showProgress`, a
