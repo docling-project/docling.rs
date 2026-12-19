@@ -209,7 +209,9 @@
 //!   --no-progress      document, a bar for its pages and each enrichment pass,
 //!                      drawn in place on a terminal. The default is --progress
 //!                      when stderr is a terminal, --no-progress otherwise (a
-//!                      pipe, a log); --progress forces the plain `done/total`
+//!                      pipe, a log) — and when the document itself is printed
+//!                      to a terminal on stdout, where the bar would be drawn
+//!                      over it; --progress forces the plain `done/total`
 //!                      counts there. A batch logs its `start:` / `ok:` lines
 //!                      as before and shows the bars between them.
 //!   --no-table-former  skip table structure for PDF/image input (docling's
@@ -594,7 +596,8 @@ OUTPUT
                           Markdown and HTML; --strict implies it, JSON has it always
   --no-stream             build the whole document before printing
   --progress              progress on stderr: a bar for the pages and each
-  --no-progress           enrichment pass (default: on when stderr is a terminal)
+  --no-progress           enrichment pass (default: on when stderr is a terminal
+                          and the document is not printed to one)
 
 INPUT SELECTION
   SOURCE...               one file converts to stdout; several files, directories
@@ -1828,7 +1831,7 @@ fn main() -> ExitCode {
         let converter = match DocumentConverter::from_options(&opts) {
             Ok(c) => c
                 .archive_limits(docling::ArchiveLimits::from_env())
-                .show_progress(progress.unwrap_or_else(docling::ProgressPrinter::is_terminal)),
+                .show_progress(progress.unwrap_or_else(progress_beside_stdout)),
             Err(e) => {
                 eprintln!("error: {}", e.cli_message());
                 return ExitCode::from(2);
@@ -1954,8 +1957,8 @@ fn main() -> ExitCode {
     // the library's, shared with every other surface (#577).
     let converter = match DocumentConverter::from_options(&opts) {
         // `--progress` (#783): the built-in stderr printer, on by default
-        // on a terminal.
-        Ok(c) => c.show_progress(progress.unwrap_or_else(docling::ProgressPrinter::is_terminal)),
+        // on a terminal — unless the document is printed to it too.
+        Ok(c) => c.show_progress(progress.unwrap_or_else(progress_beside_stdout)),
         Err(e) => {
             eprintln!("error: {}", e.cli_message());
             return ExitCode::from(2);
@@ -3340,6 +3343,16 @@ struct BatchOutcome {
 /// referenced`, which its links point into relatively — into PATH's
 /// directory, where docling exports them too. Progress goes to stderr;
 /// nothing is printed on stdout.
+/// `--progress`'s default when the document is printed to stdout: on when
+/// stderr is a terminal and stdout is not. With both on one terminal the
+/// bar is drawn in place over the Markdown streaming past it; redirected
+/// output (`> out.md`) keeps the bar on the terminal, and a redirected
+/// stderr (`2> log`, `> out.md 2>&1`) never gets one.
+fn progress_beside_stdout() -> bool {
+    use std::io::IsTerminal;
+    docling::ProgressPrinter::is_terminal() && !std::io::stdout().is_terminal()
+}
+
 fn write_output_file(
     target: &Path,
     sources: &[&String],
