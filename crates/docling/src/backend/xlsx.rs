@@ -1189,13 +1189,22 @@ impl<'a> FillBudget<'a> {
             return false;
         }
         if let Some(pool) = self.shared {
+            // Take `extra` from the shared pool unless that would underflow.
+            // A plain compare-exchange loop: `fetch_update` is deprecated
+            // since Rust 1.96 in favour of `try_update`, which the MSRV
+            // (1.92) does not have.
             use std::sync::atomic::Ordering;
-            if pool
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |r| r.checked_sub(extra))
-                .is_err()
-            {
-                self.refused = true;
-                return false;
+            let mut current = pool.load(Ordering::SeqCst);
+            loop {
+                let Some(next) = current.checked_sub(extra) else {
+                    self.refused = true;
+                    return false;
+                };
+                match pool.compare_exchange_weak(current, next, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) => break,
+                    Err(seen) => current = seen,
+                }
             }
         }
         self.remaining -= extra;
