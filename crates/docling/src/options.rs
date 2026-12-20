@@ -258,6 +258,12 @@ pub struct ConvertOptions {
     /// `endstream`, a padded xref. Default off
     /// (`DOCLING_RS_PDF_REPORT_REPAIRS`).
     pub pdf_report_repairs: Option<bool>,
+    /// Record a page that produced no text (a blank or unreadable page of a
+    /// PDF, image, METS or DjVu input) as a conversion error (#1405), making
+    /// the result a `partial_success`. Default off
+    /// (`DOCLING_RS_FAIL_ON_EMPTY_PAGES`); the result's per-page report names
+    /// empty pages either way.
+    pub fail_on_empty_pages: Option<bool>,
     /// RapidOCR's text-line orientation handling (#666): oriented crops, the
     /// 90° turn of tall lines and the 0/180 classifier. Default off
     /// (`DOCLING_RS_OCR_TEXTLINE_ORIENTATION`).
@@ -732,6 +738,7 @@ pub const OPTIONS: &[OptionInfo] = &[
     row("pdf_word_gap"),
     row("pdf_keep_typography"),
     row("pdf_report_repairs"),
+    row("fail_on_empty_pages"),
     row("ocr_textline_orientation"),
     row("images_scale"),
     OptionInfo {
@@ -1578,6 +1585,9 @@ impl ConvertOptions {
         }
         if let Some(v) = self.pdf_report_repairs {
             c = c.pdf_report_repairs(v);
+        }
+        if let Some(v) = self.fail_on_empty_pages {
+            c = c.fail_on_empty_pages(v);
         }
         if let Some(v) = self.ocr_textline_orientation {
             c = c.ocr_textline_orientation(v);

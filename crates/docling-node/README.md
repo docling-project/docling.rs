@@ -304,7 +304,9 @@ The constructor takes the same PDF/image options as the one-shot calls —
 text layer splits words drawn without a space glyph, #921), `pdfKeepTypography`
 (keep `„ “ ‚ ‘`, dashes and `…` as drawn, #921), `pdfReportRepairs` (the
 result's `pdfRepairs`: what the PDF reader repaired to read the input,
-#934), `ocrTextlineOrientation`
+#934), `failOnEmptyPages` (a page that produced no text makes the result
+`"partial_success"`; the result's `pages` / `emptyPages` report every page
+either way, #1405), `ocrTextlineOrientation`
 (RapidOCR's text-line orientation handling, #666), `noOcr` (docling's `--no-ocr`:
 never OCR, keep layout and tables; `skipOcr` is its pre-2.0 name),
 `textLayerOnly` (the text layer only, no models — what `noOcr` meant before

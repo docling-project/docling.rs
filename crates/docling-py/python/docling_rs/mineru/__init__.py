@@ -1008,10 +1008,17 @@ class ParseResult:
     middle_json: MiddleJson
     _model_output: Any = None
     _document: Any = field(default=None, repr=False, compare=False)
+    _empty_pages: List[int] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def pages(self) -> List[PageInfo]:
         return self.middle_json.pages
+
+    @property
+    def empty_pages(self) -> List[int]:
+        """docling.rs extension (#1405): the 1-based pages that produced no
+        text — a blank or unreadable page — also reported as a warning."""
+        return list(self._empty_pages)
 
     @property
     def document(self) -> Any:
@@ -1379,7 +1386,16 @@ class MinerUParser(DocumentParser):
             keep = set(parse_page_range(normalized, len(getattr(document, "pages", {})) or 1))
         builder = _Builder(document, tier=self.tier, ocr_mode=self.parse_mode, suffix=suffix, keep=keep)
         middle = builder.build()
-        return ParseResult(middle_json=middle, _document=document)
+        # #1405: a page that produced no text is said, not silently empty.
+        empty = list(getattr(result, "empty_pages", None) or [])
+        if empty:
+            from ..markitdown import describe_empty_pages
+
+            warnings.warn(
+                f"{path.name}: {describe_empty_pages(result.pages)}; result.empty_pages lists them",
+                stacklevel=2,
+            )
+        return ParseResult(middle_json=middle, _document=document, _empty_pages=empty)
 
 
 def parse(path: Union[str, Path], *, tier: str = "standard", ocr_mode: str = "auto", image_analysis: bool = True,

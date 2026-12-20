@@ -141,6 +141,7 @@ paths:
         - { $ref: "#/components/parameters/pdf_word_gap" }
         - { $ref: "#/components/parameters/pdf_keep_typography" }
         - { $ref: "#/components/parameters/pdf_report_repairs" }
+        - { $ref: "#/components/parameters/fail_on_empty_pages" }
         - { $ref: "#/components/parameters/ocr_textline_orientation" }
         - { $ref: "#/components/parameters/ocr_engine" }
         - { $ref: "#/components/parameters/images_scale" }
@@ -255,6 +256,7 @@ paths:
                 pdf_word_gap: { $ref: "#/components/schemas/PdfWordGap" }
                 pdf_keep_typography: { $ref: "#/components/schemas/PdfKeepTypography" }
                 pdf_report_repairs: { $ref: "#/components/schemas/PdfReportRepairs" }
+                fail_on_empty_pages: { $ref: "#/components/schemas/FailOnEmptyPages" }
                 ocr_textline_orientation: { type: boolean }
                 ocr_engine: { $ref: "#/components/schemas/OcrEngine" }
                 images_scale: { $ref: "#/components/schemas/ImagesScale" }
@@ -928,6 +930,19 @@ components:
         objects: the `X-Docling-Pdf-Repairs` header on a single response,
         `pdf_repairs` on a batch / async item; `[]` for a well-formed file.
         The conversion itself is unchanged (`DOCLING_RS_PDF_REPORT_REPAIRS`).
+    FailOnEmptyPages:
+      type: boolean
+      default: false
+      description: >-
+        Record a page that produced no text — a blank or unreadable page of a
+        PDF, image, METS or DjVu input — as a conversion error (#1405): the
+        result is then `partial_success`, with one `errors` entry per such
+        page (`module_name: empty_page`, its `page_no`). Empty pages are
+        reported either way: the `X-Docling-Empty-Pages` header (their
+        comma-separated 1-based numbers) on a single response, `pages`
+        (`[{"page_no", "route": "text_layer" | "ocr" | "mixed" | "none" |
+        "unknown", "chars", "ocr_score", "parse_score"}]`) and `empty_pages` on a batch /
+        async item (`DOCLING_RS_FAIL_ON_EMPTY_PAGES`).
     PdfKeepTypography:
       type: boolean
       default: false
@@ -1485,6 +1500,7 @@ components:
         pdf_word_gap: { $ref: "#/components/schemas/PdfWordGap" }
         pdf_keep_typography: { $ref: "#/components/schemas/PdfKeepTypography" }
         pdf_report_repairs: { $ref: "#/components/schemas/PdfReportRepairs" }
+        fail_on_empty_pages: { $ref: "#/components/schemas/FailOnEmptyPages" }
         ocr_textline_orientation:
           type: boolean
           default: false
@@ -2102,6 +2118,8 @@ components:
       { name: pdf_keep_typography, in: query, schema: { $ref: "#/components/schemas/PdfKeepTypography" } }
     pdf_report_repairs:
       { name: pdf_report_repairs, in: query, schema: { $ref: "#/components/schemas/PdfReportRepairs" } }
+    fail_on_empty_pages:
+      { name: fail_on_empty_pages, in: query, schema: { $ref: "#/components/schemas/FailOnEmptyPages" } }
     ocr_textline_orientation:
       { name: ocr_textline_orientation, in: query, schema: { type: boolean } }
     ocr_engine:

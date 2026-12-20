@@ -3445,6 +3445,29 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   Markdown paths (a chunk stream has no result) nor the C ABI. A page that
   merely *could* need OCR but has no text-less region no longer loads the
   OCR model either.
+- **Per-page report and empty pages** (#1405) — a page that converts to
+  nothing (a blank scan, a page OCR could not read, a scan with OCR off or
+  its model missing) no longer vanishes into a `success`:
+  `ConversionResult::pages` lists every page of a PDF, image, METS or DjVu
+  input with the route its text came from (`text_layer`, `ocr`, `mixed`,
+  `none` — read off the page's `parse_score` / `ocr_score`, so `unknown`
+  on the VLM pipeline and on the streamed Markdown, which emits pages
+  before any score exists), its non-whitespace character count and its OCR
+  score; `empty_pages()` names the pages with none. Read off the finished
+  document's page markers, so the CLI batch, serve and the bindings' warm
+  pipelines report the same pages as `convert`, and `MarkdownStream::pages()`
+  carries it once the stream ends. Reported by default as a CLI stderr
+  warning per page, serve's `X-Docling-Empty-Pages` header (`pages` /
+  `empty_pages` on a batch / async item), Python `result.pages` /
+  `result.empty_pages`, Node `pages` / `emptyPages`; the MarkItDown, Marker
+  and MinerU facades keep their return values and add a `UserWarning` plus
+  an `empty_pages` attribute. `fail_on_empty_pages` (off by default;
+  `--fail-on-empty-pages`, `DOCLING_RS_FAIL_ON_EMPTY_PAGES`, every surface)
+  makes each empty page an `empty_page` error (`partial_success`) and the
+  CLI exit 1, the document still written. docling has no such report: it
+  keeps the confidence scores (`confidence.pages`), from which a caller has
+  to infer an empty page, and its status stays `success`. Slides and sheets
+  are left out — an empty slide is the author's, not a failed read.
 - **`pdf_repairs`** (#934) — what the PDF reader repaired to read a file,
   typed: `docling_pdf::pdf_repairs(bytes) -> Vec<PdfRepair>` (re-exported by
   `docling`), with `PdfRepair::StreamLength { object, offset, declared,

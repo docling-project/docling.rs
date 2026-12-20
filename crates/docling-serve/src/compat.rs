@@ -500,6 +500,7 @@ pub(crate) fn run(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: serde_json::to_vec(&body).expect("the envelope serializes"),
         };
     }
@@ -565,6 +566,7 @@ pub(crate) fn run(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         body: docling::dclx::zip_bytes(refs),
     }
 }
@@ -1190,6 +1192,7 @@ pub(crate) fn run_chunks(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: docling::dclx::zip_bytes([("chunked_result.json", bytes.as_slice())]),
         };
     }
@@ -1201,6 +1204,7 @@ pub(crate) fn run_chunks(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         body: serde_json::to_vec(&body).expect("the chunk response serializes"),
     }
 }

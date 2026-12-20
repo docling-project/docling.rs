@@ -35,6 +35,7 @@ mod format;
 pub use docling_core::memory;
 mod metadata;
 pub mod options;
+pub mod pages;
 pub mod plugins;
 pub mod progress;
 mod redact;
@@ -70,6 +71,7 @@ pub use options::{
     cli_flag, merge_options, ConvertOptions, DiagramFormat, OptionInfo, OptionsError, PipelineKind,
     TextLayerOnly, OPTIONS,
 };
+pub use pages::{empty_pages, page_reports, PageReport, PageRoute};
 pub use plugins::{BackendMatcher, RegisteredBackend};
 pub use progress::{
     EnrichmentStep, ProgressCallback, ProgressEvent, ProgressKind, ProgressPrinter,

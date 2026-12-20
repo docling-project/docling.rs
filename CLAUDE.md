@@ -240,6 +240,10 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   what the reader repaired to read it, `pdf_report_repairs` /
   `ConversionResult::pdf_repairs`; `docling_pdf::pdf_repairs` is the same
   check without a conversion),
+  `DOCLING_RS_FAIL_ON_EMPTY_PAGES` (#1405; off — on, a PDF/image page that
+  produced no text is an `empty_page` error, `partial_success`, CLI exit 1;
+  `ConversionResult::pages` / `empty_pages()` report the pages either way,
+  `fail_on_empty_pages`),
   `DOCLING_RS_PDF_ORDER_SEPARATORS` (#1092; on — docling#4276's
   `use_reading_order_separators`: the page's long thin rules, from the text
   parser's shape record, divide the reading order; `0` turns them off),

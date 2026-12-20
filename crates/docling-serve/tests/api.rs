@@ -3044,6 +3044,82 @@ async fn pdf_report_repairs_reports_a_recovered_stream() {
     assert_eq!(response.headers()["x-docling-pdf-repairs"], "[]");
 }
 
+/// A three-page PDF whose page 2 has no text layer (#1405).
+fn pdf_with_blank_second_page() -> Vec<u8> {
+    let content = |text: &str| {
+        let body = format!("BT /F1 12 Tf 20 100 Td ({text}) Tj ET\n");
+        format!("<< /Length {} >>\nstream\n{body}endstream", body.len()).into_bytes()
+    };
+    let page = |contents: u32| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} 0 R \
+             /Resources << /Font << /F1 3 0 R >> >> >>"
+        )
+        .into_bytes()
+    };
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        page(7),
+        page(8),
+        page(9),
+        content("First page text"),
+        b"<< /Length 0 >>\nstream\nendstream".to_vec(),
+        content("Third page text"),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    let size = objects.len() + 1;
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// #1405: a page that produced no text is named in `X-Docling-Empty-Pages`
+/// whatever the format, and `fail_on_empty_pages` makes the response a
+/// `partial_success` with that page's `empty_page` error.
+#[tokio::test]
+async fn empty_pages_are_reported_and_fail_on_request() {
+    let pdf = pdf_with_blank_second_page();
+    let app = app();
+    let convert = |fields: Vec<(&'static str, &'static str)>, app: axum::Router| {
+        let (ct, body) = multipart("blank.pdf", &pdf, &fields);
+        async move { app.oneshot(convert_request(&ct, body, "")).await.unwrap() }
+    };
+    for to in ["md", "json"] {
+        let plain = convert(vec![("to", to), ("text_layer_only", "true")], app.clone()).await;
+        assert_eq!(plain.status(), StatusCode::OK);
+        assert_eq!(plain.headers()["x-docling-empty-pages"], "2", "to={to}");
+        assert!(plain.headers().get("x-docling-status").is_none(), "to={to}");
+    }
+
+    let fields = vec![
+        ("to", "json"),
+        ("text_layer_only", "true"),
+        ("fail_on_empty_pages", "true"),
+    ];
+    let strict = convert(fields, app.clone()).await;
+    assert_eq!(strict.status(), StatusCode::OK);
+    assert_eq!(strict.headers()["x-docling-status"], "partial_success");
+    let errors: serde_json::Value =
+        serde_json::from_str(strict.headers()["x-docling-errors"].to_str().unwrap()).unwrap();
+    assert_eq!(errors[0]["module_name"], "empty_page");
+    assert_eq!(errors[0]["page_no"], 2);
+}
+
 // ---------------------------------------------------------------------------
 // #1259: upstream docling-serve's chunk routes.
 // ---------------------------------------------------------------------------

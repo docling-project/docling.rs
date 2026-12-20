@@ -99,6 +99,11 @@
 //! - `pdf_report_repairs` — report what the PDF reader repaired to read the
 //!   input (#934): `X-Docling-Pdf-Repairs` on a single response, a
 //!   `pdf_repairs` list on a batch / async item; off by default
+//! - `fail_on_empty_pages` — a PDF/image page that produced no text makes
+//!   the result `partial_success`, one `empty_page` error per page (#1405).
+//!   Empty pages are reported either way: `X-Docling-Empty-Pages` (their
+//!   1-based numbers) on a single response, `pages` (route, characters,
+//!   OCR score per page) and `empty_pages` on a batch / async item
 //!
 //! A conversion that needed OCR says whether it had it (#1210):
 //! `X-Docling-Ocr-Status: available | unavailable` on a single response (the
@@ -1696,7 +1701,9 @@ enum JobState {
     /// Waiting for a conversion slot (the shared semaphore).
     Pending,
     Started,
-    Success(StoredResponse),
+    /// Boxed: the stored response is several hundred bytes, the other
+    /// states a few.
+    Success(Box<StoredResponse>),
     /// The HTTP status the sync endpoint would have answered with, the
     /// error message, and its `code` when it has one (#636).
     Failure(StatusCode, String, Option<&'static str>),
@@ -1849,7 +1856,7 @@ where
         drop(permit);
         if let Some(job) = st.jobs.lock().unwrap().get_mut(&job_id) {
             job.state = match outcome {
-                Ok(stored) => JobState::Success(stored),
+                Ok(stored) => JobState::Success(Box::new(stored)),
                 Err(e) => {
                     let code = api_error_code(&e);
                     let (status, msg) = api_error_parts(e);
@@ -1931,6 +1938,7 @@ async fn job_result(
                 redaction: stored.redaction.clone(),
                 pdf_repairs: stored.pdf_repairs.clone(),
                 ocr_status: stored.ocr_status.clone(),
+                pages: stored.pages.clone(),
                 body: stored.body.clone(),
             }
             .into_response(),
@@ -1955,6 +1963,9 @@ struct StoredResponse {
     /// The `X-Docling-Ocr-Status` headers (#1210), when the conversion
     /// asked for OCR: the tag, and the load error when it was unavailable.
     ocr_status: Option<Vec<(&'static str, header::HeaderValue)>>,
+    /// Each page's outcome (#1405), whose empty pages become
+    /// `X-Docling-Empty-Pages`.
+    pages: Vec<docling::PageReport>,
     body: Vec<u8>,
     /// The problems the conversion survived (#497) — a non-empty list is a
     /// `partial_success`, announced in `X-Docling-Status` / `X-Docling-Errors`
@@ -1972,6 +1983,7 @@ impl StoredResponse {
                 redaction: None,
                 pdf_repairs: None,
                 ocr_status: None,
+                pages: Vec::new(),
             };
             response.headers_mut().insert(
                 "x-docling-status",
@@ -2000,8 +2012,22 @@ impl StoredResponse {
         for (name, v) in self.ocr_status.into_iter().flatten() {
             response.headers_mut().insert(name, v);
         }
+        if let Some(v) = empty_pages_header(&self.pages) {
+            response.headers_mut().insert("x-docling-empty-pages", v);
+        }
         response
     }
+}
+
+/// `X-Docling-Empty-Pages` (#1405): the comma-separated 1-based numbers of
+/// the pages that produced no text, when there are any.
+fn empty_pages_header(pages: &[docling::PageReport]) -> Option<header::HeaderValue> {
+    let empty = docling::empty_pages(pages);
+    if empty.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = empty.iter().map(usize::to_string).collect();
+    header::HeaderValue::from_str(&list.join(",")).ok()
 }
 
 /// Convert one or more sources on the current (blocking) thread and serialize
@@ -2058,6 +2084,7 @@ fn run_conversion(
                 redaction: None,
                 pdf_repairs: None,
                 ocr_status: None,
+                pages: Vec::new(),
                 body: serde_json::to_vec_pretty(&json!({ "pages": pages }))
                     .expect("page JSON serializes"),
             });
@@ -2068,6 +2095,7 @@ fn run_conversion(
         stored.redaction = converted.redaction_header();
         stored.pdf_repairs = converted.pdf_repairs_header();
         stored.ocr_status = converted.ocr_status_headers();
+        stored.pages = converted.pages;
         stored.errors = converted.errors;
         return Ok(stored);
     }
@@ -2122,6 +2150,7 @@ fn run_conversion(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         body: serde_json::to_vec_pretty(&json!({ "results": items }))
             .expect("batch JSON serializes"),
     })
@@ -2227,6 +2256,7 @@ fn run_conversion_to_target(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         // Upstream's RemoteTargetResult is the bare kind ("no content, the
         // result has been pushed to a remote target"); the credential-free
         // target display and per-item outcomes ride along as extra keys.
@@ -2365,6 +2395,7 @@ fn run_conversion_to_zip(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         body: docling::dclx::zip_bytes(entry_refs),
     })
 }
@@ -2451,6 +2482,7 @@ fn run_conversion_to_put(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         // The echoed target drops the query string: pre-signed URLs carry
         // their signature there, and the ack may transit logs and proxies.
         body: serde_json::to_vec_pretty(&json!({
@@ -2687,6 +2719,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: markdown_string(state, document, image_mode, options).into_bytes(),
         },
         "json" => {
@@ -2709,6 +2742,7 @@ fn render_stored(
                 redaction: None,
                 pdf_repairs: None,
                 ocr_status: None,
+                pages: Vec::new(),
                 body,
             }
         }
@@ -2731,6 +2765,7 @@ fn render_stored(
                 redaction: None,
                 pdf_repairs: None,
                 ocr_status: None,
+                pages: Vec::new(),
                 body: serde_json::to_vec(&records).expect("chunk records serialize"),
             }
         }
@@ -2745,6 +2780,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: docling::dclx::to_dclx_bytes(document),
         },
         // #317: a text body like Markdown (no download disposition).
@@ -2756,6 +2792,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: document.export_to_latex().into_bytes(),
         },
         // #1226: Typst body markup, a text body like LaTeX; pictures are
@@ -2768,6 +2805,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: document.export_to_typst().into_bytes(),
         },
         // #613: docling's `--to text`, a text body like Markdown.
@@ -2779,6 +2817,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: text_string(state, document, options).into_bytes(),
         },
         // #614: docling's `--to vtt`, a text body like Markdown.
@@ -2790,6 +2829,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: document.export_to_vtt().into_bytes(),
         },
         // #515: Pandoc's AST, for `pandoc -f json`; pictures follow
@@ -2802,6 +2842,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: pandoc_string(document, image_mode, options).into_bytes(),
         },
         // #492: docling-core's HTML serializer; pictures follow `images`
@@ -2814,6 +2855,7 @@ fn render_stored(
             redaction: None,
             pdf_repairs: None,
             ocr_status: None,
+            pages: Vec::new(),
             body: html_string(document, image_mode).into_bytes(),
         },
         _ => unreachable!("validated above"),
@@ -2836,6 +2878,11 @@ fn mark_partial(item: &mut serde_json::Value, converted: &Converted) {
     }
     if let Some(ocr) = &converted.ocr_status {
         item["ocr_status"] = json!(ocr);
+    }
+    // Each page's outcome (#1405), for the paged formats.
+    if !converted.pages.is_empty() {
+        item["pages"] = converted.pages.iter().map(|p| p.to_json()).collect();
+        item["empty_pages"] = json!(docling::empty_pages(&converted.pages));
     }
 }
 
@@ -3045,6 +3092,7 @@ fn text_batch(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
         body: body.into_bytes(),
     }
 }
@@ -3452,6 +3500,9 @@ struct Converted {
     /// `X-Docling-Ocr-Status` on a single response, `ocr_status` on a batch
     /// / async item; `None` when nothing asked for OCR.
     ocr_status: Option<docling_core::OcrStatus>,
+    /// Each page's outcome (#1405) — `X-Docling-Empty-Pages` on a single
+    /// response, `pages` / `empty_pages` on a batch / async item.
+    pages: Vec<docling::PageReport>,
 }
 
 impl Converted {
@@ -3618,6 +3669,7 @@ fn convert_document_inner(
                     redaction,
                     pdf_repairs: None,
                     ocr_status: None,
+                    pages: Vec::new(),
                 })
             });
     }
@@ -3700,6 +3752,7 @@ fn convert_document_inner(
                             redaction: None,
                             pdf_repairs: None,
                             ocr_status: None,
+                            pages: Vec::new(),
                         }
                     }),
                 _ => pipeline
@@ -3710,6 +3763,7 @@ fn convert_document_inner(
                         redaction: None,
                         pdf_repairs: None,
                         ocr_status: None,
+                        pages: Vec::new(),
                     }),
             };
             pipeline.set_progress(None);
@@ -3750,6 +3804,15 @@ fn convert_document_inner(
                 && finish.reports_pdf_repairs())
             .then(|| docling::pdf_repairs(&source.bytes));
             converted.ocr_status = reporter.take_ocr_status();
+            // Each page's outcome (#1405), off the finished document — the
+            // warm pipeline bypasses `convert`, which reports it otherwise.
+            converted.pages = docling::page_reports(&converted.document, source.format);
+            if finish.fails_on_empty_pages() {
+                let empty = converted.pages.iter().filter(|p| p.is_empty());
+                converted
+                    .errors
+                    .extend(empty.map(docling::ErrorItem::empty_page));
+            }
             Ok(converted)
         }
         _ => {
@@ -3762,6 +3825,7 @@ fn convert_document_inner(
                     redaction: r.redaction,
                     pdf_repairs: r.pdf_repairs,
                     ocr_status: r.ocr_status,
+                    pages: r.pages,
                 })
                 .map_err(|e| conversion_api_error(&e))
         }
@@ -4087,6 +4151,7 @@ fn stream_one(
                 }
                 let repairs = converted.pdf_repairs_header();
                 let ocr = converted.ocr_status_headers();
+                let empty_pages = empty_pages_header(&converted.pages);
                 let mut doc = converted.document;
                 doc.strict_markdown = options.convert.strict.unwrap_or(st.cfg.strict);
                 doc.page_break_placeholder = options.convert.page_break_placeholder.clone();
@@ -4107,6 +4172,9 @@ fn stream_one(
                         headers.push(("x-docling-pdf-repairs", v));
                     }
                     headers.extend(ocr.into_iter().flatten());
+                    if let Some(v) = empty_pages {
+                        headers.push(("x-docling-empty-pages", v));
+                    }
                 }
                 tx.send(Ok((md, headers)))
             }
