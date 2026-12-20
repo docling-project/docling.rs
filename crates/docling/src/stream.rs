@@ -37,6 +37,41 @@ pub struct MarkdownStream {
     /// `None` only transiently inside `Drop`, to disconnect before joining.
     rx: Option<Receiver<Result<String, ConversionError>>>,
     handle: Option<JoinHandle<()>>,
+    /// The per-page report (#1405), written by the producer once the
+    /// conversion finished.
+    pages: PageSlot,
+}
+
+/// Where the producer leaves the stream's page report.
+type PageSlot = std::sync::Arc<std::sync::Mutex<Vec<crate::PageReport>>>;
+
+impl MarkdownStream {
+    /// Each converted page's outcome (#1405) — see
+    /// [`ConversionResult::pages`](crate::ConversionResult::pages) — once
+    /// the stream has ended (empty before, and for an input that is not
+    /// paged). The streamed PDF path emits pages before any confidence
+    /// report exists, so its routes are
+    /// [`PageRoute::Unknown`](crate::PageRoute::Unknown); the character
+    /// counts, and so the empty pages, are exact.
+    pub fn pages(&self) -> Vec<crate::PageReport> {
+        self.pages
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
+    /// The 1-based numbers of the pages that produced no text (#1405),
+    /// once the stream has ended.
+    pub fn empty_pages(&self) -> Vec<usize> {
+        crate::empty_pages(&self.pages())
+    }
+}
+
+fn store_pages(slot: &PageSlot, pages: Vec<crate::PageReport>) {
+    match slot.lock() {
+        Ok(mut p) => *p = pages,
+        Err(poisoned) => *poisoned.into_inner() = pages,
+    }
 }
 
 impl Iterator for MarkdownStream {
@@ -145,6 +180,8 @@ pub(crate) fn spawn(
     options: MarkdownExportOptions,
 ) -> MarkdownStream {
     let (tx, rx) = sync_channel::<Result<String, ConversionError>>(CHANNEL_DEPTH);
+    let pages = PageSlot::default();
+    let slot = pages.clone();
     let handle = std::thread::spawn(move || match source.format {
         // PDF is the format with internal page-level parallelism, so it gets the
         // true streaming path: emit each page's Markdown in order as it completes.
@@ -172,16 +209,18 @@ pub(crate) fn spawn(
                 &options,
                 &tx,
                 &reporter,
+                &slot,
             )
         }
         // Every other backend builds the whole `DoclingDocument` synchronously, so
         // there is no latency to stream away; serialize it through the same chunk
         // API for a uniform interface (one chunk plus the trailing newline).
-        _ => run_buffered(converter, source, &options, &tx),
+        _ => run_buffered(converter, source, &options, &tx, &slot),
     });
     MarkdownStream {
         rx: Some(rx),
         handle: Some(handle),
+        pages,
     }
 }
 
@@ -234,8 +273,11 @@ fn run_pdf(
     options: &MarkdownExportOptions,
     tx: &std::sync::mpsc::SyncSender<Result<String, ConversionError>>,
     reporter: &std::sync::Arc<crate::progress::ProgressReporter>,
+    pages: &PageSlot,
 ) {
     reporter.document_started();
+    // Each page's text, counted batch by batch as it is emitted (#1405).
+    let mut page_text = crate::pages::PageTextCounter::default();
     // The PII pass (#621) on the streaming path: one `Redactor` across the
     // page batches, so pseudonym numbering follows document order exactly
     // as the buffered pass numbers it. `BoxOut` needs the OCR pipeline,
@@ -331,6 +373,7 @@ fn run_pdf(
             if !settings.keep_picture_images {
                 crate::converter::strip_picture_images_in(&mut nodes);
             }
+            page_text.push(&nodes);
             let chunk = streamer.push(&nodes, &links);
             // Referenced mode: this push's images hit the disk as its Markdown is
             // emitted, keeping ~one page batch of image bytes resident. A write
@@ -350,6 +393,9 @@ fn run_pdf(
 
     match result {
         Ok(completion) => {
+            // Before the tail goes out, so a consumer that has read the
+            // last chunk finds the report in place.
+            store_pages(pages, page_text.finish(None));
             let tail = streamer.finish();
             if !tail.is_empty() {
                 let _ = tx.send(Ok(tail));
@@ -388,10 +434,14 @@ fn run_buffered(
     source: SourceDocument,
     options: &MarkdownExportOptions,
     tx: &std::sync::mpsc::SyncSender<Result<String, ConversionError>>,
+    pages: &PageSlot,
 ) {
     let settings = converter.stream_settings();
     let doc = match converter.convert(source) {
-        Ok(result) => result.document,
+        Ok(result) => {
+            store_pages(pages, result.pages);
+            result.document
+        }
         Err(e) => {
             let _ = tx.send(Err(e));
             return;
@@ -438,6 +488,7 @@ mod tests {
         let mut stream = MarkdownStream {
             rx: Some(rx),
             handle: Some(handle),
+            pages: PageSlot::default(),
         };
         assert_eq!(stream.next().unwrap().unwrap(), "a chunk");
         let err = stream
@@ -461,6 +512,7 @@ mod tests {
         let mut stream = MarkdownStream {
             rx: Some(rx),
             handle: Some(handle),
+            pages: PageSlot::default(),
         };
         assert_eq!(stream.next().unwrap().unwrap(), "only chunk");
         assert!(stream.next().is_none());

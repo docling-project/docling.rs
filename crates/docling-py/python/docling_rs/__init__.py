@@ -233,7 +233,13 @@ class ConversionResult:
     origin), recognition ``confidence``, ``from_ocr=True`` — the ``from_ocr``
     cells of docling's ``generate_parsed_pages``; pages read from their text
     layer have no entry, and a conversion without the pipeline has ``{}``.
-    :meth:`textline_cells` reads one page."""
+    :meth:`textline_cells` reads one page. ``.pages`` (#1405) is each
+    converted page's outcome for a PDF, image, METS or DjVu input —
+    ``[{"page_no": 2, "route": "ocr", "chars": 0, "ocr_score": None, "parse_score": None}]``,
+    ``route`` one of ``"text_layer"``, ``"ocr"``, ``"mixed"``, ``"none"``,
+    ``"unknown"`` — and ``[]`` for every other input; ``.empty_pages`` lists
+    the 1-based pages that produced no text (a blank or unreadable page),
+    which the status reports only with ``fail_on_empty_pages=True``."""
 
     def __init__(
         self,
@@ -248,6 +254,7 @@ class ConversionResult:
         ocr_status: Optional[str] = None,
         ocr_unavailable_reason: Optional[str] = None,
         ocr_cells: Optional[Dict[int, List[TextLineCell]]] = None,
+        pages: Optional[List[Dict[str, Any]]] = None,
     ):
         self.status = ConversionStatus(status)
         self.document = document
@@ -260,6 +267,12 @@ class ConversionResult:
         self.ocr_status = ocr_status
         self.ocr_unavailable_reason = ocr_unavailable_reason
         self.ocr_cells = dict(ocr_cells) if ocr_cells is not None else {}
+        self.pages = list(pages) if pages is not None else []
+
+    @property
+    def empty_pages(self) -> List[int]:
+        """The 1-based numbers of the pages that produced no text (#1405)."""
+        return [p["page_no"] for p in self.pages if p.get("chars") == 0]
 
     def textline_cells(self, page_no: int) -> List[TextLineCell]:
         """The OCR'd text-line cells of the 1-based page ``page_no``, in
@@ -362,6 +375,11 @@ class DocumentConverter:
       (#921): ``„ “ ‚ ‘``, en/em dashes, ``…``. ``None`` folds it to ASCII
       like docling-parse's sanitizer unless ``DOCLING_RS_PDF_KEEP_TYPOGRAPHY``
       is set.
+    * ``fail_on_empty_pages`` — a PDF/image page that produced no text (a
+      blank or unreadable page) makes the result ``PARTIAL_SUCCESS`` with one
+      ``empty_page`` error per page (#1405). ``None`` = off unless
+      ``DOCLING_RS_FAIL_ON_EMPTY_PAGES`` is set; ``result.pages`` /
+      ``result.empty_pages`` report every page either way.
     * ``pdf_report_repairs`` — report what the PDF reader repaired to read the
       input (#934) on ``result.pdf_repairs``: streams whose ``/Length`` misses
       their ``endstream``, a padded xref. ``None`` = off unless
@@ -618,6 +636,7 @@ class DocumentConverter:
         pdf_word_gap: Optional[Union[str, float]] = None,
         pdf_keep_typography: Optional[bool] = None,
         pdf_report_repairs: Optional[bool] = None,
+        fail_on_empty_pages: Optional[bool] = None,
         ocr_textline_orientation: Optional[bool] = None,
         ocr_engine: Optional[str] = None,
         skip_empty_cells: bool = False,
@@ -922,6 +941,7 @@ class DocumentConverter:
             pdf_word_gap=None if pdf_word_gap is None else str(pdf_word_gap),
             pdf_keep_typography=pdf_keep_typography,
             pdf_report_repairs=pdf_report_repairs,
+            fail_on_empty_pages=fail_on_empty_pages,
             ocr_textline_orientation=ocr_textline_orientation,
             ocr_engine=ocr_engine,
             skip_empty_cells=skip_empty_cells,
@@ -1507,6 +1527,7 @@ def _wrap(native) -> ConversionResult:
         getattr(native, "ocr_status", None),
         getattr(native, "ocr_unavailable_reason", None),
         _ocr_cells(getattr(native, "ocr_cells_json", None)),
+        json.loads(getattr(native, "pages_json", None) or "[]"),
     )
 
 

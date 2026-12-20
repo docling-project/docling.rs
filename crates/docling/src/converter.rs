@@ -348,6 +348,9 @@ pub struct DocumentConverter {
     /// Report the PDF reader's repairs on the result (#934); `None` = the
     /// environment's default. See [`Self::pdf_report_repairs`].
     pdf_report_repairs: Option<bool>,
+    /// Record a page that produced no text as a conversion error (#1405);
+    /// `None` = the environment's default. See [`Self::fail_on_empty_pages`].
+    fail_on_empty_pages: Option<bool>,
     /// RapidOCR's line orientation handling (#666); `None` = the
     /// environment's default. See [`Self::ocr_textline_orientation`].
     ocr_textline_orientation: Option<bool>,
@@ -723,6 +726,7 @@ impl Default for DocumentConverter {
             pdf_word_gap: None,
             pdf_keep_typography: None,
             pdf_report_repairs: None,
+            fail_on_empty_pages: None,
             ocr_textline_orientation: None,
             images_scale: None,
             generate_page_images: false,
@@ -2661,6 +2665,30 @@ impl DocumentConverter {
             .unwrap_or_else(|| docling_core::env::flag("DOCLING_RS_PDF_REPORT_REPAIRS"))
     }
 
+    /// Treat a page that produced no text as a problem (#1405): each such
+    /// page of a PDF, image, METS or DjVu input becomes an
+    /// [`ErrorItem::empty_page`](crate::ErrorItem::empty_page) and the
+    /// conversion a `partial_success`, so a pipeline that must never index
+    /// a silent gap can refuse the document. Off by default (also
+    /// `DOCLING_RS_FAIL_ON_EMPTY_PAGES`): a blank page can be legitimate (a
+    /// separator sheet), and the result's
+    /// [`pages`](crate::ConversionResult::pages) /
+    /// [`empty_pages`](crate::ConversionResult::empty_pages) report it
+    /// either way.
+    pub fn fail_on_empty_pages(mut self, fail: bool) -> Self {
+        self.fail_on_empty_pages = Some(fail);
+        self
+    }
+
+    /// Whether this converter records empty pages as errors (#1405) —
+    /// [`Self::fail_on_empty_pages`], else `DOCLING_RS_FAIL_ON_EMPTY_PAGES`.
+    /// For callers that convert on a pipeline of their own (the CLI batch,
+    /// docling-serve, the streamed Markdown) and check the pages themselves.
+    pub fn fails_on_empty_pages(&self) -> bool {
+        self.fail_on_empty_pages
+            .unwrap_or_else(|| docling_core::env::flag("DOCLING_RS_FAIL_ON_EMPTY_PAGES"))
+    }
+
     /// The text-layer settings of a text-layer-only conversion (#921).
     #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
     fn pdf_text_options(&self) -> docling_pdf::TextOptions {
@@ -3798,6 +3826,17 @@ impl DocumentConverter {
         // cap, flattened) is a problem the conversion survived — reported
         // like one, so the status and every surface's error list say so.
         errors.extend(document.notices.iter().map(crate::ErrorItem::notice));
+        // Each page's outcome (#1405), read off the finished document; an
+        // empty page is an error only when the caller asked for that.
+        let pages = crate::page_reports(&document, source.format);
+        if self.fails_on_empty_pages() {
+            errors.extend(
+                pages
+                    .iter()
+                    .filter(|p| p.is_empty())
+                    .map(crate::ErrorItem::empty_page),
+            );
+        }
         let status = if errors.is_empty() {
             ConversionStatus::Success
         } else {
@@ -3812,6 +3851,7 @@ impl DocumentConverter {
             pdf_repairs,
             ocr_status: reporter.take_ocr_status(),
             errors,
+            pages,
         })
     }
 }

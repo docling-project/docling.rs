@@ -835,6 +835,20 @@ fn warn_partial(state: &State, source: &SourceDocument, errors: &[docling::Error
     }
 }
 
+/// The pages that produced no text (#1405), to the same log — unless
+/// `fail_on_empty_pages` already made each an error [`warn_partial`] printed.
+fn warn_empty_pages(state: &State, source: &SourceDocument, result: &docling::ConversionResult) {
+    for page in result.pages.iter().filter(|p| p.is_empty()) {
+        let recorded = result
+            .errors
+            .iter()
+            .any(|e| e.module_name == "empty_page" && e.page_no == Some(page.page_no));
+        if !recorded {
+            eprintln!("{}: {}: {}", state.command, source.name, page.describe());
+        }
+    }
+}
+
 fn convert_document(
     state: &State,
     source: &SourceDocument,
@@ -847,6 +861,7 @@ fn convert_document(
     if let Some(vlm) = options.vlm_options().map_err(|e| e.to_string())? {
         let result = docling::vlm::convert_vlm_result(source, &vlm).map_err(|e| e.to_string())?;
         warn_partial(state, source, &result.errors);
+        warn_empty_pages(state, source, &result);
         let mut document = result.document;
         converter.finish_document(&mut document);
         return Ok(document);
@@ -854,6 +869,7 @@ fn convert_document(
     match converter.convert(source.clone()) {
         Ok(result) => {
             warn_partial(state, source, &result.errors);
+            warn_empty_pages(state, source, &result);
             Ok(result.document)
         }
         // No layout model on this machine (the release binaries ship none):

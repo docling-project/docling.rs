@@ -84,6 +84,18 @@ impl ErrorItem {
         }
     }
 
+    /// A page that produced no text (#1405), recorded when the converter
+    /// was asked to [`fail_on_empty_pages`](crate::DocumentConverter::fail_on_empty_pages):
+    /// the conversion is then a `partial_success` naming each such page.
+    pub fn empty_page(report: &crate::PageReport) -> Self {
+        ErrorItem {
+            component_type: "pipeline".into(),
+            module_name: "empty_page".into(),
+            error_message: format!("the page produced no text ({})", report.scores()),
+            page_no: Some(report.page_no),
+        }
+    }
+
     /// The message with its page in front, the way the CLI warns about it.
     pub fn describe(&self) -> String {
         match self.page_no {
@@ -125,4 +137,20 @@ pub struct ConversionResult {
     /// are missing from the document. The stderr warning says the same
     /// once per process; this says it on every conversion it applies to.
     pub ocr_status: Option<docling_core::OcrStatus>,
+    /// Each converted page's outcome (#1405) — the route its text came
+    /// from and how much text it produced — for the paged formats
+    /// ([`crate::pages::reports_pages`]: PDF, images, METS, DjVu); empty for
+    /// every other input. A page with `chars == 0` produced nothing: see
+    /// [`ConversionResult::empty_pages`].
+    pub pages: Vec<crate::PageReport>,
+}
+
+impl ConversionResult {
+    /// The 1-based numbers of the pages that produced no text (#1405) — a
+    /// blank page, or a scan OCR could not read. The status stays
+    /// `Success` unless the converter was asked to
+    /// [`fail_on_empty_pages`](crate::DocumentConverter::fail_on_empty_pages).
+    pub fn empty_pages(&self) -> Vec<usize> {
+        crate::empty_pages(&self.pages)
+    }
 }

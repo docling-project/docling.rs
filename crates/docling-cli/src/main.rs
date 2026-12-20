@@ -19,7 +19,7 @@
 //! the same name): one identifier per line, sorted, for scripts that ask the
 //! binary what it converts instead of hard-coding a list.
 //!
-//! Usage: docling-rs [--strict] [--page-break-placeholder TEXT] [--layers body|all|LIST] [--traverse-pictures] [--to md|json|html|text|dclx|chunks|images|latex|pandoc|typst|vtt] [--pages A-B] [--scale X] [--images MODE] [--input GLOB --output DIR [--jobs N]] [--output-file PATH] [--fetch-images] [--image-sources none|embedded|local|remote] [--image-hosts LIST] [--max-images N] [--max-image-bytes N] [--max-image-total-mb N] [--min-image-bytes N] [--list-attachments] [--no-calendar-invitations] [--skip-empty-cells] [--compact-tables] [--picture-alt-text] [--ebcdic-layout JSON|PATH] [--encoding LABEL] [--ipynb-outputs none|text] [--metadata none|json|frontmatter] [--track-changes accept|reject|all] [--extract-diagrams mermaid|none] [--no-outline-level-headings] [--from FORMAT] [--mime-type TYPE] [--no-url-fetch] [--no-stream] [--progress|--no-progress] [--no-table-former] [--geometric-tables] [--keep-table-regions] [--no-ocr] [--text-layer-only] [--password PASSWORD | --password-file PATH] [--force-full-page-ocr] [--replace-broken-text-layer] [--no-text-panels] [--heading-hierarchy] [--script-positions] [--ocr-lang LANG] [--ocr-engine ppocr|tesseract] [--ocr-mode MODE] [--ocr-scale X] [--pdf-word-gap adaptive|legacy|F] [--pdf-keep-typography] [--pdf-report-repairs] [--ocr-textline-orientation] [--images-scale X] [--page-images] [--chunker hierarchical|hybrid] [--chunk-tokenizer PATH] [--chunk-max-tokens N] [--no-chunk-merge-peers] [--chunk-markdown-tables] [--pipeline standard|vlm] [--vlm-endpoint URL] [--vlm-model NAME] [--vlm-api-key TOKEN] [--vlm-prompt TEXT] [--vlm-max-tokens N] [--asr-model PRESET] [--asr-lang CODE] [--convert-media] [--keep-media] [--keep-source] [--video-frames N|all] [--video-scene-threshold X] [--video-frame-max-side PX] [--video-frame-dedupe N] [--xbrl-taxonomy DIR] [--use-web-browser] [--enrich-picture-classes] [--enrich-code] [--enrich-formula] [--picture-ocr] [--picture-ocr-classes LABELS] [--picture-ocr-min-side N] [--picture-ocr-scale X] [--no-picture-images] [--picture-description] [--picture-description-endpoint URL] [--picture-description-model NAME] [--picture-description-api-key TOKEN] [--picture-description-prompt TEXT] [--picture-description-mode caption|ocr] [--picture-description-concurrency N] [--redact-pii] [--redact-mode label|pseudonym|fixed:TEXT] [--redact-kinds LIST] [--redact-pattern NAME=REGEX]... [--redact-images drop|box_out|keep] [--redact-allow-terms LIST] [--redact-deny-terms LIST] [--redact-allow-pattern REGEX]... [--redact-ner-min-score X] [--document-timeout SECONDS] [--abort-on-error] [--output-dirs auto|flat|mirror] [--archive-merge|--no-archive-merge] <input-file> | - | URL | SOURCE...
+//! Usage: docling-rs [--strict] [--page-break-placeholder TEXT] [--layers body|all|LIST] [--traverse-pictures] [--to md|json|html|text|dclx|chunks|images|latex|pandoc|typst|vtt] [--pages A-B] [--scale X] [--images MODE] [--input GLOB --output DIR [--jobs N]] [--output-file PATH] [--fetch-images] [--image-sources none|embedded|local|remote] [--image-hosts LIST] [--max-images N] [--max-image-bytes N] [--max-image-total-mb N] [--min-image-bytes N] [--list-attachments] [--no-calendar-invitations] [--skip-empty-cells] [--compact-tables] [--picture-alt-text] [--ebcdic-layout JSON|PATH] [--encoding LABEL] [--ipynb-outputs none|text] [--metadata none|json|frontmatter] [--track-changes accept|reject|all] [--extract-diagrams mermaid|none] [--no-outline-level-headings] [--from FORMAT] [--mime-type TYPE] [--no-url-fetch] [--no-stream] [--progress|--no-progress] [--no-table-former] [--geometric-tables] [--keep-table-regions] [--no-ocr] [--text-layer-only] [--password PASSWORD | --password-file PATH] [--force-full-page-ocr] [--replace-broken-text-layer] [--no-text-panels] [--heading-hierarchy] [--script-positions] [--ocr-lang LANG] [--ocr-engine ppocr|tesseract] [--ocr-mode MODE] [--ocr-scale X] [--pdf-word-gap adaptive|legacy|F] [--pdf-keep-typography] [--pdf-report-repairs] [--fail-on-empty-pages] [--ocr-textline-orientation] [--images-scale X] [--page-images] [--chunker hierarchical|hybrid] [--chunk-tokenizer PATH] [--chunk-max-tokens N] [--no-chunk-merge-peers] [--chunk-markdown-tables] [--pipeline standard|vlm] [--vlm-endpoint URL] [--vlm-model NAME] [--vlm-api-key TOKEN] [--vlm-prompt TEXT] [--vlm-max-tokens N] [--asr-model PRESET] [--asr-lang CODE] [--convert-media] [--keep-media] [--keep-source] [--video-frames N|all] [--video-scene-threshold X] [--video-frame-max-side PX] [--video-frame-dedupe N] [--xbrl-taxonomy DIR] [--use-web-browser] [--enrich-picture-classes] [--enrich-code] [--enrich-formula] [--picture-ocr] [--picture-ocr-classes LABELS] [--picture-ocr-min-side N] [--picture-ocr-scale X] [--no-picture-images] [--picture-description] [--picture-description-endpoint URL] [--picture-description-model NAME] [--picture-description-api-key TOKEN] [--picture-description-prompt TEXT] [--picture-description-mode caption|ocr] [--picture-description-concurrency N] [--redact-pii] [--redact-mode label|pseudonym|fixed:TEXT] [--redact-kinds LIST] [--redact-pattern NAME=REGEX]... [--redact-images drop|box_out|keep] [--redact-allow-terms LIST] [--redact-deny-terms LIST] [--redact-allow-pattern REGEX]... [--redact-ner-min-score X] [--document-timeout SECONDS] [--abort-on-error] [--output-dirs auto|flat|mirror] [--archive-merge|--no-archive-merge] <input-file> | - | URL | SOURCE...
 //!   --to FORMAT        repeatable (#491, like Python's `docling convert --to
 //!                      md --to json`): each document converts once and is
 //!                      written in every format named, `<stem>.md` +
@@ -296,6 +296,12 @@
 //!                      print what the PDF reader repaired to read the input
 //!                      (a stream whose /Length misses its endstream, a padded
 //!                      xref) to stderr, one `repaired:` line each (#934)
+//!   --fail-on-empty-pages
+//!                      a PDF/image page that produced no text — a blank or
+//!                      unreadable page — makes the conversion partial and the
+//!                      exit code 1 (the document is still written); without
+//!                      it each such page is a stderr warning and the exit
+//!                      code stays 0 (#1405; DOCLING_RS_FAIL_ON_EMPTY_PAGES)
 //!   --ocr-textline-orientation
 //!                      RapidOCR's line orientation handling (#666): crop each
 //!                      detected line along its rotated rectangle, turn tall
@@ -475,6 +481,29 @@ use docling::{
 };
 
 /// The PII pass's counts for stderr: `EMAIL=2 PHONE=1 (3 spans)` (#621).
+/// The pages that produced no text (#1405), each a stderr warning — unless
+/// the converter already recorded it as an error (`--fail-on-empty-pages`),
+/// which the caller has printed as a partial document. `label` names the
+/// file in a batch. Returns whether any page was empty.
+fn warn_empty_pages(
+    label: Option<&str>,
+    pages: &[docling::PageReport],
+    errors: &[docling::ErrorItem],
+) -> bool {
+    let mut any = false;
+    for page in pages.iter().filter(|p| p.is_empty()) {
+        any = true;
+        let recorded = errors
+            .iter()
+            .any(|e| e.module_name == "empty_page" && e.page_no == Some(page.page_no));
+        if !recorded {
+            let prefix = label.map(|l| format!("{l}: ")).unwrap_or_default();
+            eprintln!("warning: {prefix}{}", page.describe());
+        }
+    }
+    any
+}
+
 fn redaction_summary(report: &docling::RedactionReport) -> String {
     let per_label: Vec<String> = report
         .counts
@@ -729,6 +758,9 @@ PDF / IMAGE PIPELINE
   --pdf-report-repairs    print what the PDF reader repaired to read the input
                           (a stream /Length that misses its endstream, a padded
                           xref) to stderr; off by default
+  --fail-on-empty-pages   exit 1 (document still written) when a PDF/image page
+                          produced no text; without it such pages are only
+                          stderr warnings
   --ocr-textline-orientation
                           RapidOCR's line orientation: oriented crops, 90° turn of
                           tall lines, 0/180 classifier (off by default)
@@ -1107,6 +1139,7 @@ fn main() -> ExitCode {
             // Keep the PDF text layer's typographic punctuation as drawn (#921).
             "--pdf-keep-typography" => opts.pdf_keep_typography = Some(true),
             "--pdf-report-repairs" => opts.pdf_report_repairs = Some(true),
+            "--fail-on-empty-pages" => opts.fail_on_empty_pages = Some(true),
             "--picture-description" => opts.do_picture_description = Some(true),
             "--picture-description-endpoint" => opts.picture_description_endpoint = args.next(),
             "--picture-description-model" => opts.picture_description_model = args.next(),
@@ -1932,8 +1965,13 @@ fn main() -> ExitCode {
     // #77: the remote-VLM pipeline replaces the whole ML stack — convert,
     // then fall through to the regular output selection (md/json/dclx/chunks
     // all work; there is no page-streaming, the endpoint is the bottleneck).
+    // `--fail-on-empty-pages` (#1405): the document is written either way;
+    // an empty page then turns the exit code to 1.
+    let fail_empty_pages = opts
+        .fail_on_empty_pages
+        .unwrap_or_else(|| DocumentConverter::new().fails_on_empty_pages());
     if let Some(vlm) = &vlm {
-        let mut document = match docling::vlm::convert_vlm_result(&source, vlm) {
+        let (mut document, empty) = match docling::vlm::convert_vlm_result(&source, vlm) {
             // A page that failed or came back cut off (#762, #763): the
             // document is written, the pages go to stderr, exit 0 — like the
             // standard pipeline's partial results below.
@@ -1941,7 +1979,8 @@ fn main() -> ExitCode {
                 for problem in &result.errors {
                     eprintln!("warning: partial document: {}", problem.describe());
                 }
-                result.document
+                let empty = warn_empty_pages(None, &result.pages, &result.errors);
+                (result.document, empty)
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -1950,7 +1989,8 @@ fn main() -> ExitCode {
         };
         document.strict_markdown = strict;
         document.page_break_placeholder = page_break_placeholder.clone();
-        return output_document(document, &to, image_mode, &path, &chunk_opts, export);
+        let code = output_document(document, &to, image_mode, &path, &chunk_opts, export);
+        return empty_pages_exit(code, empty && fail_empty_pages);
     }
 
     // Validated above, so this cannot fail; the mapping onto the builder is
@@ -1979,7 +2019,7 @@ fn main() -> ExitCode {
     // path. `--no-stream` opts back into buffering.
     let is_markdown = matches!(to.as_str(), "md" | "markdown");
     if is_markdown && !no_stream {
-        let stream = match converter
+        let mut stream = match converter
             .convert_streaming_with_options(source, &export.md_images(image_mode, "artifacts"))
         {
             Ok(s) => s,
@@ -2003,7 +2043,7 @@ fn main() -> ExitCode {
         let stdout = io::stdout();
         let mut out = io::BufWriter::new(stdout.lock());
         let mut wrote_any = false;
-        for chunk in stream {
+        for chunk in stream.by_ref() {
             match chunk {
                 Ok(s) => {
                     if let Err(e) = out.write_all(s.as_bytes()) {
@@ -2021,7 +2061,8 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     eprintln!("warning: partial document: {msg}");
-                    return ExitCode::SUCCESS;
+                    let empty = warn_empty_pages(None, &stream.pages(), &[]);
+                    return empty_pages_exit(ExitCode::SUCCESS, empty && fail_empty_pages);
                 }
                 Err(e) => {
                     let _ = out.flush();
@@ -2058,23 +2099,27 @@ fn main() -> ExitCode {
             eprintln!("error: writing output: {e}");
             return ExitCode::FAILURE;
         }
+        // The pages the stream produced no text for (#1405), now that it
+        // has ended.
+        let empty = warn_empty_pages(None, &stream.pages(), &[]);
         if image_mode == ImageMode::Referenced {
             eprintln!("referenced images (if any) written to ./artifacts/ as pages completed");
         }
-        return ExitCode::SUCCESS;
+        return empty_pages_exit(ExitCode::SUCCESS, empty && fail_empty_pages);
     }
 
-    let document = match converter.convert(source) {
+    let (document, empty) = match converter.convert(source) {
         Ok(result) => {
             // docling's PARTIAL_SUCCESS (#497): the document is written, the
             // reason goes to stderr, the exit code stays 0.
             for problem in &result.errors {
                 eprintln!("warning: partial document: {}", problem.describe());
             }
+            let empty = warn_empty_pages(None, &result.pages, &result.errors);
             if let Some(report) = &result.redaction {
                 eprintln!("redacted: {}", redaction_summary(report));
             }
-            result.document
+            (result.document, empty)
         }
         Err(e) => {
             if let Some(mut doc) = pdf_text_layer_fallback(
@@ -2093,7 +2138,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    output_document(document, &to, image_mode, &path, &chunk_opts, export)
+    let code = output_document(document, &to, image_mode, &path, &chunk_opts, export);
+    empty_pages_exit(code, empty && fail_empty_pages)
+}
+
+/// `--fail-on-empty-pages` (#1405): a written document whose pages came
+/// out empty exits 1; any other outcome keeps its code.
+fn empty_pages_exit(code: ExitCode, fail: bool) -> ExitCode {
+    if fail && code == ExitCode::SUCCESS {
+        ExitCode::FAILURE
+    } else {
+        code
+    }
 }
 
 /// Launch-blocker fallback: a bare `cargo install docling-cli` ships no ONNX
@@ -3004,6 +3060,7 @@ fn batch_convert_one(
             secs: started.elapsed().as_secs_f64(),
             pages: None,
             partial: Vec::new(),
+            empty_pages: false,
         });
     }
     let source = match (&item.preloaded, &item.entry) {
@@ -3075,6 +3132,7 @@ fn batch_convert_one(
             secs: started.elapsed().as_secs_f64(),
             pages,
             partial: Vec::new(),
+            empty_pages: false,
         });
     }
     // Problems the conversion survived — docling's `ConversionResult.errors`:
@@ -3089,6 +3147,7 @@ fn batch_convert_one(
     // own warning prints once per process, so a batch of scans names each
     // one that came back without it.
     let mut ocr_status = None;
+    let format = source.format;
     let bypasses_converter =
         cfg.vlm.is_some() || matches!(source.format, InputFormat::Pdf | InputFormat::Image);
     let mut document = if let Some(vlm) = &cfg.vlm {
@@ -3159,6 +3218,23 @@ fn batch_convert_one(
              missing"
         );
     }
+    // The pages that produced no text (#1405), read off the document every
+    // branch ends with (the warm pipeline bypasses `convert`): a warning
+    // each, or under `--fail-on-empty-pages` a problem that makes the file
+    // partial (the converter branch has recorded those already).
+    let page_reports = docling::page_reports(&document, format);
+    let fail_empty_pages =
+        converter.fails_on_empty_pages() && page_reports.iter().any(|p| p.is_empty());
+    if converter.fails_on_empty_pages() {
+        for page in page_reports.iter().filter(|p| p.is_empty()) {
+            let problem = docling::ErrorItem::empty_page(page).describe();
+            if !partial.contains(&problem) {
+                partial.push(problem);
+            }
+        }
+    } else {
+        warn_empty_pages(Some(&label), &page_reports, &[]);
+    }
     if bypasses_converter {
         redaction = converter.redact(&mut document).map_err(|e| e.to_string())?;
         // The document-level settings `convert` ends with: without them a
@@ -3177,6 +3253,7 @@ fn batch_convert_one(
         secs: started.elapsed().as_secs_f64(),
         pages,
         partial,
+        empty_pages: fail_empty_pages,
     })
 }
 
@@ -3332,6 +3409,9 @@ struct BatchOutcome {
     secs: f64,
     pages: Option<usize>,
     partial: Vec<String>,
+    /// Pages came out empty under `--fail-on-empty-pages` (#1405): the
+    /// batch then exits 1.
+    empty_pages: bool,
 }
 
 /// `--output-file PATH` (#611): docling's checks first, in its order and
@@ -3419,7 +3499,8 @@ fn write_output_file(
                 target.display(),
                 outcome.secs
             );
-            ExitCode::SUCCESS
+            // `--fail-on-empty-pages` (#1405): written, but exit 1.
+            empty_pages_exit(ExitCode::SUCCESS, outcome.empty_pages)
         }
         Err(e) => {
             eprintln!("error: {}: {e}", item.label());
@@ -3473,6 +3554,8 @@ fn run_batch(
     let failed = AtomicUsize::new(0);
     let succeeded = AtomicUsize::new(0);
     let partial = AtomicUsize::new(0);
+    // Files with empty pages under `--fail-on-empty-pages` (#1405).
+    let empty_files = AtomicUsize::new(0);
     // Fail fast on a broken execution provider: an explicit DOCLING_RS_EP
     // whose runtime libraries are missing fails *every* PDF/image identically
     // — the first such error aborts the rest of the batch instead of
@@ -3526,7 +3609,11 @@ fn run_batch(
                             secs,
                             pages,
                             partial: problems,
+                            empty_pages,
                         }) => {
+                            if empty_pages {
+                                empty_files.fetch_add(1, Ordering::Relaxed);
+                            }
                             let shown = outs
                                 .iter()
                                 .map(|o| o.display().to_string())
@@ -3621,7 +3708,7 @@ fn run_batch(
         ));
     }
     eprintln!("{summary}");
-    if nf > 0 {
+    if nf > 0 || empty_files.load(Ordering::Relaxed) > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

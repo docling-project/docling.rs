@@ -1049,6 +1049,8 @@ class BaseConverter:
         self.config: Dict[str, Any] = dict(config or {})
         self.llm_service = None
         self.page_count: Optional[int] = None
+        # Pages of the last conversion that produced no text (#1405).
+        self.empty_pages: List[int] = []
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError
@@ -1105,6 +1107,15 @@ class PdfConverter(BaseConverter):
             if tmp:
                 os.unlink(tmp)
         document = result.document
+        # #1405: a page that produced no text is said, not silently empty.
+        self.empty_pages = list(getattr(result, "empty_pages", None) or [])
+        if self.empty_pages:
+            from ..markitdown import describe_empty_pages
+
+            warnings.warn(
+                f"{describe_empty_pages(result.pages)}; converter.empty_pages lists them",
+                stacklevel=2,
+            )
         options = dict(self.config)
         options["keep_pages"] = self._keep
         options.setdefault("extract_images", True)

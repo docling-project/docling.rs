@@ -475,6 +475,9 @@ pub fn convert_vlm_result(
     } else {
         ConversionStatus::PartialSuccess
     };
+    // Each page's outcome (#1405): the VLM records no scores, so every
+    // route is `unknown`, but an empty page still shows.
+    let pages = crate::page_reports(&doc, source.format);
     Ok(ConversionResult {
         document: doc,
         status,
@@ -484,6 +487,7 @@ pub fn convert_vlm_result(
         redaction: None,
         pdf_repairs: None,
         ocr_status: None,
+        pages,
     })
 }
 

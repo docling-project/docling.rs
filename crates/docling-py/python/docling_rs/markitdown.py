@@ -152,12 +152,30 @@ class DocumentConverterResult:
     """The result of a conversion — MarkItDown's ``DocumentConverterResult``:
     ``markdown`` (also ``text_content``, MarkItDown's soft-deprecated alias,
     and ``str(result)``) and an optional ``title``. docling.rs adds
-    ``document``, the converted ``DoclingDocument`` (``None`` for a ZIP)."""
+    ``document``, the converted ``DoclingDocument`` (``None`` for a ZIP),
+    ``pages`` — each page's outcome for a PDF or image, ``[{"page_no",
+    "route", "chars", "ocr_score", "parse_score"}]`` (#1405) — and ``empty_pages``, the
+    1-based pages that produced no text, which the conversion also reports
+    as a :class:`UserWarning` (MarkItDown returns a blank or unreadable page
+    as silently empty Markdown)."""
 
-    def __init__(self, markdown: str, *, title: Optional[str] = None, document: Any = None):
+    def __init__(
+        self,
+        markdown: str,
+        *,
+        title: Optional[str] = None,
+        document: Any = None,
+        pages: Optional[List[Dict[str, Any]]] = None,
+    ):
         self.markdown = markdown
         self.title = title
         self.document = document
+        self.pages = list(pages) if pages else []
+
+    @property
+    def empty_pages(self) -> List[int]:
+        """The 1-based numbers of the pages that produced no text (#1405)."""
+        return [p["page_no"] for p in self.pages if p.get("chars") == 0]
 
     @property
     def text_content(self) -> str:
@@ -170,6 +188,30 @@ class DocumentConverterResult:
 
     def __str__(self) -> str:
         return self.markdown
+
+
+def describe_empty_pages(pages: Iterable[Dict[str, Any]]) -> str:
+    """The engine's one-line description of each page that produced no text
+    (#1405), ``"page 2 produced no text (route: none, ocr_score: n/a,
+    parse_score: n/a)"``, joined with ``"; "``; ``""`` when there is none."""
+
+    def score(value: Any) -> str:
+        return "n/a" if value is None else f"{value:.2f}"
+
+    return "; ".join(
+        f"page {p['page_no']} produced no text (route: {p.get('route')}, "
+        f"ocr_score: {score(p.get('ocr_score'))}, parse_score: {score(p.get('parse_score'))})"
+        for p in pages
+        if p.get("chars") == 0
+    )
+
+
+def _warn_empty_pages(name: str, result: Any) -> None:
+    """#1405: a page that produced no text is a warning, not silence — the
+    failure shape MarkItDown has for scans (empty Markdown, success)."""
+    described = describe_empty_pages(getattr(result, "pages", None) or [])
+    if described:
+        warnings.warn(f"{name}: {described}; result.empty_pages lists them", stacklevel=5)
 
 
 class MarkItDownException(Exception):
@@ -1081,7 +1123,9 @@ class MarkItDown:
         if _youtube_video_id(info.url) and title == "YouTube":
             # MarkItDown's title is the video's, not the `# YouTube` head.
             title = _section_after_title(document)
-        return DocumentConverterResult(markdown, title=title, document=document)
+        return DocumentConverterResult(
+            markdown, title=title, document=document, pages=getattr(result, "pages", None)
+        )
 
     def _run(self, name: str, ext: str, path: Optional[str], data: Optional[bytes], info: StreamInfo) -> Any:
         """One engine conversion, with MarkItDown's exceptions; a PDF whose
@@ -1126,6 +1170,7 @@ class MarkItDown:
             ) from e
         if result.status == "failure":
             raise FileConversionException(f"{info.filename or name}: conversion failed")
+        _warn_empty_pages(info.filename or name, result)
         return result
 
     def _convert_zip(self, filename: str, data: bytes, keep_data_uris: bool) -> DocumentConverterResult:

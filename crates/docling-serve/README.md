@@ -55,7 +55,11 @@ with per-item status. PDF/image
 responses carry a conversion-confidence report (docling-serve v1.25 parity):
 an `X-Docling-Confidence` summary header (grades `poor`/`fair`/`good`/
 `excellent` + layout/OCR/parse scores) on every format, and the full per-page
-report under a top-level `confidence` key in `to=json` bodies. A started
+report under a top-level `confidence` key in `to=json` bodies. A page that
+produced no text (a blank or unreadable page) is named in
+`X-Docling-Empty-Pages` (1-based numbers; `pages` with each page's route,
+characters and OCR score, and `empty_pages`, on a batch / async item);
+`fail_on_empty_pages=true` makes it a `partial_success` (#1405). A started
 job's `/v1/status/{id}` carries a `progress` object (#783): the document
 under way (`document_index` of `documents_total`, `document_name`), its
 `completed_pages` / `total_pages` and, during a picture pass, `enrichment`

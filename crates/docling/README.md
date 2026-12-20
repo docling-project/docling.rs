@@ -501,6 +501,25 @@ says why (#1210) — `result.ocr_status` is `None` when nothing needed OCR,
 not (Python `result.ocr_status`, Node `ocrStatus`, serve
 `X-Docling-Ocr-Status`).
 
+A page that produced no text — a blank page, a scan OCR could not read —
+is reported, not silently empty (#1405): `result.pages` holds each page of a
+PDF, image, METS or DjVu input with the route its text came from
+(`PageRoute::TextLayer` / `Ocr` / `Mixed` / `None` / `Unknown`), its
+character count and OCR score, and `result.empty_pages()` the pages with no
+text. The status stays `Success` unless the converter was built with
+`.fail_on_empty_pages(true)` (`--fail-on-empty-pages`,
+`DOCLING_RS_FAIL_ON_EMPTY_PAGES`), which records one
+`ErrorItem::empty_page` per page (`PartialSuccess`); the streamed Markdown
+reports the same once it ends (`MarkdownStream::empty_pages()`), and
+`docling::page_reports(&doc, format)` reads it off any converted document:
+
+```rust
+let result = DocumentConverter::new().convert(SourceDocument::from_file("scan.pdf")?)?;
+for page in result.empty_pages() {
+    eprintln!("page {page} produced no text");
+}
+```
+
 The PDF reader repairs what it can — a stream whose `/Length` overstates or
 understates its data is read from its `endstream` boundary — and says
 nothing about it. A caller that must refuse repaired sources asks (#934):

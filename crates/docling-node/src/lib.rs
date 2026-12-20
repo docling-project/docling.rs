@@ -149,6 +149,12 @@ pub struct ConverterOptions {
     /// `endstream`, a padded xref. Off by default (also
     /// `DOCLING_RS_PDF_REPORT_REPAIRS`); the conversion is unchanged.
     pub pdf_report_repairs: Option<bool>,
+    /// Record a page that produced no text — a blank or unreadable page of
+    /// a PDF, image, METS or DjVu input — as an error, making the result a
+    /// `"partial_success"` (#1405). Off by default (also
+    /// `DOCLING_RS_FAIL_ON_EMPTY_PAGES`); the result's `pages` /
+    /// `emptyPages` report every page either way.
+    pub fail_on_empty_pages: Option<bool>,
     /// RapidOCR's text-line orientation handling (#666): oriented line
     /// crops, tall lines turned 90°, upside-down lines turned by the 0/180
     /// classifier (`.models/ocr_textline_ori.onnx`). Unset = off unless
@@ -563,6 +569,8 @@ pub struct ConvertOptions {
     pub pdf_keep_typography: Option<bool>,
     /// Report the PDF reader's repairs (#934). See [`ConverterOptions`].
     pub pdf_report_repairs: Option<bool>,
+    /// Record empty pages as errors (#1405). See [`ConverterOptions`].
+    pub fail_on_empty_pages: Option<bool>,
     /// RapidOCR's text-line orientation handling (#666). See
     /// [`ConverterOptions`].
     pub ocr_textline_orientation: Option<bool>,
@@ -794,6 +802,41 @@ pub struct ConvertResult {
     pub ocr_status: Option<String>,
     /// The load error behind an `"unavailable"` `ocrStatus`.
     pub ocr_unavailable_reason: Option<String>,
+    /// Each converted page's outcome (#1405) for a PDF, image, METS or DjVu
+    /// input; empty for every other input.
+    pub pages: Vec<PageReportItem>,
+    /// The 1-based pages that produced no text — a blank or unreadable page;
+    /// the status reports them only with `failOnEmptyPages`.
+    pub empty_pages: Vec<u32>,
+}
+
+/// One converted page's outcome (#1405).
+#[napi(object)]
+pub struct PageReportItem {
+    /// The real 1-based page number.
+    pub page_no: u32,
+    /// Where its text came from: `"text_layer"` | `"ocr"` | `"mixed"` |
+    /// `"none"` | `"unknown"` (no scores recorded: the VLM pipeline).
+    pub route: String,
+    /// Non-whitespace characters of the page's text; `0` = an empty page.
+    pub chars: u32,
+    /// The mean OCR recognition confidence, when OCR read anything.
+    pub ocr_score: Option<f64>,
+    /// The text-layer quality, when the page had a text layer.
+    pub parse_score: Option<f64>,
+}
+
+fn page_report_items(pages: &[docling::PageReport]) -> Vec<PageReportItem> {
+    pages
+        .iter()
+        .map(|p| PageReportItem {
+            page_no: p.page_no as u32,
+            route: p.route.as_str().to_string(),
+            chars: u32::try_from(p.chars).unwrap_or(u32::MAX),
+            ocr_score: p.ocr_score,
+            parse_score: p.parse_score,
+        })
+        .collect()
 }
 
 /// One repair the PDF reader made to read the input (#934).
@@ -974,6 +1017,7 @@ pub struct RawResult {
     redaction: Option<docling::RedactionReport>,
     pdf_repairs: Option<Vec<docling::PdfRepair>>,
     ocr_status: Option<docling::OcrStatus>,
+    pages: Vec<docling::PageReport>,
 }
 
 impl RawResult {
@@ -988,6 +1032,11 @@ impl RawResult {
                 .redaction
                 .map(|r| r.counts.into_iter().map(|(k, v)| (k, v as u32)).collect()),
             pdf_repairs: self.pdf_repairs.map(pdf_repair_items),
+            pages: page_report_items(&self.pages),
+            empty_pages: docling::empty_pages(&self.pages)
+                .into_iter()
+                .map(|p| p as u32)
+                .collect(),
             ocr_status: self.ocr_status.as_ref().map(|s| s.as_str().to_string()),
             ocr_unavailable_reason: match self.ocr_status {
                 Some(docling::OcrStatus::Unavailable { reason }) => Some(reason),
@@ -1182,6 +1231,7 @@ fn render_doc(
         redaction,
         pdf_repairs: None,
         ocr_status: None,
+        pages: Vec::new(),
     }
 }
 
@@ -1214,6 +1264,7 @@ fn run_convert(source: SourceDocument, cfg: &ConvertConfig) -> Result<RawResult>
         let format = source.format.as_str().to_string();
         let result = docling::vlm::convert_vlm_result(&source, vlm).map_err(convert_err)?;
         let status = status_str(result.status);
+        let pages = result.pages;
         let mut document = result.document;
         // The serializer knobs `DocumentConverter::convert` would have applied
         // (converter.rs) — this path never reaches it, so they are set here or
@@ -1226,15 +1277,18 @@ fn run_convert(source: SourceDocument, cfg: &ConvertConfig) -> Result<RawResult>
         let redaction = build_converter(cfg)?
             .redact(&mut document)
             .map_err(convert_err)?;
-        return Ok(render_doc(
-            document,
-            cfg,
-            source.name,
-            format,
-            status,
-            result.errors,
-            redaction,
-        ));
+        return Ok(RawResult {
+            pages,
+            ..render_doc(
+                document,
+                cfg,
+                source.name,
+                format,
+                status,
+                result.errors,
+                redaction,
+            )
+        });
     }
     let converter = build_converter(cfg)?;
     let result = converter.convert(source).map_err(convert_err)?;
@@ -1243,6 +1297,7 @@ fn run_convert(source: SourceDocument, cfg: &ConvertConfig) -> Result<RawResult>
     Ok(RawResult {
         pdf_repairs: result.pdf_repairs,
         ocr_status: result.ocr_status,
+        pages: result.pages,
         ..render_doc(
             result.document,
             cfg,
@@ -2168,6 +2223,16 @@ fn run_pipeline(
     // false` and the picture description reached every other format but
     // never the warm pipeline's PDFs and images.
     converter.enrich_pictures(&mut doc, &source, &reporter);
+    // Each page's outcome (#1405), as `convert` reports it.
+    let pages = docling::page_reports(&doc, source.format);
+    if converter.fails_on_empty_pages() {
+        errors.extend(
+            pages
+                .iter()
+                .filter(|p| p.is_empty())
+                .map(docling::ErrorItem::empty_page),
+        );
+    }
     reporter.document_completed(if errors.is_empty() {
         docling::ConversionStatus::Success
     } else {
@@ -2188,6 +2253,7 @@ fn run_pipeline(
     Ok(RawResult {
         pdf_repairs,
         ocr_status: reporter.take_ocr_status(),
+        pages,
         ..render_doc(
             doc,
             cfg,

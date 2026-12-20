@@ -127,6 +127,11 @@ struct PyNativeResult {
     /// the input is a PDF; `None` otherwise.
     #[pyo3(get)]
     pdf_repairs_json: Option<String>,
+    /// Each converted page's outcome (#1405) as a JSON list of
+    /// `{"page_no", "route", "chars", "ocr_score", "parse_score"}` objects — the paged
+    /// formats (PDF, images, METS, DjVu); `[]` for every other input.
+    #[pyo3(get)]
+    pages_json: String,
     /// Whether the conversion had the OCR it asked for (#1210):
     /// `"available"`, `"unavailable"` (the OCR model could not be loaded and
     /// the conversion went on without it), `None` when nothing asked for OCR.
@@ -163,6 +168,10 @@ fn ocr_cells_json(doc: &docling::DoclingDocument) -> Option<String> {
     doc.confidence
         .as_ref()
         .map(|r| r.ocr_cells_json().to_string())
+}
+
+fn pages_json(pages: &[docling::PageReport]) -> String {
+    serde_json::Value::Array(pages.iter().map(|p| p.to_json()).collect()).to_string()
 }
 
 fn pdf_repairs_json(repairs: Option<Vec<docling::PdfRepair>>) -> Option<String> {
@@ -444,6 +453,10 @@ impl PyDocumentConverter {
     ///   drawn (#921): `„ “ ‚ ‘`, en/em dashes, `…`. `None` folds it to ASCII
     ///   like docling-parse's sanitizer unless `DOCLING_RS_PDF_KEEP_TYPOGRAPHY`
     ///   is set.
+    /// * `fail_on_empty_pages` — a PDF/image page that produced no text makes
+    ///   the result `partial_success`, one `empty_page` error per page
+    ///   (#1405); off by default (`DOCLING_RS_FAIL_ON_EMPTY_PAGES`). The
+    ///   result's `pages_json` reports every page either way.
     /// * `pdf_report_repairs` — report what the PDF reader repaired to read
     ///   the input (#934) on the result's `pdf_repairs_json`: streams whose
     ///   `/Length` misses their `endstream`, a padded xref. `None` = off
@@ -608,6 +621,7 @@ impl PyDocumentConverter {
         pdf_word_gap = None,
         pdf_keep_typography = None,
         pdf_report_repairs = None,
+        fail_on_empty_pages = None,
         ocr_textline_orientation = None,
         ocr_engine = None,
         allowed_formats = None,
@@ -703,6 +717,7 @@ impl PyDocumentConverter {
         pdf_word_gap: Option<String>,
         pdf_keep_typography: Option<bool>,
         pdf_report_repairs: Option<bool>,
+        fail_on_empty_pages: Option<bool>,
         ocr_textline_orientation: Option<bool>,
         ocr_engine: Option<String>,
         allowed_formats: Option<Vec<String>>,
@@ -795,6 +810,7 @@ impl PyDocumentConverter {
             pdf_word_gap,
             pdf_keep_typography,
             pdf_report_repairs,
+            fail_on_empty_pages,
             ocr_textline_orientation,
             images_scale,
             page_images: Some(generate_page_images),
@@ -1309,7 +1325,7 @@ impl PyDocumentConverter {
                     reporter
                         .fail_pages_cut_off(window.map_or(1, |(first, _)| first), *pages_selected);
                 }
-                let errors: Vec<docling::ErrorItem> = c
+                let mut errors: Vec<docling::ErrorItem> = c
                     .completion
                     .message()
                     .map(docling::ErrorItem::timeout)
@@ -1318,6 +1334,12 @@ impl PyDocumentConverter {
                 // The picture enrichment `convert` runs (#896):
                 // `keep_picture_images=False` and the picture description.
                 converter.enrich_pictures(&mut c.document, &src, &reporter);
+                // Each page's outcome (#1405), as `convert` reports it.
+                let pages = docling::page_reports(&c.document, docling::InputFormat::Pdf);
+                if converter.fails_on_empty_pages() {
+                    let empty = pages.iter().filter(|p| p.is_empty());
+                    errors.extend(empty.map(docling::ErrorItem::empty_page));
+                }
                 reporter.document_completed(if errors.is_empty() {
                     docling::ConversionStatus::Success
                 } else {
@@ -1352,6 +1374,7 @@ impl PyDocumentConverter {
                             .reports_pdf_repairs()
                             .then(|| docling::pdf_repairs(&src.bytes)),
                     ),
+                    pages_json: pages_json(&pages),
                 })
             });
         }
@@ -1475,6 +1498,7 @@ fn native_result(r: docling::ConversionResult) -> PyNativeResult {
         errors: error_tuples(r.errors),
         redaction: redaction_counts(r.redaction),
         pdf_repairs_json: pdf_repairs_json(r.pdf_repairs),
+        pages_json: pages_json(&r.pages),
     }
 }
 

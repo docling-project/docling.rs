@@ -35,6 +35,8 @@ mod docling_json_prov;
 mod document_metadata;
 mod document_timeout;
 mod docx_upstream;
+#[cfg(any(feature = "pdf", feature = "pdf-text"))]
+mod empty_pages;
 mod encrypted;
 mod feed;
 mod formatting_fallback;
