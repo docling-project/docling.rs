@@ -736,15 +736,18 @@ levels, so the default-off output — and every snapshot below — is untouched.
 
 **Rotated scans.** Two normalization passes run before any inference, both only
 on pages with no text layer (exactly the OCR set), both mapped back to
-display-space geometry at assembly via `PdfPage::rotation`:
+display-space geometry at assembly via `PdfPage::rotation` — the page image
+(`generate_page_images`) included, which is rotated back to the display
+render (#1408):
 
 1. **`/Rotate` metadata** (`pdfium_backend::extract_page`): the page renders
    as displayed, so a declared rotation is un-rotated losslessly and
    `width`/`height` swap. Pinned by `crates/docling/tests/scanned.rs` — all
    four `/Rotate` orientations of `ocr_test.pdf` OCR byte-identically.
-   This pass applies only to pages that place a bitmap (#1408): a text-less
+   This pass applies only to raster scans (#1408) — image placements
+   covering at least half of the page (`bitmaps_cover_page`): a text-less
    vector drawing is authored for its `/Rotate`, so its display render is
-   already upright and stays as it is.
+   already upright and stays as it is, logo in the title block or not.
 2. **Content-based orientation** (`orient.rs`, #225): a physically rotated
    raster (`/Rotate 0` — sideways phone photo, landscape-fed sheet) is probed
    with the recognizer itself, the classic OSD trick: take the text
