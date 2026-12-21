@@ -366,7 +366,9 @@ Scanned pages come upright before layout and OCR: a `/Rotate` flag is
 applied, and a page rotated physically in the raster is probed under each
 90° hypothesis on the text detector's lines and un-rotated when a rotated
 reading is clearly more confident (#225, #571; `DOCLING_RS_OCR_ORIENTATION=off`
-disables it). A one-line paragraph the layout model files as `page_footer`
+disables it). A page of vector graphics alone — a drawing — is read as its
+`/Rotate` displays it (#1408), and a page image is always the page as
+displayed. A one-line paragraph the layout model files as `page_footer`
 directly under a heading with no other body — a CV's `Languages` line — is
 read as that heading's text instead of vanishing with the furniture.
 

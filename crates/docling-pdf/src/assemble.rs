@@ -3692,6 +3692,19 @@ pub fn page_image(page: &PdfPage, scale: Option<f32>) -> Option<PictureImage> {
     }
     let scale = scale.unwrap_or(page.scale);
     let img = rescale(page.image.clone(), page.width, page.height, scale);
+    // A page un-rotated for inference (`PdfPage::unrotate`: a `/Rotate`d
+    // scan, content the orientation probe found sideways) holds its bitmap
+    // upright, while the page size and every `prov` box are emitted in
+    // display space: the page image returns to that frame too (#1408), so it
+    // is the page as a viewer shows it — docling's `PageItem.image` — and a
+    // crop of it by an item's box is that item.
+    use image::imageops::{rotate180, rotate270, rotate90};
+    let img = match page.rotation {
+        90 => rotate90(&img),
+        180 => rotate180(&img),
+        270 => rotate270(&img),
+        _ => img,
+    };
     png_image(&img, scale)
 }
 
@@ -5534,6 +5547,34 @@ mod tests {
         cells_text, clean_text, is_note_of, looks_like_note_call, merge_overlapping_regulars,
         reclaim_heading_body_footers,
     };
+
+    /// #1408: a page un-rotated for inference holds its bitmap upright; the
+    /// page image goes back to the display frame the page size and the
+    /// `prov` boxes are in — the bitmap the page was rendered as.
+    #[test]
+    #[cfg(feature = "ocr-prep")]
+    fn the_page_image_is_the_display_render_of_an_unrotated_page() {
+        use crate::pdfium_backend::PdfPage;
+        // A 6 × 4 px display render at 2 px/pt, every pixel distinct.
+        let display =
+            image::RgbImage::from_fn(6, 4, |x, y| image::Rgb([x as u8 * 40, y as u8 * 60, 7]));
+        for deg in [0u16, 90, 180, 270] {
+            let mut page =
+                PdfPage::from_cells_with_image(3.0, 2.0, 2.0, Vec::new(), display.clone());
+            page.unrotate(deg);
+            if deg == 90 || deg == 270 {
+                assert_eq!(
+                    page.image.dimensions(),
+                    (4, 6),
+                    "{deg}: upright for inference"
+                );
+            }
+            let out = super::page_image(&page, None).expect("a page image");
+            assert_eq!((out.width, out.height), (6, 4), "{deg}");
+            let decoded = image::load_from_memory(&out.data).unwrap().to_rgb8();
+            assert_eq!(decoded, display, "{deg}");
+        }
+    }
 
     /// docling drops a picture covering > 90 % of the page (its labels then
     /// read out as text); a dominant-but-not-full figure and any other label

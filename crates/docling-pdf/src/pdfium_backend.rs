@@ -1197,6 +1197,9 @@ fn extract_page(
     // word grouping reproduces docling-parse's, which TableFormer matches
     // against). A page it reads nothing from is a scanned page for the OCR
     // path — pdfium's text page is gone (phase 4 of "Retiring pdfium").
+    // Whether the pure-Rust parser read the page: its image placements tell
+    // a raster scan from a vector-only page (#1408).
+    let parsed = rust_cells.is_some();
     let rc = rust_cells.unwrap_or_default();
     let (mut cells, mut code_cells, mut word_cells) = (rc.prose, rc.code, rc.words);
     let mut checkboxes = rc.checkboxes;
@@ -1394,6 +1397,17 @@ fn extract_page(
     // 90° steps), `width`/`height` swap to the upright box, and the display
     // rotation is recorded so assembly can rotate the finished geometry back
     // into display space (docling reports rotated pages in display coords).
+    //
+    // Only a *raster* scan is normalized (#1408): the premise is a scanner's
+    // image placed upright in the page box with `/Rotate` turning the view.
+    // A page of vector graphics alone — an engineering drawing, text drawn as
+    // outlines — has no cells either, but its `/Rotate` is what makes it
+    // upright for the reader (CAD exports draw a landscape sheet into a
+    // portrait box and rotate it): undoing it handed layout and OCR a
+    // sideways drawing. Such a page keeps the display render; content that
+    // really is sideways is still found by the orientation probe (#225),
+    // which reads the pixels, not the page dictionary.
+    let raster_scan = scanned && covered_by_bitmaps(&bitmaps, width, height, parsed);
     let mut page = PdfPage {
         width,
         height,
@@ -1413,10 +1427,33 @@ fn extract_page(
         #[cfg(feature = "render")]
         embedded_images: Vec::new(),
     };
-    if rotation != 0 && scanned && render_image {
+    if rotation != 0 && raster_scan && render_image {
         page.unrotate(rotation);
     }
     Ok(page)
+}
+
+/// Whether a page without a text layer is a raster scan (#1408): its image
+/// placements (`bitmaps`, display-frame page points) cover at least half of
+/// the `width` × `height` page — a full-page scan, or the strips a scanner
+/// tiled one into. A drawing with a logo or a photo inset is not. `parsed`
+/// is false when the pure-Rust parser did not read the page (the pdfium
+/// fallback): its placements are unknown, and the page is taken for a scan
+/// as before.
+#[cfg(feature = "render")]
+fn covered_by_bitmaps(bitmaps: &[[f32; 4]], width: f32, height: f32, parsed: bool) -> bool {
+    if !parsed {
+        return true;
+    }
+    let covered: f32 = bitmaps
+        .iter()
+        .map(|[l, t, r, b]| {
+            let w = (r.min(width) - l.max(0.0)).max(0.0);
+            let h = (b.min(height) - t.max(0.0)).max(0.0);
+            w * h
+        })
+        .sum();
+    covered * 2.0 >= width * height
 }
 
 #[cfg(feature = "render")]
@@ -1947,6 +1984,10 @@ pub(crate) use native::bind_for_tests;
 #[cfg(test)]
 mod tests {
     use super::{checked_render_dims, max_render_side, to_display_frame};
+    #[cfg(feature = "render")]
+    use super::{covered_by_bitmaps, for_each_page};
+    #[cfg(feature = "render")]
+    use crate::PdfError;
 
     /// #897: the adaptive schedule starts renders eagerly for the first
     /// pages, then while at least half of the last 8 verdicts read the
@@ -2078,6 +2119,149 @@ mod tests {
 
     /// A 612×792 portrait page displayed under `/Rotate`: a rect near the
     /// unrotated top-left lands where a viewer shows it (docling#4008).
+    /// A four-page PDF of vector graphics only (#1408's reproduction): the
+    /// same 600 × 300 drawing — a blue square top-left, an arrow pointing
+    /// right — on a page box turned by `/Rotate` 0, 90, 270 and 180, each
+    /// content stream pre-rotated so every page displays alike.
+    #[cfg(feature = "render")]
+    fn rotated_vector_pages() -> Vec<u8> {
+        const DRAWING: &str = "0 0 1 rg 30 180 90 90 re f 0 0 0 rg 60 125 m 440 125 l 440 70 l \
+                               560 150 l 440 230 l 440 175 l 60 175 l h f";
+        let pages = [
+            (0, "0 0 600 300", ""),
+            (90, "0 0 300 600", "0 1 -1 0 300 0 cm "),
+            (270, "0 0 300 600", "0 -1 1 0 0 600 cm "),
+            (180, "0 0 600 300", "-1 0 0 -1 600 300 cm "),
+        ];
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+        ];
+        for (i, (rotate, media, _)) in pages.iter().enumerate() {
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Rotate {rotate} \
+                 /Resources << >> /Contents {} 0 R >>",
+                7 + i
+            ));
+        }
+        for (_, _, cm) in pages {
+            let body = format!("{cm}{DRAWING}\n");
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{body}endstream",
+                body.len()
+            ));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        out
+    }
+
+    /// #1408: a page of vector graphics alone has no text cells, but it is
+    /// not a scan — its `/Rotate` is what makes it upright, so the render the
+    /// models (and the page image) get is the page as displayed, whatever
+    /// the rotation.
+    #[test]
+    #[cfg(feature = "render")]
+    fn a_rotated_vector_only_page_keeps_its_display_render() {
+        let mut seen = 0;
+        for_each_page::<PdfError, _>(
+            &rotated_vector_pages(),
+            None,
+            true,
+            true,
+            None,
+            |n, _, mut page| {
+                page.resolve_image()?;
+                assert_eq!(page.rotation, 0, "page {}", n + 1);
+                assert_eq!((page.width, page.height), (600.0, 300.0), "page {}", n + 1);
+                assert_eq!(page.image.dimensions(), (1200, 600), "page {}", n + 1);
+                // Blue square top-left, the arrow's head on the right, white
+                // in the bottom-right corner.
+                let px = |x, y| page.image.get_pixel(x, y).0;
+                let [r, g, b] = px(150, 150);
+                assert!(
+                    r < 60 && g < 60 && b > 200,
+                    "page {}: {:?}",
+                    n + 1,
+                    px(150, 150)
+                );
+                assert!(px(1040, 300).iter().all(|&c| c < 60), "page {}", n + 1);
+                assert!(px(1150, 560).iter().all(|&c| c > 200), "page {}", n + 1);
+                seen += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, 4);
+    }
+
+    /// The other side of #1408's gate: a raster scan with `/Rotate` is still
+    /// un-rotated for OCR, its display rotation recorded for assembly.
+    #[test]
+    #[cfg(feature = "render")]
+    fn a_rotated_raster_scan_is_still_unrotated() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for (rel, rotate) in [
+            ("tests/data/scanned/sources/ocr_test_rotated_90.pdf", 270),
+            ("tests/data/scanned/sources/ocr_test_rotated_180.pdf", 180),
+            ("tests/data/scanned/sources/ocr_test_rotated_270.pdf", 90),
+        ] {
+            let bytes = std::fs::read(format!("{root}/{rel}")).unwrap();
+            for_each_page::<PdfError, _>(&bytes, None, true, true, None, |_, _, page| {
+                assert_eq!(page.rotation, rotate, "{rel}");
+                // Upright A4, whatever the display box.
+                assert!(page.width < page.height, "{rel}");
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "render")]
+    fn bitmap_coverage_tells_a_scan_from_a_drawing() {
+        // A full-page scan, and one a scanner tiled into strips.
+        assert!(covered_by_bitmaps(
+            &[[0.0, 0.0, 612.0, 792.0]],
+            612.0,
+            792.0,
+            true
+        ));
+        let strips = [[0.0, 0.0, 612.0, 264.0], [0.0, 264.0, 612.0, 528.0]];
+        assert!(covered_by_bitmaps(&strips, 612.0, 792.0, true));
+        // No image at all, or a logo on a drawing.
+        assert!(!covered_by_bitmaps(&[], 612.0, 792.0, true));
+        assert!(!covered_by_bitmaps(
+            &[[20.0, 20.0, 120.0, 80.0]],
+            612.0,
+            792.0,
+            true
+        ));
+        // An image hanging past the page counts for what is on it.
+        assert!(!covered_by_bitmaps(
+            &[[500.0, 0.0, 2000.0, 792.0]],
+            612.0,
+            792.0,
+            true
+        ));
+        // Placements unknown (the page was not parsed): a scan, as before.
+        assert!(covered_by_bitmaps(&[], 612.0, 792.0, false));
+    }
+
     #[test]
     fn display_frame_follows_the_page_rotation() {
         let r = (72.0, 63.0, 387.0, 74.0); // top-left origin, unrotated
