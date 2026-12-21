@@ -81,6 +81,7 @@ paths:
         - { $ref: "#/components/parameters/password" }
         - { $ref: "#/components/parameters/pdf_password" }
         - { $ref: "#/components/parameters/force_full_page_ocr" }
+        - { $ref: "#/components/parameters/force_ocr_pages" }
         - { $ref: "#/components/parameters/replace_broken_text_layer" }
         - { $ref: "#/components/parameters/no_table_former" }
         - { $ref: "#/components/parameters/geometric_tables" }
@@ -197,6 +198,7 @@ paths:
                 password: { type: string, format: password }
                 pdf_password: { type: string, format: password, description: "Alias of password." }
                 force_full_page_ocr: { type: boolean }
+                force_ocr_pages: { type: string, examples: ["2,5-7,12"] }
                 replace_broken_text_layer: { type: boolean }
                 no_table_former: { type: boolean }
                 geometric_tables: { type: boolean }
@@ -1111,6 +1113,16 @@ components:
           type: boolean
           default: false
           description: PDF — OCR every page even when it carries a text layer.
+        force_ocr_pages:
+          type: string
+          pattern: '^\d+(-\d+)?(,\d+(-\d+)?)*$'
+          description: >-
+            PDF — OCR only these pages, as `force_full_page_ocr` does for all
+            of them (#1410): 1-based page numbers and ranges. Numbers outside
+            the document or the `pages` window are ignored; every other page
+            keeps its usual handling. `force_full_page_ocr` wins when both
+            are set; ignored with `no_ocr` / `text_layer_only`.
+          examples: ["2", "2,5-7,12"]
         replace_broken_text_layer:
           type: boolean
           default: false
@@ -1998,6 +2010,8 @@ components:
       { name: pdf_password, in: query, schema: { type: string, format: password }, description: "Alias of password." }
     force_full_page_ocr:
       { name: force_full_page_ocr, in: query, schema: { type: boolean } }
+    force_ocr_pages:
+      { name: force_ocr_pages, in: query, schema: { type: string }, example: "2,5-7,12" }
     replace_broken_text_layer:
       { name: replace_broken_text_layer, in: query, schema: { type: boolean } }
     no_table_former:

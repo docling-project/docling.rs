@@ -83,6 +83,9 @@
 //!   `default` | `full_page` | `layout_regions` | `pdf_aware_layout_regions`
 //!   (`full_page`/`layout_regions` discard the text layer like
 //!   `force_full_page_ocr`)
+//! - `force_ocr_pages` — OCR these PDF pages, discarding their text layer, as
+//!   `force_full_page_ocr` does for all: 1-based page numbers and ranges,
+//!   `2,5-7,12` (#1410); numbers outside `pages` or the document are ignored
 //! - `replace_broken_text_layer` — OCR only the PDF pages whose text layer a
 //!   broken font mapping produced (docling's `replace_broken_text_layer`,
 //!   #1006); every other page keeps its text layer
@@ -3705,6 +3708,7 @@ fn convert_document_inner(
             pipeline.set_ocr_lang(o.ocr_lang().map_err(bad)?);
             pipeline.set_tesseract_lang(o.tesseract_lang().map_err(bad)?);
             pipeline.set_force_full_page_ocr(o.force_full_page_ocr.unwrap_or(false));
+            pipeline.set_force_ocr_pages(o.force_ocr_pages().map_err(bad)?);
             pipeline.set_replace_broken_text_layer(o.replace_broken_text_layer.unwrap_or(false));
             pipeline.set_picture_ocr(o.do_picture_ocr.unwrap_or(false));
             pipeline.set_ocr_mode(o.ocr_mode().map_err(bad)?);

@@ -103,6 +103,14 @@ fn ml_sequence_matches_cold_conversions() {
                     .force_full_page_ocr(true)
             },
         ),
+        (
+            "pdf/sources/multi_page.pdf",
+            "page 2 forced (#1410)",
+            || DocumentConverter::new().force_ocr_pages(vec![(2, 2)]),
+        ),
+        ("pdf/sources/multi_page.pdf", "no page forced", || {
+            DocumentConverter::new()
+        }),
         // New model switches rebuild the pipeline, and back again.
         ("pdf/sources/multi_page.pdf", "no TableFormer", || {
             DocumentConverter::new().no_table_former(true)

@@ -126,6 +126,8 @@ pub(crate) struct StreamSettings {
     pub no_ocr: bool,
     pub password: Option<String>,
     pub force_full_page_ocr: bool,
+    /// [`DocumentConverter::force_ocr_pages`] (#1410).
+    pub force_ocr_pages: Vec<(usize, usize)>,
     pub replace_broken_text_layer: bool,
     /// Read the text inside a text-layer PDF page's pictures (#1219); see
     /// `docling_pdf::Pipeline::picture_ocr`.
@@ -337,6 +339,7 @@ fn run_pdf(
             .text_layer_auto(settings.text_layer_only == crate::TextLayerOnly::Auto)
             .skip_ocr(settings.no_ocr)
             .force_full_page_ocr(settings.force_full_page_ocr)
+            .force_ocr_pages(settings.force_ocr_pages.clone())
             .replace_broken_text_layer(settings.replace_broken_text_layer)
             .picture_ocr(settings.picture_ocr)
             .ocr_lang(settings.ocr_lang)

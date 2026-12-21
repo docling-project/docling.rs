@@ -2771,6 +2771,16 @@ These are deliberate or unavoidable divergences, not bugs.
     broken, and a page that is gets its text from the scan; and with no OCR
     model to read the page the layer is kept rather than discarded
     (degradation over failure).
+    **`force_ocr_pages`** (#1410, an extension; empty by default —
+    `--force-ocr-pages 2,5-7,12`, every surface) gives selected PDF pages
+    what docling can only give the whole document: the page is OCR'd as
+    under `force_full_page_ocr`, a missing OCR model being an error, and
+    every other page is converted as usual. It is for a layer that reads
+    well but is not what the page shows, which no check on the text can
+    find. The numbers are the document's own, 1-based, and those outside it
+    or the `pages` window are ignored. The document-wide switch decodes no
+    text layer; a selected page's is still decoded for its `parse_score`,
+    and the page report's route is `ocr` all the same.
     `ocr_scale` resamples the OCR input from the pipeline's 2.0 px/pt page
     render instead of re-rendering (docling renders natively at
     `72 × scale` dpi, default 3); unset keeps the pinned 144 dpi baseline,

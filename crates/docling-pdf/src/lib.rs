@@ -155,6 +155,8 @@ pub use docling_core::EncryptionError;
 use docling_core::Node;
 #[cfg(feature = "ml")]
 use docling_core::{debug_log, env};
+#[cfg(feature = "ml")]
+use pdfium_backend::TextLayer;
 
 pub use dp_lines::WordGap;
 pub use heading_hierarchy::HeadingHierarchyOptions;
@@ -965,10 +967,18 @@ fn cell_confs(scored: &[(TextCell, f32)]) -> Vec<docling_core::OcrCellConfidence
 fn confidence_report(
     confs: std::collections::BTreeMap<usize, docling_core::confidence::PageConfidence>,
     cells: std::collections::BTreeMap<usize, Vec<docling_core::OcrCellConfidence>>,
+    layer: &TextLayer,
 ) -> docling_core::ConfidenceReport {
     cells.into_iter().fold(
         docling_core::ConfidenceReport::from_pages(confs),
-        |report, (n, cells)| report.with_ocr_cells(n, cells),
+        |report, (n, cells)| {
+            let report = report.with_ocr_cells(n, cells);
+            if layer.drops(n) {
+                report.with_forced_ocr(n)
+            } else {
+                report
+            }
+        },
     )
 }
 
@@ -1458,6 +1468,46 @@ impl Worker {
         if self.skip_ocr {
             return Ok(None);
         }
+        self.load_ocr(self.force_full_page_ocr)?;
+        // Every call is a page (or picture) asking for OCR — the callers
+        // reach here only once a text-less region needs reading — so the
+        // slot's state is what that request met (#1210).
+        let met = match &self.ocr {
+            OcrSlot::Ready(_) => docling_core::OcrStatus::Available,
+            OcrSlot::Missing(reason) => docling_core::OcrStatus::Unavailable {
+                reason: reason.clone(),
+            },
+            OcrSlot::Unloaded => unreachable!("loaded above"),
+        };
+        self.ocr_status = docling_core::OcrStatus::merge_opt(self.ocr_status.take(), Some(met));
+        Ok(match &mut self.ocr {
+            OcrSlot::Ready(model) => Some(model),
+            _ => None,
+        })
+    }
+
+    /// A page selected for full-page OCR ([`Pipeline::force_ocr_pages`]) had
+    /// its text layer dropped, so — as under a document-wide
+    /// `force_full_page_ocr` — a missing recognizer is an error, not an
+    /// empty page. Asked before the page's first stage; a no-op on any
+    /// other page.
+    fn require_ocr_if_forced(&mut self, page: &PdfPage) -> Result<(), PdfError> {
+        if page.dropped_layer.is_none() {
+            return Ok(());
+        }
+        self.load_ocr(true)?;
+        match &self.ocr {
+            // An earlier page of the document found the model missing and
+            // did without it.
+            OcrSlot::Missing(reason) => Err(PdfError::Ocr(reason.clone())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Fill the [`Self::ocr`] slot on first use. A failed load is an error
+    /// when the text was `required` from OCR, else a warning and
+    /// [`OcrSlot::Missing`].
+    fn load_ocr(&mut self, required: bool) -> Result<(), PdfError> {
         if matches!(self.ocr, OcrSlot::Unloaded) {
             let loaded = match self.ocr_engine {
                 ocr::OcrEngine::PpOcr => {
@@ -1474,7 +1524,7 @@ impl Worker {
             };
             match loaded {
                 Ok(model) => self.ocr = OcrSlot::Ready(model),
-                Err(e) if self.force_full_page_ocr => return Err(PdfError::Ocr(e)),
+                Err(e) if required => return Err(PdfError::Ocr(e)),
                 Err(e) => {
                     static WARNED: std::sync::Once = std::sync::Once::new();
                     let hint = match self.ocr_engine {
@@ -1497,21 +1547,7 @@ impl Worker {
                 }
             }
         }
-        // Every call is a page (or picture) asking for OCR — the callers
-        // reach here only once a text-less region needs reading — so the
-        // slot's state is what that request met (#1210).
-        let met = match &self.ocr {
-            OcrSlot::Ready(_) => docling_core::OcrStatus::Available,
-            OcrSlot::Missing(reason) => docling_core::OcrStatus::Unavailable {
-                reason: reason.clone(),
-            },
-            OcrSlot::Unloaded => unreachable!("loaded above"),
-        };
-        self.ocr_status = docling_core::OcrStatus::merge_opt(self.ocr_status.take(), Some(met));
-        Ok(match &mut self.ocr {
-            OcrSlot::Ready(model) => Some(model),
-            _ => None,
-        })
+        Ok(())
     }
 
     /// [`Self::ocr_model`] when `wanted`, else `None` without touching the
@@ -1623,6 +1659,7 @@ impl Worker {
             let (nodes, links, conf) = text_only_page(page, self.images.scale);
             return Ok((nodes, links, conf, self.page_image(n, page), Vec::new()));
         }
+        self.require_ocr_if_forced(page)?;
         self.normalize_orientation(n, page)?;
         let det_pages = self.det_candidates(std::slice::from_ref(&(n, &*page)))?;
         let regions = {
@@ -1836,7 +1873,10 @@ impl Worker {
         // call — the batched inference must see upright bitmaps too (#225).
         for (n, page) in items.iter_mut() {
             let n = *n;
-            if let Err(e) = self.normalize_orientation(n, page) {
+            if let Err(e) = self
+                .require_ocr_if_forced(page)
+                .and_then(|()| self.normalize_orientation(n, page))
+            {
                 // Model-load failure — every page in the batch needs the same
                 // model, so they all fail alike (mirrors the layout-error arm).
                 let msg = e.to_string();
@@ -2197,8 +2237,12 @@ impl Worker {
         // (`process_batch` → `finish_page`) honors the flag too.
         // Parse quality is scored on the extracted text layer before force-OCR
         // discards it (docling's page-preprocessing stage runs before OCR too,
-        // so its parse_score also reflects the original text layer).
-        let mut parse = quality::parse_score(&page.cells);
+        // so its parse_score also reflects the original text layer). A page
+        // selected for OCR (#1410) arrives with its layer already set aside.
+        let mut parse = match page.dropped_layer {
+            Some(layer) => layer.parse_score,
+            None => quality::parse_score(&page.cells),
+        };
         // docling#4654 (#1006): a text layer a broken font mapping produced
         // (`quality::is_broken_text_layer`) is replaced by full-page OCR on
         // this page only, its `parse_score` zeroed — it keeps describing the
@@ -3093,6 +3137,9 @@ pub struct Pipeline {
     /// OCR every page even when it carries a text layer. See
     /// [`Pipeline::force_full_page_ocr`].
     force_full_page_ocr: bool,
+    /// OCR these pages even when they carry a text layer (#1410), 1-based
+    /// inclusive ranges. See [`Pipeline::force_ocr_pages`].
+    force_ocr_pages: Arc<[(usize, usize)]>,
     /// OCR only the pages whose text layer is broken (#1006). See
     /// [`Pipeline::replace_broken_text_layer`].
     replace_broken_text_layer: bool,
@@ -3168,6 +3215,7 @@ impl Pipeline {
             text_layer_auto: false,
             skip_ocr: false,
             force_full_page_ocr: false,
+            force_ocr_pages: Arc::new([]),
             replace_broken_text_layer: false,
             picture_ocr: false,
             script_positions: false,
@@ -3634,6 +3682,32 @@ impl Pipeline {
         self.sync_ocr_config();
     }
 
+    /// OCR the pages in `ranges` — 1-based inclusive page numbers of the
+    /// document, as [`pages`](Self::pages) counts them — as
+    /// [`force_full_page_ocr`](Self::force_full_page_ocr) would, and keep the
+    /// usual behavior on every other page (#1410, a docling.rs extension).
+    /// For the pages known to carry a text layer that reads well and is
+    /// wrong, which [`replace_broken_text_layer`](Self::replace_broken_text_layer)
+    /// cannot detect. The page's `parse_score` still rates that layer; its
+    /// text comes from OCR alone, and a missing OCR model is an error.
+    ///
+    /// Numbers outside the document or the [`pages`](Self::pages) window are
+    /// ignored. Moot under `force_full_page_ocr` / a forcing
+    /// [`ocr_mode`](Self::ocr_mode); ignored under [`no_ocr`](Self::no_ocr)
+    /// and [`skip_ocr`](Self::skip_ocr), where the pages keep their text
+    /// layer. PDFs only. Empty (the default) selects nothing.
+    pub fn force_ocr_pages(mut self, ranges: Vec<(usize, usize)>) -> Self {
+        self.set_force_ocr_pages(ranges);
+        self
+    }
+
+    /// In-place [`force_ocr_pages`](Self::force_ocr_pages) for a warm
+    /// pipeline, replacing the previous document's selection. The page walk
+    /// reads it — loaded workers hold no copy.
+    pub fn set_force_ocr_pages(&mut self, ranges: Vec<(usize, usize)>) {
+        self.force_ocr_pages = ranges.into();
+    }
+
     /// Replace a broken PDF text layer with OCR, page by page — docling's
     /// `replace_broken_text_layer` (docling#4654, #1006). A page whose text
     /// layer [`quality::is_broken_text_layer`] judges broken — control,
@@ -3760,13 +3834,23 @@ impl Pipeline {
         self.sync_ocr_config();
     }
 
-    /// Whether page extraction should decode the text layer at all. Forced
-    /// full-page OCR (the flag or `ocr_mode=full_page|layout_regions`) clears
-    /// every extracted cell unread, so the decode is skipped outright —
+    /// What page extraction does with the text layers. Forced full-page OCR
+    /// (the flag or `ocr_mode=full_page|layout_regions`) clears every
+    /// extracted cell unread, so the decode is skipped outright —
     /// docling#4061's `skip_cell_extraction` (2.122). `no_ocr` wins over the
-    /// forcing, as everywhere else: its fast path *is* the text layer.
-    fn extract_text_layer(&self) -> bool {
-        self.no_ocr || !(self.force_full_page_ocr || self.ocr_mode.forces_full_page())
+    /// forcing, as everywhere else: its fast path *is* the text layer. The
+    /// pages of [`force_ocr_pages`](Self::force_ocr_pages) (#1410) are
+    /// dropped one by one, unless nothing could OCR them.
+    fn text_layer(&self) -> TextLayer {
+        if self.no_ocr {
+            TextLayer::Read
+        } else if self.force_full_page_ocr || self.ocr_mode.forces_full_page() {
+            TextLayer::Skip
+        } else if self.skip_ocr || self.force_ocr_pages.is_empty() {
+            TextLayer::Read
+        } else {
+            TextLayer::DropOn(Arc::clone(&self.force_ocr_pages))
+        }
     }
 
     /// When the walk renders the 2x bitmaps of pages with a text layer
@@ -4111,7 +4195,7 @@ impl Pipeline {
             password,
             false,
             pdfium_backend::BitmapRender::Eager,
-            true,
+            TextLayer::Read,
             range,
             deadline,
             self.text_options(),
@@ -4158,7 +4242,7 @@ impl Pipeline {
         let mut ocr_cells_by_page = std::collections::BTreeMap::new();
         let render_image = !self.no_ocr;
         let bitmap = self.bitmap_render();
-        let extract_text = self.extract_text_layer();
+        let layer = self.text_layer();
         let progress = self.progress.clone();
         let mut done = 0usize;
         let text = self.text_options();
@@ -4168,7 +4252,7 @@ impl Pipeline {
             password,
             render_image,
             bitmap,
-            extract_text,
+            layer.clone(),
             range,
             deadline,
             text,
@@ -4197,7 +4281,7 @@ impl Pipeline {
         assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::AcrossPages);
         self.apply_heading_hierarchy(&mut doc.nodes, Some(bytes));
         self.apply_script_positions(&mut doc.nodes, bytes);
-        doc.confidence = Some(confidence_report(confs, ocr_cells_by_page));
+        doc.confidence = Some(confidence_report(confs, ocr_cells_by_page, &layer));
         Ok((doc, done, timed_out))
     }
 
@@ -4218,7 +4302,7 @@ impl Pipeline {
         password: Option<&str>,
         render_image: bool,
         bitmap: pdfium_backend::BitmapRender,
-        extract_text: bool,
+        layer: TextLayer,
         range: Option<(usize, usize)>,
         deadline: &Budget,
         text: pdfium_backend::TextOptions,
@@ -4234,7 +4318,7 @@ impl Pipeline {
                     bytes,
                     password,
                     render_image,
-                    extract_text,
+                    layer,
                     range,
                     bitmap,
                     text,
@@ -4298,7 +4382,7 @@ impl Pipeline {
         let n_workers = self.pool.len();
         let render_image = !self.no_ocr;
         let bitmap = self.bitmap_render();
-        let extract_text = self.extract_text_layer();
+        let layer = self.text_layer();
         let layout_batch = pdf_layout_batch();
         // Bound sized so every worker can accumulate a full layout batch while
         // rendering stays ahead (and never below the pre-#73 render-ahead of
@@ -4358,7 +4442,7 @@ impl Pipeline {
                 bytes,
                 password,
                 render_image,
-                extract_text,
+                layer.clone(),
                 range,
                 bitmap,
                 text,
@@ -4413,7 +4497,7 @@ impl Pipeline {
         assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::AcrossPages);
         self.apply_heading_hierarchy(&mut doc.nodes, Some(bytes));
         self.apply_script_positions(&mut doc.nodes, bytes);
-        doc.confidence = Some(confidence_report(confs, ocr_cells_by_page));
+        doc.confidence = Some(confidence_report(confs, ocr_cells_by_page, &layer));
         let timed_out = timed_out.load(std::sync::atomic::Ordering::Relaxed);
         Ok((doc, done, timed_out))
     }
@@ -4501,7 +4585,7 @@ impl Pipeline {
             password,
             false,
             pdfium_backend::BitmapRender::Eager,
-            true,
+            TextLayer::Read,
             range,
             deadline,
             self.text_options(),
@@ -4539,7 +4623,7 @@ impl Pipeline {
         let mut asm = assemble::StreamAssembler::new(assemble::Continuations::AcrossPages);
         let render_image = !self.no_ocr;
         let bitmap = self.bitmap_render();
-        let extract_text = self.extract_text_layer();
+        let layer = self.text_layer();
         let progress = self.progress.clone();
         let text = self.text_options();
         let worker = self.primary()?;
@@ -4549,7 +4633,7 @@ impl Pipeline {
             password,
             render_image,
             bitmap,
-            extract_text,
+            layer,
             range,
             deadline,
             text,
@@ -4596,7 +4680,7 @@ impl Pipeline {
         let n_workers = self.pool.len();
         let render_image = !self.no_ocr;
         let bitmap = self.bitmap_render();
-        let extract_text = self.extract_text_layer();
+        let layer = self.text_layer();
         let progress = self.progress.clone();
         let layout_batch = pdf_layout_batch();
         // Bound sized so every worker can accumulate a full layout batch while
@@ -4639,7 +4723,7 @@ impl Pipeline {
                         bytes,
                         password,
                         render_image,
-                        extract_text,
+                        layer,
                         range,
                         bitmap,
                         text,
@@ -4819,6 +4903,8 @@ impl Pipeline {
             links: Vec::new(),
             rotation: 0,
             keep_typography: false,
+            #[cfg(feature = "ml")]
+            dropped_layer: None,
             #[cfg(feature = "render")]
             embedded_images: Vec::new(),
             pending_image: None,
@@ -4890,7 +4976,11 @@ impl Pipeline {
         // stage degrades to the numbering signal — exactly docling without
         // an outline or parsed pages.
         self.apply_heading_hierarchy(&mut doc.nodes, None);
-        doc.confidence = Some(confidence_report(confs, ocr_cells_by_page));
+        doc.confidence = Some(confidence_report(
+            confs,
+            ocr_cells_by_page,
+            &TextLayer::Read,
+        ));
         Ok(doc)
     }
 }
@@ -5449,6 +5539,46 @@ mod tables_off_gate {
         skipped.ocr = OcrSlot::Missing("no model".into());
         assert!(skipped.ocr_model().unwrap().is_none());
         assert_eq!(skipped.ocr_status, None);
+    }
+
+    /// #1410: a page whose text layer was dropped for OCR needs the
+    /// recognizer, also when an earlier page already did without it; any
+    /// other page still degrades.
+    #[test]
+    fn a_selected_page_fails_without_an_ocr_model() {
+        let mut w = worker(None);
+        w.skip_ocr = false;
+        w.ocr = OcrSlot::Missing("no model".into());
+        let mut page = PdfPage::from_cells(600.0, 800.0, 1.0, Vec::new());
+        assert!(w.require_ocr_if_forced(&page).is_ok());
+        page.dropped_layer = Some(super::pdfium_backend::DroppedLayer { parse_score: None });
+        match w.require_ocr_if_forced(&page) {
+            Err(super::PdfError::Ocr(reason)) => assert_eq!(reason, "no model"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #1410: which of the OCR switches decides about the text layers, and
+    /// that a warm pipeline forgets the previous document's selection.
+    #[test]
+    fn page_selection_yields_to_the_document_wide_switches() {
+        use super::pdfium_backend::TextLayer;
+        let mut p = super::Pipeline::new()
+            .unwrap()
+            .ocr_mode(Some(super::OcrMode::Default))
+            .force_ocr_pages(vec![(2, 2), (5, 7)]);
+        let layer = p.text_layer();
+        let dropped: Vec<usize> = (1..=9).filter(|n| layer.drops(*n)).collect();
+        assert_eq!(dropped, [2, 5, 6, 7]);
+        p.set_force_full_page_ocr(true);
+        assert_eq!(p.text_layer(), TextLayer::Skip);
+        p.set_force_full_page_ocr(false);
+        p = p.skip_ocr(true);
+        assert_eq!(p.text_layer(), TextLayer::Read, "nothing would read them");
+        p = p.skip_ocr(false);
+        assert_eq!(p.text_layer(), layer);
+        p.set_force_ocr_pages(Vec::new());
+        assert_eq!(p.text_layer(), TextLayer::Read);
     }
 
     fn axle_page() -> (PdfPage, Vec<Region>) {
