@@ -228,8 +228,12 @@ struct SlideCtx<'a> {
     /// `None` = docling's reading, the drawings as their texts alone.
     drawings: Option<&'a DeckDrawings>,
     /// The slide's SmartArt graphics with the drawings Office cached for
-    /// them (#1382), read only under `render_drawings`.
+    /// them (#1382), always read (a graphic without one is its text), drawn
+    /// only under `render_drawings`.
     smart_art: &'a SmartArt,
+    /// The text of the SmartArt graphics Office cached no drawing for
+    /// (#1411), by the same relationship ids: [`smart_art_outline`].
+    smart_art_text: &'a HashMap<String, Vec<(usize, String)>>,
 }
 
 /// What every shape handler on a slide writes: the flat nodes and the tree
@@ -380,11 +384,13 @@ fn convert_slide(
         }
     }
 
-    let smart_art = if drawings.is_some() {
-        docx_drawingml::smart_art_drawings(&mut pkg, part)
-    } else {
-        SmartArt::new()
-    };
+    // #1411: a graphic without a cached drawing keeps its text, whatever
+    // `render_drawings` says.
+    let (smart_art, undrawn) = docx_drawingml::slide_smart_art(&mut pkg, part);
+    let smart_art_text: HashMap<String, Vec<(usize, String)>> = undrawn
+        .into_iter()
+        .map(|(id, data)| (id, smart_art_outline(&data)))
+        .collect();
 
     let xml = pkg.read(part)?;
     // `mc:AlternateContent` settled before parsing, as the DOCX backends do
@@ -411,6 +417,7 @@ fn convert_slide(
         page_no,
         drawings,
         smart_art: &smart_art,
+        smart_art_text: &smart_art_text,
     };
     let mut out = SlideOut {
         doc: DoclingDocument::new("slide"),
@@ -935,6 +942,11 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                 // An embedded OLE object (a Visio drawing, a ChemDraw
                 // structure): its preview, the picture PowerPoint shows.
                 push_picture(shape, &rid, location, ctx, out);
+            } else if let Some(points) = descendant(shape, "relIds")
+                .and_then(|r| r.attributes().find(|a| a.name() == "dm"))
+                .and_then(|dm| ctx.smart_art_text.get(dm.value()))
+            {
+                push_smart_art_text(points, shape, location, ctx, out);
             } else if let Some(drawings) = ctx.drawings {
                 // #1382: a SmartArt graphic, drawn from the shapes Office
                 // cached for it, in its frame.
@@ -1139,6 +1151,124 @@ fn push_drawing(
                 pretty: None,
             },
         );
+    }
+}
+
+/// The levels a SmartArt outline nests at most, far beyond a real graphic's:
+/// a deeper point stays at the last one, so a crafted chain of points cannot
+/// build a tree too deep to serialize.
+const MAX_SMART_ART_LEVEL: usize = 64;
+
+/// The text of a SmartArt graphic from its data part (#1411), a
+/// `dgm:dataModel`: `(level, text)` of each point (`dgm:pt`) that carries
+/// content — a `node` (the default type) or an `asst`, an org chart's
+/// assistant — in document order. The other types repeat or decorate those:
+/// the `doc` root, the presentation points of the layout (`pres`) and the
+/// `parTrans` / `sibTrans` arrows between points. A point without text, a
+/// placeholder nobody filled in, is skipped.
+///
+/// The level comes from the `parOf` connections (`dgm:cxn`, the default
+/// type): a point is one level under its parent while only points below that
+/// parent were listed since. One listed later, as Office appends a point
+/// added afterwards, keeps its place at level 0. The level never rises by
+/// more than one from an item to the next.
+fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
+    let data = super::mc::resolve_alternate_content(data);
+    let Ok(dom) = Document::parse(&data) else {
+        return Vec::new();
+    };
+    let parents: HashMap<&str, &str> = dom
+        .descendants()
+        .filter(|n| n.has_tag_name("cxn") && matches!(n.attribute("type"), None | Some("parOf")))
+        .filter_map(|n| Some((n.attribute("destId")?, n.attribute("srcId")?)))
+        .collect();
+    let points = descendant(dom.root_element(), "ptLst")
+        .into_iter()
+        .flat_map(|list| list.children())
+        .filter(|n| n.has_tag_name("pt"))
+        .filter(|n| matches!(n.attribute("type"), None | Some("node" | "asst")));
+    let mut outline = Vec::new();
+    // The points the next one may be under, outermost first, each with the
+    // level of what is under it.
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    for point in points {
+        let id = point.attribute("modelId").unwrap_or("");
+        let parent = parents.get(id).copied();
+        while open.last().is_some_and(|&(id, _)| Some(id) != parent) {
+            open.pop();
+        }
+        let level = open.last().map_or(0, |&(_, level)| level);
+        let text = point
+            .children()
+            .filter(|n| n.has_tag_name("t"))
+            .flat_map(|t| t.children())
+            .filter(|n| n.has_tag_name("p"))
+            .map(|p| paragraph_text(p).trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            // What is under it takes its place.
+            open.push((id, level));
+        } else {
+            open.push((id, (level + 1).min(MAX_SMART_ART_LEVEL)));
+            outline.push((level, text));
+        }
+    }
+    outline
+}
+
+/// A SmartArt graphic's text ([`smart_art_outline`]) as one bulleted list,
+/// nested by level like a text shape's, every item with the graphic's box.
+fn push_smart_art_text(
+    points: &[(usize, String)],
+    shape: XmlNode,
+    location: [u16; 4],
+    ctx: &SlideCtx,
+    out: &mut SlideOut,
+) {
+    // The open `list` groups, outermost first, each with its last item.
+    let mut lists: Vec<(usize, Option<usize>)> = Vec::new();
+    for (ix, (level, text)) in points.iter().enumerate() {
+        lists.truncate(level + 1);
+        if lists.len() <= *level {
+            let parent = lists.last().and_then(|(_, item)| *item);
+            let group = out
+                .tree
+                .add(parent.or(Some(out.slide)), None, list_group_kind());
+            lists.push((group, None));
+        }
+        let (group, last_item) = lists.last_mut().expect("a list is open");
+        *last_item = Some(out.tree.add_with_prov(
+            Some(*group),
+            None,
+            TreeKind::Text {
+                label: "list_item".into(),
+                text: text.clone(),
+                orig: None,
+                formatting: None,
+                hyperlink: None,
+                level: None,
+                list: Some(ListMeta {
+                    enumerated: false,
+                    marker: String::new(),
+                }),
+            },
+            shape_prov(shape, ctx, text.chars().count()),
+        ));
+        out.doc.push(Node::ListItem {
+            ordered: false,
+            number: 0,
+            first_in_list: ix == 0,
+            text: text.clone(),
+            level: *level as u8,
+            marker: None,
+            location: Some(location),
+            split: None,
+            dclx: None,
+            href: None,
+            layer: None,
+        });
     }
 }
 
