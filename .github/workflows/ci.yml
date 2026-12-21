@@ -82,6 +82,19 @@ jobs:
       - name: Models manifest (no dangling external-data refs, #973)
         run: scripts/ci/test_models_manifest.sh
 
+      # cmd resolves `call :label` reliably only in a CRLF file (.gitattributes
+      # keeps the committed bytes as they are): an LF copy ran past its own
+      # end and fetched half the models unverified.
+      - name: Windows scripts are committed with CRLF line endings
+        shell: bash
+        run: |
+          bad=$(git ls-files --eol '*.bat' '*.cmd' | awk '$1 != "i/crlf"')
+          if [ -n "$bad" ]; then
+            echo "::error::not CRLF in the index (convert with unix2dos):"
+            echo "$bad"
+            exit 1
+          fi
+
       - name: Internal dependencies pinned exactly (lockstep releases)
         run: scripts/ci/test_internal_pins.sh
 

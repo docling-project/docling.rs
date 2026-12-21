@@ -44,7 +44,10 @@ if "%~1"=="--help" (
   echo usage: download_dependencies.bat [--cli] [--no-asr] [--no-int8] [--force]
   exit /b 0
 )
-shift
+rem "shift /1" keeps %0: a bare shift moves the flag into %0, and %~dp0 below
+rem then resolves against the current directory - with any flag the models
+rem landed two levels above wherever the script was called from.
+shift /1
 goto parse
 :parsed
 
