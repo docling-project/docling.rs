@@ -280,6 +280,30 @@ fn render_drawings_without_diagrams() {
     );
 }
 
+/// #1411: a SmartArt graphic without a cached drawing is its text, the same
+/// with and without `render_drawings`; the one beside it that has a drawing
+/// is that picture under `render_drawings`, never its text too, and lends
+/// the drawing to no other graphic. (`regression` pins the default output.)
+#[test]
+fn a_smart_art_graphic_without_a_drawing_is_its_text() {
+    let deck = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/pptx/sources/smartart_no_drawing.pptx");
+    let markdown = |render: bool| {
+        DocumentConverter::new()
+            .render_drawings(render)
+            .convert(SourceDocument::from_file(&deck).unwrap())
+            .unwrap()
+            .document
+            .export_to_markdown()
+    };
+    let default = markdown(false);
+    assert!(default.contains("- Undrawn"), "{default}");
+    assert!(!default.contains("Drawn by Office"), "{default}");
+    let rendered = markdown(true);
+    assert_eq!(rendered.matches("<!-- image -->").count(), 1, "{rendered}");
+    assert_eq!(rendered.replace("<!-- image -->\n\n", ""), default);
+}
+
 /// A Word document whose one paragraph holds a SmartArt graphic.
 fn word_smart_art(with_drawing: bool) -> Vec<u8> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

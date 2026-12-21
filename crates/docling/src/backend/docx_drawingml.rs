@@ -214,6 +214,53 @@ pub(super) type SmartArt = HashMap<String, String>;
 /// it. A graphic Office saved no drawing for (an old file, another writer)
 /// has none, and stays the placeholder it was.
 pub(super) fn smart_art_drawings<B: AsRef<[u8]>>(pkg: &mut Package<B>, part: &str) -> SmartArt {
+    let (graphics, lone) = smart_art_parts(pkg, part);
+    graphics
+        .into_iter()
+        .filter_map(|g| {
+            let path = g.drawing.or_else(|| lone.clone())?;
+            Some((g.id, read_drawing(pkg, &path)?))
+        })
+        .collect()
+}
+
+/// A slide's SmartArt graphics in one pass: the drawings Office cached, as
+/// [`smart_art_drawings`] finds them, and the `dgm:dataModel` XML of the
+/// graphics without one (#1411), by the same relationship ids. A single
+/// drawing that one graphic names is not also another's here, which would
+/// lose the other's text.
+pub(super) fn slide_smart_art<B: AsRef<[u8]>>(
+    pkg: &mut Package<B>,
+    part: &str,
+) -> (SmartArt, HashMap<String, String>) {
+    let (graphics, lone) = smart_art_parts(pkg, part);
+    let lone = lone.filter(|_| graphics.iter().all(|g| g.drawing.is_none()));
+    let (mut drawn, mut undrawn) = (SmartArt::new(), HashMap::new());
+    for g in graphics {
+        let drawing = g.drawing.or_else(|| lone.clone());
+        if let Some(xml) = drawing.and_then(|path| read_drawing(pkg, &path)) {
+            drawn.insert(g.id, xml);
+        } else if let Some(data) = g.data {
+            undrawn.insert(g.id, data);
+        }
+    }
+    (drawn, undrawn)
+}
+
+/// A SmartArt graphic: its data part's relationship id and XML, and the path
+/// of the drawing the data names.
+struct SmartArtParts {
+    id: String,
+    data: Option<String>,
+    drawing: Option<String>,
+}
+
+/// Every SmartArt graphic of `part`, and the path of the part's cached
+/// drawing when it has exactly one.
+fn smart_art_parts<B: AsRef<[u8]>>(
+    pkg: &mut Package<B>,
+    part: &str,
+) -> (Vec<SmartArtParts>, Option<String>) {
     let dir = part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
     let rels = pkg.rels_for(part);
     let drawings: HashMap<&str, String> = rels
@@ -221,35 +268,30 @@ pub(super) fn smart_art_drawings<B: AsRef<[u8]>>(pkg: &mut Package<B>, part: &st
         .filter(|r| !r.external && r.rel_type.ends_with("/diagramDrawing"))
         .map(|r| (r.id.as_str(), resolve(&dir, &r.target)))
         .collect();
-    if drawings.is_empty() {
-        return SmartArt::new();
-    }
-    let mut out = SmartArt::new();
-    for data in rels
+    let graphics = rels
         .iter()
         .filter(|r| !r.external && r.rel_type.ends_with("/diagramData"))
-    {
-        let named = pkg
-            .read(&resolve(&dir, &data.target))
-            .and_then(|xml| {
-                let dom = roxmltree::Document::parse(&xml).ok()?;
+        .map(|r| {
+            let data = pkg.read(&resolve(&dir, &r.target));
+            let drawing = data.as_deref().and_then(|xml| {
+                let dom = roxmltree::Document::parse(xml).ok()?;
                 let ext = dom.descendants().find(|n| n.has_tag_name("dataModelExt"))?;
-                attr(ext, "relId").map(str::to_string)
-            })
-            .and_then(|id| drawings.get(id.as_str()));
-        let drawing = match named {
-            Some(path) => path,
-            None if drawings.len() == 1 => drawings.values().next().unwrap(),
-            None => continue,
-        };
-        if let Some(xml) = pkg.read(drawing) {
-            out.insert(
-                data.id.clone(),
-                super::mc::resolve_alternate_content(&xml).into_owned(),
-            );
-        }
-    }
-    out
+                drawings.get(attr(ext, "relId")?).cloned()
+            });
+            SmartArtParts {
+                id: r.id.clone(),
+                data,
+                drawing,
+            }
+        })
+        .collect();
+    let lone = (drawings.len() == 1).then(|| drawings.into_values().next());
+    (graphics, lone.flatten())
+}
+
+fn read_drawing<B: AsRef<[u8]>>(pkg: &mut Package<B>, path: &str) -> Option<String> {
+    let xml = pkg.read(path)?;
+    Some(super::mc::resolve_alternate_content(&xml).into_owned())
 }
 
 // ---------------------------------------------------------------------------
