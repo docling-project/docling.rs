@@ -455,6 +455,22 @@ diff lines and recovers content docling drops):
   beside it (#1107, the dotnet reference's pp. 1783 / 1820). docling's regular
   `_remove_overlapping_clusters` would merge the whole group into the
   container — reading order right, paragraph breaks lost.
+* **A `text` box over whole paragraphs** (#1414): the same weak box, over
+  paragraphs that each have a stronger box of their own. A model box often
+  ends a point or two short of its text — a long line reaches past the right
+  edge, the last line's descenders past the bottom — and the box over the
+  stack covers such a line completely, so by best overlap (docling's
+  `_assign_cells_to_clusters`) it took exactly those lines: the second and
+  last of one paragraph, the last of the next, emitted as a paragraph of
+  their own after the ones they were cut out of — every word present, the
+  lines interleaved (9 of 150 generated single-column pages, int8; the
+  issue's reporter measured 39 of 600 on fp32). A container line that lies
+  mostly (> 0.5) inside a contained region that owns cells goes back to it,
+  and a container left with nothing is dropped
+  (`assemble::split_text_containers`). Line boxes that won no cell take
+  nothing back, so a block the model also proposed line by line stays one
+  block (`normal_4pages` p. 1, docling-exact). docling merges the
+  overlapping clusters after assignment and loses the order the same way.
 * **Runaway TableFormer rows**: a decode that emits `lcel` until `MAX_STEPS`
   without a row break is rejected once a row passes 256 tags and the region
   takes the geometric table path (docling ends at a 1 × 1 table there).

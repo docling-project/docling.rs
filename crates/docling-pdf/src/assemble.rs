@@ -2806,6 +2806,11 @@ pub fn split_checkbox_lines(
 /// contained region beside it: #1107), and no container line beside one —
 /// so a box over two columns or a side-by-side layout is left to cell
 /// ownership as before.
+///
+/// First, though, the container's lines that lie mostly inside a contained
+/// region go back to it (#1414): a container left with nothing was only a
+/// box over whole paragraphs whose edge lines it had taken, and is dropped
+/// with the paragraphs intact.
 fn split_text_containers(regions: &mut Vec<Region>, cells: &[TextCell]) {
     type Bx = (f32, f32, f32, f32);
     let union = |a: Bx, b: Bx| -> Bx { (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)) };
@@ -2844,20 +2849,68 @@ fn split_text_containers(regions: &mut Vec<Region>, cells: &[TextCell]) {
         if c.label != "text" || c.score == 0.0 || drop[ci] || owned[ci].is_empty() {
             continue;
         }
-        // Contained regulars that own cells, with their lines.
-        let inner: Vec<(usize, Vec<(Bx, String)>)> = (0..regions.len())
+        // Contained regulars that own cells.
+        let contained: Vec<usize> = (0..regions.len())
             .filter(|&k| k != ci && !drop[k] && claims_cells(&regions[k]) && !owned[k].is_empty())
             .filter(|&k| {
                 let r = &regions[k];
                 inter(c, r.l, r.t, r.r, r.b) / area(r.l, r.t, r.r, r.b).max(1.0) > 0.8
             })
-            .map(|k| (k, lines_of(&owned[k])))
             .collect();
-        if inner.is_empty() {
+        if contained.is_empty() {
             continue;
         }
-        let own_lines = lines_of(&owned[ci]);
+        // The container's cells that lie mostly inside a contained region
+        // are that region's (#1414). The model's paragraph box often ends a
+        // point or two short of its text — a long line reaches past its
+        // right edge, the last line's descenders past its bottom — and the
+        // box over the whole stack covers such a line completely, so by
+        // best overlap (docling's rule, [`assign_cells`]) the container took
+        // exactly those lines: the second and the last of one paragraph, the
+        // last of the next, read as a paragraph of their own after the ones
+        // they were cut out of (6 % of generated single-column pages).
+        // docling merges the overlapping clusters afterwards and loses the
+        // order the same way. Only regions that own cells take any back, so
+        // a block the model also proposed line by line — boxes that won no
+        // cell — stays one block, as docling reads it.
+        let mut own_cells: Vec<usize> = Vec::new();
+        let mut returned: Vec<Vec<usize>> = vec![Vec::new(); contained.len()];
+        for &cell in &owned[ci] {
+            let cl = &cells[cell];
+            let ca = area(cl.l, cl.t, cl.r, cl.b).max(1.0);
+            let home = contained
+                .iter()
+                .enumerate()
+                .map(|(n, &k)| (n, inter(&regions[k], cl.l, cl.t, cl.r, cl.b) / ca))
+                .filter(|&(_, ov)| ov > MOSTLY_INSIDE)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            match home {
+                Some((n, _)) => returned[n].push(cell),
+                None => own_cells.push(cell),
+            }
+        }
         let boxes = |ls: &[(Bx, String)]| ls.iter().map(|l| l.0).reduce(union).expect("lines");
+        let inner: Vec<(usize, Vec<(Bx, String)>)> = contained
+            .iter()
+            .zip(&returned)
+            .map(|(&k, back)| {
+                let mut own = owned[k].clone();
+                own.extend(back);
+                (k, lines_of(&own))
+            })
+            .collect();
+        // Nothing of its own left: the container was only the lines cut out
+        // of its paragraphs. They are whole again; the model's split stands.
+        if own_cells.is_empty() {
+            drop[ci] = true;
+            for ((k, ls), back) in inner.iter().zip(&returned) {
+                if !back.is_empty() {
+                    grow.push((*k, boxes(ls)));
+                }
+            }
+            continue;
+        }
+        let own_lines = lines_of(&own_cells);
         let inner_boxes: Vec<Bx> = inner.iter().map(|(_, ls)| boxes(ls)).collect();
         let stack = inner_boxes.iter().copied().fold(boxes(&own_lines), union);
         let width = (stack.2 - stack.0).max(1.0);
@@ -3004,6 +3057,12 @@ fn split_text_containers(regions: &mut Vec<Region>, cells: &[TextCell]) {
     regions.retain(|_| !drop.next().expect("aligned"));
     regions.extend(added);
 }
+
+/// How much of a container's cell a contained region must hold to take it
+/// back ([`split_text_containers`], #1414): most of it. The lines a model box
+/// cuts through are held at 0.75–0.99 (a few points of the line's width or
+/// height outside); a line of a neighbouring paragraph or column at 0.
+const MOSTLY_INSIDE: f32 = 0.5;
 
 /// docling's regular-cluster refinement after cell assignment
 /// (`LayoutPostprocessor._process_regular_clusters`, #419), run once the page's
@@ -8228,6 +8287,79 @@ mod tests {
             .into_iter()
             .map(|t| t.chars().take(9).collect())
             .collect()
+    }
+
+    /// #1414: three paragraphs, each with its own box, and a weaker box
+    /// around all of them. The paragraph boxes end a hair short of their
+    /// text — line 2 reaches 0.1 pt past the first one's right edge, the last
+    /// lines' descenders 2.5 pt past the bottoms — so the box over the stack
+    /// held exactly those lines best and read them as a fourth paragraph,
+    /// after the ones they were cut out of. They go back; the weak box goes.
+    #[test]
+    fn a_box_over_whole_paragraphs_does_not_take_their_edge_lines() {
+        // Liberation Sans 11 pt on a 15 pt leading: ascent 9.96, descent 2.33.
+        let line = |text: &str, r: f32, base: f32| cell(text, 72.0, base - 9.96, r, base + 2.33);
+        let cells = vec![
+            line("The garden club meets every Saturday morning beside the old pump house.", 442.6, 100.0),
+            line("Visitors are welcome to walk around the beds and ask questions. Each spring the", 467.6, 115.0),
+            line("members share seeds, tools and a long list of small jobs. Most of the work is", 443.1, 130.0),
+            line("finished before lunch, and the rest can wait.", 284.2, 145.0),
+            line("Rainwater runs from the shed roof into three blue barrels. On dry days the barrels", 468.2, 173.0),
+            line("are emptied before noon and filled again from the well. A notebook in the shed", 453.0, 188.0),
+            line("records what was planted and when it was picked.", 316.6, 203.0),
+            line("Apples ripen in early autumn and are pressed into juice on the lawn. The empty", 457.8, 231.0),
+            line("bottles are washed, dried and stored for the next year.", 335.5, 246.0),
+        ];
+        // The fp32 detections of the issue's page.
+        let detections = || {
+            vec![
+                region("text", 0.81, 71.48, 88.11, 467.49, 144.71),
+                region("text", 0.79, 71.42, 161.08, 468.27, 202.86),
+                region("text", 0.76, 71.32, 219.26, 457.90, 245.78),
+                region("text", 0.63, 71.40, 88.11, 468.97, 245.70),
+            ]
+        };
+        let mut regions = detections();
+        super::fit_regions_to_cells(&mut regions, &cells);
+        let cids = super::cluster_cids(&regions, &cells);
+        super::order_regions(&mut regions, &cids, 595.32, 841.92, &[], |r| r);
+        assert_eq!(
+            super::region_texts_exclusive(&regions, &cells),
+            [
+                "The garden club meets every Saturday morning beside the old pump house. \
+                 Visitors are welcome to walk around the beds and ask questions. Each spring the \
+                 members share seeds, tools and a long list of small jobs. Most of the work is \
+                 finished before lunch, and the rest can wait.",
+                "Rainwater runs from the shed roof into three blue barrels. On dry days the barrels \
+                 are emptied before noon and filled again from the well. A notebook in the shed \
+                 records what was planted and when it was picked.",
+                "Apples ripen in early autumn and are pressed into juice on the lawn. The empty \
+                 bottles are washed, dried and stored for the next year.",
+            ]
+        );
+
+        // A block the model also proposed line by line, the line boxes too
+        // short to win a cell (`normal_4pages` p. 1, docling-exact): the
+        // block keeps every line — a box that owns nothing takes none back.
+        let cells = vec![
+            cell("Published 2 April 2020", 61.5, 109.0, 151.0, 120.5),
+            cell("Publisher: the research service", 61.5, 125.0, 183.0, 136.5),
+            cell("Issued by the director", 61.5, 141.0, 146.0, 152.5),
+            cell("www.example.org", 61.5, 158.0, 131.0, 169.0),
+        ];
+        let mut regions = vec![
+            region("text", 0.72, 61.2, 158.8, 120.0, 168.6),
+            region("text", 0.69, 61.2, 109.4, 137.0, 120.0),
+            region("text", 0.67, 61.1, 141.6, 132.0, 152.2),
+            region("text", 0.66, 61.2, 125.5, 164.0, 136.1),
+            region("text", 0.64, 60.9, 108.5, 183.6, 169.5),
+        ];
+        super::fit_regions_to_cells(&mut regions, &cells);
+        assert_eq!(
+            super::region_texts_exclusive(&regions, &cells),
+            ["Published 2 April 2020 Publisher: the research service \
+              Issued by the director www.example.org"]
+        );
     }
 
     /// #1101 (`dotnet-csharp-language-reference` p. 791): a low-score `text`
