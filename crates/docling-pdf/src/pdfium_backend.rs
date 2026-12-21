@@ -105,14 +105,15 @@ pub struct PdfPage {
     /// URI), restricted to web/mail/tel schemes. Used only by strict Markdown.
     pub links: Vec<LinkAnnot>,
     /// The page's `/Rotate` value (0/90/180/270) when it was normalized away
-    /// before inference: a scanned page with `/Rotate` displays its raster
+    /// before inference: a scanned page with `/Rotate` may display its raster
     /// rotated, which turns OCR into garbage — so extraction un-rotates the
     /// bitmaps (and swaps `width`/`height`) and records the display rotation
     /// here. Assembly rotates the finished geometry *back* by this many
     /// degrees clockwise, so emitted locations and the page size stay in
     /// display space (matching docling and every PDF viewer). Always 0 for
-    /// text-layer pages (their cells live in display space already) and on
-    /// paths without a pdfium renderer.
+    /// text-layer pages (their cells live in display space already), for
+    /// `/Rotate`d pages that place no bitmap (vector drawings, #1408) unless
+    /// their content reads rotated, and on paths without a page renderer.
     pub rotation: u16,
     /// Keep typographic punctuation as drawn — curly and low quotes, dashes,
     /// `…`, `⁄`, `•` — instead of folding it to ASCII the way docling-parse's
@@ -1197,6 +1198,8 @@ fn extract_page(
     // word grouping reproduces docling-parse's, which TableFormer matches
     // against). A page it reads nothing from is a scanned page for the OCR
     // path — pdfium's text page is gone (phase 4 of "Retiring pdfium").
+    // `None`: the text layer was not parsed, so the page's bitmaps are unknown.
+    let places_bitmap = rust_cells.as_ref().map(|rc| !rc.bitmaps.is_empty());
     let rc = rust_cells.unwrap_or_default();
     let (mut cells, mut code_cells, mut word_cells) = (rc.prose, rc.code, rc.words);
     let mut checkboxes = rc.checkboxes;
@@ -1388,12 +1391,14 @@ fn extract_page(
     // viewer displays it — `/Rotate` applied — so a rotated scan hands layout
     // and OCR a sideways/upside-down raster and the recognition output is
     // garbage. A page with a text layer needs none of this (its cells carry
-    // the geometry; the models never see its pixels decide text), so the
-    // normalization is gated to pages with no cells at all — exactly the set
-    // the OCR path fires on. The bitmaps are un-rotated to upright (lossless
-    // 90° steps), `width`/`height` swap to the upright box, and the display
-    // rotation is recorded so assembly can rotate the finished geometry back
-    // into display space (docling reports rotated pages in display coords).
+    // the geometry; the models never see its pixels decide text), and neither
+    // does a text-less page that places no bitmap: vector content is authored
+    // for its `/Rotate`, so its display render is the upright one (#1408). The
+    // normalization is gated to pages with no cells that place a bitmap. Their
+    // renders are un-rotated to upright (lossless 90° steps), `width`/`height`
+    // swap to the upright box, and the display rotation is recorded so assembly
+    // can rotate the finished geometry back into display space (docling reports
+    // rotated pages in display coords).
     let mut page = PdfPage {
         width,
         height,
@@ -1414,7 +1419,16 @@ fn extract_page(
         embedded_images: Vec::new(),
     };
     if rotation != 0 && scanned && render_image {
-        page.unrotate(rotation);
+        // With the text layer skipped (forced full-page OCR) the bitmaps were
+        // never listed: look for them here, on rotated pages only. A page the
+        // object model cannot read counts as a scan.
+        let is_scan = places_bitmap.unwrap_or_else(|| {
+            meta.and_then(|m| Some((m.doc(), m.page_id(index as usize)?)))
+                .is_none_or(|(doc, pid)| crate::textparse::places_bitmap(doc, pid))
+        });
+        if is_scan {
+            page.unrotate(rotation);
+        }
     }
     Ok(page)
 }
@@ -1972,6 +1986,59 @@ mod tests {
             v.record(true, false);
         }
         assert!(v.start_eagerly(), "4 of the last 8 read");
+    }
+
+    /// #1408: a text-less vector drawing keeps the display orientation its
+    /// `/Rotate` gives it, while a rotated scan is still un-rotated — also
+    /// when forced full-page OCR (`extract_text` off) never lists the bitmaps.
+    #[cfg(feature = "render")]
+    #[test]
+    fn only_rotated_scans_are_unrotated() {
+        let walk = |rel: &str, extract_text: bool, check: &dyn Fn(usize, super::PdfPage)| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            let mut seen = 0;
+            super::for_each_page::<crate::PdfError, _>(
+                &bytes,
+                None,
+                true,
+                extract_text,
+                None,
+                |i, _, page| {
+                    check(i, page);
+                    seen += 1;
+                    Ok(())
+                },
+            )
+            .expect("page walk");
+            seen
+        };
+        for extract_text in [true, false] {
+            // One drawing under `/Rotate` 0, 90, 270 and 180, each countered in
+            // its content: a blue square top-left, an arrow pointing right.
+            let pages = walk("tests/data/vector-rotate.pdf", extract_text, &|i, page| {
+                let case = format!("page {}, extract_text {extract_text}", i + 1);
+                assert_eq!(page.rotation, 0, "{case}");
+                assert_eq!((page.width, page.height), (600.0, 300.0), "{case}");
+                let layout = page.image_layout.as_ref().expect("layout image");
+                for (x, y, want) in [
+                    (75, 75, [0, 0, 255]),
+                    (460, 100, [0, 0, 0]),
+                    (525, 225, [255, 255, 255]),
+                ] {
+                    assert_eq!(page.image.get_pixel(2 * x, 2 * y).0, want, "{case}");
+                    assert_eq!(layout.get_pixel(x, y).0, want, "{case}, layout");
+                }
+            });
+            assert_eq!(pages, 4);
+            // The fixture's name counts the other way: its `/Rotate` is 270.
+            let scan = "../../tests/data/scanned/sources/ocr_test_rotated_90.pdf";
+            let pages = walk(scan, extract_text, &|_, page| {
+                assert_eq!(page.rotation, 270, "extract_text {extract_text}");
+                assert!(page.width < page.height, "upright A4 portrait");
+            });
+            assert_eq!(pages, 1);
+        }
     }
 
     /// The pure-Rust object model must answer exactly what pdfium answers —

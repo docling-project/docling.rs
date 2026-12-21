@@ -2353,6 +2353,16 @@ fn page_glyphs_cached(
     page_glyphs_and_inks(doc, page_id, caches).0
 }
 
+/// Whether the page places an image, XObject or inline, on its visible area:
+/// the bitmaps [`PageTextParser::cells`] reports, for a walk that skipped the
+/// text layer (#1408). A full content walk, so ask only when it matters.
+#[cfg(feature = "render")]
+pub(crate) fn places_bitmap(doc: &Document, page_id: lopdf::ObjectId) -> bool {
+    !page_glyphs_and_inks(doc, page_id, &mut DocCaches::default())
+        .2
+        .is_empty()
+}
+
 /// [`page_glyphs_cached`] plus the small painted path pieces the same walk
 /// passed — what [`crate::checkbox::find`] looks for checkbox squares in
 /// (#609) — the page's image placements (#999, `[l, t, r, b]` top-left

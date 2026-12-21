@@ -742,6 +742,9 @@ display-space geometry at assembly via `PdfPage::rotation`:
    as displayed, so a declared rotation is un-rotated losslessly and
    `width`/`height` swap. Pinned by `crates/docling/tests/scanned.rs` — all
    four `/Rotate` orientations of `ocr_test.pdf` OCR byte-identically.
+   This pass applies only to pages that place a bitmap (#1408): a text-less
+   vector drawing is authored for its `/Rotate`, so its display render is
+   already upright and stays as it is.
 2. **Content-based orientation** (`orient.rs`, #225): a physically rotated
    raster (`/Rotate 0` — sideways phone photo, landscape-fed sheet) is probed
    with the recognizer itself, the classic OSD trick: take the text
