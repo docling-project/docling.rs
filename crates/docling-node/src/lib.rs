@@ -239,6 +239,10 @@ pub struct ConverterOptions {
     /// (docling's `force_full_page_ocr`) — for text layers that exist but lie.
     /// Default `false`.
     pub force_full_page_ocr: Option<bool>,
+    /// OCR only these PDF pages, discarding their text layer (#1410): 1-based
+    /// page numbers and ranges, `"2,5-7,12"`. Numbers outside `pages` or the
+    /// document are ignored; `forceFullPageOcr` wins when both are set.
+    pub force_ocr_pages: Option<String>,
     /// OCR only the PDF pages whose text layer a broken font mapping
     /// produced — control / U+FFFD / private-use characters, mojibake Latin
     /// (docling's `replace_broken_text_layer`, #1006). Default `false`.
@@ -648,6 +652,10 @@ pub struct ConvertOptions {
     /// OCR every PDF page even when it carries a text layer (docling's
     /// `force_full_page_ocr`). Default `false`.
     pub force_full_page_ocr: Option<bool>,
+    /// OCR only these PDF pages, discarding their text layer (#1410): 1-based
+    /// page numbers and ranges, `"2,5-7,12"`. Numbers outside `pages` or the
+    /// document are ignored; `forceFullPageOcr` wins when both are set.
+    pub force_ocr_pages: Option<String>,
     /// OCR only the pages whose text layer is broken (docling's
     /// `replace_broken_text_layer`, #1006). Default `false`.
     pub replace_broken_text_layer: Option<bool>,
@@ -1894,6 +1902,7 @@ struct WarmPipelineConfig {
     geometric_tables: bool,
     keep_table_regions: bool,
     force_full_page_ocr: bool,
+    force_ocr_pages: Vec<(usize, usize)>,
     replace_broken_text_layer: bool,
     /// Read the text inside a text-layer PDF page's pictures (#1219).
     picture_ocr: bool,
@@ -1945,6 +1954,7 @@ fn warm_pipeline_config(o: &ConverterOptions) -> Result<WarmPipelineConfig> {
         geometric_tables: s.geometric_tables.unwrap_or(false),
         keep_table_regions: s.keep_table_regions.unwrap_or(false),
         force_full_page_ocr: s.force_full_page_ocr.unwrap_or(false),
+        force_ocr_pages: s.force_ocr_pages().map_err(option_err)?,
         replace_broken_text_layer: s.replace_broken_text_layer.unwrap_or(false),
         picture_ocr: s.do_picture_ocr.unwrap_or(false),
         no_text_panels: s.no_text_panels.unwrap_or(false),
@@ -1972,7 +1982,7 @@ impl Pipeline {
     /// `doFormulaEnrichment`, #423) and every PDF/image option the one-shot
     /// calls honour — `ocrEngine`, `ocrLang`, `ocrMode`, `ocrScale`, `pdfWordGap`,
     /// `pdfKeepTypography`,
-    /// `noOcr`, `textLayerOnly`, `password`, `forceFullPageOcr`,
+    /// `noOcr`, `textLayerOnly`, `password`, `forceFullPageOcr`, `forceOcrPages`,
     /// `noTextPanels`, `headingHierarchy`,
     /// `pages` — are read here and apply to every conversion on this
     /// instance, validated exactly as `DocumentConverter` validates them
@@ -2021,6 +2031,7 @@ impl Pipeline {
             .geometric_tables(warm.geometric_tables)
             .keep_table_regions(warm.keep_table_regions)
             .force_full_page_ocr(warm.force_full_page_ocr)
+            .force_ocr_pages(warm.force_ocr_pages)
             .replace_broken_text_layer(warm.replace_broken_text_layer)
             .picture_ocr(warm.picture_ocr)
             .no_text_panels(warm.no_text_panels)
@@ -3355,6 +3366,7 @@ mod tests {
             use_embedded_picture_images: Some(true),
             skip_ocr: Some(true),
             force_full_page_ocr: Some(true),
+            force_ocr_pages: Some("2,5-7".into()),
             no_text_panels: Some(true),
             heading_hierarchy: Some(true),
             pages: Some("2-3".into()),
@@ -3379,6 +3391,7 @@ mod tests {
         assert!(got.no_ocr);
         assert_eq!(got.text_layer_only, docling::TextLayerOnly::Off);
         assert!(got.force_full_page_ocr);
+        assert_eq!(got.force_ocr_pages, vec![(2, 2), (5, 7)]);
         assert!(got.no_text_panels);
         assert!(got.heading_hierarchy);
         assert_eq!(got.page_range, Some((2, 3)));
@@ -3411,6 +3424,7 @@ mod tests {
                 geometric_tables: false,
                 keep_table_regions: false,
                 force_full_page_ocr: false,
+                force_ocr_pages: Vec::new(),
                 replace_broken_text_layer: false,
                 picture_ocr: false,
                 no_text_panels: false,

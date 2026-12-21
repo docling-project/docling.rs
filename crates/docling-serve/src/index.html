@@ -133,6 +133,7 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
   </div>
   <div class="row">
     <label title="PDF page window, 1-based inclusive: 3 or 2-5">Pages <input type="text" id="pages" size="6" placeholder="all"></label>
+    <label title="PDF: OCR only these pages, ignoring their text layer (#1410) — page numbers and ranges, 2,5-7,12">OCR pages <input type="text" id="force_ocr_pages" size="8" placeholder="none"></label>
     <label title="Which OCR engine reads scanned pages (#460): the built-in PP-OCR recognizer, or the server's tesseract binary">OCR engine
       <select id="ocr_engine"><option value="">server default</option><option value="ppocr">ppocr</option><option value="tesseract">tesseract</option></select>
     </label>
@@ -234,6 +235,7 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
   <tr><td><code>asr_lang</code></td><td><code>auto</code> (default) | a Whisper code (<code>en</code>, <code>de</code>, <code>zh</code>, …)</td><td>Audio/video: transcription language; <code>auto</code> detects it from the first 30 seconds. English-only presets always transcribe English.</td></tr>
   <tr><td><code>scale</code></td><td><code>0.1</code>–<code>4.0</code> (default <code>2.0</code>)</td><td><code>to=images</code>: render scale in pixels per PDF point — 2.0 = 144&nbsp;dpi, the ML pipeline's own render scale.</td></tr>
   <tr><td><code>force_full_page_ocr</code></td><td><code>true</code>/<code>false</code></td><td>PDF/image: OCR every page from its render, ignoring the embedded text layer (docling's <code>force_full_page_ocr</code>).</td></tr>
+  <tr><td><code>force_ocr_pages</code></td><td>page list, <code>2,5-7,12</code></td><td>PDF: OCR only these pages (1-based numbers and ranges), as <code>force_full_page_ocr</code> does for every page (#1410); numbers outside <code>pages</code> are ignored.</td></tr>
   <tr><td><code>heading_hierarchy</code></td><td><code>true</code>/<code>false</code></td><td>PDF/image: infer section-header levels (docling's HeadingHierarchyModel, #302) instead of flat <code>##</code> headings.</td></tr>
   <tr><td><code>do_picture_classification</code></td><td><code>true</code>/<code>false</code></td><td>PDF/image: classify every picture with DocumentFigureClassifier (docling's <code>do_picture_classification</code>, #423) — the 26-class prediction lands on the JSON picture item's <code>classification</code>; Markdown unchanged. Needs <code>.models/picture_classifier.onnx</code>; a missing model warns and skips.</td></tr>
   <tr><td><code>do_code_enrichment</code></td><td><code>true</code>/<code>false</code></td><td>PDF/image: rewrite code blocks and detect their language with the CodeFormulaV2 VLM (docling's <code>do_code_enrichment</code>, #423). Needs <code>.models/code_formula/</code>; seconds per code region on CPU.</td></tr>
@@ -444,7 +446,7 @@ $('go').addEventListener('click', async () => {
   };
   // Free-form options ride along only when set, so the server keeps its
   // defaults (and its validation messages) for everything left blank.
-  for (const id of ['pages', 'ocr_engine', 'ocr_lang', 'ocr_mode', 'ocr_scale', 'asr_lang', 'video_frames', 'xbrl_taxonomy', 'md_page_break_placeholder',
+  for (const id of ['pages', 'force_ocr_pages', 'ocr_engine', 'ocr_lang', 'ocr_mode', 'ocr_scale', 'asr_lang', 'video_frames', 'xbrl_taxonomy', 'md_page_break_placeholder',
                     'pipeline', 'vlm_endpoint', 'vlm_model', 'vlm_api_key', 'vlm_prompt', 'vlm_max_tokens']) {
     const v = $(id).value.trim();
     if (v) opts[id] = v;

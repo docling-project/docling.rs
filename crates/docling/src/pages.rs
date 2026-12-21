@@ -26,7 +26,7 @@ pub enum PageRoute {
     /// The PDF text layer, no OCR.
     TextLayer,
     /// OCR only — a scan, an image input, or a page whose text layer was
-    /// discarded (`force_full_page_ocr`, `ocr_mode`).
+    /// discarded (`force_full_page_ocr`, `force_ocr_pages`, `ocr_mode`).
     Ocr,
     /// Both: a text layer and OCR'd cells (a text page with a scanned
     /// figure, a broken text layer replaced by OCR).
@@ -241,9 +241,13 @@ impl PageTextCounter {
             .into_iter()
             .map(|page_no| {
                 let scores = confidence.and_then(|c| c.pages.get(&page_no));
+                // A page selected for OCR (#1410) keeps the `parse_score` of
+                // a text layer it was not read from.
+                let layer_used = !confidence.is_some_and(|c| c.is_forced_ocr(page_no));
                 let route = match scores {
                     None => PageRoute::Unknown,
-                    Some(s) => match (s.parse_score.is_some(), s.ocr_score.is_some()) {
+                    Some(s) => match (layer_used && s.parse_score.is_some(), s.ocr_score.is_some())
+                    {
                         (true, false) => PageRoute::TextLayer,
                         (false, true) => PageRoute::Ocr,
                         (true, true) => PageRoute::Mixed,
@@ -319,6 +323,34 @@ mod tests {
             "page 7 produced no text (route: mixed, ocr_score: 0.50, parse_score: 1.00)"
         );
         assert_eq!(empty_pages(&reports), vec![6, 7]);
+    }
+
+    /// #1410: a page selected for OCR is an OCR page although its
+    /// `parse_score` still rates the layer it was not read from; the page
+    /// beside it that used both stays `mixed`, and one OCR read nothing on
+    /// is `none`, as under a document-wide force.
+    #[test]
+    fn a_page_forced_to_ocr_is_not_mixed() {
+        let mut doc = DoclingDocument::new("t");
+        doc.nodes = vec![page(1), para("a"), page(2), para("b"), page(3)];
+        let score = |ocr: Option<f64>| PageConfidence {
+            parse_score: Some(1.0),
+            ocr_score: ocr,
+            ..Default::default()
+        };
+        doc.confidence = Some(
+            ConfidenceReport::from_pages(BTreeMap::from([
+                (1, score(Some(0.9))),
+                (2, score(Some(0.9))),
+                (3, score(None)),
+            ]))
+            .with_forced_ocr(2)
+            .with_forced_ocr(3),
+        );
+        let reports = page_reports(&doc, InputFormat::Pdf);
+        let routes: Vec<&str> = reports.iter().map(|r| r.route.as_str()).collect();
+        assert_eq!(routes, vec!["mixed", "ocr", "none"]);
+        assert_eq!(reports[1].parse_score, Some(1.0));
     }
 
     #[test]

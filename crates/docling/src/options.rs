@@ -217,6 +217,9 @@ pub struct ConvertOptions {
     pub password: Option<String>,
     /// OCR every page, discarding the text layer.
     pub force_full_page_ocr: Option<bool>,
+    /// OCR these PDF pages, discarding their text layer: 1-based page
+    /// numbers and ranges, `"2,5-7,12"` (#1410).
+    pub force_ocr_pages: Option<String>,
     /// OCR only the pages whose text layer is broken (#1006).
     pub replace_broken_text_layer: Option<bool>,
     /// Skip table structure (`do_table_structure=False`). docling 2.150
@@ -721,6 +724,7 @@ pub const OPTIONS: &[OptionInfo] = &[
         ..row("password")
     },
     row("force_full_page_ocr"),
+    row("force_ocr_pages"),
     row("replace_broken_text_layer"),
     OptionInfo {
         python: Some("do_table_structure"),
@@ -1145,7 +1149,7 @@ impl ConvertOptions {
 
     /// Check every option that can be checked without the input document —
     /// the one set of rules all surfaces apply, before any work starts:
-    /// `pages` spelling, a positive `document_timeout`, a positive
+    /// `pages` and `force_ocr_pages` spelling, a positive `document_timeout`, a positive
     /// `ocr_scale` and `picture_ocr_scale`, `images_scale` in 0.1–4.0, a
     /// `pdf_word_gap` docling-pdf reads, a known `pipeline`, a positive
     /// `vlm_max_tokens`, and (with the `pdf` feature, which has the engine
@@ -1155,6 +1159,7 @@ impl ConvertOptions {
     /// checked against the model / codec / copybook when the conversion runs.
     pub fn validate(&self) -> Result<(), OptionsError> {
         self.page_range()?;
+        self.force_ocr_pages()?;
         self.document_timeout()?;
         self.ipynb_outputs()?;
         self.mediawiki_references()?;
@@ -1544,6 +1549,9 @@ impl ConvertOptions {
         if let Some(v) = self.force_full_page_ocr {
             c = c.force_full_page_ocr(v);
         }
+        if self.force_ocr_pages.is_some() {
+            c = c.force_ocr_pages(self.force_ocr_pages()?);
+        }
         if let Some(v) = self.replace_broken_text_layer {
             c = c.replace_broken_text_layer(v);
         }
@@ -1656,6 +1664,18 @@ impl ConvertOptions {
                     .map_err(|e| OptionsError::new("pages", format!("pages: {e}")))
             })
             .transpose()
+    }
+
+    /// `force_ocr_pages` parsed ([`crate::parse_page_ranges`]); empty when
+    /// unset.
+    pub fn force_ocr_pages(&self) -> Result<Vec<(usize, usize)>, OptionsError> {
+        self.force_ocr_pages
+            .as_deref()
+            .map_or(Ok(Vec::new()), |pages| {
+                crate::parse_page_ranges(pages).map_err(|e| {
+                    OptionsError::new("force_ocr_pages", format!("force_ocr_pages: {e}"))
+                })
+            })
     }
 
     /// `document_timeout` as a duration; `None` when unset.
@@ -2175,6 +2195,14 @@ mod tests {
             e.cli_message().starts_with("--pages: "),
             "{}",
             e.cli_message()
+        );
+        let e = bad(ConvertOptions {
+            force_ocr_pages: Some("2,7-5".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            e.cli_message(),
+            "--force-ocr-pages: range 7-5 is inverted (first <= last)"
         );
         let e = bad(ConvertOptions {
             pipeline: Some("magic".into()),

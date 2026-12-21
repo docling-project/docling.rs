@@ -20,7 +20,7 @@
 //! - Grades: `< 0.5` poor, `< 0.8` fair, `< 0.9` good, `≥ 0.9` excellent,
 //!   unset → unspecified.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// docling's `QualityGrade`: a score bucketed for human consumption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +158,8 @@ pub struct ConfidenceReport {
     /// pages read from a text layer. Not part of [`ConfidenceReport::to_json`]
     /// (docling's wire shape) — read it with [`ConfidenceReport::ocr_cells`].
     ocr_cells: BTreeMap<usize, Vec<OcrCellConfidence>>,
+    /// Pages whose text layer was scored but not read ([`Self::with_forced_ocr`]).
+    forced_ocr: BTreeSet<usize>,
 }
 
 impl ConfidenceReport {
@@ -166,7 +168,23 @@ impl ConfidenceReport {
         Self {
             pages,
             ocr_cells: BTreeMap::new(),
+            forced_ocr: BTreeSet::new(),
         }
+    }
+
+    /// Record that a page (1-based) was selected for full-page OCR
+    /// (`force_ocr_pages`, #1410): its `parse_score` rates the text layer the
+    /// PDF carries, but none of the page's text came from it. Like
+    /// [`ConfidenceReport::ocr_cells`] outside docling's wire shape.
+    pub fn with_forced_ocr(mut self, page_no: usize) -> Self {
+        self.forced_ocr.insert(page_no);
+        self
+    }
+
+    /// Whether [`Self::with_forced_ocr`] recorded the page: a `parse_score`
+    /// then does not mean the text layer was used.
+    pub fn is_forced_ocr(&self, page_no: usize) -> bool {
+        self.forced_ocr.contains(&page_no)
     }
 
     /// Attach the per-cell OCR confidences of a page (1-based). Empty lists

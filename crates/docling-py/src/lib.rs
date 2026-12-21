@@ -312,6 +312,8 @@ struct PyDocumentConverter {
     /// transient `inner` path reads them off the converter instead). Parsed /
     /// validated in `new`, so they hold engine values, not raw strings.
     force_full_page_ocr: bool,
+    /// OCR these pages, whatever their text layer says (#1410).
+    force_ocr_pages: Vec<(usize, usize)>,
     /// OCR only the pages whose text layer is broken (#1006).
     replace_broken_text_layer: bool,
     /// Read the text inside a text-layer PDF page's pictures (#1219).
@@ -368,6 +370,9 @@ impl PyDocumentConverter {
     /// * `force_full_page_ocr` — OCR every PDF page even when it carries a
     ///   text layer (docling's `force_full_page_ocr`); ignored when
     ///   `do_ocr=False`.
+    /// * `force_ocr_pages` — the same for these PDF pages only: 1-based page
+    ///   numbers and ranges, `"2,5-7,12"` (#1410, a docling.rs extension);
+    ///   numbers outside `page_range` or the document are ignored.
     /// * `replace_broken_text_layer` — OCR only the PDF pages whose text
     ///   layer a broken font mapping produced (docling's
     ///   `OcrOptions.replace_broken_text_layer`, #1006); ignored when
@@ -646,6 +651,8 @@ impl PyDocumentConverter {
         pdf_password = None,
         progress_callback = None,
         show_progress = false,
+        // Last: the arguments can be passed by position too.
+        force_ocr_pages = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -742,6 +749,7 @@ impl PyDocumentConverter {
         pdf_password: Option<String>,
         progress_callback: Option<Py<PyAny>>,
         show_progress: bool,
+        force_ocr_pages: Option<String>,
     ) -> PyResult<Self> {
         let password = password.or(pdf_password);
         // A malformed window (0-based, reversed) raises here instead of
@@ -796,6 +804,7 @@ impl PyDocumentConverter {
             no_ocr: Some(!do_ocr),
             password: password.clone(),
             force_full_page_ocr: Some(force_full_page_ocr),
+            force_ocr_pages,
             replace_broken_text_layer: Some(replace_broken_text_layer),
             no_table_former: Some(!do_table_structure),
             geometric_tables: Some(geometric_tables),
@@ -895,6 +904,7 @@ impl PyDocumentConverter {
             script_positions,
             enrich: opts.enrichments(),
             force_full_page_ocr,
+            force_ocr_pages: opts.force_ocr_pages().map_err(value_err)?,
             replace_broken_text_layer,
             picture_ocr: do_picture_ocr,
             // The typed values the warm pipeline is primed with in
@@ -944,6 +954,7 @@ impl PyDocumentConverter {
         let script_positions = self.script_positions;
         let enrich = self.enrich;
         let force_full_page_ocr = self.force_full_page_ocr;
+        let force_ocr_pages = self.force_ocr_pages.clone();
         let replace_broken_text_layer = self.replace_broken_text_layer;
         let picture_ocr = self.picture_ocr;
         let ocr_lang = self.ocr_lang;
@@ -975,6 +986,7 @@ impl PyDocumentConverter {
                     // page window on the floor (#254) — prime it with the full
                     // option set the transient path honors.
                     .force_full_page_ocr(force_full_page_ocr)
+                    .force_ocr_pages(force_ocr_pages)
                     .replace_broken_text_layer(replace_broken_text_layer)
                     .picture_ocr(picture_ocr)
                     .ocr_lang(ocr_lang)

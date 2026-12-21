@@ -8,7 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use docling::{parse_page_range, DocumentConverter, ImageMode, SourceDocument, TextLayerOnly};
+use docling::{
+    parse_page_range, parse_page_ranges, DocumentConverter, ImageMode, SourceDocument,
+    TextLayerOnly,
+};
 
 /// Workspace root (this crate lives at `crates/docling`).
 fn repo_root() -> PathBuf {
@@ -29,6 +32,71 @@ fn parse_page_range_accepts_ranges_and_single_pages() {
     assert!(parse_page_range("5-2").is_err(), "inverted range");
     assert!(parse_page_range("abc").is_err());
     assert!(parse_page_range("1-").is_err());
+}
+
+/// `--force-ocr-pages` (#1410): sorted, merged ranges whatever the order and
+/// overlap of the list, never expanded; a bad item names itself.
+#[test]
+fn parse_page_ranges_reads_a_list() {
+    assert_eq!(
+        parse_page_ranges("2,5-7,12"),
+        Ok(vec![(2, 2), (5, 7), (12, 12)])
+    );
+    assert_eq!(
+        parse_page_ranges(" 9 , 3 - 6, 5-7,2,6 "),
+        Ok(vec![(2, 7), (9, 9)])
+    );
+    let max = usize::MAX;
+    assert_eq!(
+        parse_page_ranges(&format!("1-{max},{max}")),
+        Ok(vec![(1, max)])
+    );
+    for bad in ["", "2,", "2,,3", "0", "4,3-1", "2;3", "a"] {
+        assert!(parse_page_ranges(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// #1410 end to end, on three digital pages of which the second draws
+/// `AX-3041` while its text layer reads `AX-9999`: selecting page 2 reads
+/// what is drawn, exactly as a document-wide force reads that page, buffered
+/// and streamed alike, and leaves its neighbours to their text layers.
+#[test]
+fn force_ocr_pages_reads_only_the_selected_page() {
+    if !ocr_models_ready() {
+        eprintln!("skipping: the OCR models are not present");
+        return;
+    }
+    let src = || {
+        SourceDocument::from_file(
+            repo_root().join("crates/docling-pdf/tests/data/force-ocr-pages.pdf"),
+        )
+        .expect("fixture")
+    };
+    // Page 9 does not exist.
+    let selected = || DocumentConverter::new().force_ocr_pages(vec![(2, 2), (9, 9)]);
+    let result = selected().convert(src()).expect("convert");
+    let md = result.document.export_to_markdown();
+    assert!(md.contains("3041") && !md.contains("9999"), "{md}");
+    assert!(md.contains("BR-1111") && md.contains("CR-3333"), "{md}");
+    let routes: Vec<&str> = result.pages.iter().map(|p| p.route.as_str()).collect();
+    assert_eq!(routes, ["text_layer", "ocr", "text_layer"]);
+    assert_eq!(result.pages[1].parse_score, Some(1.0), "the layer's score");
+
+    let streamed: String = selected()
+        .convert_streaming(src())
+        .expect("stream")
+        .collect::<Result<_, _>>()
+        .expect("chunks");
+    assert_eq!(streamed.trim_end(), md.trim_end());
+
+    let page_2 = |c: DocumentConverter| {
+        let result = c.page_range(2, 2).convert(src()).expect("convert");
+        result.document.export_to_json()
+    };
+    assert_eq!(
+        page_2(selected()),
+        page_2(DocumentConverter::new().force_full_page_ocr(true))
+    );
 }
 
 #[test]

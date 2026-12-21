@@ -365,6 +365,11 @@ class DocumentConverter:
       text layer) and ``OcrOptions.scale`` (OCR input resolution in px per PDF
       point), #254. Also accepted docling-shaped, via
       ``pipeline_options.ocr_options.mode`` / ``.scale``.
+    * ``force_ocr_pages`` — OCR these PDF pages and discard their text layer,
+      as ``force_full_page_ocr`` does for every page (#1410): 1-based page
+      numbers and ranges, ``"2,5-7,12"``. Numbers outside ``page_range`` or
+      the document are ignored; ``force_full_page_ocr`` wins when both are
+      set; ignored with ``do_ocr=False``.
     * ``pdf_word_gap`` — where a PDF's text layer splits words the file draws
       with a cursor move and no space glyph (#921): ``"adaptive"`` (default,
       docling-parse >= 7's line-local threshold; also
@@ -591,6 +596,7 @@ class DocumentConverter:
         geometric_tables: bool = False,
         keep_table_regions: bool = False,
         force_full_page_ocr: bool = False,
+        force_ocr_pages: Optional[str] = None,
         replace_broken_text_layer: bool = False,
         no_text_panels: bool = False,
         heading_hierarchy: bool = False,
@@ -900,6 +906,7 @@ class DocumentConverter:
             min_image_bytes=min_image_bytes,
             do_ocr=do_ocr,
             force_full_page_ocr=force_full_page_ocr,
+            force_ocr_pages=force_ocr_pages,
             replace_broken_text_layer=replace_broken_text_layer,
             no_text_panels=no_text_panels,
             heading_hierarchy=heading_hierarchy,

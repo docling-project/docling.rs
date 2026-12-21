@@ -312,7 +312,7 @@ never OCR, keep layout and tables; `skipOcr` is its pre-2.0 name),
 `textLayerOnly` (the text layer only, no models — what `noOcr` meant before
 2.0, #611; `"auto"` = that path when the text layer carries the document,
 the full pipeline with OCR when it does not), `password` (an encrypted PDF's or Office document's password,
-#611/#625; `pdfPassword`, its earlier name, still works), `forceFullPageOcr`, `noTextPanels`, `headingHierarchy`, `pages`,
+#611/#625; `pdfPassword`, its earlier name, still works), `forceFullPageOcr`, `forceOcrPages`, `noTextPanels`, `headingHierarchy`, `pages`,
 `imagesScale` / `pageImages`
 (picture-crop resolution in px per point and the JSON page images, docling's
 `images_scale` / `generate_page_images`, #520), `documentTimeout` (a per-document
@@ -474,7 +474,7 @@ then `convertFile` / `convert` / `convertFileAsync` / `convertAsync` /
 `convertFileStreaming` / `streamFileMarkdown`. It reads `strict`, the
 enrichment switches and every PDF/image option (`ocrEngine`, `ocrLang`,
 `ocrMode`, `ocrScale`, `pdfWordGap`, `pdfKeepTypography`, `pdfReportRepairs`, `ocrTextlineOrientation`, `noOcr`, `textLayerOnly`, `password`,
-`forceFullPageOcr`, `noTextPanels`, `headingHierarchy`, `pages`, `imagesScale`,
+`forceFullPageOcr`, `forceOcrPages`, `noTextPanels`, `headingHierarchy`, `pages`, `imagesScale`,
 `pageImages`) from
 `converterOptions` (#471).
 
@@ -534,6 +534,8 @@ constructor; output options (`to`, `imageMode`, `artifactsDir`) are per call.
   `iso:` prefix accepted). Other languages are rejected.
 - `forceFullPageOcr`: OCR every PDF page even when it carries a text layer
   (docling's `force_full_page_ocr`).
+- `forceOcrPages`: the same for these PDF pages only — 1-based page numbers and
+  ranges, `"2,5-7,12"` (#1410); numbers outside `pages` are ignored.
 - `replaceBrokenTextLayer`: OCR only the PDF pages whose text layer a broken
   font mapping produced (docling's `replace_broken_text_layer`, #1006).
 - `noTextPanels`: keep every detected picture as a picture — disable the

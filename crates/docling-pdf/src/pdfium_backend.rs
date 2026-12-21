@@ -120,6 +120,12 @@ pub struct PdfPage {
     /// `…`, `⁄`, `•` — instead of folding it to ASCII the way docling-parse's
     /// sanitizer does (`pdf_keep_typography`, #921). Read by assembly.
     pub keep_typography: bool,
+    /// Set on a page selected for full-page OCR ([`TextLayer::DropOn`],
+    /// #1410), whose text layer the walk read only to rate it. Everything
+    /// else about such a page is what a walk that skipped the layer yields:
+    /// no cells, and the scan's `/Rotate` normalization.
+    #[cfg(feature = "ml")]
+    pub dropped_layer: Option<DroppedLayer>,
     /// The page's image placements (#1007, docling's
     /// `use_embedded_picture_images`): a picture region matching exactly one
     /// safe image gets that bitmap at native resolution instead of a render
@@ -127,6 +133,16 @@ pub struct PdfPage {
     /// ([`TextOptions::embedded_pictures`]).
     #[cfg(feature = "render")]
     pub embedded_images: Vec<crate::embedded::EmbeddedImage>,
+}
+
+/// What is left of a text layer the page walk dropped
+/// ([`PdfPage::dropped_layer`]).
+#[cfg(feature = "ml")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DroppedLayer {
+    /// [`crate::quality::parse_score`] of its cells; `None` when the page
+    /// has no text layer.
+    pub parse_score: Option<f64>,
 }
 
 impl PdfPage {
@@ -156,6 +172,8 @@ impl PdfPage {
             links: Vec::new(),
             rotation: 0,
             keep_typography: false,
+            #[cfg(feature = "ml")]
+            dropped_layer: None,
             #[cfg(feature = "render")]
             embedded_images: Vec::new(),
         }
@@ -438,6 +456,45 @@ pub enum BitmapRender {
     OnDemand,
 }
 
+#[cfg(feature = "render")]
+/// What a page walk does with the pages' text layers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextLayer {
+    /// Decode every page's.
+    Read,
+    /// Decode none: full-page OCR is forced on the whole document and the
+    /// cells would be discarded unread (docling#4061).
+    Skip,
+    /// Decode every page's, but hand it on only outside these 1-based
+    /// inclusive page ranges (`force_ocr_pages`, #1410): a page inside one
+    /// arrives as under [`Self::Skip`], with the layer's `parse_score` (the
+    /// `ml` build) in `PdfPage::dropped_layer`.
+    DropOn(std::sync::Arc<[(usize, usize)]>),
+}
+
+/// `extract_text` as [`for_each_page`] takes it.
+#[cfg(feature = "render")]
+impl From<bool> for TextLayer {
+    fn from(extract_text: bool) -> Self {
+        if extract_text {
+            Self::Read
+        } else {
+            Self::Skip
+        }
+    }
+}
+
+#[cfg(feature = "render")]
+impl TextLayer {
+    /// Whether the 1-based `page_no` is one [`Self::DropOn`] names.
+    pub fn drops(&self, page_no: usize) -> bool {
+        match self {
+            Self::DropOn(ranges) => ranges.iter().any(|(a, b)| (*a..=*b).contains(&page_no)),
+            Self::Read | Self::Skip => false,
+        }
+    }
+}
+
 /// The text layer's settings a page walk applies (#921): the word-gap rule
 /// of the line and word cells, and whether assembly keeps typographic
 /// punctuation as drawn ([`PdfPage::keep_typography`]) — plus whether the
@@ -466,15 +523,15 @@ impl TextOptions {
 }
 
 #[cfg(feature = "render")]
-/// [`for_each_page`] with the 2x bitmaps rendered as `bitmap` says, and the
-/// text layer's words split by `word_gap` (#921; `None` = the process
-/// default).
+/// [`for_each_page`] with the 2x bitmaps rendered as `bitmap` says, the
+/// text layers read as `layer` says, and their words split by `word_gap`
+/// (#921; `None` = the process default).
 #[allow(clippy::too_many_arguments)]
 pub fn walk_pages<E, F>(
     bytes: &[u8],
     password: Option<&str>,
     render_image: bool,
-    extract_text: bool,
+    layer: impl Into<TextLayer>,
     range: Option<(usize, usize)>,
     bitmap: BitmapRender,
     text: TextOptions,
@@ -484,6 +541,7 @@ where
     E: From<PdfError>,
     F: FnMut(usize, usize, PdfPage) -> Result<(), E>,
 {
+    let layer = layer.into();
     // The pure-Rust object model: page count, geometry, `/Rotate`, links.
     // `None` only for a file lopdf cannot read even after the parser's
     // repairs; pdfium (the `pdfium` feature) then answers for it.
@@ -503,14 +561,14 @@ where
         Some(p) => Some(p.open(bytes, password)?),
         None => None,
     };
-    // `extract_text = false` (full-page OCR forced, docling#4061 / 2.122):
+    // `TextLayer::Skip` (full-page OCR forced, docling#4061 / 2.122):
     // the text layer would be cleared unread, so neither the pure-Rust parser
     // nor pdfium's text page is decoded at all — on vector-dense pages (CAD
     // drawings as 100k+ path segments) that decode is most of the page cost.
-    let mut rust = if extract_text {
-        rust_parser_cells(bytes, password, text.word_gap)
-    } else {
+    let mut rust = if layer == TextLayer::Skip {
         None
+    } else {
+        rust_parser_cells(bytes, password, text.word_gap)
     };
     // pdfium's count when it is loaded (a damaged file can make the two
     // object models disagree, and pdfium's pages are the ones rendered), the
@@ -573,7 +631,21 @@ where
                 (None, Some(p)) => p.links(geom.unrotated().1),
                 (None, None) => Vec::new(),
             };
-            let rc = rust.as_mut().map(|p| p.cells_timed(i));
+            let mut rc = rust.as_mut().map(|p| p.cells_timed(i));
+            // A page selected for OCR (#1410) is extracted as if its layer
+            // had been skipped, so that everything decided on "no text
+            // layer" — the render, the scan check of a `/Rotate`d page
+            // (#1408) — is decided as under a document-wide force.
+            let dropped = layer.drops(i + 1);
+            #[cfg(feature = "ml")]
+            let dropped_layer = dropped.then(|| DroppedLayer {
+                parse_score: rc
+                    .as_ref()
+                    .and_then(|rc| crate::quality::parse_score(&rc.prose)),
+            });
+            if dropped {
+                rc = None;
+            }
             let mut extracted = extract_page(
                 PageSources {
                     page: page.as_ref(),
@@ -589,6 +661,10 @@ where
                 render_image,
             )?;
             extracted.keep_typography = text.keep_typography;
+            #[cfg(feature = "ml")]
+            {
+                extracted.dropped_layer = dropped_layer;
+            }
             if text.embedded_pictures && extracted.rotation == 0 {
                 if let Some(m) = meta.as_deref() {
                     extracted.embedded_images = crate::timing::timed("embedded_images", || {
@@ -1423,6 +1499,8 @@ fn extract_page(
         links,
         rotation: 0,
         keep_typography: false,
+        #[cfg(feature = "ml")]
+        dropped_layer: None,
         #[cfg(feature = "render")]
         embedded_images: Vec::new(),
     };
@@ -2018,22 +2096,157 @@ mod tests {
         assert!(v.start_eagerly(), "4 of the last 8 read");
     }
 
+    /// Every way a walk can treat the text layers of a short document.
+    #[cfg(feature = "render")]
+    fn every_text_layer() -> [super::TextLayer; 3] {
+        [
+            super::TextLayer::Read,
+            super::TextLayer::Skip,
+            super::TextLayer::DropOn([(1, 9)].into()),
+        ]
+    }
+
+    /// #1410: a page selected for OCR leaves the walk exactly as a walk that
+    /// skips the text layer hands it on — the full-resolution scan render,
+    /// no cells of any kind — plus the score of the layer it dropped; the
+    /// pages around it, and a selection past the document, change nothing.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn a_selected_page_leaves_the_walk_without_its_text_layer() {
+        use super::TextLayer;
+        let walk = |layer: TextLayer| {
+            let mut pages = Vec::new();
+            super::walk_pages::<crate::PdfError, _>(
+                include_bytes!("../tests/data/force-ocr-pages.pdf"),
+                None,
+                true,
+                layer,
+                None,
+                super::BitmapRender::Eager,
+                super::TextOptions::from_env(),
+                |_, _, page| {
+                    pages.push(page);
+                    Ok(())
+                },
+            )
+            .expect("page walk");
+            pages
+        };
+        let text = |p: &super::PdfPage| -> Vec<String> {
+            p.cells.iter().map(|c| c.text.clone()).collect()
+        };
+        let read = walk(TextLayer::Read);
+        let skipped = walk(TextLayer::Skip);
+        let selected = walk(TextLayer::DropOn([(2, 2), (4, usize::MAX)].into()));
+        assert_eq!(selected.len(), 3);
+        assert!(
+            text(&read[1]).concat().contains("AX-9999"),
+            "the layer lies"
+        );
+        for i in [0, 2] {
+            assert!(!read[i].cells.is_empty());
+            assert_eq!(text(&selected[i]), text(&read[i]), "page {}", i + 1);
+            assert_eq!(selected[i].dropped_layer, None);
+        }
+        let (page, forced) = (&selected[1], &skipped[1]);
+        assert!(page.cells.is_empty() && page.word_cells.is_empty() && page.code_cells.is_empty());
+        assert!(!page.image_pending() && page.image.width() > 1, "rendered");
+        assert_eq!(page.image, forced.image);
+        assert_eq!(page.image_layout, forced.image_layout);
+        assert_eq!(
+            page.dropped_layer.expect("selected").parse_score,
+            crate::quality::parse_score(&read[1].cells),
+        );
+        assert!(page.dropped_layer.unwrap().parse_score.is_some());
+    }
+
+    /// #1410 on a searchable `/Rotate`d scan: its text layer keeps the
+    /// display raster, and selecting the page un-rotates it for the OCR
+    /// (#1408) — that page alone.
+    #[cfg(feature = "ml")]
+    #[test]
+    fn a_selected_rotated_scan_is_unrotated() {
+        let content = "q 300 0 0 600 0 0 cm /Im0 Do Q BT /F1 12 Tf 3 Tr 40 300 Td (hidden) Tj ET";
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Rotate 90 /Resources \
+                    << /XObject << /Im0 6 0 R >> /Font << /F1 7 0 R >> >> /Contents 5 0 R >>";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+            page.to_string(),
+            page.to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len() + 1
+            ),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Length 1 >>\nstream\n@\nendstream"
+                .to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let pdf = build_pdf(&objects);
+        let mut seen = Vec::new();
+        super::walk_pages::<crate::PdfError, _>(
+            &pdf,
+            None,
+            true,
+            super::TextLayer::DropOn([(2, 2)].into()),
+            None,
+            super::BitmapRender::Eager,
+            super::TextOptions::from_env(),
+            |_, _, p| {
+                seen.push((p.cells.is_empty(), p.rotation, p.width, p.height));
+                Ok(())
+            },
+        )
+        .expect("page walk");
+        assert_eq!(
+            seen,
+            [(false, 0, 600.0, 300.0), (true, 90, 300.0, 600.0)],
+            "(no cells, rotation, width, height)"
+        );
+    }
+
+    /// The numbered `objects` as a PDF file, the first one its catalog.
+    #[cfg(feature = "render")]
+    fn build_pdf(objects: &[String]) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        pdf
+    }
+
     /// #1408: a text-less vector drawing keeps the display orientation its
     /// `/Rotate` gives it, while a rotated scan is still un-rotated — also
-    /// when forced full-page OCR (`extract_text` off) never lists the bitmaps.
+    /// when forced full-page OCR never lists the bitmaps, for the whole
+    /// document or for selected pages (#1410).
     #[cfg(feature = "render")]
     #[test]
     fn only_rotated_scans_are_unrotated() {
-        let walk = |rel: &str, extract_text: bool, check: &dyn Fn(usize, super::PdfPage)| {
+        let walk = |rel: &str, layer: super::TextLayer, check: &dyn Fn(usize, super::PdfPage)| {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
             let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
             let mut seen = 0;
-            super::for_each_page::<crate::PdfError, _>(
+            super::walk_pages::<crate::PdfError, _>(
                 &bytes,
                 None,
                 true,
-                extract_text,
+                layer,
                 None,
+                super::BitmapRender::Eager,
+                super::TextOptions::from_env(),
                 |i, _, page| {
                     check(i, page);
                     seen += 1;
@@ -2043,11 +2256,11 @@ mod tests {
             .expect("page walk");
             seen
         };
-        for extract_text in [true, false] {
+        for layer in every_text_layer() {
             // One drawing under `/Rotate` 0, 90, 270 and 180, each countered in
             // its content: a blue square top-left, an arrow pointing right.
-            let pages = walk("tests/data/vector-rotate.pdf", extract_text, &|i, page| {
-                let case = format!("page {}, extract_text {extract_text}", i + 1);
+            let pages = walk("tests/data/vector-rotate.pdf", layer.clone(), &|i, page| {
+                let case = format!("page {}, {layer:?}", i + 1);
                 assert_eq!(page.rotation, 0, "{case}");
                 assert_eq!((page.width, page.height), (600.0, 300.0), "{case}");
                 let layout = page.image_layout.as_ref().expect("layout image");
@@ -2063,8 +2276,8 @@ mod tests {
             assert_eq!(pages, 4);
             // The fixture's name counts the other way: its `/Rotate` is 270.
             let scan = "../../tests/data/scanned/sources/ocr_test_rotated_90.pdf";
-            let pages = walk(scan, extract_text, &|_, page| {
-                assert_eq!(page.rotation, 270, "extract_text {extract_text}");
+            let pages = walk(scan, layer.clone(), &|_, page| {
+                assert_eq!(page.rotation, 270, "{layer:?}");
                 assert!(page.width < page.height, "upright A4 portrait");
             });
             assert_eq!(pages, 1);
@@ -2096,33 +2309,20 @@ mod tests {
              /BitsPerComponent 8 /Length 1 >>\nstream\n@\nendstream"
                 .to_string(),
         ];
-        let mut pdf = b"%PDF-1.4\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = pdf.len();
-        let size = objects.len() + 1;
-        pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
-        for o in offsets {
-            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        pdf.extend_from_slice(
-            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
-                .as_bytes(),
-        );
-        for extract_text in [true, false] {
+        let pdf = build_pdf(&objects);
+        for layer in every_text_layer() {
             let mut seen = 0;
-            super::for_each_page::<crate::PdfError, _>(
+            super::walk_pages::<crate::PdfError, _>(
                 &pdf,
                 None,
                 true,
-                extract_text,
+                layer.clone(),
                 None,
+                super::BitmapRender::Eager,
+                super::TextOptions::from_env(),
                 |_, _, page| {
-                    let case = format!("extract_text {extract_text}");
-                    if extract_text {
+                    let case = format!("{layer:?}");
+                    if layer == super::TextLayer::Read {
                         assert_eq!(page.bitmaps.len(), 1, "the logo is a placement");
                     }
                     assert_eq!(page.rotation, 0, "{case}");

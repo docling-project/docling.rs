@@ -268,6 +268,8 @@ fn mets_pages(bytes: &[u8]) -> Result<MetsPages, PdfError> {
                 links: Vec::new(),
                 rotation: 0,
                 keep_typography: false,
+                #[cfg(feature = "ml")]
+                dropped_layer: None,
                 #[cfg(feature = "render")]
                 embedded_images: Vec::new(),
                 #[cfg(feature = "ml")]

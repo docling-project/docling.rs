@@ -326,6 +326,9 @@ pub struct DocumentConverter {
     /// The password of an encrypted PDF (#611) or Office document (#625).
     password: Option<String>,
     force_full_page_ocr: bool,
+    /// OCR these PDF pages even when they carry a text layer (#1410). See
+    /// [`Self::force_ocr_pages`].
+    force_ocr_pages: Vec<(usize, usize)>,
     /// OCR only the pages whose text layer is broken (#1006). See
     /// [`Self::replace_broken_text_layer`].
     replace_broken_text_layer: bool,
@@ -520,6 +523,27 @@ pub fn parse_page_range(s: &str) -> Result<(usize, usize), String> {
         return Err(format!("range {first}-{last} is inverted (first <= last)"));
     }
     Ok((first, last))
+}
+
+/// Parse a page selection (`--force-ocr-pages`, #1410): page numbers and
+/// `A-B` ranges separated by commas, `2,5-7,12`, each spelled as
+/// [`parse_page_range`] reads it. Returned as sorted, disjoint 1-based
+/// inclusive ranges and never as single pages, so `1-4000000000` costs no
+/// more than `1`; numbers past the document are the reader's to ignore.
+pub fn parse_page_ranges(s: &str) -> Result<Vec<(usize, usize)>, String> {
+    let mut ranges = s
+        .split(',')
+        .map(parse_page_range)
+        .collect::<Result<Vec<_>, _>>()?;
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, kept| {
+        let joins = next.0 <= kept.1.saturating_add(1);
+        if joins {
+            kept.1 = kept.1.max(next.1);
+        }
+        joins
+    });
+    Ok(ranges)
 }
 
 /// A PDF/image ML pipeline kept loaded across conversions (#669) — what a
@@ -718,6 +742,7 @@ impl Default for DocumentConverter {
             no_ocr: false,
             password: None,
             force_full_page_ocr: false,
+            force_ocr_pages: Vec::new(),
             replace_broken_text_layer: false,
             script_positions: false,
             ocr_mode: None,
@@ -952,9 +977,10 @@ impl DocumentConverter {
             ..self.heading_hierarchy_options.clone().unwrap_or_default()
         });
         p.set_document_timeout(self.document_timeout);
-        // The PDF route sets these two for itself; every other route reads
+        // The PDF route sets these three for itself; every other route reads
         // the whole input with OCR left to the layout.
         p.set_force_full_page_ocr(false);
+        p.set_force_ocr_pages(Vec::new());
         p.set_pages(None);
     }
 
@@ -2538,6 +2564,25 @@ impl DocumentConverter {
         self
     }
 
+    /// OCR only these PDF pages from their rendered image, as
+    /// [`force_full_page_ocr`](Self::force_full_page_ocr) does for all of
+    /// them; every other page keeps the usual behavior (#1410, a docling.rs
+    /// extension). For pages known to carry a text layer that reads well but
+    /// is not what the page shows, which
+    /// [`replace_broken_text_layer`](Self::replace_broken_text_layer) cannot
+    /// detect. `ranges` are 1-based inclusive page numbers of the document
+    /// ([`parse_page_ranges`](crate::parse_page_ranges) reads `"2,5-7,12"`);
+    /// those outside it or the [`page_range`](Self::page_range) window are
+    /// ignored. A selected page's `parse_score` still rates its text layer
+    /// and its [`route`](crate::PageRoute) is `ocr`. `force_full_page_ocr`
+    /// wins when both are set; ignored with [`no_ocr`](Self::no_ocr) or
+    /// [`text_layer_only`](Self::text_layer_only) (the pages keep their
+    /// layer). Empty by default.
+    pub fn force_ocr_pages(mut self, ranges: Vec<(usize, usize)>) -> Self {
+        self.force_ocr_pages = ranges;
+        self
+    }
+
     /// Replace a broken PDF text layer with OCR, page by page — docling's
     /// `replace_broken_text_layer` (docling#4654, #1006). A page whose text
     /// layer a broken font mapping produced (control, U+FFFD or private-use
@@ -3137,6 +3182,7 @@ impl DocumentConverter {
             no_ocr: self.no_ocr,
             password: self.password.clone(),
             force_full_page_ocr: self.force_full_page_ocr,
+            force_ocr_pages: self.force_ocr_pages.clone(),
             replace_broken_text_layer: self.replace_broken_text_layer,
             picture_ocr: self.picture_ocr,
             enrich: self.enrich,
@@ -3624,6 +3670,7 @@ impl DocumentConverter {
                         .ml_pipeline(reporter)
                         .and_then(|mut p| {
                             p.set_force_full_page_ocr(self.force_full_page_ocr);
+                            p.set_force_ocr_pages(self.force_ocr_pages.clone());
                             p.set_pages(self.page_range);
                             p.convert_outcome(&source.bytes, self.password.as_deref(), &source.name)
                         })
