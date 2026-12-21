@@ -35,6 +35,23 @@ fn bbox_chunks(hiddens: &[f32]) -> impl Iterator<Item = &[f32]> {
     hiddens.chunks(BBOX_CHUNK_CELLS * EMBED_DIM)
 }
 
+/// The encoder files [`resolved_paths`] tries, best first. The fp32
+/// preference — `DOCLING_RS_FP32`, or a GPU execution provider (#74) — only
+/// reorders them: unlike the QDQ INT8 graphs that preference exists to keep
+/// off the GPU, `encoder_fp16.onnx` is the fp32 graph with fp16-*stored*
+/// weights cast back at load, so it computes in fp32 on every provider. An
+/// install that ships only the repack (a slim image) therefore still gets
+/// TableFormer under CUDA instead of the geometric fallback (#1415).
+fn encoder_candidates(prefer_fp32: bool) -> [&'static str; 2] {
+    const FP32: &str = ".models/tableformer/encoder.onnx";
+    const FP16: &str = ".models/tableformer/encoder_fp16.onnx";
+    if prefer_fp32 {
+        [FP32, FP16]
+    } else {
+        [FP16, FP32]
+    }
+}
+
 /// Resolve the encoder / decoder / bbox files exactly as [`TableFormer::load`]
 /// will (shared with `model_inventory`, so diagnostics can never drift from
 /// what actually loads). Explicit `DOCLING_TABLEFORMER_*` overrides win; the
@@ -56,15 +73,7 @@ pub fn resolved_paths() -> (String, String, String) {
     // at load, ~half the download, fp32 compute) ahead of the fp32 file
     // unless `DOCLING_RS_FP32` opts out; an explicit override wins.
     let enc = docling_core::env::nonempty("DOCLING_TABLEFORMER_ENCODER").unwrap_or_else(|| {
-        let candidates: &[&str] = if crate::prefer_fp32() {
-            &[".models/tableformer/encoder.onnx"]
-        } else {
-            &[
-                ".models/tableformer/encoder_fp16.onnx",
-                ".models/tableformer/encoder.onnx",
-            ]
-        };
-        candidates
+        encoder_candidates(crate::prefer_fp32())
             .iter()
             .map(|p| crate::resolve_asset(p))
             .find(|p| std::path::Path::new(p).exists())
@@ -1269,6 +1278,24 @@ fn warn_missing_once(enc: &str, dec: &str, bbx: &str) {
 fn preprocess(img: &RgbImage) -> Result<Tensor<f32>, String> {
     Tensor::from_array(([1usize, 3, SIDE, SIDE], preprocess_input(img)))
         .map_err(|e| format!("tableformer: input: {e}"))
+}
+
+#[cfg(test)]
+mod encoder_candidate_tests {
+    use super::*;
+
+    /// #1415: the fp32 preference (a GPU provider turns it on) ranks the fp32
+    /// file first but keeps the fp16-weight repack as a fallback — an install
+    /// holding only `encoder_fp16.onnx` must not lose TableFormer.
+    #[test]
+    fn fp32_preference_reorders_but_never_drops_the_fp16_repack() {
+        let fp32 = encoder_candidates(true);
+        assert!(fp32[0].ends_with("/encoder.onnx"));
+        assert!(fp32[1].ends_with("/encoder_fp16.onnx"));
+        let default = encoder_candidates(false);
+        assert!(default[0].ends_with("/encoder_fp16.onnx"));
+        assert!(default[1].ends_with("/encoder.onnx"));
+    }
 }
 
 #[cfg(test)]
