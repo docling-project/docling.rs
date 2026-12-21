@@ -2353,14 +2353,13 @@ fn page_glyphs_cached(
     page_glyphs_and_inks(doc, page_id, caches).0
 }
 
-/// Whether the page places an image, XObject or inline, on its visible area:
-/// the bitmaps [`PageTextParser::cells`] reports, for a walk that skipped the
-/// text layer (#1408). A full content walk, so ask only when it matters.
+/// The images, XObject or inline, the page places on its visible area
+/// (`[l, t, r, b]`, the unrotated page box, top-left origin): the bitmaps
+/// [`PageTextParser::cells`] reports, for a walk that skipped the text layer
+/// (#1408). A full content walk, so ask only when it matters.
 #[cfg(feature = "render")]
-pub(crate) fn places_bitmap(doc: &Document, page_id: lopdf::ObjectId) -> bool {
-    !page_glyphs_and_inks(doc, page_id, &mut DocCaches::default())
-        .2
-        .is_empty()
+pub(crate) fn page_bitmaps(doc: &Document, page_id: lopdf::ObjectId) -> Vec<[f32; 4]> {
+    page_glyphs_and_inks(doc, page_id, &mut DocCaches::default()).2
 }
 
 /// [`page_glyphs_cached`] plus the small painted path pieces the same walk

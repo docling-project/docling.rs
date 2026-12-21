@@ -112,8 +112,9 @@ pub struct PdfPage {
     /// degrees clockwise, so emitted locations and the page size stay in
     /// display space (matching docling and every PDF viewer). Always 0 for
     /// text-layer pages (their cells live in display space already), for
-    /// `/Rotate`d pages that place no bitmap (vector drawings, #1408) unless
-    /// their content reads rotated, and on paths without a page renderer.
+    /// `/Rotate`d pages that are not raster scans (vector drawings, #1408)
+    /// unless their content reads rotated, and on paths without a page
+    /// renderer.
     pub rotation: u16,
     /// Keep typographic punctuation as drawn — curly and low quotes, dashes,
     /// `…`, `⁄`, `•` — instead of folding it to ASCII the way docling-parse's
@@ -1198,8 +1199,12 @@ fn extract_page(
     // word grouping reproduces docling-parse's, which TableFormer matches
     // against). A page it reads nothing from is a scanned page for the OCR
     // path — pdfium's text page is gone (phase 4 of "Retiring pdfium").
-    // `None`: the text layer was not parsed, so the page's bitmaps are unknown.
-    let places_bitmap = rust_cells.as_ref().map(|rc| !rc.bitmaps.is_empty());
+    // Whether the page's bitmaps make it a raster scan (#1408), judged here
+    // while they are still in the unrotated frame. `None`: the text layer was
+    // not parsed, so the page's bitmaps are unknown.
+    let raster_scan = rust_cells
+        .as_ref()
+        .map(|rc| bitmaps_cover_page(&rc.bitmaps, unrot_w, unrot_h));
     let rc = rust_cells.unwrap_or_default();
     let (mut cells, mut code_cells, mut word_cells) = (rc.prose, rc.code, rc.words);
     let mut checkboxes = rc.checkboxes;
@@ -1392,9 +1397,12 @@ fn extract_page(
     // and OCR a sideways/upside-down raster and the recognition output is
     // garbage. A page with a text layer needs none of this (its cells carry
     // the geometry; the models never see its pixels decide text), and neither
-    // does a text-less page that places no bitmap: vector content is authored
-    // for its `/Rotate`, so its display render is the upright one (#1408). The
-    // normalization is gated to pages with no cells that place a bitmap. Their
+    // does a text-less page that is not a raster scan: vector content is
+    // authored for its `/Rotate`, so its display render is the upright one
+    // (#1408) — also when it carries a logo, a stamp or a photo inset, which
+    // a CAD sheet's title block usually does. The normalization is gated to
+    // pages with no cells whose bitmaps cover at least half of the page (a
+    // full-page scan, or the strips a scanner tiled one into). Their
     // renders are un-rotated to upright (lossless 90° steps), `width`/`height`
     // swap to the upright box, and the display rotation is recorded so assembly
     // can rotate the finished geometry back into display space (docling reports
@@ -1422,15 +1430,37 @@ fn extract_page(
         // With the text layer skipped (forced full-page OCR) the bitmaps were
         // never listed: look for them here, on rotated pages only. A page the
         // object model cannot read counts as a scan.
-        let is_scan = places_bitmap.unwrap_or_else(|| {
+        let is_scan = raster_scan.unwrap_or_else(|| {
             meta.and_then(|m| Some((m.doc(), m.page_id(index as usize)?)))
-                .is_none_or(|(doc, pid)| crate::textparse::places_bitmap(doc, pid))
+                .is_none_or(|(doc, pid)| {
+                    let bitmaps = crate::textparse::page_bitmaps(doc, pid);
+                    bitmaps_cover_page(&bitmaps, unrot_w, unrot_h)
+                })
         });
         if is_scan {
             page.unrotate(rotation);
         }
     }
     Ok(page)
+}
+
+/// Whether a page's image placements (`[l, t, r, b]`, page points, in the
+/// `width` × `height` box they were read in) make it a raster scan (#1408):
+/// together they cover at least half of the page — a full-page scan, or the
+/// strips a scanner tiled one into. A drawing with a logo, a stamp or a
+/// photo inset is not one. Areas are summed, not unioned: overlapping
+/// placements only over-count towards "scan", the behaviour before #1408.
+#[cfg(feature = "render")]
+fn bitmaps_cover_page(bitmaps: &[[f32; 4]], width: f32, height: f32) -> bool {
+    let covered: f32 = bitmaps
+        .iter()
+        .map(|[l, t, r, b]| {
+            let w = (r.min(width) - l.max(0.0)).max(0.0);
+            let h = (b.min(height) - t.max(0.0)).max(0.0);
+            w * h
+        })
+        .sum();
+    covered * 2.0 >= width * height
 }
 
 #[cfg(feature = "render")]
@@ -2039,6 +2069,101 @@ mod tests {
             });
             assert_eq!(pages, 1);
         }
+    }
+
+    /// #1408: a drawing that carries a small raster — the logo in a CAD
+    /// sheet's title block — is still a drawing: its `/Rotate` display is the
+    /// upright one, with the text layer parsed or skipped (forced OCR).
+    #[cfg(feature = "render")]
+    #[test]
+    fn a_logo_does_not_make_a_rotated_drawing_a_scan() {
+        // A 600 × 300 drawing (blue square top-left, arrow pointing right) in
+        // a portrait box turned by `/Rotate 90`, plus a 60 × 40 pt image.
+        let content = "0 1 -1 0 300 0 cm 0 0 1 rg 30 180 90 90 re f 0 0 0 rg 60 125 m 440 125 l \
+                       440 70 l 560 150 l 440 230 l 440 175 l 60 175 l h f \
+                       q 60 0 0 40 500 20 cm /Im0 Do Q\n";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Rotate 90 \
+             /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            ),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Length 1 >>\nstream\n@\nendstream"
+                .to_string(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        for extract_text in [true, false] {
+            let mut seen = 0;
+            super::for_each_page::<crate::PdfError, _>(
+                &pdf,
+                None,
+                true,
+                extract_text,
+                None,
+                |_, _, page| {
+                    let case = format!("extract_text {extract_text}");
+                    if extract_text {
+                        assert_eq!(page.bitmaps.len(), 1, "the logo is a placement");
+                    }
+                    assert_eq!(page.rotation, 0, "{case}");
+                    assert_eq!((page.width, page.height), (600.0, 300.0), "{case}");
+                    assert_eq!(page.image.get_pixel(150, 150).0, [0, 0, 255], "{case}");
+                    seen += 1;
+                    Ok(())
+                },
+            )
+            .expect("page walk");
+            assert_eq!(seen, 1);
+        }
+    }
+
+    /// #1408: the `/Rotate` normalization takes raster scans only — a logo
+    /// on a drawing does not make it one.
+    #[cfg(feature = "render")]
+    #[test]
+    fn bitmap_coverage_tells_a_scan_from_a_drawing() {
+        use super::bitmaps_cover_page;
+        // A full-page scan, and one a scanner tiled into strips.
+        assert!(bitmaps_cover_page(
+            &[[0.0, 0.0, 612.0, 792.0]],
+            612.0,
+            792.0
+        ));
+        let strips = [[0.0, 0.0, 612.0, 264.0], [0.0, 264.0, 612.0, 528.0]];
+        assert!(bitmaps_cover_page(&strips, 612.0, 792.0));
+        // No image at all, or a logo on a drawing.
+        assert!(!bitmaps_cover_page(&[], 612.0, 792.0));
+        assert!(!bitmaps_cover_page(
+            &[[20.0, 20.0, 120.0, 80.0]],
+            612.0,
+            792.0
+        ));
+        // An image hanging past the page counts for what is on it.
+        assert!(!bitmaps_cover_page(
+            &[[500.0, 0.0, 2000.0, 792.0]],
+            612.0,
+            792.0
+        ));
     }
 
     /// The pure-Rust object model must answer exactly what pdfium answers —
