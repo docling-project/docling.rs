@@ -189,7 +189,9 @@ cosine ≥ 0.999999, relative L2 error ≤ 1.5e-3 per output tensor; and over th
 full 101-file snapshot corpus the fp16 encoder's Markdown is **byte-identical**
 to the fp32 encoder's (same machine, same binary, `diff -rq` empty). It is
 therefore preferred when present, like the INT8 decoder; `DOCLING_RS_FP32=1`
-or an explicit `DOCLING_TABLEFORMER_ENCODER` keeps the fp32 file. INT8 for
+or an explicit `DOCLING_TABLEFORMER_ENCODER` keeps the fp32 file (as does a
+GPU execution provider; either falls back to the repack when `encoder.onnx`
+is not installed, #1415 — it is fp32 compute on every provider). INT8 for
 the encoder stays off the table.
 
 #### Layout: static QDQ INT8, **Conv ops only** (~2.4× faster layout)
