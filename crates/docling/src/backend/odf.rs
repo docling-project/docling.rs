@@ -845,14 +845,21 @@ pub(super) fn hyperlink_from_href(href: Option<&str>) -> Option<String> {
     if href.is_empty() {
         return None;
     }
-    // `scheme:` — an ASCII letter, then letters/digits/`+.-`, then a colon.
+    // `scheme:` — an ASCII letter, then letters/digits/`+.-`, then a colon
+    // (`urlsplit`'s rule). Read as bytes (#1421): the prefix may be empty
+    // (`:/`) or open with a multi-byte character (`é:/`), and slicing it at
+    // byte 1 to look at its first character panicked on both — the whole
+    // conversion, in every format whose links come through here. Neither is
+    // a scheme: Python docling keeps such a target as a path.
     let scheme_len = href.find(':').filter(|&k| {
-        let (first, rest) = href[..k].split_at(1);
-        k > 0
-            && first.chars().all(|c| c.is_ascii_alphabetic())
-            && rest
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        href.as_bytes()[..k]
+            .split_first()
+            .is_some_and(|(first, rest)| {
+                first.is_ascii_alphabetic()
+                    && rest
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+            })
     });
     // A one-letter scheme is a Windows drive (`C:\\docs\\page.html`), a path
     // (docling#5462's `parse_hyperlink`).
@@ -3729,6 +3736,82 @@ mod tests {
         assert!(malformed_link(""));
         assert!(malformed_link("  "));
         assert!(!malformed_link("sub/page.html"));
+    }
+
+    /// #1421: a link target is whatever the file says, so no string may
+    /// panic the parser — the scheme test, the authority split, the bracket
+    /// and IPv4 rules all index into it. Every string of up to six pieces
+    /// from an alphabet of the characters those rules cut at, multi-byte
+    /// ones included, in a fixed pseudo-random order.
+    #[test]
+    fn no_link_target_panics_the_parser() {
+        const PIECES: [&str; 24] = [
+            ":", "/", "//", "[", "]", "@", "#", "?", ".", "-", "+", "%", " ", "\\", "a", "Z", "1",
+            "0x", "255", "é", "🦀", "日", "\u{301}", "v1",
+        ];
+        let mut state = 0x1421_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for _ in 0..200_000 {
+            let target: String = (0..1 + next() % 6)
+                .map(|_| PIECES[next() % PIECES.len()])
+                .collect();
+            let kept = super::hyperlink_from_href(Some(&target));
+            // A target without a scheme-shaped prefix is a path, kept as
+            // written unless it opens a network location.
+            if !target.trim().is_empty()
+                && !target.contains(':')
+                && !target.trim().starts_with("//")
+            {
+                assert_eq!(kept.as_deref(), Some(target.trim()), "{target:?}");
+            }
+        }
+    }
+
+    /// #1421: what stands before the first colon is a scheme only when it is
+    /// ASCII — a letter, then letters, digits, `+ . -` — as `urlsplit` reads
+    /// it. Nothing before the colon, or a multi-byte character there, is a
+    /// relative path, kept as written; slicing the prefix at byte 1 to test
+    /// its first character panicked on both.
+    #[test]
+    fn a_colon_without_a_scheme_before_it_is_a_path() {
+        use super::{hyperlink_from_href as h, malformed_link};
+        for path in [
+            ":",
+            ":/",
+            ":foo",
+            "é:/",
+            "é:foo",
+            "🦀:x",
+            "aé:x",
+            "9a:x",
+            "a b:c",
+            "-:x",
+            "+a:x",
+            "é",
+            "日本語:ページ",
+            "\u{301}:x",
+        ] {
+            assert_eq!(h(Some(path)).as_deref(), Some(path), "{path:?}");
+            assert!(!malformed_link(path), "{path:?}");
+        }
+        // A scheme still is one, whatever follows it.
+        assert_eq!(
+            h(Some("mailto:é@example.com")).as_deref(),
+            Some("mailto:é@example.com")
+        );
+        assert_eq!(h(Some("a+b.c-d:x")).as_deref(), Some("a+b.c-d:x"));
+        assert_eq!(
+            h(Some("HTTP://Example.com")).as_deref(),
+            Some("http://example.com/")
+        );
+        assert_eq!(h(Some("http:")), None);
+        // Surrounding whitespace goes; a colon alone is not empty.
+        assert_eq!(h(Some("  :/  ")).as_deref(), Some(":/"));
     }
 
     use super::*;
