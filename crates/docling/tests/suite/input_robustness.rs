@@ -198,3 +198,61 @@ fn an_unreadable_pdf_says_so_not_pdfium() {
         assert!(!err.contains("pdf: pdf:"), "{name}: {err}");
     }
 }
+
+// --- #1421: a link target with no scheme before its colon -----------------
+
+/// A target whose colon has nothing before it (`:/`) or a multi-byte
+/// character (`é:/`) is a relative path, as `urlsplit` reads it and Python
+/// docling keeps it. Testing the prefix for a scheme used to slice it at
+/// byte 1 and panic — the whole conversion, in every format that reads
+/// links through `hyperlink_from_href`.
+#[test]
+fn a_link_target_with_no_scheme_before_its_colon_converts() {
+    const TARGETS: [&str; 6] = [":", ":/", ":foo", "é:/", "🦀:x", "日本語:ページ"];
+    for target in TARGETS {
+        let md = convert(
+            "link.md",
+            InputFormat::Md,
+            format!("[label]({target})\n").as_bytes(),
+        )
+        .export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            format!("[label]({target})"),
+            "Markdown, {target:?}"
+        );
+
+        let html = convert(
+            "link.html",
+            InputFormat::Html,
+            format!(r#"<p>See <a href="{target}">label</a>.</p>"#).as_bytes(),
+        )
+        .export_to_markdown();
+        assert!(
+            html.contains(&format!("[label]({target})")),
+            "HTML, {target:?}: {html}"
+        );
+
+        let adoc = convert(
+            "link.adoc",
+            InputFormat::Asciidoc,
+            format!("See link:{target}[label] here.\n").as_bytes(),
+        )
+        .export_to_markdown();
+        assert!(adoc.contains("label"), "AsciiDoc, {target:?}: {adoc}");
+
+        let jats = convert(
+            "link.nxml",
+            InputFormat::XmlJats,
+            format!(
+                r#"<article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta>
+                   <title-group><article-title>T</article-title></title-group></article-meta></front>
+                   <body><sec><title>S</title><p>See <ext-link xlink:href="{target}">label</ext-link>.</p>
+                   </sec></body></article>"#
+            )
+            .as_bytes(),
+        )
+        .export_to_markdown();
+        assert!(jats.contains("label"), "JATS, {target:?}: {jats}");
+    }
+}
