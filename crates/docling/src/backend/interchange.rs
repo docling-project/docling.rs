@@ -151,11 +151,15 @@ fn convert_sylk(text: &str, doc: &mut DoclingDocument) -> Result<(), ConversionE
         }
         let mut value: Option<String> = None;
         for field in fields {
-            let (tag, rest) = field.split_at(1.min(field.len()));
+            // The field's tag is its first *character*: a field that opens
+            // with a multi-byte one (`C;é`) has no tag we know, and cutting
+            // it at byte 1 panicked.
+            let mut chars = field.chars();
+            let (tag, rest) = (chars.next(), chars.as_str());
             match tag {
-                "X" => x = rest.parse().unwrap_or(x),
-                "Y" => y = rest.parse().unwrap_or(y),
-                "K" => {
+                Some('X') => x = rest.parse().unwrap_or(x),
+                Some('Y') => y = rest.parse().unwrap_or(y),
+                Some('K') => {
                     let text = if let Some(quoted) = rest.strip_prefix('"') {
                         quoted.strip_suffix('"').unwrap_or(quoted).to_string()
                     } else {

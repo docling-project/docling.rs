@@ -627,7 +627,7 @@ impl MapImageResolver {
         }
         // A `cid:` reference is matched by its normalized id, whatever the
         // body's spelling (`CID:<x@y>`); anything else by the exact key.
-        let hit = if src.len() >= 4 && src[..4].eq_ignore_ascii_case("cid:") {
+        let hit = if strip_cid_scheme(src).is_some() {
             self.images.get(&normalize_cid(src))
         } else {
             self.images.get(src)
@@ -639,11 +639,19 @@ impl MapImageResolver {
 /// docling's `_normalize_content_id`: `cid:<id>` lower-cased, whatever
 /// spelling (`<…>` brackets, a `cid:` prefix, case) the header or `src` used.
 pub(crate) fn normalize_cid(value: &str) -> String {
-    let mut id = value.trim();
-    if id.len() >= 4 && id[..4].eq_ignore_ascii_case("cid:") {
-        id = &id[4..];
-    }
+    let id = value.trim();
+    let id = strip_cid_scheme(id).unwrap_or(id);
     format!("cid:{}", id.trim_matches(['<', '>']).to_lowercase())
+}
+
+/// `value` after its `cid:` scheme, matched without regard to case; `None`
+/// when it has none. `get`, not `value[..4]`: the fourth byte of a content
+/// id is not always a character boundary (`start="é日"`).
+pub(crate) fn strip_cid_scheme(value: &str) -> Option<&str> {
+    value
+        .get(..4)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("cid:"))
+        .map(|_| &value[4..])
 }
 
 /// Decode a `data:[<mime>][;base64],<payload>` image URI.
@@ -853,17 +861,25 @@ pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
+        if let Some(v) = hex_escape(b, i) {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(b[i]);
         i += 1;
     }
     out
+}
+
+/// The byte a `%XX` escape at `b[i]` stands for; `None` when there is no
+/// escape there. Read from the bytes: the two after a `%` may belong to a
+/// multi-byte character (`%日a`), where slicing the `str` would panic.
+pub(crate) fn hex_escape(b: &[u8], i: usize) -> Option<u8> {
+    match b.get(i..i + 3)? {
+        [b'%', h, l] => Some((hex(*h)? << 4) | hex(*l)?),
+        _ => None,
+    }
 }
 
 fn hex(c: u8) -> Option<u8> {
@@ -879,6 +895,38 @@ fn hex(c: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use docling_core::base64::encode;
+
+    /// A `cid:` scheme is four ASCII bytes; the fourth byte of anything else
+    /// may be the middle of a character (`é日` is five bytes, the cut at 4
+    /// inside `日`), which `value[..4]` panicked on.
+    #[test]
+    fn a_content_id_is_cut_on_character_boundaries() {
+        assert_eq!(strip_cid_scheme("cid:x@y"), Some("x@y"));
+        assert_eq!(strip_cid_scheme("CID:<x@y>"), Some("<x@y>"));
+        for other in ["", "ci", "é日", "日本語", "cié:x", "🦀", "ciд:"] {
+            assert_eq!(strip_cid_scheme(other), None, "{other:?}");
+        }
+        assert_eq!(normalize_cid("é日"), "cid:é日");
+        assert_eq!(
+            normalize_cid(" CID:<Image1@Example> "),
+            "cid:image1@example"
+        );
+    }
+
+    /// The two bytes after a `%` are an escape only when both are hex
+    /// digits; they may also be part of a multi-byte character.
+    #[test]
+    fn a_percent_escape_is_read_from_bytes() {
+        assert_eq!(percent_decode("a%20b"), b"a b");
+        assert_eq!(percent_decode("%日a"), "%日a".as_bytes());
+        assert_eq!(percent_decode("%é"), "%é".as_bytes());
+        assert_eq!(percent_decode("x%4"), b"x%4");
+        assert_eq!(percent_decode("%"), b"%");
+        assert_eq!(percent_decode("%41"), b"A");
+        assert_eq!(hex_escape("%日".as_bytes(), 0), None);
+        assert_eq!(hex_escape(b"%2F", 0), Some(b'/'));
+        assert_eq!(hex_escape(b"%2F", 1), None);
+    }
 
     // A 1×1 red PNG, the smallest real image to prove decode + dimension read.
     const RED_PNG: &[u8] = &[

@@ -6,6 +6,21 @@ use super::render::{build_tree, render_wikitext};
 use super::tokenizer::{TokenizeError, Tokenizer, MAX_WORK_PER_CHAR};
 use super::*;
 
+/// A revision timestamp's offset is matched with `\d`, which takes every
+/// Unicode digit: `+٠٢٠٠` reached the parser with no ASCII digit in it and
+/// `digits[..2]` panicked. It is no offset — the stamp does not parse.
+#[test]
+fn a_timestamp_offset_in_other_digits_does_not_parse() {
+    assert_eq!(
+        parse_timestamp("2026-01-02T03:04:05Z"),
+        parse_timestamp("2026-01-02T03:04:05")
+    );
+    assert!(parse_timestamp("2026-01-02T03:04:05+02:00").is_some());
+    assert_eq!(parse_timestamp("2026-01-02T03:04:05+٠٢٠٠"), None);
+    assert_eq!(parse_timestamp("2026-01-02T03:04:05+٠٢:٠٠"), None);
+    assert_eq!(parse_timestamp("٢٠٢٦-٠١-٠٢"), None);
+}
+
 fn render(source: &str, mode: ReferenceMode) -> String {
     let (tokens, _) = Tokenizer::tokenize(source, MAX_WORK_PER_CHAR, None).expect("tokenize");
     let tree = build_tree(tokens).expect("tree");

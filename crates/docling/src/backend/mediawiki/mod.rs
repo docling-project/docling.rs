@@ -637,9 +637,11 @@ fn parse_timestamp(stamp: &str) -> Option<i64> {
         None | Some("Z") => 0,
         Some(o) => {
             let sign = if o.starts_with('-') { -1 } else { 1 };
+            // `\d` matches every Unicode digit: an offset written `+٠٢٠٠`
+            // leaves no ASCII digit here, and `digits[..2]` panicked.
             let digits: String = o[1..].chars().filter(char::is_ascii_digit).collect();
-            let hh: i64 = digits[..2].parse().ok()?;
-            let mm: i64 = digits[2..].parse().ok()?;
+            let hh: i64 = digits.get(..2)?.parse().ok()?;
+            let mm: i64 = digits.get(2..)?.parse().ok()?;
             sign * (hh * 3600 + mm * 60)
         }
     };

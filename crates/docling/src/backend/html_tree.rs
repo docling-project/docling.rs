@@ -818,6 +818,18 @@ impl<'a> Walker<'a> {
         self.parents[self.level]
     }
 
+    /// Leave a nesting level (upstream's `self.level -= 1`), never past the
+    /// top one. A heading inside a list resets the level to its own
+    /// (`<ul><li><ul><li><h1>…`: an `h1` puts it back to 1), so the lists
+    /// that close after it would count below zero — upstream's Python goes
+    /// negative and then fails on `self.parents[-n]`; here the subtraction
+    /// overflowed (a panic in a debug build, an out-of-range `parents` index
+    /// in a release one). The items after such a heading hang on the top
+    /// level instead.
+    fn level_up(&mut self) {
+        self.level = self.level.saturating_sub(1);
+    }
+
     fn set_parent(&mut self, level: usize, item: Option<usize>) {
         if level >= self.parents.len() {
             self.parents.resize(level + 1, None);
@@ -1115,7 +1127,7 @@ impl<'a> Walker<'a> {
     fn close_inline_group(&mut self, group: Option<usize>) {
         if group.is_some() {
             self.set_parent(self.level, None);
-            self.level -= 1;
+            self.level_up();
         }
     }
 
@@ -1493,7 +1505,7 @@ impl<'a> Walker<'a> {
                 self.level += 1;
                 self.walk(tag);
                 self.set_parent(self.level + 1, None);
-                self.level -= 1;
+                self.level_up();
                 self.layer = saved_layer;
             }
             "details" => {
@@ -1503,7 +1515,7 @@ impl<'a> Walker<'a> {
                 self.level += 1;
                 self.walk(tag);
                 self.set_parent(self.level + 1, None);
-                self.level -= 1;
+                self.level_up();
                 // The group is returned so a table cell holding the details
                 // claims it as a rich cell instead of leaving it after the
                 // table (docling#5545).
@@ -1679,7 +1691,7 @@ impl<'a> Walker<'a> {
                     self.record(*child, first);
                 }
                 self.set_parent(self.level + 1, None);
-                self.level -= 1;
+                self.level_up();
                 return vec![list_group];
             }
         }
@@ -1739,7 +1751,7 @@ impl<'a> Walker<'a> {
                 HtmlNode::Text(_) | HtmlNode::Element(_) => {
                     if list_group.is_some() {
                         self.set_parent(self.level + 1, None);
-                        self.level -= 1;
+                        self.level_up();
                     }
                     let before = self.child_count(self.parent());
                     added.extend(self.walk_nodes(tag, [node]));
@@ -1856,7 +1868,7 @@ impl<'a> Walker<'a> {
         }
         if list_group.is_some() {
             self.set_parent(self.level + 1, None);
-            self.level -= 1;
+            self.level_up();
         }
         added
     }
@@ -1898,7 +1910,7 @@ impl<'a> Walker<'a> {
                 self.level += 1;
                 f(self);
                 self.set_parent(self.level + 1, None);
-                self.level -= 1;
+                self.level_up();
             }
             None => f(self),
         }
@@ -2005,7 +2017,7 @@ impl<'a> Walker<'a> {
             }
             self.close_inline_group(group);
             self.set_parent(self.level, None);
-            self.level -= 1;
+            self.level_up();
             Some(item)
         } else {
             let part = &min_parts[0];

@@ -241,7 +241,7 @@ impl ImageResolver for ArchiveResolver {
             return None;
         }
         let src = src.trim();
-        if src.len() >= 4 && src[..4].eq_ignore_ascii_case("cid:") {
+        if super::images::strip_cid_scheme(src).is_some() {
             return self
                 .budget
                 .filter(self.images.get(&normalize_cid(src)).cloned().flatten());
@@ -373,12 +373,12 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
+        // The two bytes after `%`, not `&s[i + 1..i + 3]`: they may be the
+        // middle of a multi-byte character (`%日a`), which is no escape.
+        if let Some(v) = super::images::hex_escape(bytes, i) {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -481,6 +481,21 @@ mod tests {
     use super::*;
     use crate::format::InputFormat;
     use docling_core::Node;
+
+    /// A `Content-Location` is percent-decoded byte by byte: `%` before a
+    /// multi-byte character (`file:///%日a`) is no escape, and slicing the
+    /// two bytes after it out of the `str` panicked.
+    #[test]
+    fn a_percent_sign_before_a_multibyte_character_is_kept() {
+        assert_eq!(percent_decode("a%20b"), "a b");
+        assert_eq!(percent_decode("%日a"), "%日a");
+        assert_eq!(percent_decode("%é%41"), "%éA");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(
+            local_path("file:///%日a").as_deref(),
+            local_path("file:///%25日a").as_deref()
+        );
+    }
 
     fn png(rgb: [u8; 3]) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(1, 1, image::Rgb(rgb));
