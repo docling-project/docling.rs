@@ -2205,14 +2205,15 @@ fn preset_color(name: &str) -> Option<&'static str> {
 }
 
 fn parse_hex(hex: &str) -> Option<[f64; 3]> {
-    let hex = hex.trim_start_matches('#');
-    if hex.len() != 6 {
+    let hex = hex.trim_start_matches('#').as_bytes();
+    // Six hex digits — six *bytes* may also be `aéaaa`, whose pairs do not
+    // fall on character boundaries.
+    if hex.len() != 6 || !hex.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let ch = |i: usize| {
-        u8::from_str_radix(&hex[i..i + 2], 16)
-            .ok()
-            .map(|v| v as f64 / 255.0)
+        let pair = std::str::from_utf8(&hex[i..i + 2]).ok()?;
+        u8::from_str_radix(pair, 16).ok().map(|v| v as f64 / 255.0)
     };
     Some([ch(0)?, ch(2)?, ch(4)?])
 }
@@ -2279,6 +2280,20 @@ fn with_luminance(rgb: [f64; 3], f: impl Fn(f64) -> f64) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A colour is six hex digits. Six *bytes* can also be `aéaaa`
+    /// (`<a:srgbClr val="aéaaa"/>`), whose two-byte pairs cut `é` in half:
+    /// slicing them out of the `str` panicked.
+    #[test]
+    fn a_hex_colour_is_six_hex_digits() {
+        assert_eq!(parse_hex("FF0000"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(parse_hex("#00ff00"), Some([0.0, 1.0, 0.0]));
+        for bad in [
+            "aéaaa", "AÉAAA", "日本", "🦀ab", "12345", "1234567", "GGGGGG", "", "+12345",
+        ] {
+            assert_eq!(parse_hex(bad), None, "{bad:?}");
+        }
+    }
 
     /// A development aid, not a check: render every `drawingml_*.docx`
     /// fixture's pictures to `$DOCLING_RS_SVG_DUMP/<fixture>-<n>.svg` (and

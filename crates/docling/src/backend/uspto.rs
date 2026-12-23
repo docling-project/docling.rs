@@ -1074,7 +1074,11 @@ fn xml_table_cells(table: XmlNode) -> (Vec<TableCell>, usize, usize, Vec<(usize,
                     None => (ientry as i64 + 2, 1),
                 };
                 let n_offst = cell_offst.len() as i64;
-                if start < 1 || start > n_offst || end > n_offst {
+                // `nameend="0"` is a column that does not exist, like a
+                // `namest` of 0: the row has the wrong number of columns.
+                // (`end - 1` as an index wrapped to `usize::MAX` — an
+                // out-of-bounds panic.)
+                if start < 1 || start > n_offst || end < 1 || end > n_offst {
                     wrong_nbr_cols = true;
                     break;
                 }
@@ -1333,7 +1337,11 @@ fn parse_table(table: XmlNode) -> Option<Table> {
                 // the `namest` attribute, so `namest="9"` on a 2-column tgroup
                 // used to panic here instead of degrading the row.
                 let n_offst = cell_offst.len() as i64;
-                if start < 1 || start > n_offst || end > n_offst {
+                // `nameend="0"` is a column that does not exist, like a
+                // `namest` of 0: the row has the wrong number of columns.
+                // (`end - 1` as an index wrapped to `usize::MAX` — an
+                // out-of-bounds panic.)
+                if start < 1 || start > n_offst || end < 1 || end > n_offst {
                     wrong_nbr_cols = true;
                     break;
                 }

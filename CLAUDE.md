@@ -366,6 +366,17 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   on every DOCX fixture and on a generated wrapper × context matrix; add a
   payload or context there when a new wrapper is special-cased. The flat
   chain is to be retired for the tree eventually.
+- A `str` is indexed by bytes (`&s[a..b]`, `split_at`) only where the offset
+  is known to be a character boundary — it came from `find` of an ASCII
+  pattern, or the bytes before it were checked to be ASCII. Otherwise
+  `s.get(a..b)`, `chars()` or `as_bytes()`: a multi-byte character where the
+  parser expected ASCII panicked the conversion five times (#1421, SYLK,
+  MHTML ×2, DrawingML). `tests/suite/utf8_mutation.rs` converts every
+  model-free fixture again with multi-byte values in place of its attributes,
+  headers and tokens and fails on a panic — it runs with the suite (4 rounds);
+  `DOCLING_RS_FUZZ_ROUNDS=60 cargo test -p docling --test suite utf8_mutation`
+  after touching a parser (`DOCLING_RS_FUZZ_ONLY`, `DOCLING_RS_FUZZ_DUMP` to
+  look at a failure).
 - An encrypted input raises the typed `docling_core::EncryptionError` on the
   error's `source()` chain (#636: `ConversionError::encrypted[_with_message]`,
   `PdfError::Encrypted`; read with `ConversionError::encryption()`) — never

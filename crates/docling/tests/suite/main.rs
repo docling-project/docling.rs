@@ -93,6 +93,7 @@ mod svg;
 mod table_as_picture;
 mod tesseract;
 mod textline_orientation;
+mod utf8_mutation;
 mod vector_text_ocr;
 mod vlm;
 mod vtt_export;
