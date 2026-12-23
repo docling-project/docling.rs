@@ -31,10 +31,14 @@ after each upload) before it lands in the cache — a truncated transfer, a
 tampered mirror behind ``$DOCLING_RS_MODELS_URL`` or a swapped asset raises
 :class:`IntegrityError` instead of loading (``libonnxruntime.so`` on IBM Z
 is code the process loads). The upstream fallback hosts (Hugging Face,
-RapidOCR's hub) are outside the manifest. ``$DOCLING_RS_MODELS_VERIFY``:
-``auto`` (default) checks what the manifest lists and warns, once, about a
-release without one or an asset missing from it; ``require`` raises on
-either; ``off`` skips the check — the same knob
+RapidOCR's hub) are outside the manifest: what comes from them has nothing
+to be checked against. ``$DOCLING_RS_MODELS_VERIFY``: ``auto`` (default)
+checks what the manifest lists and warns, once, about a release without one
+or an asset missing from it; ``require`` raises on either, and fetches
+nothing it cannot check — a URL outside the release is not requested: a
+fallback is passed over, and a model that lives only upstream (the ASR
+presets, ``ner=True`` on a release without the copy) raises
+:class:`IntegrityError`; ``off`` skips the check — the same knob
 ``download_dependencies.sh`` reads. ``$DOCLING_RS_MODELS_SUMS`` (#951) pins a
 ``SHA256SUMS`` file (path or URL) to check against instead of the release's
 own, so an asset the rolling ``models-v1`` release replaced since fails.
@@ -316,11 +320,11 @@ def _expected_sha256(url: str) -> "str | None":
     if entries is None:
         return None
     want = entries.get(name)
-    if want is None:
-        if _verify_mode() == "require":
-            raise IntegrityError(
-                f"{name} is not listed in {BASE_URL}/{_MANIFEST_NAME} (DOCLING_RS_MODELS_VERIFY=require)"
-            )
+    # Under `require` an unlisted asset is fatal once it has been *fetched*
+    # (`_fetch`), as in `download_dependencies.sh`: an optional asset the
+    # release does not host at all is skipped like in any other mode, not an
+    # error for being absent from the manifest too.
+    if want is None and _verify_mode() != "require":
         print(
             f"docling.rs: {name} is not listed in {_MANIFEST_NAME} — not integrity-checked",
             file=sys.stderr,
@@ -329,9 +333,35 @@ def _expected_sha256(url: str) -> "str | None":
     return want
 
 
+_said_unverifiable = False
+
+
 def _fetch(url: str, dest: Path, optional: bool, progress: bool, force: bool = False) -> bool:
     if dest.exists() and not force:
         return True
+    require = _verify_mode() == "require"
+    release = url.startswith(BASE_URL + "/")
+    if require and not release:
+        # Nothing to check it against, so under `require` it is not requested
+        # at all. (It used to be downloaded and accepted as it came:
+        # `require` covered the release and nothing else.)
+        if optional:
+            global _said_unverifiable
+            if not _said_unverifiable:
+                _said_unverifiable = True
+                print(
+                    "docling.rs: DOCLING_RS_MODELS_VERIFY=require — files outside the release "
+                    f"are not fetched (first: {url})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return False
+        raise IntegrityError(
+            f"{url} is not a release asset — nothing to check it against, and "
+            "DOCLING_RS_MODELS_VERIFY=require fetches only what it can check. Host the file in "
+            "a release of your own (DOCLING_RS_MODELS_URL, with its SHA256SUMS), or fetch this "
+            "model without require"
+        )
     want = _expected_sha256(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".download")
@@ -350,6 +380,11 @@ def _fetch(url: str, dest: Path, optional: bool, progress: bool, force: bool = F
                 "replaced since the pin — fetch the pinned bytes from a snapshot release via "
                 "DOCLING_RS_MODELS_URL; retry, and only if it repeats set "
                 "DOCLING_RS_MODELS_VERIFY=off to bypass the check at your own risk"
+            )
+        if want is None and require and _manifest(BASE_URL) is not None:
+            raise IntegrityError(
+                f"{url[len(BASE_URL) + 1 :]} is not listed in {BASE_URL}/{_MANIFEST_NAME} "
+                "(DOCLING_RS_MODELS_VERIFY=require)"
             )
         tmp.rename(dest)
         return True

@@ -109,6 +109,72 @@ def test_upstream_hosts_are_outside_the_manifest(models, tmp_path):
     assert dest.read_bytes() == b"from the hub"
 
 
+def test_require_fetches_nothing_outside_the_release(models, tmp_path, monkeypatch, capsys):
+    """Under ``require`` a URL the manifest cannot cover is not requested:
+    an optional file (a fallback) is passed over, a required one raises. It
+    used to be downloaded and accepted as it came."""
+    monkeypatch.setenv("DOCLING_RS_MODELS_VERIFY", "require")
+    _publish(models._release, "encoder.onnx", b"listed")
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    (upstream / "model.onnx").write_bytes(b"from the hub")
+    url = f"{upstream.as_uri()}/model.onnx"
+    assert not models._fetch(url, tmp_path / "optional.onnx", optional=True, progress=False)
+    assert not (tmp_path / "optional.onnx").exists()
+    assert "files outside the release are not fetched" in capsys.readouterr().err
+    with pytest.raises(models.IntegrityError, match="not a release asset"):
+        models._fetch(url, tmp_path / "required.onnx", optional=False, progress=False)
+    assert not (tmp_path / "required.onnx").exists()
+    # A URL that does not even exist is refused the same way: nothing was asked.
+    with pytest.raises(models.IntegrityError, match="not a release asset"):
+        models._fetch("https://unreachable.invalid/x.onnx", tmp_path / "x", optional=False, progress=False)
+    # A cached file is still a cached file.
+    (tmp_path / "cached.onnx").write_bytes(b"already here")
+    assert models._fetch(url, tmp_path / "cached.onnx", optional=False, progress=False)
+
+
+def test_require_skips_an_optional_asset_the_release_does_not_host(models, tmp_path, monkeypatch):
+    """Not hosted is not "missing from the manifest": an optional asset
+    absent from the release is skipped under ``require`` as in any mode (it
+    raised, so ``download_models()`` under ``require`` failed on the first
+    optional asset a release lacked) — and its upstream fallback is not used."""
+    monkeypatch.setenv("DOCLING_RS_MODELS_VERIFY", "require")
+    _publish(models._release, "encoder.onnx", b"listed")
+    url = f"{models.BASE_URL}/layout_heron_int8.onnx"
+    assert not models._fetch(url, tmp_path / "int8.onnx", optional=True, progress=False)
+    # Required and absent: the download error, not an integrity one.
+    with pytest.raises(Exception) as err:
+        models._fetch(url, tmp_path / "int8.onnx", optional=False, progress=False)
+    assert not isinstance(err.value, models.IntegrityError)
+
+
+def test_require_downloads_from_the_release_only(models, tmp_path, monkeypatch):
+    """``download_models()`` end to end against a release that has the
+    required assets and none of the optional ones: it completes from the
+    release alone, and an upstream-only model is an error naming the mode."""
+    monkeypatch.setenv("DOCLING_RS_MODELS_VERIFY", "require")
+    for name in models._REQUIRED:
+        _publish(models._release, name, name.encode())
+    asked = []
+    real_urlopen = models.urllib.request.urlopen
+
+    def urlopen(url, *args, **kwargs):
+        asked.append(url if isinstance(url, str) else url.full_url)
+        return real_urlopen(url, *args, **kwargs)
+
+    monkeypatch.setattr(models.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(models.platform, "machine", lambda: "x86_64")
+    root = models.download_models(tmp_path / "cache", progress=False)
+    for rel in models._REQUIRED.values():
+        assert (root / rel).exists(), rel
+    assert asked and all(u.startswith(models.BASE_URL + "/") for u in asked), asked
+    with pytest.raises(models.IntegrityError, match="not a release asset"):
+        models.download_models(tmp_path / "cache", progress=False, asr_model="whisper_tiny_en", pdf_models=False)
+    with pytest.raises(models.IntegrityError, match="not a release asset"):
+        models.download_models(tmp_path / "cache", progress=False, ner=True, pdf_models=False)
+    assert all(u.startswith(models.BASE_URL + "/") for u in asked), asked
+
+
 def test_off_skips_the_check(models, tmp_path, monkeypatch):
     monkeypatch.setenv("DOCLING_RS_MODELS_VERIFY", "off")
     _publish(models._release, "decoder.onnx", b"genuine")
