@@ -193,8 +193,14 @@ impl Webhooks {
             meta,
             cipher,
             active: RwLock::new(Vec::new()),
+            // No redirects: the address an API-key holder registered is the
+            // one that is called. Followed, a public receiver could answer
+            // `302` to an address inside the network (a metadata service, an
+            // admin port) and have the server POST there instead — and a 3xx
+            // is no delivery anyway, so it is recorded as a failed attempt.
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
             backoff,

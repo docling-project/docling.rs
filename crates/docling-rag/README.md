@@ -410,6 +410,11 @@ the LLM), `store.database_url`, `store.vector_backend`,
 `store.mongodb_database` (where the index lives), `google.client_id`,
 `google.client_secret` (the Drive OAuth client), `retrieval.mode`,
 `retrieval.top_k`; `null` drops an override. They take effect at once.
+A key goes only to the address it was configured for: a change of
+`llm.base_url`, `embed.base_url` or `store.pinecone_host` while that
+provider has a key (stored or from the environment) must give the key in
+the same change — `{"llm.base_url": …, "llm.api_key": …}` — or is refused
+with a 400; `POST /api/settings/test` follows the same rule.
 `POST /api/settings/test` tries a change first — it opens the store (its
 tables are created if missing), embeds a sentence or asks the LLM for a word
 — and stores nothing.

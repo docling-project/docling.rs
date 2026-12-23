@@ -415,8 +415,13 @@ collections, webhooks — lives in the same database (`rag_meta`):
   server refuses to store a secret, and a sealed value tampered with or
   sealed under another key fails to open (it is skipped with a warning).
   The API never returns a secret: settings report `set: true`, a webhook's
-  secret is shown once, at creation. Rotating `RAG_MASTER_KEY` means
-  setting the stored secrets again.
+  secret is shown once, at creation. Nor does it send one somewhere new: a
+  change of `llm.base_url`, `embed.base_url` or `store.pinecone_host` —
+  stored with `PUT /api/settings` or only tried with
+  `POST /api/settings/test` — is refused unless it gives that provider's
+  key in the same request, so the key in force (stored, or from the
+  environment) cannot be collected by pointing its provider at another
+  server. Rotating `RAG_MASTER_KEY` means setting the stored secrets again.
 - **Engine-only settings.** The server's own database (`RAG_DB_BACKEND` /
   `RAG_DATABASE_URL`), the embedding dimension, the HTTP address, the API
   keys and the master key cannot be changed through the API; the settings
@@ -469,7 +474,8 @@ collections, webhooks — lives in the same database (`rag_meta`):
   HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"` — so a receiver can
   reject forged and (by the timestamp) replayed calls. Webhook URLs are
   whatever an API-key holder registers: the server will POST event JSON
-  (paths, document ids, errors) to them, from inside your network.
+  (paths, document ids, errors) to them, from inside your network — to that
+  address only: a redirect is not followed and counts as a failed delivery.
 - **The event stream** (`GET /api/events`, a WebSocket) takes the same API
   key, as a header or `?api_key=` (browsers cannot set WebSocket headers).
 - **Storage credentials** (#1360) — `RAG_DATABASE_URL` (Postgres, MongoDB:
