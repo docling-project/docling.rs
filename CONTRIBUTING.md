@@ -216,6 +216,7 @@ and performance scripts, §9 for keeping up with upstream releases).
 | `docling-cli` | command-line interface (`docling-rs`, plus the `serve` subcommand behind `--features serve`) | `docling.cli` |
 | `docling-serve` | HTTP conversion API over a warm pipeline (`docling-serve` binary, `ghcr.io/docling-project/docling-rs-serve` image) | `docling-serve` |
 | `docling-ffi` | C ABI (`docling.h` + shared/static library) for C, C++, C#, Go, Java, Swift embedders | — |
+| `docling-kt` | Kotlin/JVM binding over `docling-ffi` (JNA; a Gradle project, not a crate) | — |
 | `docling-node` | Node.js / Bun N-API bindings | https://www.npmjs.com/package/docling.rs |
 | `docling-py` | Python bindings (strangler-fig drop-in over docling-core) | https://pypi.org/project/docling-rs |
 | `docling-wasm` | WebAssembly bindings (declarative converters + PDF text layer + browser OCR) | https://www.npmjs.com/package/docling.rs-wasm |
@@ -225,7 +226,7 @@ and performance scripts, §9 for keeping up with upstream releases).
 
 - **Options plumb through every surface in one pull request**: library builder on
   `DocumentConverter` → CLI flag → serve option (multipart field + JSON body + query
-  param) → Python kwarg → Node option. Grep an existing option (`page_range`,
+  param) → Python kwarg → Node option → Kotlin builder property. Grep an existing option (`page_range`,
   `video_frames`) for the full pattern.
 - **Degradation over failure**: a missing optional tool or model warns and degrades; only
   "nothing convertible at all" is an error.

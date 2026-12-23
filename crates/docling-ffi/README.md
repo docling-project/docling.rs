@@ -209,6 +209,10 @@ func Convert(data []byte, filename, optionsJSON string) ([]byte, error) {
 }
 ```
 
+### Kotlin
+
+[`crates/docling-kt`](../docling-kt/README.md) is a ready-made binding.
+
 ### Java
 
 With [JNA](https://github.com/java-native-access/jna) (any JDK):

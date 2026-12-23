@@ -71,6 +71,7 @@ reproduce it byte for byte (see "Conformance & fixtures").
 | `crates/docling-cli` | `docling-rs` binary (also `serve` subcommand behind `--features serve`); its lib target holds the MCP server (`mcp.rs`, `docling-rs mcp`) so the Python wheel links the same one |
 | `crates/docling-serve` | axum HTTP conversion API (+ Dockerfile with ffmpeg) |
 | `crates/docling-py` / `docling-node` / `docling-wasm` | pyo3 / napi-rs / wasm-bindgen bindings — **node and wasm are ordinary workspace members; only docling-py sits outside the workspace and builds from its own directory (maturin)**; `python/docling_rs/markitdown.py`, `python/docling_rs/marker/` and `python/docling_rs/mineru/` are the MarkItDown-, Marker- and MinerU-compatible facades (`docs/MARKITDOWN.md`, `docs/MARKER.md`, `docs/MINERU.md`; numbers from `scripts/conformance/markitdown_compare.py` / `marker_compare.py` / `mineru_compare.py`); `crates/docling-py/mcp` is the pure-Python `docling-rs-mcp` launcher (`uvx docling-rs-mcp`; catalog metadata: `server.json`, the Smithery bundle `crates/docling-py/mcp/mcpb/` (+ `smithery.yaml`, its id), `glama.json`, `docs/MCP_REGISTRIES.md`) |
+| `crates/docling-kt` | Kotlin/JVM binding over `docling-ffi` through JNA (coroutines, `Flow` progress, typed option builder). A Gradle project, not a crate: `DOCLING_FFI_LIB=…/libdocling_ffi.so ./gradlew test`, held to the Rust suite's `expected/` files (`kotlin.yml`); not published |
 | `crates/docling-rag` | RAG subsystem (embedder, store, web UI) |
 
 ## Build & test
@@ -354,7 +355,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   cached). Never hand-roll `std::env::var` dances in crate code.
 - Options plumb through **every** surface in one PR: lib builder on
   `DocumentConverter` → CLI flag → serve option (multipart field + JSON body +
-  query param) → Python kwarg → Node option struct. Grep `video_frames` or
+  query param) → Python kwarg → Node option struct → Kotlin builder property. Grep `video_frames` or
   `page_range` for the full pattern.
 - Degradation over failure: a missing optional tool/model (ffmpeg, enrichment
   model) warns and degrades; only "nothing convertible at all" errors.

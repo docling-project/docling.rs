@@ -1,0 +1,78 @@
+name: "CI: Kotlin binding"
+
+# crates/docling-kt against the docling-ffi library of the same commit. That
+# every option has a Kotlin property is checked by the main CI already
+# (`options_inventory.rs`); this job runs what needs a JVM.
+
+on:
+  pull_request:
+    paths:
+      - "crates/docling-kt/**"
+      - "crates/docling-ffi/**"
+      - "crates/docling/src/options.rs"
+      - "crates/docling/src/progress.rs"
+      - "docs/OPTIONS.md"
+      - ".github/workflows/kotlin.yml"
+  push:
+    branches: [master]
+    paths:
+      - "crates/docling-kt/**"
+      - "crates/docling-ffi/**"
+      - "crates/docling/src/options.rs"
+      - "crates/docling/src/progress.rs"
+      - "docs/OPTIONS.md"
+      - ".github/workflows/kotlin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kotlin-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  test:
+    name: test (JDK 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ~/.cache/ort.pyke.io
+          key: ${{ runner.os }}-cargo-v2-kotlin-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v2-kotlin-
+
+      - name: Build the native library
+        run: scripts/ci/cargo_retry_ort.sh cargo build --locked -p docling-ffi
+
+      - name: Test
+        working-directory: crates/docling-kt
+        env:
+          DOCLING_FFI_LIB: ${{ github.workspace }}/target/debug/libdocling_ffi.so
+          # A library that does not load fails the job instead of skipping its tests.
+          DOCLING_KT_REQUIRE_NATIVE: "1"
+        run: ./gradlew --no-daemon build
