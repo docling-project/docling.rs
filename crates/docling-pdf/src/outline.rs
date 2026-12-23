@@ -36,7 +36,7 @@ pub struct OutlineItem {
 /// Parse the outline out of raw PDF bytes. Empty when the document has no
 /// outline or it cannot be read.
 pub fn extract_outline(bytes: &[u8]) -> Vec<OutlineItem> {
-    let Ok(doc) = Document::load_mem(bytes) else {
+    let Ok(doc) = crate::limits::load(bytes) else {
         return Vec::new();
     };
     let Ok(catalog) = doc.catalog() else {

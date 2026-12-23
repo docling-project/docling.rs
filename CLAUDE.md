@@ -277,6 +277,11 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   PDF-page bitmap — a crafted `MediaBox` otherwise forces a multi-GB
   allocation that pdfium rejects opaquely / the `image` crate panics on;
   parallels the standalone-image `DOCLING_RS_MAX_IMAGE_PIXELS` cap of 30000),
+  `DOCLING_RS_PDF_MAX_STREAM_MB` / `_MAX_CONTENT_MB` / `_MAX_PAGE_OPS`
+  (512 / 128 / 10 000 000; `docling_pdf::limits` — what one PDF stream, one
+  page's content and one page's operators may cost the text parser; every
+  stream decode of the crate goes through `BoundedStream::decoded`, never
+  lopdf's unbounded `decompressed_content()`; `0` lifts a bound),
   `DOCLING_RS_DJVU_RENDER_PX` (2500; long-side box a scan-only DjVu page is
   rendered into for the OCR fallback, #434 — DjVu decodes in pure Rust via
   `djvu-rs`, no binary), `DOCLING_RS_RENDERER` (#478; `auto` default = the

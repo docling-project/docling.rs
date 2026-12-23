@@ -76,6 +76,7 @@ from ._native import (
 from ._native import __version__ as _native_version
 from ._native import DocumentConverter as _NativeDocumentConverter
 from ._native import compiled_providers as _compiled_providers
+from ._native import fetch_url as _native_fetch_url
 from ._native import email_attachments as _email_attachments
 from ._native import detect_format as _detect_format
 
@@ -1489,16 +1490,23 @@ def _fetch_url(url: str) -> "tuple[str, bytes]":
     """Download an http(s) source (docling's ``convert(url)``): the file name
     comes from ``Content-Disposition``, else the URL path; when that has no
     extension, the response's media type supplies one. Read whole into memory
-    — the engine converts bytes, like ``DocumentStream``."""
+    — the engine converts bytes, like ``DocumentStream``.
+
+    Fetched by the engine (``_native.fetch_url``), under the rules the CLI and
+    the server fetch by: an address that resolves to a private, loopback or
+    link-local network is refused, on every redirect hop too
+    (``DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1`` lifts that for local
+    development); the body is capped at 256 MiB
+    (``DOCLING_RS_MAX_FETCH_BYTES``); the connect times out after 10 s and
+    the transfer after 300 s. A refused or failed fetch raises
+    :class:`ConversionError`."""
     import email.message
     import urllib.parse
-    import urllib.request
 
-    req = urllib.request.Request(url, headers={"User-Agent": f"docling-rs/{__version__}"})
-    with urllib.request.urlopen(req) as resp:
-        data = resp.read()
-        disposition = resp.headers.get("Content-Disposition", "")
-        media_type = resp.headers.get_content_type()
+    _, data, content_type, disposition = _native_fetch_url(url, f"docling-rs/{__version__}")
+    # `get_content_type()`'s reading of the header: the type without its
+    # parameters, `text/plain` when there is none.
+    media_type = (content_type or "").split(";")[0].strip().lower() or "text/plain"
     name = ""
     if disposition:
         msg = email.message.Message()

@@ -1873,6 +1873,46 @@ fn detect_format(data: Bound<'_, PyBytes>) -> Option<&'static str> {
     docling::InputFormat::detect(data.as_bytes()).map(|f| f.as_str())
 }
 
+/// Download an `http(s)` source through the engine's guarded fetcher
+/// (`docling::fetch`): `(final_url, body, content_type, content_disposition)`.
+///
+/// What `convert(url)` and the MarkItDown facade's `convert_uri` fetch with.
+/// They used `urllib.request.urlopen` — no timeout, an unbounded `read()`,
+/// no address check — so an application handing `convert()` a user's URL
+/// could be pointed at `http://169.254.169.254/…` or an internal service,
+/// hung by an endpoint that never finishes, or made to read a body of any
+/// size into memory, none of which the CLI, serve or the MCP server allow.
+/// Now the same rules hold here: private, loopback and link-local addresses
+/// are refused on every hop (`DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1` for local
+/// development), the body is capped (`DOCLING_RS_MAX_FETCH_BYTES`, 256 MiB),
+/// the connect and the transfer time out (10 s / 300 s), and five redirects
+/// are followed, as the CLI does.
+#[pyfunction]
+#[pyo3(signature = (url, user_agent = None))]
+#[allow(clippy::type_complexity)]
+fn fetch_url<'py>(
+    py: Python<'py>,
+    url: &str,
+    user_agent: Option<String>,
+) -> PyResult<(String, Bound<'py, PyBytes>, Option<String>, Option<String>)> {
+    let mut policy = docling::FetchPolicy {
+        max_redirects: 5,
+        ..docling::FetchPolicy::default()
+    };
+    if let Some(agent) = user_agent {
+        policy.headers.push(("User-Agent".into(), agent));
+    }
+    let fetched = py
+        .detach(|| docling::fetch::fetch(url, &policy))
+        .map_err(conversion_error)?;
+    Ok((
+        fetched.url,
+        PyBytes::new(py, &fetched.bytes),
+        fetched.content_type,
+        fetched.content_disposition,
+    ))
+}
+
 #[pyfunction]
 #[pyo3(signature = (data, max_entries = None, max_entry_size = None, max_total_size = None))]
 #[allow(clippy::type_complexity)]
@@ -1966,6 +2006,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(pyo3::wrap_pyfunction!(typst_from_json, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(email_attachments, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(detect_format, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(fetch_url, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(compiled_providers, m)?)?;
     #[cfg(feature = "mcp")]
     m.add_function(pyo3::wrap_pyfunction!(mcp_main, m)?)?;

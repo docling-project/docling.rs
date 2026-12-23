@@ -13,6 +13,7 @@
 //! sanitizer ([`crate::dp_lines`]). Only the digital text layer is handled here;
 //! pages without one still fall back to OCR upstream.
 
+use crate::limits::BoundedStream as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,6 +44,36 @@ struct DocCaches {
     /// files (7 GiB at 60 pages of the issue's repro, flat ~0.6 GiB now).
     /// Only ids are kept here, so the set itself stays tiny.
     forms_seen: HashSet<lopdf::ObjectId>,
+    /// What the page being read has left of its budgets
+    /// ([`crate::limits`]), reset where a page's content starts
+    /// ([`PageBudget::start`]) and shared by every Form XObject under it.
+    page: PageBudget,
+    /// The Form XObjects being run, outermost first: a form that invokes
+    /// itself, directly or through another, is skipped — no document draws
+    /// that way, and without the check the depth cap alone let a cycle fan
+    /// out.
+    form_stack: Vec<lopdf::ObjectId>,
+}
+
+/// One page's remaining operator and form budgets.
+struct PageBudget {
+    ops: u64,
+    forms: u32,
+}
+
+impl PageBudget {
+    fn start() -> Self {
+        Self {
+            ops: crate::limits::max_page_ops(),
+            forms: crate::limits::MAX_PAGE_FORMS,
+        }
+    }
+}
+
+impl Default for PageBudget {
+    fn default() -> Self {
+        Self::start()
+    }
 }
 
 /// A 2×3 affine matrix `[a b c d e f]`: maps `(x,y)` → `(a·x+c·y+e, b·x+d·y+f)`.
@@ -357,7 +388,7 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         .ok()
         .and_then(|o| deref(doc, o))
         .and_then(|o| o.as_stream().ok())
-        .and_then(|s| s.decompressed_content().ok())
+        .and_then(|s| s.decoded().ok())
         .map(|data| parse_tounicode(&data))
         .unwrap_or_default();
     if !two_byte {
@@ -984,7 +1015,7 @@ fn type1_program_encoding(doc: &Document, fdict: &Dictionary) -> HashMap<u8, cha
         .ok()
         .and_then(|o| deref(doc, o))
         .and_then(|o| o.as_stream().ok())
-        .and_then(|s| s.decompressed_content().ok())
+        .and_then(|s| s.decoded().ok())
     else {
         return map;
     };
@@ -1222,10 +1253,18 @@ fn cid_widths(doc: &Document, fdict: &Dictionary) -> (HashMap<u32, f64>, f64) {
             let c = w.get(i).and_then(num);
             match (c, w.get(i + 1)) {
                 // `c [w1 w2 ...]`: consecutive CIDs starting at c.
+                // A CID is at most 65 535 ([`crate::limits::MAX_CID`]):
+                // widths declared past it name no glyph, and a range is
+                // walked only that far — `0 4294967295 500` asked for four
+                // billion map entries from a dozen bytes.
                 (Some(c), Some(Object::Array(list))) => {
                     for (k, wv) in list.iter().enumerate() {
+                        let cid = (c as u32).saturating_add(k as u32);
+                        if cid > crate::limits::MAX_CID {
+                            break;
+                        }
                         if let Some(wv) = num(wv) {
-                            map.insert(c as u32 + k as u32, wv);
+                            map.insert(cid, wv);
                         }
                     }
                     i += 2;
@@ -1233,7 +1272,8 @@ fn cid_widths(doc: &Document, fdict: &Dictionary) -> (HashMap<u32, f64>, f64) {
                 // `c_first c_last w`: a run all of width w.
                 (Some(c1), Some(o2)) => {
                     if let (Some(c2), Some(wv)) = (num(o2), w.get(i + 2).and_then(num)) {
-                        for cid in c1 as u32..=c2 as u32 {
+                        let last = (c2 as u32).min(crate::limits::MAX_CID);
+                        for cid in c1 as u32..=last {
                             map.insert(cid, wv);
                         }
                     }
@@ -1403,15 +1443,24 @@ pub(crate) fn content_stream_bytes(stream: &lopdf::Stream) -> Option<Vec<u8>> {
             stream.filters().unwrap_or_default().as_slice(),
             [f] if *f == b"FlateDecode" || *f == b"Fl"
         );
+    // Content is bounded tighter than other streams
+    // ([`crate::limits::max_content_bytes`]): it is parsed into operators.
+    let cap = crate::limits::max_content_bytes();
     if plain_flate {
-        let out = inflate_prefix(&stream.content);
+        let out = inflate_prefix(&stream.content, cap);
         if !out.is_empty() {
             return Some(out);
         }
     }
     // Everything else — and a Flate stream without a zlib header, which
     // lopdf retries as raw deflate — as lopdf decodes it.
-    match stream.decompressed_content() {
+    let decoded = stream.decompressed_content_with_limit(cap);
+    if crate::limits::is_over_limit(&decoded) {
+        // A stream that inflates past the bound is not content to salvage.
+        crate::limits::warn_stream();
+        return None;
+    }
+    match decoded {
         Ok(data) => Some(data),
         Err(_) if plain_flate => None,
         // Anything else as lopdf has always handed it over.
@@ -1422,7 +1471,11 @@ pub(crate) fn content_stream_bytes(stream: &lopdf::Stream) -> Option<Vec<u8>> {
 /// zlib inflate up to the first error, keeping everything before it —
 /// pdfium's `FlateModule`. Stepped through `Decompress` because a
 /// `read::ZlibDecoder` drops what the failing read had already inflated.
-pub(crate) fn inflate_prefix(data: &[u8]) -> Vec<u8> {
+///
+/// Nothing at all when the output passes `cap` bytes: a damaged stream's
+/// prefix is worth keeping, a decompression bomb's is not (a kilobyte of
+/// Flate inflates to a megabyte, so the file size bounds nothing here).
+pub(crate) fn inflate_prefix(data: &[u8], cap: usize) -> Vec<u8> {
     let mut dec = flate2::Decompress::new(true);
     let mut out = Vec::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -1431,6 +1484,10 @@ pub(crate) fn inflate_prefix(data: &[u8]) -> Vec<u8> {
         let input = &data[(in_before as usize).min(data.len())..];
         let status = dec.decompress(input, &mut buf, flate2::FlushDecompress::None);
         let written = (dec.total_out() - out_before) as usize;
+        if out.len() + written > cap {
+            crate::limits::warn_stream();
+            return Vec::new();
+        }
         out.extend_from_slice(&buf[..written]);
         match status {
             Ok(flate2::Status::Ok) if written > 0 || dec.total_in() > in_before => {}
@@ -1453,6 +1510,12 @@ pub(crate) fn page_content(doc: &Document, page_id: lopdf::ObjectId) -> Vec<u8> 
             .ok()
             .and_then(content_stream_bytes)
         {
+            // The streams of one page share the content bound: an array of
+            // a thousand streams, each just under it, is the same bomb.
+            if content.len() + data.len() > crate::limits::max_content_bytes() {
+                crate::limits::warn_stream();
+                break;
+            }
             content.extend_from_slice(&data);
             content.push(b'\n');
         }
@@ -1555,11 +1618,11 @@ impl TextLayerTally {
 /// diagnostic. A PDF that will not load is indistinguishable from a scan in
 /// production (both convert to nothing), so the reason has to be askable.
 pub fn xref_repair_status(bytes: &[u8]) -> String {
-    if Document::load_mem(bytes).is_ok() {
+    if crate::limits::load(bytes).is_ok() {
         return "loads unaided; no repair needed".into();
     }
     match pad_short_xref_entries(bytes) {
-        Ok(fixed) => match Document::load_mem(&fixed) {
+        Ok(fixed) => match crate::limits::load(&fixed) {
             Ok(_) => "repaired: cross-reference entries padded to 20 bytes".into(),
             Err(e) => format!("padded the entries, but it still will not load: {e}"),
         },
@@ -1617,10 +1680,7 @@ pub(crate) fn open_document(bytes: &[u8], password: Option<&str>) -> Result<Docu
 }
 
 fn load_options(password: Option<&str>) -> lopdf::LoadOptions {
-    lopdf::LoadOptions {
-        password: password.map(str::to_string),
-        ..lopdf::LoadOptions::default()
-    }
+    crate::limits::load_options(password)
 }
 
 fn load_document_raw(bytes: &[u8], password: Option<&str>) -> Option<Document> {
@@ -2399,6 +2459,8 @@ fn page_glyphs_and_inks(
             ..Mat::ID
         };
         let mut shapes = Shapes::default();
+        caches.page = PageBudget::start();
+        caches.form_stack.clear();
         run_content(
             doc,
             res,
@@ -3081,6 +3143,18 @@ fn run_content(
         .and_then(|o| o.as_dict().ok());
 
     for op in &content.operations {
+        // The page's budgets ([`crate::limits`]), shared with the forms
+        // below: past either, the page keeps the text read so far.
+        if caches.page.ops == 0 {
+            crate::limits::warn_page("the operator budget");
+            break;
+        }
+        caches.page.ops -= 1;
+        if out.len() > crate::limits::MAX_PAGE_GLYPHS {
+            crate::limits::warn_page("the glyph budget");
+            caches.page.ops = 0;
+            break;
+        }
         let operands = &op.operands;
         let shown = out.len();
         match op.operator.as_str() {
@@ -3456,6 +3530,9 @@ fn run_content(
                     Some(Object::Reference(id)) => Some(*id),
                     _ => None,
                 };
+                if form_id.is_some_and(|id| caches.form_stack.contains(&id)) {
+                    continue;
+                }
                 let stream = obj
                     .and_then(|o| deref(doc, o))
                     .and_then(|o| o.as_stream().ok());
@@ -3478,6 +3555,12 @@ fn run_content(
                     }
                     continue;
                 }
+                if caches.page.forms == 0 {
+                    crate::limits::warn_page("the Form XObject budget");
+                    caches.page.ops = 0;
+                    break;
+                }
+                caches.page.forms -= 1;
                 // Decode a reused form's content once per document
                 // (headers/footers and bulk body text invoke the same form on
                 // every page); see `DocCaches::forms_seen` for single-use ones.
@@ -3545,6 +3628,9 @@ fn run_content(
                 if let Some(bbox) = form_bbox(stream) {
                     clip_form_bbox(bbox, form_ctm, &mut form_gs);
                 }
+                if let Some(id) = form_id {
+                    caches.form_stack.push(id);
+                }
                 run_content(
                     doc,
                     form_res,
@@ -3558,6 +3644,9 @@ fn run_content(
                     form_gs,
                     shapes,
                 );
+                if form_id.is_some() {
+                    caches.form_stack.pop();
+                }
             }
             _ => {}
         }
@@ -8062,5 +8151,221 @@ mod cid_collections {
             super::codes(&font, &[0xd8, 0x42, 0xdf, 0xb7]),
             vec![0xd842, 0xdfb7]
         );
+    }
+}
+
+/// A few bytes of a PDF that ask for unbounded work — each of these used to
+/// run until the process was out of memory or of patience
+/// ([`crate::limits`]).
+#[cfg(test)]
+mod resource_bombs {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{dictionary, Document, Object, Stream};
+    use std::io::Write as _;
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// `/W [0 4294967295 500]`: a width for every CID that could exist, not
+    /// four billion map entries.
+    #[test]
+    fn a_width_range_over_the_whole_u32_is_walked_to_the_last_cid() {
+        let doc = Document::with_version("1.4");
+        let font = dictionary! {
+            "Subtype" => "Type0",
+            "DescendantFonts" => vec![Object::Dictionary(dictionary! {
+                "DW" => 1000,
+                "W" => vec![0.into(), Object::Integer(4_294_967_295), 500.into(),
+                            70000.into(), Object::Array(vec![1.into(), 2.into()])],
+            })],
+        };
+        let (widths, dw) = super::cid_widths(&doc, &font);
+        assert_eq!(dw, 1000.0);
+        assert_eq!(widths.len(), 65_536);
+        assert_eq!(widths[&0], 500.0);
+        assert_eq!(widths[&65_535], 500.0);
+    }
+
+    /// A ToUnicode CMap of a thousand full `bfrange`s over a four-byte code
+    /// space defines no more entries than a font could use.
+    #[test]
+    fn a_tounicode_cmap_is_held_to_what_a_font_can_hold() {
+        let mut cmap = String::from("1000 beginbfrange\n");
+        for i in 0..1000u32 {
+            cmap.push_str(&format!("<{:04X}0000> <{:04X}FFFF> <0041>\n", i, i));
+        }
+        cmap.push_str("endbfrange\n");
+        let map = super::parse_tounicode(cmap.as_bytes());
+        assert_eq!(map.len(), 1 << 17);
+        // The first ranges are read in full.
+        assert_eq!(map[&0], "A");
+        assert_eq!(map[&0x0001_0001], "B");
+    }
+
+    /// A Flate stream is kept up to the cap and not at all past it; a damaged
+    /// one still yields its prefix.
+    #[test]
+    fn inflation_stops_at_the_cap() {
+        let bomb = zlib(&vec![b' '; 4 << 20]);
+        assert!(bomb.len() < 8 << 10, "{} bytes", bomb.len());
+        assert!(super::inflate_prefix(&bomb, 1 << 20).is_empty());
+        assert_eq!(super::inflate_prefix(&bomb, 4 << 20).len(), 4 << 20);
+        let mut damaged = zlib(b"BT /F1 12 Tf (kept) Tj ET");
+        damaged.truncate(damaged.len() - 3);
+        assert!(!super::inflate_prefix(&damaged, 1 << 20).is_empty());
+    }
+
+    /// A page whose streams together pass the content bound keeps the ones
+    /// that fit. (`DOCLING_RS_PDF_MAX_CONTENT_MB` is read once per process,
+    /// so the test builds past the 128 MiB default: 60 MiB of spaces after
+    /// each line of text, 60 KB of Flate apiece.)
+    #[test]
+    fn a_pages_content_streams_share_the_bound() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let filler = zlib(&vec![b' '; 60 << 20]);
+        let mut contents = Vec::new();
+        for text in ["one", "two", "three", "four"] {
+            let lead = doc.add_object(Stream::new(
+                dictionary! {},
+                format!("BT /F1 12 Tf 40 500 Td ({text}) Tj ET").into_bytes(),
+            ));
+            let pad = doc.add_object(Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                filler.clone(),
+            ));
+            contents.extend([Object::Reference(lead), Object::Reference(pad)]);
+        }
+        let font = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Contents" => contents,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+            ),
+        );
+        let content = super::page_content(&doc, page);
+        assert!(content.len() <= 128 << 20, "{} bytes", content.len());
+        let text: String = super::page_glyphs(&doc, page)
+            .iter()
+            .map(|g| g.ch)
+            .collect();
+        // Two paddings fit; the third ends the page's content.
+        assert_eq!(text, "onetwothree");
+    }
+
+    /// Eight levels of forms, each drawing the next ten times: a hundred
+    /// million leaves from a kilobyte. The page ends at its form budget with
+    /// the text read until then.
+    #[test]
+    fn a_form_tree_that_fans_out_ends_at_the_page_budget() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let leaf_ops = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![40.into(), 500.into()]),
+            Operation::new("Tj", vec![Object::string_literal("leaf")]),
+            Operation::new("ET", vec![]),
+        ];
+        let bbox = || vec![0.into(), 0.into(), 595.into(), 842.into()];
+        let mut next = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => bbox(),
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } },
+            Content {
+                operations: leaf_ops,
+            }
+            .encode()
+            .unwrap(),
+        ));
+        for _ in 0..7 {
+            next = doc.add_object(Stream::new(
+                dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => bbox(),
+                "Resources" => dictionary! { "XObject" => dictionary! { "N" => next } } },
+                b"/N Do ".repeat(10),
+            ));
+        }
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/N Do".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => bbox(),
+            "Contents" => content,
+            "Resources" => dictionary! { "XObject" => dictionary! { "N" => next } },
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+            ),
+        );
+        let started = std::time::Instant::now();
+        let glyphs = super::page_glyphs(&doc, page);
+        assert!(!glyphs.is_empty());
+        // Every leaf is four glyphs and one form of the budget.
+        assert!(
+            glyphs.len() <= 4 * crate::limits::MAX_PAGE_FORMS as usize,
+            "{} glyphs",
+            glyphs.len()
+        );
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    }
+
+    /// A form that draws itself — directly, or through another — is drawn
+    /// once.
+    #[test]
+    fn a_form_that_invokes_itself_is_run_once() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let (a, b) = (doc.new_object_id(), doc.new_object_id());
+        let bbox = || vec![0.into(), 0.into(), 595.into(), 842.into()];
+        let body = |other: lopdf::ObjectId, own: lopdf::ObjectId, text: &str| {
+            Object::Stream(Stream::new(
+                dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => bbox(),
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "F1" => font },
+                    "XObject" => dictionary! { "Other" => other, "Own" => own },
+                } },
+                format!("BT /F1 12 Tf 40 500 Td ({text}) Tj ET /Own Do /Other Do /Other Do")
+                    .into_bytes(),
+            ))
+        };
+        doc.objects.insert(a, body(b, a, "A"));
+        doc.objects.insert(b, body(a, b, "B"));
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/A Do".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => bbox(),
+            "Contents" => content,
+            "Resources" => dictionary! { "XObject" => dictionary! { "A" => a } },
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+            ),
+        );
+        let text: String = super::page_glyphs(&doc, page)
+            .iter()
+            .map(|g| g.ch)
+            .collect();
+        // A, then B twice (each `/Other Do` of A); B's own calls back into
+        // A and into itself are the cycle.
+        assert_eq!(text, "ABB");
     }
 }

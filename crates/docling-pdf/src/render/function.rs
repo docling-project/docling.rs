@@ -2,6 +2,7 @@
 //! stitching (3) and PostScript calculator (4) — what shadings, Separation /
 //! DeviceN tint transforms and `/Decode`-less colour ramps evaluate.
 
+use crate::limits::BoundedStream as _;
 use lopdf::{Dictionary, Document, Object};
 
 use super::objects::{deref, num, nums};
@@ -84,7 +85,7 @@ impl Function {
         match ftype {
             0 => {
                 let s = stream?;
-                let samples = s.decompressed_content().ok()?;
+                let samples = s.decoded().ok()?;
                 let size: Vec<usize> = getnums(b"Size")?
                     .iter()
                     .map(|v| (*v as i64).max(1) as usize)
@@ -141,7 +142,7 @@ impl Function {
             }
             4 => {
                 let s = stream?;
-                let src = s.decompressed_content().ok()?;
+                let src = s.decoded().ok()?;
                 let program = parse_postscript(&src)?;
                 let range = getnums(b"Range").unwrap_or_default();
                 Some(Function::PostScript {

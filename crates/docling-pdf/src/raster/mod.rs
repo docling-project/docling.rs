@@ -46,6 +46,7 @@ pub use docling_core::jpeg;
 mod jpeg_tests;
 pub mod stretch;
 
+use crate::limits::BoundedStream as _;
 use std::collections::HashMap;
 
 use image::RgbImage;
@@ -678,9 +679,7 @@ impl Walker {
         if inner_state.clip.is_empty() {
             return Ok(());
         }
-        let content = stream
-            .decompressed_content()
-            .map_err(|e| format!("form content: {e}"))?;
+        let content = stream.decoded().map_err(|e| format!("form content: {e}"))?;
         self.walk(&inner, &content, inner_state)
     }
 }
@@ -793,7 +792,7 @@ fn color_space(
                     // pdfium treats exactly one profile as a plain swap — the
                     // 3144-byte sRGB IEC61966-2.1 — and runs Little-CMS on
                     // every other one.
-                    let bytes = stream.decompressed_content().unwrap_or_default();
+                    let bytes = stream.decoded().unwrap_or_default();
                     if n == 3
                         && bytes.len() == 3144
                         && bytes.get(400..417) == Some(b"sRGB IEC61966-2.1")
@@ -818,9 +817,9 @@ fn color_space(
                     let hival = deref(doc, &a[2]).as_i64().unwrap_or(0).clamp(0, 255);
                     let table = match deref(doc, &a[3]) {
                         Object::String(s, _) => s.clone(),
-                        Object::Stream(s) => s
-                            .decompressed_content()
-                            .map_err(|e| format!("Indexed lookup: {e}"))?,
+                        Object::Stream(s) => {
+                            s.decoded().map_err(|e| format!("Indexed lookup: {e}"))?
+                        }
                         _ => return Err("Indexed lookup".into()),
                     };
                     Ok(Cs::Indexed { base, hival, table })
@@ -2290,7 +2289,7 @@ mod tests {
             d.remove(b"Length");
             println!("{pad}/{} {:?}", String::from_utf8_lossy(name), d);
             if name_is(d.get(b"Subtype").ok(), b"Form") {
-                let data = stream.decompressed_content().unwrap_or_default();
+                let data = stream.decoded().unwrap_or_default();
                 let fres = d.get(b"Resources").ok().and_then(|o| as_dict(doc, o));
                 describe(doc, fres, &data, depth + 1);
             } else if let Ok(Object::Reference(cs)) = d.get(b"ColorSpace") {

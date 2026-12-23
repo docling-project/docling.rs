@@ -494,3 +494,64 @@ async fn a_stored_setting_this_build_cannot_run_is_held_back() {
     assert!(app.settings.view()["problem"].is_null());
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// A provider's key is not sent to an address the request brings along:
+/// `POST /api/settings/test` with a new `llm.base_url` used to call it with
+/// the key in force — here the operator's, from the environment — and
+/// change nothing, so the settings showed no trace of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_test_does_not_send_the_key_in_force_elsewhere() {
+    let dir = temp_dir("keys");
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let elsewhere = fake_llm(seen.clone()).await;
+    let cfg = RagConfig {
+        db_backend: DbBackend::Sqlite,
+        database_url: format!("sqlite://{}/home.db", dir.display()),
+        embed_provider: EmbedProvider::Hash,
+        embed_dim: 256,
+        openrouter_api_key: Some("sk-operator".into()),
+        ..RagConfig::default()
+    };
+    let cipher = Cipher::from_passphrase("integration test master key").unwrap();
+    let app = App::open_with(cfg, Some(cipher)).await.unwrap();
+    app.start().await.unwrap();
+    let router = api::router_for(app.clone(), vec![KEY.into()]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    for (method, path, body) in [
+        (
+            reqwest::Method::POST,
+            "/api/settings/test",
+            json!({"target": "llm", "changes": {"llm.base_url": elsewhere}}),
+        ),
+        (
+            reqwest::Method::PUT,
+            "/api/settings",
+            json!({"llm.base_url": elsewhere}),
+        ),
+    ] {
+        let (code, answer) = call(method, format!("{base}{path}"), Some(body)).await;
+        assert_eq!(code, 400, "{path}: {answer}");
+        let text = answer.to_string();
+        assert!(text.contains("llm.api_key"), "{text}");
+        assert!(!text.contains("sk-operator"), "{text}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "the address was called");
+
+    // With its own key the new address is tried — with that key.
+    let (code, answer) = call(
+        reqwest::Method::POST,
+        format!("{base}/api/settings/test"),
+        Some(json!({
+            "target": "llm",
+            "changes": {"llm.base_url": elsewhere, "llm.api_key": "sk-new", "llm.model": "fake"},
+        })),
+    )
+    .await;
+    assert_eq!(code, 200, "{answer}");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).ok();
+}

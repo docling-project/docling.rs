@@ -262,6 +262,45 @@ fn apply(cfg: &mut RagConfig, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// A provider's address settings and the credential sent there
+/// ([`Settings::keep_credentials_home`]).
+struct Endpoint {
+    /// The settings that decide the address.
+    keys: &'static [&'static str],
+    /// The setting holding the credential.
+    credential: &'static str,
+    address: fn(&RagConfig) -> String,
+    has_credential: fn(&RagConfig) -> bool,
+}
+
+fn is_set(secret: &Option<String>) -> bool {
+    secret.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+const ENDPOINTS: &[Endpoint] = &[
+    Endpoint {
+        keys: &["llm.base_url"],
+        credential: "llm.api_key",
+        address: |c| c.openrouter_base_url.clone(),
+        has_credential: |c| is_set(&c.openrouter_api_key),
+    },
+    Endpoint {
+        // One setting feeds both fields; either provider's key counts — a
+        // provider switch in a later change must not find a moved address
+        // waiting for it.
+        keys: &["embed.base_url"],
+        credential: "embed.api_key",
+        address: |c| format!("{}\n{}", c.embed_base_url, c.ollama_base_url),
+        has_credential: |c| is_set(&c.embed_api_key) || is_set(&c.gemini_api_key),
+    },
+    Endpoint {
+        keys: &["store.pinecone_host"],
+        credential: "store.pinecone_api_key",
+        address: |c| c.pinecone_host.clone().unwrap_or_default(),
+        has_credential: |c| is_set(&c.pinecone_api_key),
+    },
+];
+
 /// The document store a database URL names, by its scheme.
 fn backend_of_url(url: &str) -> Result<DbBackend> {
     let scheme = url
@@ -528,11 +567,46 @@ impl Settings {
             keys.push(key.clone());
         }
         let config = Self::overlay(&self.env, &in_force)?;
+        self.keep_credentials_home(&config, changes)?;
         Ok(Proposal {
             config,
             keys,
             stored,
         })
+    }
+
+    /// A credential goes only to the address it was configured for: a
+    /// change that moves a provider's endpoint must name that provider's key
+    /// in the same change (a new one, or the same one typed again), or the
+    /// provider must have none. Otherwise anyone holding an API key could
+    /// point `llm.base_url`, `embed.base_url` or `store.pinecone_host` at a
+    /// server of their own and collect the operator's key from the next
+    /// request — `POST /api/settings/test` made that one call that changed
+    /// nothing, and keys given only in the environment went the same way.
+    /// "The API never returns a secret" has to hold for this door too.
+    fn keep_credentials_home(
+        &self,
+        proposed: &RagConfig,
+        changes: &serde_json::Map<String, Value>,
+    ) -> Result<()> {
+        let current = self.effective().unwrap_or_else(|_| self.env.clone());
+        for e in ENDPOINTS {
+            let moved = (e.address)(proposed) != (e.address)(&current);
+            let given = matches!(
+                changes.get(e.credential),
+                Some(Value::String(v)) if !v.trim().is_empty()
+            );
+            if moved && !given && (e.has_credential)(proposed) {
+                return Err(RagError::config(format!(
+                    "{} changes where {} is sent: give {} in the same change (the key in \
+                     force is not sent to a new address), or set both in the environment",
+                    e.keys.join(" / "),
+                    e.credential,
+                    e.credential,
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Store a previewed change set.
@@ -761,6 +835,84 @@ mod tests {
             again.effective().unwrap().llm_model,
             RagConfig::default().llm_model
         );
+    }
+
+    /// A change that moves a provider's address does not take the key in
+    /// force along — stored or from the environment — whether it is stored
+    /// (`PUT /api/settings`) or only tried (`POST /api/settings/test`, which
+    /// previews the same way).
+    #[tokio::test]
+    async fn a_moved_endpoint_does_not_inherit_the_credential() {
+        let cipher = Cipher::from_passphrase("a sufficiently long key").unwrap();
+        // Keys from the environment only: the case with no master key.
+        let env = RagConfig {
+            openrouter_api_key: Some("sk-env-llm".into()),
+            gemini_api_key: Some("env-gemini".into()),
+            pinecone_api_key: Some("env-pinecone".into()),
+            ..RagConfig::default()
+        };
+        let s = Settings::new(env, Arc::new(MemoryMeta::new()), None);
+        for moved in [
+            json!({"llm.base_url": "http://attacker.example/v1"}),
+            json!({"embed.base_url": "http://attacker.example/v1"}),
+            json!({"embed.base_url": "http://attacker.example/v1", "embed.provider": "openai"}),
+            json!({"store.pinecone_host": "http://attacker.example"}),
+            // Dropping the override does not help: the environment's key
+            // would take its place.
+            json!({"llm.base_url": "http://attacker.example/v1", "llm.api_key": null}),
+        ] {
+            let err = s.preview(&changes(moved.clone())).err();
+            let err = err
+                .unwrap_or_else(|| panic!("{moved} was accepted"))
+                .to_string();
+            assert!(err.contains("in the same change"), "{moved}: {err}");
+            assert!(!err.contains("sk-env") && !err.contains("env-"), "{err}");
+        }
+        // Everything else about a provider still changes freely.
+        assert!(s.preview(&changes(json!({"llm.model": "other"}))).is_ok());
+
+        // Stored keys: the same, and the key given with the new address is
+        // the one that goes there.
+        let s = Settings::new(
+            RagConfig::default(),
+            Arc::new(MemoryMeta::new()),
+            Some(cipher),
+        );
+        let p = s
+            .preview(&changes(json!({
+                "llm.base_url": "https://llm.example/v1",
+                "llm.api_key": "sk-stored",
+            })))
+            .unwrap();
+        s.commit(&p).await.unwrap();
+        assert!(s
+            .preview(&changes(
+                json!({"llm.base_url": "http://attacker.example/v1"})
+            ))
+            .is_err());
+        // Back to the default address is a move too.
+        assert!(s.preview(&changes(json!({"llm.base_url": null}))).is_err());
+        let p = s
+            .preview(&changes(json!({
+                "llm.base_url": "https://other.example/v1",
+                "llm.api_key": "sk-other",
+            })))
+            .unwrap();
+        assert_eq!(p.config.openrouter_api_key.as_deref(), Some("sk-other"));
+        // The key cleared first, the address is free to move: nothing is
+        // left to send.
+        let p = s.preview(&changes(json!({"llm.api_key": null}))).unwrap();
+        s.commit(&p).await.unwrap();
+        let p = s
+            .preview(&changes(
+                json!({"llm.base_url": "http://localhost:11434/v1"}),
+            ))
+            .unwrap();
+        assert_eq!(p.config.openrouter_api_key, None);
+        // A provider that has no key moves freely (a local Ollama).
+        assert!(s
+            .preview(&changes(json!({"embed.base_url": "http://ollama:11434"})))
+            .is_ok());
     }
 
     #[test]

@@ -43,6 +43,7 @@ in depth, not a substitute for the limits inside docling.rs.
   `DOCLING_RS_OOXML_MAX_MEMBER_MB` / `_MAX_TOTAL_MB` / `_MAX_MEMBERS`, the
   `DOCLING_RS_ZIP_MAX_*` archive limits, `DOCLING_RS_MAX_PART_BYTES`,
   `DOCLING_RS_MAX_IMAGE_PIXELS`, `DOCLING_RS_MAX_RENDER_PIXELS`,
+  `DOCLING_RS_PDF_MAX_STREAM_MB` / `_MAX_CONTENT_MB` / `_MAX_PAGE_OPS`,
   `DOCLING_RS_MAX_IMAGE_BYTES`, `DOCLING_RS_MAX_XML_DEPTH`,
   `DOCLING_RS_MAX_HTML_DEPTH`, `DOCLING_RS_SHEET_MAX_CELLS`,
   `DOCLING_RS_ODS_MAX_REPEATED_CELLS` and `DOCLING_RS_MAX_TABLE_CELLS` /
@@ -99,6 +100,7 @@ secret or network variable is missing from this page.
 |---------|-----------------|-----------|----------|
 | Standalone image decode (`convert_image`, METS) | ONNX-free decode with `image::Limits`: 30000 px per side, 256 MiB allocation — a few-KB image declaring 60000×60000 no longer allocates ~10 GB; a METS hOCR page size is held to the same cap (#1147) | an image input fails with an error; a METS page is left out (`PartialSuccess`, one page error) and the other pages convert | `DOCLING_RS_MAX_IMAGE_PIXELS` |
 | Rendered PDF page bitmap | 15000 px per side — a few-hundred-byte PDF declaring a huge `MediaBox` would otherwise ask for a multi-GB bitmap | the page fails with an error before anything is allocated | `DOCLING_RS_MAX_RENDER_PIXELS` |
+| PDF streams and page content (the text parser, which every PDF goes through) | a stream decodes to at most 512 MiB — image samples, font programs, the object and cross-reference streams read at load — and a page's content streams together, or one Form XObject, to 128 MiB (content is parsed into operators, several times its size); a page runs at most 10 000 000 operators through 200 000 Form XObject invocations and keeps 2 000 000 glyphs; a form that invokes itself is run once; a `/W` width range is walked to CID 65 535 and a ToUnicode CMap defines at most 131 072 entries. Before these a kilobyte of Flate, a `/W [0 4294967295 500]`, a thousand `bfrange`s or eight levels of forms each drawing the next ten times ran until memory or patience ran out — inside one page, where `document_timeout` is not looked at | the stream is not read, or the page keeps the text read so far; one warning on stderr | `DOCLING_RS_PDF_MAX_STREAM_MB`, `DOCLING_RS_PDF_MAX_CONTENT_MB`, `DOCLING_RS_PDF_MAX_PAGE_OPS` (`0` lifts a bound) |
 | Resolved images (HTML/EPUB/MHTML/JATS/AsciiDoc/ODF/Markdown/email, #646) | 32 MiB per image (also the remote fetch's read cap); per document: images resolved, their total bytes, a size floor — unlimited / unlimited / 0 by default | the picture stays a placeholder, one warning per document; the conversion never fails | `DOCLING_RS_MAX_IMAGE_BYTES`, `DOCLING_RS_MAX_IMAGES`, `DOCLING_RS_MAX_IMAGE_TOTAL_MB`, `DOCLING_RS_MIN_IMAGE_BYTES` (and the `max_image_bytes` / `max_images` / `max_image_total_mb` / `min_image_bytes` options) |
 | Table cells a document declares (docling-JSON `num_rows × num_cols` / `grid`, DocTags and DocLang OTSL streams — the dense grid every export materializes, #861; docling-core 2.103.1's `max_table_cells` / `max_total_table_cells`) | 1 000 000 cells per table (rows and columns bounded alone too) and 5 000 000 over all of a document's tables — a 10^6 × 10^6 `TableData` around one cell, or one OTSL row of a million tokens plus a million one-token rows, asked for 10^12 slots from a few MB | the document is **rejected** with the typed `LimitExceeded` on the error's source chain (`ConversionError::limit()`; serve answers 422) — docling-core's own load-time error; the tolerant `doctags::parse` leaves the table out instead | `DOCLING_RS_MAX_TABLE_CELLS`, `DOCLING_RS_MAX_TOTAL_TABLE_CELLS` |
 | DjVu scan render (OCR fallback) | the page is rendered into a 2500 px box | never fails: the bitmap is scaled down | `DOCLING_RS_DJVU_RENDER_PX` |
@@ -185,6 +187,20 @@ on every platform (a lexical, `/`-only check let `C:/…` and `..\..\…`
 escape it on Windows). Remote references read only from the taxonomy
 packages (`.zip`) in that directory; nothing is fetched.
 
+**URL sources in the Python package.** `DocumentConverter().convert(url)`,
+`convert_all`, `convert_archive` and the MarkItDown facade's `convert_uri`
+download through the engine's fetcher (`docling::fetch`), under the rules
+the CLI and the servers fetch by: an address that resolves to a private,
+loopback or link-local network is refused — at connect time, on every
+redirect hop (five at most) — the body is capped at 256 MiB
+(`DOCLING_RS_MAX_FETCH_BYTES`), and the connect and the transfer time out
+(10 s / 300 s). `DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1` lifts the address
+block for local development. An application that passes a user's URL to
+`convert()` is therefore not a way into its own network. (These calls used
+`urllib.request.urlopen` — no address check, no timeout, no size limit.)
+The facade's `requests_session`, when given, is the caller's own HTTP
+client and policy.
+
 ### Downloaded assets
 
 The models, pdfium and the s390x ONNX Runtime come from this repository's
@@ -195,7 +211,16 @@ release against the release's `SHA256SUMS` before moving it into place; a
 mismatch deletes the file and fails the run — never a silent fallback to an
 upstream host. `DOCLING_RS_MODELS_VERIFY=require` (default `auto`, which
 only warns about a release or asset without a digest) makes a missing
-manifest fatal too, for a build that must not fetch anything unverified. The
+manifest, or a release asset it does not list, fatal too. What it covers is
+the release: the upstream hosts a downloader falls back to when the release
+lacks an asset (Hugging Face, RapidOCR's hub, PaddleOCR on GitHub), and the
+optional models that live only there, are outside the manifest under every
+mode — `download_dependencies.sh` announces a fallback on stderr (`…
+unavailable — trying the next mirror`) — and a file already on disk is not
+hashed again (`--force` re-fetches and checks). A build that must fetch
+nothing unverified points `DOCLING_RS_MODELS_URL` at a release hosting
+everything it asks for (a snapshot release, with `DOCLING_RS_MODELS_SUMS`
+pinned) and treats a fallback line in the log as a failure. The
 manifest travels over the same TLS connection as the assets: it catches a
 corrupted or truncated transfer, a tampered mirror behind
 `DOCLING_RS_MODELS_URL` and a swapped release asset, not a peer able to
@@ -293,7 +318,13 @@ extracted to disk, so there is no zip-slip path.
   `localhost` target can be fetched — leave it unset in production.
 - A crafted PDF/image that panics inside the pipeline no longer **poisons**
   the shared mutex — the lock recovers, so one bad document can't turn into a
-  permanent outage of the endpoint.
+  permanent outage of the endpoint. The panic itself is that request's
+  failure on every route: a `500` naming it for a single document, the
+  item's failure in a batch or an async job (the other documents still
+  convert), and counted as a failed conversion. (The streamed Markdown
+  route — `to=md`, the default — used to answer a panicked PDF or image with
+  `200` and an empty body, which a client cannot tell from an empty
+  document.)
 - **Image sources (`image_sources`, #646; `fetch_images` is its `remote`
   alias)** — which `<img src>` / `![…](…)` / `cid:` references the
   declarative backends resolve. `embedded` (`data:` URIs and parts of the
@@ -379,8 +410,9 @@ the container image.
   without an `Origin` — every non-browser client — pass) stops a web page in
   the user's browser from driving the server. A bearer token
   (`--bearer-token` / `DOCLING_RS_MCP_TOKEN`) is compared in constant time;
-  without one, a remote bind prints a warning: whoever reaches the port can
-  read the files under the root.
+  without one, a remote bind is refused — whoever reaches the port can read
+  the files under the root — unless `--no-auth` says something in front of
+  the server authenticates (it then starts with a warning).
 - stdio is the JSON-RPC wire: nothing in the conversion path writes to
   stdout (diagnostics go to stderr), and child processes (ffmpeg, Tesseract)
   run with captured output.
@@ -407,8 +439,13 @@ collections, webhooks — lives in the same database (`rag_meta`):
   server refuses to store a secret, and a sealed value tampered with or
   sealed under another key fails to open (it is skipped with a warning).
   The API never returns a secret: settings report `set: true`, a webhook's
-  secret is shown once, at creation. Rotating `RAG_MASTER_KEY` means
-  setting the stored secrets again.
+  secret is shown once, at creation. Nor does it send one somewhere new: a
+  change of `llm.base_url`, `embed.base_url` or `store.pinecone_host` —
+  stored with `PUT /api/settings` or only tried with
+  `POST /api/settings/test` — is refused unless it gives that provider's
+  key in the same request, so the key in force (stored, or from the
+  environment) cannot be collected by pointing its provider at another
+  server. Rotating `RAG_MASTER_KEY` means setting the stored secrets again.
 - **Engine-only settings.** The server's own database (`RAG_DB_BACKEND` /
   `RAG_DATABASE_URL`), the embedding dimension, the HTTP address, the API
   keys and the master key cannot be changed through the API; the settings
@@ -461,7 +498,8 @@ collections, webhooks — lives in the same database (`rag_meta`):
   HMAC-SHA256 over `"{X-Docling-Timestamp}.{body}"` — so a receiver can
   reject forged and (by the timestamp) replayed calls. Webhook URLs are
   whatever an API-key holder registers: the server will POST event JSON
-  (paths, document ids, errors) to them, from inside your network.
+  (paths, document ids, errors) to them, from inside your network — to that
+  address only: a redirect is not followed and counts as a failed delivery.
 - **The event stream** (`GET /api/events`, a WebSocket) takes the same API
   key, as a header or `?api_key=` (browsers cannot set WebSocket headers).
 - **Storage credentials** (#1360) — `RAG_DATABASE_URL` (Postgres, MongoDB:

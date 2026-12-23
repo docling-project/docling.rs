@@ -127,7 +127,7 @@ pub fn apply(
 /// zlib inflate, keeping what a damaged stream yielded before the error — as
 /// pdfium's `FlateModule` does.
 fn inflate(data: &[u8]) -> Vec<u8> {
-    crate::textparse::inflate_prefix(data)
+    crate::textparse::inflate_prefix(data, crate::limits::max_stream_bytes())
 }
 
 /// PDF LZW: MSB-first codes starting at 9 bits, `EarlyChange` 1 by default.

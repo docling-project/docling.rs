@@ -1,5 +1,10 @@
 use std::collections::HashMap;
 
+/// Entries one ToUnicode CMap may define. A font has at most 65 536 glyphs;
+/// twice that leaves room for a CMap that maps codes it never uses. (Here
+/// and not in `limits.rs`: the build script compiles this file too.)
+const MAX_ENTRIES: usize = 1 << 17;
+
 /// Parse a ToUnicode CMap's `bfchar` / `bfrange` sections into code→string.
 pub(crate) fn parse_tounicode(data: &[u8]) -> HashMap<u32, String> {
     let text = String::from_utf8_lossy(data);
@@ -87,7 +92,12 @@ pub(crate) fn parse_tounicode(data: &[u8]) -> HashMap<u32, String> {
     };
     let tokens: Vec<&str> = tokens.iter().map(|s| s.as_str()).collect();
     let mut i = 0;
-    while i < tokens.len() {
+    // A font has at most 65 536 glyphs, so a CMap that defines more entries
+    // than [`MAX_ENTRIES`] is not describing one:
+    // each `bfrange` was already held to 65 536 codes, but nothing held the
+    // number of ranges, and a thousand of them over a four-byte code space
+    // is tens of millions of strings from a few kilobytes.
+    while i < tokens.len() && map.len() < MAX_ENTRIES {
         match tokens[i] {
             "beginbfchar" => {
                 i += 1;
@@ -125,7 +135,8 @@ pub(crate) fn parse_tounicode(data: &[u8]) -> HashMap<u32, String> {
                     } else if let Some(mut dst) = hex(tokens[i + 2]) {
                         // Increment the last unit for at most 65,536 codes; the
                         // range ends where it overflows or stops being UTF-16.
-                        for code in (lo..=hi).take(0x10000) {
+                        let room = MAX_ENTRIES.saturating_sub(map.len());
+                        for code in (lo..=hi).take(0x10000.min(room)) {
                             let Some(s) = u16s_to_string(&dst) else { break };
                             map.insert(code, s);
                             match dst.last_mut() {
