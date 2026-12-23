@@ -238,6 +238,25 @@ fn http_refuses_a_public_bind_without_allow_remote() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("--allow-remote"), "{stderr}");
+    // Allowed, a public bind still needs a token — or the open server asked
+    // for by name.
+    let out = Command::new(env!("CARGO_BIN_EXE_docling-rs"))
+        .args([
+            "mcp",
+            "--http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--allow-remote",
+        ])
+        .env_remove("DOCLING_RS_MCP_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("without a bearer token"), "{stderr}");
+    assert!(stderr.contains("--no-auth"), "{stderr}");
     // An HTTP flag on a stdio launch is a usage error, not silently ignored.
     let out = Command::new(env!("CARGO_BIN_EXE_docling-rs"))
         .args(["mcp", "--bearer-token", "x"])

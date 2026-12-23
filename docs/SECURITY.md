@@ -401,8 +401,9 @@ the container image.
   without an `Origin` — every non-browser client — pass) stops a web page in
   the user's browser from driving the server. A bearer token
   (`--bearer-token` / `DOCLING_RS_MCP_TOKEN`) is compared in constant time;
-  without one, a remote bind prints a warning: whoever reaches the port can
-  read the files under the root.
+  without one, a remote bind is refused — whoever reaches the port can read
+  the files under the root — unless `--no-auth` says something in front of
+  the server authenticates (it then starts with a warning).
 - stdio is the JSON-RPC wire: nothing in the conversion path writes to
   stdout (diagnostics go to stderr), and child processes (ffmpeg, Tesseract)
   run with captured output.

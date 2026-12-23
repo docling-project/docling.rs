@@ -165,7 +165,9 @@ before and after resolving symlinks);
 `http(s)` URLs — and remote images, a request-supplied `vlm_endpoint` — only
 with `--allow-url-fetch`, through the SSRF block-list on every redirect hop
 with a 256 MiB / 300 s cap; `--http` refuses a non-loopback bind without
-`--allow-remote` and checks `Host`/`Origin` on loopback. Details in
+`--allow-remote`, and one without a bearer token (`--bearer-token` /
+`DOCLING_RS_MCP_TOKEN`) unless `--no-auth`, and checks `Host`/`Origin` on
+loopback. Details in
 [docs/SECURITY.md](../../docs/SECURITY.md#docling-rs-mcp-model-context-protocol-server-669).
 Markdown comes with compact tables (fewer tokens; `"compact_tables": false`
 for docling's padded ones). Without the layout models (a bare release

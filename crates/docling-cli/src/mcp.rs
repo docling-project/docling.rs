@@ -33,7 +33,8 @@
 //!   headless browser — sit behind the same flag, docling-serve's rules;
 //!   options that name files (`xbrl_taxonomy`, a copybook path in
 //!   `ebcdic_layout`) are held to the root;
-//! - `--http` binds loopback unless `--allow-remote`, checks the `Host`
+//! - `--http` binds loopback unless `--allow-remote` (which needs a bearer
+//!   token or `--no-auth`), checks the `Host`
 //!   header (DNS rebinding) and the browser `Origin` on a loopback bind, and
 //!   takes an optional bearer token (`--bearer-token` /
 //!   `DOCLING_RS_MCP_TOKEN`).
@@ -100,7 +101,7 @@ fn help(launcher: &Launcher) -> String {
 
 usage: {cmd} [--root DIR]... [--allow-url-fetch] [--concurrency N]
        {cmd} --http [--host HOST] [--port PORT] [--allow-remote]
-       {pad} [--bearer-token TOKEN] [...]
+       {pad} [--bearer-token TOKEN | --no-auth] [...]
 
 Tools: convert_to_markdown(uri) (MarkItDown's MCP tool, same contract),
 convert(uri, to, images, options), list_input_formats().
@@ -115,9 +116,12 @@ convert(uri, to, images, options), list_input_formats().
   --http              serve Streamable HTTP at /mcp instead of stdio
   --host HOST         bind address for --http (default 127.0.0.1)
   --port PORT         port for --http (default 3001)
-  --allow-remote      let --http bind a non-loopback address
+  --allow-remote      let --http bind a non-loopback address; needs a
+                      bearer token, or --no-auth
   --bearer-token T    require `Authorization: Bearer T` on --http
                       (default: DOCLING_RS_MCP_TOKEN when set)
+  --no-auth           with --allow-remote: serve without a token (something
+                      in front of the server authenticates)
 {}
 Claude Desktop (claude_desktop_config.json):
   {}",
@@ -178,6 +182,8 @@ struct HttpConfig {
     host: String,
     port: u16,
     allow_remote: bool,
+    /// `--no-auth`: a non-loopback bind without a token is intended.
+    no_auth: bool,
     token: Option<String>,
 }
 
@@ -208,6 +214,7 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
     let mut host = "127.0.0.1".to_string();
     let mut port: u16 = 3001;
     let mut allow_remote = false;
+    let mut no_auth = false;
     let mut token = docling_core::env::nonempty("DOCLING_RS_MCP_TOKEN");
     // The `--http`-only flags, so a stdio launch that carries one fails
     // loudly instead of ignoring it.
@@ -250,6 +257,10 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
             "--allow-remote" => {
                 allow_remote = true;
                 http_flag = Some("--allow-remote");
+            }
+            "--no-auth" => {
+                no_auth = true;
+                http_flag = Some("--no-auth");
             }
             "--bearer-token" => match it.next() {
                 Some(v) if !v.is_empty() => {
@@ -311,6 +322,7 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
             host,
             port,
             allow_remote,
+            no_auth,
             token,
         };
         runtime.block_on(serve_http(state, cfg))
@@ -334,7 +346,7 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
 /// a named argument as `--flag={value}`): value flags split in two, the
 /// switches take `=true` / `=false`.
 fn split_flag_values(args: Vec<String>) -> Result<Vec<String>, String> {
-    const SWITCHES: [&str; 3] = ["--allow-url-fetch", "--http", "--allow-remote"];
+    const SWITCHES: [&str; 4] = ["--allow-url-fetch", "--http", "--allow-remote", "--no-auth"];
     let mut out = Vec::with_capacity(args.len());
     for arg in args {
         let Some((flag, value)) = arg.split_once('=').filter(|(f, _)| f.starts_with("--")) else {
@@ -358,7 +370,7 @@ fn split_flag_values(args: Vec<String>) -> Result<Vec<String>, String> {
 fn usage(launcher: &Launcher, err: &str) -> u8 {
     eprintln!("error: {err}");
     eprintln!(
-        "usage: {} [--root DIR]... [--allow-url-fetch] [--concurrency N] [--http [--host HOST] [--port PORT] [--allow-remote] [--bearer-token TOKEN]]",
+        "usage: {} [--root DIR]... [--allow-url-fetch] [--concurrency N] [--http [--host HOST] [--port PORT] [--allow-remote] [--bearer-token TOKEN | --no-auth]]",
         launcher.command
     );
     2
@@ -420,10 +432,23 @@ async fn serve_http(state: Arc<State>, cfg: HttpConfig) -> Result<(), String> {
              expose it"
         ));
     }
+    // Off loopback, whoever reaches the port converts — reads — every file
+    // under the root. That used to be a warning on stderr, which a service
+    // manager's log swallows; now the open server has to be asked for by
+    // name (`--no-auth`: a reverse proxy or a private network does the
+    // authenticating), as docling-rag refuses to start without API keys.
     if !loopback && cfg.token.is_none() {
+        if !cfg.no_auth {
+            return Err(format!(
+                "refusing to serve {addr} without a bearer token: anyone who can reach it \
+                 can read the files under the root — pass --bearer-token (or set \
+                 DOCLING_RS_MCP_TOKEN), or --no-auth when something in front of the server \
+                 authenticates"
+            ));
+        }
         eprintln!(
-            "warning: serving {addr} without a bearer token — anyone who can reach it can \
-             read the files under the root"
+            "warning: serving {addr} without a bearer token (--no-auth) — anyone who can \
+             reach it can read the files under the root"
         );
     }
     let mut config = StreamableHttpServerConfig::default();
