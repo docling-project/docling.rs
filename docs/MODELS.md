@@ -34,10 +34,15 @@ each asset it fetches from the release against it before moving it into
 place, so a truncated transfer, a tampered mirror behind
 `DOCLING_RS_MODELS_URL` or a swapped asset fails there instead of being
 loaded (`libpdfium.so` and `libonnxruntime.so` are code the process loads).
-The upstream fallback hosts (Hugging Face, RapidOCR's hub, the font
-packages) are outside the manifest. `DOCLING_RS_MODELS_VERIFY=auto` (the
-default) checks what the manifest lists and warns about a release without
-one or an asset missing from it; `require` fails on either — what a
+The upstream fallback hosts (Hugging Face, RapidOCR's hub, PaddleOCR on
+GitHub) are outside the manifest; the ONNX Runtime archive and the two font
+archives of `--with-fonts` are pinned by digest in the script instead.
+`DOCLING_RS_MODELS_VERIFY=auto` (the default) checks what the manifest lists
+and warns about a release without one or an asset missing from it; `require`
+fails on either and fetches nothing it cannot check — a URL outside the
+release is not requested: a fallback host is passed over, an optional file
+skipped, and a model that lives only upstream (`--asr-model=…`, `--embed`,
+`--with-ner` while the release has no copy) is an error — what a
 locked-down build should set; `off` skips the check. A mirror serves its
 own `SHA256SUMS` next to its assets (`sha256sum * > SHA256SUMS`).
 

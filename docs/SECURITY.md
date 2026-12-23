@@ -209,18 +209,27 @@ loads. Every downloader (`scripts/install/download_dependencies.sh` / `.bat`,
 the Python `download_models()`) verifies each asset it fetches from the
 release against the release's `SHA256SUMS` before moving it into place; a
 mismatch deletes the file and fails the run — never a silent fallback to an
-upstream host. `DOCLING_RS_MODELS_VERIFY=require` (default `auto`, which
-only warns about a release or asset without a digest) makes a missing
-manifest, or a release asset it does not list, fatal too. What it covers is
-the release: the upstream hosts a downloader falls back to when the release
-lacks an asset (Hugging Face, RapidOCR's hub, PaddleOCR on GitHub), and the
-optional models that live only there, are outside the manifest under every
-mode — `download_dependencies.sh` announces a fallback on stderr (`…
-unavailable — trying the next mirror`) — and a file already on disk is not
-hashed again (`--force` re-fetches and checks). A build that must fetch
-nothing unverified points `DOCLING_RS_MODELS_URL` at a release hosting
-everything it asks for (a snapshot release, with `DOCLING_RS_MODELS_SUMS`
-pinned) and treats a fallback line in the log as a failure. The
+upstream host. Outside the manifest, two downloads are pinned in the script
+itself and checked the same way: Microsoft's ONNX Runtime archive (below)
+and the two font archives of `--with-fonts` (the Debian `fonts-liberation`
+package, by the digest in Debian's own index, and the DejaVu release
+tarball). What is left — the upstream hosts a downloader falls back to when
+the release lacks an asset (Hugging Face, RapidOCR's hub, PaddleOCR on
+GitHub), and the models that live only there (the ASR presets, `--embed`,
+`--with-ner` until the release hosts a copy) — has nothing to be checked
+against, and under the default `auto` is accepted as it comes (`auto` also
+only warns about a release or an asset without a digest).
+`DOCLING_RS_MODELS_VERIFY=require` is the mode for a build that must fetch
+nothing unverified: a missing manifest or an unlisted release asset is
+fatal, and a URL outside the release is **not requested at all** — a
+fallback is passed over (a model the release lacks is then an error, not a
+quiet switch of host), an optional file is skipped with a note, and an
+upstream-only model fails naming itself; host it in a release of your own
+(`DOCLING_RS_MODELS_URL`, with its `SHA256SUMS`) to have it under
+`require`. A file already on disk is not hashed again (`--force` re-fetches
+and checks), and `DOCLING_RS_MODELS_SUMS` pins the manifest itself — a
+saved `SHA256SUMS`, with a snapshot release behind `DOCLING_RS_MODELS_URL` —
+so an asset the rolling release replaced since fails too. The
 manifest travels over the same TLS connection as the assets: it catches a
 corrupted or truncated transfer, a tampered mirror behind
 `DOCLING_RS_MODELS_URL` and a swapped release asset, not a peer able to
