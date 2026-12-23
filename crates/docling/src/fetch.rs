@@ -275,7 +275,10 @@ pub struct FetchPolicy {
     pub allow_private: bool,
     /// Extra request headers sent verbatim (docling's `HttpSource.headers`,
     /// #139 — auth tokens for protected origins). `Accept` defaults to
-    /// [`ACCEPT_DOCUMENT`] unless one is given here.
+    /// [`ACCEPT_DOCUMENT`] unless one is given here. They are sent to the
+    /// origin of the URL asked for: a redirect to another scheme, host or
+    /// port carries only `Accept*` and `User-Agent` along, so a token given
+    /// for one origin is never handed to the one it redirects to.
     pub headers: Vec<(String, String)>,
 }
 
@@ -321,8 +324,15 @@ pub fn fetch(url: &str, policy: &FetchPolicy) -> Result<Fetched, ConversionError
     );
     let mut target = url.to_string();
     let mut hops = 0;
+    let home = origin(url);
     loop {
         check_outbound_url(&target, policy.allow_private).map_err(ConversionError::Fetch)?;
+        // The caller's headers are for the origin the caller named. On a
+        // hop elsewhere — another host or port, or https bounced to http —
+        // only the content negotiation goes along: an `Authorization`, a
+        // cookie or an API-key header of any name stays behind (what curl
+        // and the browsers do; the headers were re-sent to every hop).
+        let at_home = origin(&target) == home;
         let mut request = agent.get(&target);
         if !policy
             .headers
@@ -332,7 +342,9 @@ pub fn fetch(url: &str, policy: &FetchPolicy) -> Result<Fetched, ConversionError
             request = request.header("Accept", ACCEPT_DOCUMENT);
         }
         for (k, v) in &policy.headers {
-            request = request.header(k, v);
+            if at_home || crosses_origins(k) {
+                request = request.header(k, v);
+            }
         }
         let mut response = request
             .call()
@@ -398,6 +410,26 @@ pub fn fetch(url: &str, policy: &FetchPolicy) -> Result<Fetched, ConversionError
             content_disposition,
         });
     }
+}
+
+/// A URL's origin — scheme, host, port — or `None` for one that does not
+/// parse (which the outbound check refuses anyway).
+#[cfg(feature = "fetch-url")]
+fn origin(url: &str) -> Option<(String, String, u16)> {
+    let url = url::Url::parse(url).ok()?;
+    Some((
+        url.scheme().to_string(),
+        url.host_str()?.to_ascii_lowercase(),
+        url.port_or_known_default()?,
+    ))
+}
+
+/// The caller headers a cross-origin redirect keeps: what describes the
+/// request, never what authorizes it.
+#[cfg(feature = "fetch-url")]
+fn crosses_origins(header: &str) -> bool {
+    let header = header.to_ascii_lowercase();
+    header == "user-agent" || header.starts_with("accept")
 }
 
 /// The file name a fetch should be known by, in docling's order: the
@@ -859,6 +891,115 @@ mod tests {
         assert_eq!(
             f("attachment;filename=plain.md").as_deref(),
             Some("plain.md")
+        );
+    }
+
+    /// One request answered on a loopback port: the raw request text the
+    /// server saw, and the address it listens on.
+    #[cfg(feature = "fetch-url")]
+    fn serve_once(response: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+            String::from_utf8_lossy(&seen).to_lowercase()
+        });
+        (addr, handle)
+    }
+
+    /// A token given for one origin stays there: the redirect target (here
+    /// another port) gets the content negotiation and nothing else.
+    #[cfg(feature = "fetch-url")]
+    #[test]
+    fn caller_headers_do_not_follow_a_redirect_to_another_origin() {
+        let (elsewhere, target) = serve_once(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\
+             Connection: close\r\n\r\nok"
+                .into(),
+        );
+        let (home, first) = serve_once(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {elsewhere}/doc\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        ));
+        let policy = FetchPolicy {
+            max_redirects: 1,
+            allow_private: true,
+            headers: vec![
+                ("Authorization".into(), "Bearer secret-token".into()),
+                ("X-Api-Key".into(), "secret-key".into()),
+                ("Cookie".into(), "session=secret".into()),
+                ("User-Agent".into(), "docling-test".into()),
+                ("Accept-Language".into(), "de".into()),
+            ],
+            ..FetchPolicy::default()
+        };
+        let fetched = fetch(&format!("{home}/start"), &policy).unwrap();
+        assert_eq!(fetched.bytes, b"ok");
+        let first = first.join().unwrap();
+        assert!(
+            first.contains("authorization: bearer secret-token"),
+            "{first}"
+        );
+        assert!(first.contains("x-api-key: secret-key"), "{first}");
+        let target = target.join().unwrap();
+        assert!(!target.contains("secret"), "{target}");
+        assert!(target.contains("user-agent: docling-test"), "{target}");
+        assert!(target.contains("accept-language: de"), "{target}");
+    }
+
+    /// The same origin keeps them: a redirect within the site is still the
+    /// site the token is for.
+    #[cfg(feature = "fetch-url")]
+    #[test]
+    fn caller_headers_follow_a_redirect_within_the_origin() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let home = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for response in [
+                "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+                seen.push(String::from_utf8_lossy(&request).to_lowercase());
+            }
+            seen
+        });
+        let policy = FetchPolicy {
+            max_redirects: 1,
+            allow_private: true,
+            headers: vec![("Authorization".into(), "Bearer secret-token".into())],
+            ..FetchPolicy::default()
+        };
+        fetch(&format!("{home}/start"), &policy).unwrap();
+        let seen = server.join().unwrap();
+        assert!(seen[1].starts_with("get /moved"), "{}", seen[1]);
+        assert!(
+            seen[1].contains("authorization: bearer secret-token"),
+            "{}",
+            seen[1]
         );
     }
 
