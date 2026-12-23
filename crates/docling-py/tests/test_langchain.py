@@ -184,9 +184,10 @@ def test_docling_chunkers_plug_in_unchanged():
 
 
 @pytest.fixture
-def http_server():
+def loopback_server():
     """Serves the HTML fixture at an extension-less path (like arXiv's
-    /pdf/<id>), so the converter must take the format from Content-Type."""
+    /pdf/<id>), so the converter must take the format from Content-Type.
+    On 127.0.0.1 — an address a URL source is not fetched from by default."""
     body = (REPO / "tests/data/html/sources/hyperlink_06.html").read_bytes()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -204,6 +205,14 @@ def http_server():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}/docs/anchors"
     server.shutdown()
+
+
+@pytest.fixture
+def http_server(loopback_server, monkeypatch):
+    """The loopback server with the private-address block lifted, as a
+    developer fetching from localhost sets it."""
+    monkeypatch.setenv("DOCLING_RS_ALLOW_PRIVATE_IP_FETCH", "1")
+    return loopback_server
 
 
 def test_convert_downloads_urls(http_server):

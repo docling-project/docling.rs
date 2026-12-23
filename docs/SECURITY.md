@@ -187,6 +187,20 @@ on every platform (a lexical, `/`-only check let `C:/…` and `..\..\…`
 escape it on Windows). Remote references read only from the taxonomy
 packages (`.zip`) in that directory; nothing is fetched.
 
+**URL sources in the Python package.** `DocumentConverter().convert(url)`,
+`convert_all`, `convert_archive` and the MarkItDown facade's `convert_uri`
+download through the engine's fetcher (`docling::fetch`), under the rules
+the CLI and the servers fetch by: an address that resolves to a private,
+loopback or link-local network is refused — at connect time, on every
+redirect hop (five at most) — the body is capped at 256 MiB
+(`DOCLING_RS_MAX_FETCH_BYTES`), and the connect and the transfer time out
+(10 s / 300 s). `DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1` lifts the address
+block for local development. An application that passes a user's URL to
+`convert()` is therefore not a way into its own network. (These calls used
+`urllib.request.urlopen` — no address check, no timeout, no size limit.)
+The facade's `requests_session`, when given, is the caller's own HTTP
+client and policy.
+
 ### Downloaded assets
 
 The models, pdfium and the s390x ONNX Runtime come from this repository's

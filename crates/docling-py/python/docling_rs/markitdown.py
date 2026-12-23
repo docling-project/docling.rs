@@ -554,14 +554,20 @@ def _fetch(uri: str, session: Any) -> Any:
         response = session.get(uri, stream=True)
         response.raise_for_status()
         return response
-    import urllib.request
-
+    # The engine's guarded fetcher, as `docling_rs.convert(url)` uses: no
+    # private / loopback / link-local address (on any redirect hop), a capped
+    # body, timeouts. A `requests_session` is the caller's own client and
+    # policy — the way to reach an internal address on purpose.
     from . import __version__
+    from ._native import fetch_url
 
-    req = urllib.request.Request(uri, headers={"User-Agent": f"docling-rs/{__version__} (MarkItDown facade)"})
-    with urllib.request.urlopen(req) as resp:
-        headers = {k.lower(): v for k, v in resp.headers.items()}
-        return _UrllibResponse(resp.geturl(), headers, resp.read())
+    url, content, content_type, disposition = fetch_url(uri, f"docling-rs/{__version__} (MarkItDown facade)")
+    headers = {}
+    if content_type:
+        headers["content-type"] = content_type
+    if disposition:
+        headers["content-disposition"] = disposition
+    return _UrllibResponse(url, headers, content)
 
 
 def _is_response(obj: Any) -> bool:
