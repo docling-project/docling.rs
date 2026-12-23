@@ -293,7 +293,13 @@ extracted to disk, so there is no zip-slip path.
   `localhost` target can be fetched — leave it unset in production.
 - A crafted PDF/image that panics inside the pipeline no longer **poisons**
   the shared mutex — the lock recovers, so one bad document can't turn into a
-  permanent outage of the endpoint.
+  permanent outage of the endpoint. The panic itself is that request's
+  failure on every route: a `500` naming it for a single document, the
+  item's failure in a batch or an async job (the other documents still
+  convert), and counted as a failed conversion. (The streamed Markdown
+  route — `to=md`, the default — used to answer a panicked PDF or image with
+  `200` and an empty body, which a client cannot tell from an empty
+  document.)
 - **Image sources (`image_sources`, #646; `fetch_images` is its `remote`
   alias)** — which `<img src>` / `![…](…)` / `cid:` references the
   declarative backends resolve. `embedded` (`data:` URIs and parts of the

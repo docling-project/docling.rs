@@ -3480,9 +3480,31 @@ fn convert_document(
     source: SourceDocument,
     options: &ConvertOptions,
 ) -> Result<Converted, ApiError> {
-    let result = convert_document_inner(state, source, options);
+    // A panic inside the conversion is this request's failure, not the
+    // worker's: caught here, every buffered surface answers it the same way —
+    // a 500 for a single document, the item's failure in a batch or an async
+    // job (the rest of the batch still converts) — and the failure is
+    // counted. Uncaught, it unwound the blocking task: the awaited surfaces
+    // lost the whole batch to it, and the streamed Markdown route, which does
+    // not await its worker, answered 200 with an empty body. The warm
+    // pipeline's lock is recovered by `pipeline_slot`.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        convert_document_inner(state, source, options)
+    }))
+    .unwrap_or_else(|payload| Err(panicked_error(payload.as_ref())));
     o11y::record_conversion(result.is_ok());
     result
+}
+
+/// The 500 of a conversion that panicked, with the panic's message.
+fn panicked_error(payload: &(dyn std::any::Any + Send)) -> ApiError {
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message");
+    eprintln!("docling-serve: conversion panicked: {message}");
+    ApiError::Internal(format!("conversion panicked: {message}"))
 }
 
 /// A converted document with the problems its conversion survived —
@@ -3651,6 +3673,11 @@ fn convert_document_inner(
         .is_some_and(docling::CancelToken::is_cancelled)
     {
         return Err(cancelled_error());
+    }
+    // The tests' stand-in for a backend bug.
+    #[cfg(test)]
+    if source.name.starts_with("panics.") {
+        panic!("injected test panic");
     }
     check_picture_description(state, options, true)?;
     if let Some(vlm) = resolve_vlm_options(state, options, true)? {
@@ -4021,7 +4048,7 @@ async fn stream_markdown(
     // then by the response body — a disconnect drops either.
     let cancel = docling::CancelToken::new();
     let on_disconnect = CancelOnDrop::new(cancel.clone());
-    tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let _cancel = CancelScope::enter(cancel);
         // Held until this worker (and thus the response body) is done.
         let _permit = permit;
@@ -4071,12 +4098,18 @@ async fn stream_markdown(
     match first {
         // No chunks means the document converted to empty Markdown (e.g. an
         // HTML page with no extractable content) — a valid result, not a
-        // server error. Return an empty 200 body rather than a 500.
-        None => Ok((
-            [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
-            Body::empty(),
-        )
-            .into_response()),
+        // server error. Return an empty 200 body rather than a 500. Unless
+        // the worker ended without a chunk because it *died*: the channel
+        // closes the same way, so ask the task how it finished.
+        None => match worker.await {
+            Err(e) if e.is_panic() => Err(panicked_error(e.into_panic().as_ref())),
+            Err(e) => Err(ApiError::Internal(format!("convert task: {e}"))),
+            Ok(()) => Ok((
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                Body::empty(),
+            )
+                .into_response()),
+        },
         Some(Err(e)) => Err(e),
         Some(Ok((first_chunk, headers))) => {
             use tokio_stream::StreamExt;
@@ -4112,6 +4145,40 @@ async fn stream_markdown(
 /// failed — in a batch a failure is one [`batch_error_text`] line in the
 /// document's place and the next document follows.
 fn stream_one(
+    st: &AppState,
+    source: SourceDocument,
+    options: &ConvertOptions,
+    image_mode: ImageMode,
+    batch: bool,
+    tx: &mut ChunkSender,
+) -> bool {
+    let name = source.name.clone();
+    // A panic anywhere in the document's turn — the conversion itself is
+    // caught in `convert_document`; this covers the export and the stream
+    // set-up — is that document's failure like any other: the 500 when
+    // nothing was sent yet, its error line in a batch. Never a body that
+    // just ends.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stream_one_inner(st, source, options, image_mode, batch, tx)
+    }));
+    match outcome {
+        Ok(more) => more,
+        Err(payload) => {
+            let e = panicked_error(payload.as_ref());
+            if batch {
+                tx.send(Ok((
+                    batch_error_text(&name, &api_error_message(e)),
+                    Vec::new(),
+                )))
+            } else {
+                tx.send(Err(e));
+                false
+            }
+        }
+    }
+}
+
+fn stream_one_inner(
     st: &AppState,
     source: SourceDocument,
     options: &ConvertOptions,
@@ -4585,6 +4652,83 @@ mod cancel_tests {
         let converted = convert_document(&st, pdf(), &text_layer()).expect("convert");
         assert!(converted.errors.is_empty());
         assert!(!converted.document.nodes.is_empty());
+    }
+
+    fn panicking_pdf() -> docling::SourceDocument {
+        docling::SourceDocument::from_bytes("panics.pdf", docling::InputFormat::Pdf, Vec::new())
+    }
+
+    /// A conversion that panics answers 500 on the streamed Markdown route
+    /// (`to=md`, the default). It used to be `200 text/markdown` with an
+    /// empty body: the worker died, the channel closed, and a closed channel
+    /// with no chunk reads as an empty document.
+    #[tokio::test]
+    async fn a_panicking_conversion_is_a_500_on_the_streamed_route() {
+        let st = Arc::new(state());
+        let permit = st.permits.clone().acquire_owned().await.unwrap();
+        let response = super::stream_markdown(
+            st.clone(),
+            vec![Ok(panicking_pdf())],
+            text_layer(),
+            docling_core::ImageMode::Placeholder,
+            permit,
+        )
+        .await;
+        match response {
+            Err(ApiError::Internal(m)) => assert!(m.contains("injected test panic"), "{m}"),
+            Err(e) => panic!("unexpected error: {}", super::api_error_message(e)),
+            Ok(r) => panic!("a panicked conversion answered {}", r.status()),
+        }
+        // The slot is free again and the pipeline converts the next request.
+        let _permit = st.permits.clone().acquire_owned().await.unwrap();
+        let st2 = st.clone();
+        let converted =
+            tokio::task::spawn_blocking(move || convert_document(&st2, pdf(), &text_layer()))
+                .await
+                .unwrap();
+        assert!(converted.is_ok());
+    }
+
+    /// In a batch the panicked document is its error line and the documents
+    /// after it still convert.
+    #[tokio::test]
+    async fn a_panicking_document_does_not_end_a_streamed_batch() {
+        use http_body_util::BodyExt;
+        let st = Arc::new(state());
+        let permit = st.permits.clone().acquire_owned().await.unwrap();
+        let after = docling::SourceDocument::from_bytes(
+            "after.md",
+            docling::InputFormat::Md,
+            b"# After\n\nStill here.\n".to_vec(),
+        );
+        let response = super::stream_markdown(
+            st,
+            vec![Ok(panicking_pdf()), Ok(after)],
+            text_layer(),
+            docling_core::ImageMode::Placeholder,
+            permit,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{}", super::api_error_message(e)));
+        assert_eq!(response.status(), 200);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            body.contains("Error converting panics.pdf: conversion panicked"),
+            "{body}"
+        );
+        assert!(body.contains("Still here."), "{body}");
+    }
+
+    /// The buffered surfaces get the same error from `convert_document`
+    /// instead of an unwound task.
+    #[test]
+    fn a_panicking_conversion_is_an_error_not_an_unwind() {
+        match convert_document(&state(), panicking_pdf(), &text_layer()) {
+            Err(ApiError::Internal(m)) => assert!(m.contains("conversion panicked"), "{m}"),
+            Err(e) => panic!("unexpected error: {}", super::api_error_message(e)),
+            Ok(_) => panic!("converted"),
+        }
     }
 
     #[test]
