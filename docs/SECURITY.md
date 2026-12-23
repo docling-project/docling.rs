@@ -211,7 +211,16 @@ release against the release's `SHA256SUMS` before moving it into place; a
 mismatch deletes the file and fails the run — never a silent fallback to an
 upstream host. `DOCLING_RS_MODELS_VERIFY=require` (default `auto`, which
 only warns about a release or asset without a digest) makes a missing
-manifest fatal too, for a build that must not fetch anything unverified. The
+manifest, or a release asset it does not list, fatal too. What it covers is
+the release: the upstream hosts a downloader falls back to when the release
+lacks an asset (Hugging Face, RapidOCR's hub, PaddleOCR on GitHub), and the
+optional models that live only there, are outside the manifest under every
+mode — `download_dependencies.sh` announces a fallback on stderr (`…
+unavailable — trying the next mirror`) — and a file already on disk is not
+hashed again (`--force` re-fetches and checks). A build that must fetch
+nothing unverified points `DOCLING_RS_MODELS_URL` at a release hosting
+everything it asks for (a snapshot release, with `DOCLING_RS_MODELS_SUMS`
+pinned) and treats a fallback line in the log as a failure. The
 manifest travels over the same TLS connection as the assets: it catches a
 corrupted or truncated transfer, a tampered mirror behind
 `DOCLING_RS_MODELS_URL` and a swapped release asset, not a peer able to
