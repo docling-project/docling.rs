@@ -82,11 +82,15 @@ pub struct DoclingDocument {
     /// result, outside the document schema) — docling-serve surfaces it in
     /// the HTTP response instead.
     pub confidence: Option<crate::confidence::ConfidenceReport>,
-    /// docling's item tree, when the backend built one (the HTML backend
-    /// does): the JSON export serializes it instead of deriving a tree from
-    /// `nodes`, so the JSON carries upstream's exact parent/child structure,
-    /// item numbering, inline groups, formatting and content layers. Every
-    /// other serializer reads `nodes`. See [`crate::tree`].
+    /// docling's item tree, when the backend built one (HTML, DOCX,
+    /// Markdown, ODF, PPTX, AsciiDoc, LaTeX, JATS, USPTO, … do): the JSON
+    /// export serializes it instead of deriving a tree from `nodes`, so the
+    /// JSON carries upstream's exact parent/child structure, item numbering,
+    /// inline groups, formatting and content layers — and HTML and Pandoc,
+    /// built on that JSON, and DocLang ([`crate::doclang_tree`]) read it
+    /// too. Markdown, LaTeX, Typst, plain text and the chunkers read
+    /// `nodes`. Two descriptions of one document can disagree; #1426 is
+    /// about making this one the source of the other. See [`crate::tree`].
     pub tree: Option<crate::tree::ItemTree>,
     /// Rendered page images by 1-based page number — docling's
     /// `PageItem.image`, filled by the PDF/image pipeline only when page

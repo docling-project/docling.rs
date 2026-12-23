@@ -147,3 +147,4 @@ DOCLING_SERVE_DEFAULT_PIPELINE,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_SERVE_ENABLE_UI,operational,crates/docling-serve/src/lib.rs
 DOCLING_RS_PAGE_BITMAP,performance,crates/docling-pdf/src/lib.rs
+DOCLING_RS_REGEN,debug,crates/docling/src/backend/tree_parity.rs

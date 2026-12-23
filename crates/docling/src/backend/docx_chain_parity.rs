@@ -20,8 +20,11 @@
 //! block wrapper the walks special-case, in every container context, so a
 //! failure names the feature and the context — and the whole DOCX fixture
 //! corpus. Long term the flat chain is to be retired for the item tree
-//! (docling has one walk, `_walk_linear`); until then this is the safety
-//! net, and goes with it.
+//! (docling has one walk, `_walk_linear`; #1426); until then this is the
+//! safety net for *lost text*, and goes with it. What the word sets cannot
+//! see — order, count, markers, formatting — and every other format are
+//! [`super::tree_parity`]'s: the exports themselves, compared fixture by
+//! fixture against the tree's lowering.
 
 use super::DeclarativeBackend;
 use crate::{InputFormat, SourceDocument};

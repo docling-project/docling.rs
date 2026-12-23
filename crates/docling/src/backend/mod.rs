@@ -76,6 +76,7 @@ mod keynote_xml;
 mod latex;
 mod latex_walker;
 mod lotus;
+mod lower;
 pub(crate) mod lwp;
 pub(crate) mod macwp;
 pub(crate) mod markdown;
@@ -128,6 +129,8 @@ pub(crate) mod djvu;
 pub use cgm::CgmBackend;
 pub use djvu::looks_like_djvu;
 mod t602;
+#[cfg(test)]
+mod tree_parity;
 pub(crate) mod uspto;
 mod uspto_entities;
 mod visio;

@@ -15,8 +15,19 @@
 //! the result here — an arena of items in
 //! creation order, each with its parent and children — and the JSON export
 //! ([`DoclingDocument::export_to_json`](crate::DoclingDocument::export_to_json))
-//! serializes this tree instead of deriving one from the nodes. Every other
-//! serializer keeps reading the flat nodes, so their output is unaffected.
+//! serializes this tree instead of deriving one from the nodes — and with it
+//! the HTML and Pandoc exports, which are built on that JSON, and DocLang
+//! ([`crate::doclang_tree`], unless the tree opts out with
+//! [`ItemTree::doclang_nodes`]). Markdown, LaTeX, Typst, plain text and the
+//! chunkers keep reading the flat nodes.
+//!
+//! A document with a tree is therefore described twice, and the two feed
+//! different exports. The direction of travel (#1426) is one description:
+//! the backend builds the tree and its nodes are lowered from it — the
+//! LaTeX, USPTO APS and Box Note backends already work that way — until the
+//! node-reading serializers read the tree themselves. An edit made through
+//! [`DoclingDocument::tables_mut`](crate::DoclingDocument::tables_mut) is
+//! carried into the tree's tables meanwhile.
 
 use crate::{ContentLayer, FieldItem, PictureImage, Script, Table};
 

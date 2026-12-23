@@ -364,6 +364,18 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `page_range` for the full pattern.
 - Degradation over failure: a missing optional tool/model (ffmpeg, enrichment
   model) warns and degrades; only "nothing convertible at all" errors.
+- A document with an item tree is described twice — the flat `Node` stream
+  (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
+  DocLang) — and several backends walk their input twice to build them
+  (HTML, DOCX, Markdown, ODF, DocLang). #1426 retires the flat walks: a
+  backend builds its tree and takes its nodes from `backend/lower.rs`
+  (`nodes_of`: the tree lowered through the docling-JSON reader — Box Note
+  works this way). `backend/tree_parity.rs` holds the distance: every
+  tree-bearing fixture's node-reading exports, rendered from its nodes and
+  from the lowering, with the ones that differ listed in
+  `crates/docling/tests/data/tree_parity.tsv` — a ratchet both ways (a new
+  difference is a drift between two walks; `DOCLING_RS_REGEN=1 cargo test -p
+  docling --lib tree_parity` records one that closed).
 - DOCX is walked twice — `docx.rs` (flat `Node` stream: Markdown, DocLang,
   LaTeX) and `docx_tree.rs` (item tree: JSON, HTML, Pandoc). A change to one
   walk's traversal goes with the same change in the other, and

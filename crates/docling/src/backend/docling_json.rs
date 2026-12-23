@@ -54,9 +54,22 @@ impl DeclarativeBackend for DoclingJsonBackend {
 /// way docling-core's serializers do. `base` resolves referenced images;
 /// `fallback_name` names a document whose JSON has no `name`.
 pub(crate) fn read_document(
+    root: Value,
+    fallback_name: &str,
+    base: Option<&std::path::Path>,
+) -> Result<DoclingDocument, ConversionError> {
+    read_document_with_images(root, fallback_name, base, Vec::new())
+}
+
+/// [`read_document`] for a JSON written without its pictures' bitmaps:
+/// `images[n]` is the payload of `#/pictures/n`. How an item tree lowers to
+/// nodes ([`super::lower`]) without its images going through base64 and
+/// back.
+pub(crate) fn read_document_with_images(
     mut root: Value,
     fallback_name: &str,
     base: Option<&std::path::Path>,
+    images: Vec<Option<PictureImage>>,
 ) -> Result<DoclingDocument, ConversionError> {
     // docling-core's `RefItem` reads a reference under either key
     // (`populate_by_name`): upstream fixtures written with `cref`
@@ -81,6 +94,7 @@ pub(crate) fn read_document(
     let mut guard = WalkGuard {
         pages: page_sizes(&root),
         claimed_footnotes: claimed_footnotes(&root),
+        images,
         ..WalkGuard::default()
     };
     if let Some(children) = root["body"]["children"].as_array() {
@@ -437,6 +451,9 @@ struct WalkGuard {
     /// Markdown table — the outer table would pad every row to that already
     /// padded width again, growing the output ~4× per nesting level.
     in_table_cell: bool,
+    /// The pictures' payloads by `#/pictures/N` index, for a JSON written
+    /// without them ([`read_document_with_images`]); empty otherwise.
+    images: Vec<Option<PictureImage>>,
 }
 
 /// Rewrite every `{"cref": …}` reference object to `{"$ref": …}`.
@@ -795,7 +812,12 @@ fn walk_inner(
         with_prov(item, doc, g, |doc, _| table_item(item, root, doc));
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/pictures/") {
-        with_prov(item, doc, g, |doc, _| picture_item(item, root, doc));
+        let image = kind
+            .strip_prefix("#/pictures/")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| g.images.get_mut(n))
+            .and_then(Option::take);
+        with_prov(item, doc, g, |doc, _| picture_item(item, root, doc, image));
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/tracks/") {
         // A `TrackItem` (schema 1.12, docling-core#940): its cues, read as
@@ -1498,8 +1520,14 @@ fn flags(cells: &[Value], f: impl FnMut(&Value) -> bool) -> Vec<bool> {
     cells.iter().map(f).collect()
 }
 
-fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
-    if let Some(chart) = chart_of(item, root) {
+fn picture_item(
+    item: &Value,
+    root: &Value,
+    doc: &mut DoclingDocument,
+    image: Option<PictureImage>,
+) {
+    let image = image.or_else(|| picture_image(item));
+    if let Some(chart) = chart_of(item, root).filter(|_| image.is_none()) {
         doc.push(chart);
         push_footnotes(item, root, doc);
         return;
@@ -1509,7 +1537,7 @@ fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
         caption_parent: caption_parent_of(item, root),
         caption_location: None,
         caption_href: None,
-        image: picture_image(item),
+        image,
         classification: picture_classification(item),
         description: picture_description(item),
     });
