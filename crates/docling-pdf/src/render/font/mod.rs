@@ -21,6 +21,7 @@ pub(crate) use crate::encodings;
 pub mod fallback;
 pub mod type1;
 
+use crate::limits::BoundedStream as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -178,13 +179,13 @@ impl LoadedFont {
         let mut program = Program::None;
         if let Some(d) = desc {
             if let Some(s) = d.get(b"FontFile2").ok().and_then(|o| as_stream(doc, o)) {
-                if let Ok(data) = s.decompressed_content() {
+                if let Ok(data) = s.decoded() {
                     program = sfnt_program(data).unwrap_or(Program::None);
                 }
             }
             if matches!(program, Program::None) {
                 if let Some(s) = d.get(b"FontFile3").ok().and_then(|o| as_stream(doc, o)) {
-                    if let Ok(data) = s.decompressed_content() {
+                    if let Ok(data) = s.decoded() {
                         let st = get_name(doc, &s.dict, b"Subtype").unwrap_or(b"");
                         program = if st == b"OpenType"
                             || data.starts_with(b"OTTO")
@@ -204,7 +205,7 @@ impl LoadedFont {
             }
             if matches!(program, Program::None) {
                 if let Some(s) = d.get(b"FontFile").ok().and_then(|o| as_stream(doc, o)) {
-                    if let Ok(data) = s.decompressed_content() {
+                    if let Ok(data) = s.decoded() {
                         if let Some(f) = type1::Type1Font::parse(&data) {
                             let m =
                                 Mat::from_slice(&f.font_matrix).unwrap_or(Mat::scale(0.001, 0.001));
@@ -257,7 +258,7 @@ impl LoadedFont {
                 Some(Object::Name(n)) => CMap::predefined(n),
                 Some(Object::Stream(s)) => {
                     let mut c = s
-                        .decompressed_content()
+                        .decoded()
                         .ok()
                         .map(|d| CMap::parse(&d))
                         .unwrap_or_else(CMap::identity_h);
@@ -429,7 +430,7 @@ impl LoadedFont {
         if composite {
             if let Some(dd) = descendant(doc, fdict) {
                 if let Some(Object::Stream(s)) = get(doc, dd, b"CIDToGIDMap") {
-                    if let Ok(data) = s.decompressed_content() {
+                    if let Ok(data) = s.decoded() {
                         cid_to_gid = CidToGid::Map(data);
                     }
                 }
@@ -469,7 +470,7 @@ impl LoadedFont {
 
         let to_unicode = get(doc, fdict, b"ToUnicode")
             .and_then(|o| match o {
-                Object::Stream(s) => s.decompressed_content().ok(),
+                Object::Stream(s) => s.decoded().ok(),
                 _ => None,
             })
             .map(|d| crate::tounicode::parse_tounicode(&d))

@@ -7,6 +7,7 @@
 //! the reference renders show; the layout model's inputs are compared against
 //! those renders, so the same numbers are used here.
 
+use crate::limits::BoundedStream as _;
 use std::collections::HashMap;
 
 use lopdf::{Dictionary, Document, Object};
@@ -154,7 +155,7 @@ impl ColorSpace {
                         let hival = deref(doc, &a[2]).as_i64().unwrap_or(0).clamp(0, 255) as usize;
                         let lookup = match deref(doc, &a[3]) {
                             Object::String(s, _) => s.clone(),
-                            Object::Stream(s) => s.decompressed_content().ok()?,
+                            Object::Stream(s) => s.decoded().ok()?,
                             _ => return None,
                         };
                         Some(ColorSpace::Indexed {

@@ -11,6 +11,7 @@
 //! drops them); only Widget annotations are rendered, from their `/AP /N`
 //! appearance; a glyph with no face at all leaves a thin blue box.
 
+use crate::limits::BoundedStream as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1734,7 +1735,7 @@ impl<'a> Interp<'a> {
                 let Some(stream) = as_stream(doc, sh) else {
                     return;
                 };
-                let Ok(data) = stream.decompressed_content() else {
+                let Ok(data) = stream.decoded() else {
                     return;
                 };
                 let region_mask = if area.is_some() {

@@ -92,6 +92,7 @@ pub use repairs::{pdf_repairs, try_pdf_repairs, PdfRepair, RepairInspectError};
 pub mod embedded;
 mod encodings;
 mod glyph_names;
+mod limits;
 #[cfg(feature = "render")]
 pub mod raster;
 #[cfg(feature = "render")]

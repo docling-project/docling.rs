@@ -1,5 +1,6 @@
 //! Small lopdf helpers shared by the renderer's modules.
 
+use crate::limits::BoundedStream as _;
 use lopdf::{Dictionary, Document, Object};
 
 /// Follow references (one level is enough: lopdf never nests them).
@@ -116,5 +117,5 @@ pub fn resource<'a>(
 
 /// The decoded bytes of a stream, `None` on a filter this build cannot undo.
 pub fn stream_data(s: &lopdf::Stream) -> Option<Vec<u8>> {
-    s.decompressed_content().ok()
+    s.decoded().ok()
 }

@@ -10,6 +10,9 @@ DOCLING_RS_OOXML_MAX_TOTAL_MB,limit,crates/docling/src/backend/ooxml.rs
 DOCLING_RS_OOXML_MAX_MEMBERS,limit,crates/docling/src/backend/ooxml.rs
 DOCLING_RS_MAX_RASTER_PAGES,limit,crates/docling-serve/src/lib.rs
 DOCLING_RS_MAX_RENDER_PIXELS,limit,crates/docling-pdf/src/pdfium_backend.rs
+DOCLING_RS_PDF_MAX_STREAM_MB,limit,crates/docling-pdf/src/limits.rs
+DOCLING_RS_PDF_MAX_CONTENT_MB,limit,crates/docling-pdf/src/limits.rs
+DOCLING_RS_PDF_MAX_PAGE_OPS,limit,crates/docling-pdf/src/limits.rs
 DOCLING_RS_MAX_XML_DEPTH,limit,crates/docling/src/backend/xml_depth.rs
 DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS,limit,crates/docling/src/backend/latex.rs
 DOCLING_RS_LATEX_MAX_MACRO_EXPANSION_CHARS,limit,crates/docling/src/backend/latex.rs

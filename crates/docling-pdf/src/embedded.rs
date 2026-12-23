@@ -33,6 +33,7 @@
 //! Pages with `/Rotate` yield no placements (the bitmap would have to be
 //! turned with the page): their pictures stay render crops.
 
+use crate::limits::BoundedStream as _;
 use image::RgbImage;
 use lopdf::{Dictionary, Document, Object};
 
@@ -476,7 +477,7 @@ impl Walk<'_> {
         let own = get(doc, &stream.dict, b"Resources")
             .and_then(|o| as_dict(doc, o))
             .cloned();
-        let Ok(content) = stream.decompressed_content() else {
+        let Ok(content) = stream.decoded() else {
             // Undecodable form content: assume it inks its whole box.
             let clip = inner.clip;
             self.mark(&inner, clip);
