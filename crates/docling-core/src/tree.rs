@@ -596,6 +596,70 @@ pub struct ItemTree {
 }
 
 impl ItemTree {
+    /// The body's tables in document order: body-layer `Table` items
+    /// reached from the body without passing through another table (a rich
+    /// cell's nested table) or a picture. What a flat node stream lists as
+    /// its top-level tables, give or take the ones it nests in a group.
+    pub fn body_tables(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack: Vec<usize> = self.body.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let item = &self.items[id];
+            if item.deleted || item.layer.is_some() {
+                continue;
+            }
+            match item.kind {
+                TreeKind::Table { .. } => out.push(id),
+                TreeKind::Picture { .. } => {}
+                _ => stack.extend(item.children.iter().rev().copied()),
+            }
+        }
+        out
+    }
+
+    /// Replace a table cell's text ([`Table::set_cell_text`]). A rich cell
+    /// at that position becomes a plain one: its group, whose items would
+    /// still say the old text, is deleted with them.
+    pub fn set_table_cell_text(&mut self, table: usize, row: usize, col: usize, text: &str) {
+        let TreeKind::Table {
+            table: t,
+            rich_cells,
+            ..
+        } = &mut self.items[table].kind
+        else {
+            return;
+        };
+        if !t.set_cell_text(row, col, text) {
+            return;
+        }
+        // The anchor of the cell covering the position, when it spans.
+        let (r0, c0) = t
+            .cells
+            .as_ref()
+            .and_then(|cells| {
+                cells.iter().find(|c| {
+                    (c.start_row..c.start_row + c.row_span).contains(&row)
+                        && (c.start_col..c.start_col + c.col_span).contains(&col)
+                })
+            })
+            .map_or((row, col), |c| (c.start_row, c.start_col));
+        let mut groups = Vec::new();
+        rich_cells.retain(|&(r, c, group)| {
+            let hit = (r, c) == (row, col) || (r, c) == (r0, c0);
+            if hit {
+                groups.push(group);
+            }
+            !hit
+        });
+        for group in groups {
+            let mut stack = vec![group];
+            while let Some(id) = stack.pop() {
+                stack.extend(self.items[id].children.iter().copied());
+                self.delete(id);
+            }
+        }
+    }
+
     /// Append an item under `parent` (`None` = body) on `layer`, registering
     /// it as its parent's last child — docling's `add_*` calls do exactly that.
     pub fn add(

@@ -1847,11 +1847,7 @@ impl DocumentConverter {
         // structure overlay (real spans for DOCX/XLSX merges, HTML `th`
         // headers, ODF covered cells; 1×1 records otherwise), so the repair
         // API and the JSON `table_cells` are populated uniformly.
-        for table in document.tables_mut() {
-            if table.cells.is_none() {
-                table.cells = Some(table.derive_cells());
-            }
-        }
+        document.derive_table_cells();
     }
 
     /// The picture enrichment pass: describe the pictures through the

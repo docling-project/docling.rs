@@ -323,7 +323,10 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
             // docling-core's `validate_misplaced_list_items` runs on every
             // document it serializes; apply it the same way (keeping the
             // items' children, which docling-core drops — #586).
-            let mut tree = tree.clone();
+            // …with the cell texts edited through `tables_mut` (#1426).
+            let mut tree = doc
+                .tree_with_table_edits()
+                .map_or_else(|| tree.clone(), std::borrow::Cow::into_owned);
             // Schema 1.11.0's inline runs own their whitespace (#997); a
             // backend still building trimmed runs gets the old join back in
             // the runs, as docling-core migrates a pre-1.11 document on load.
@@ -3779,6 +3782,13 @@ fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
 /// A `{"$ref": r}` reference object.
 fn ref_value(r: impl Into<String>) -> Value {
     object([("$ref", Value::String(r.into()))])
+}
+
+/// A flat table cell's text as the JSON writes it — the Markdown escaping
+/// and hard breaks of [`crate::Table::rows`] taken off — which is how an
+/// item tree's table keeps its cells in the first place.
+pub(crate) fn plain_cell_text(s: &str) -> String {
+    unescape_text(&crate::markdown::strip_hard_breaks(s))
 }
 
 /// Reverse [`crate`]'s Markdown text escaping (HTML entities + `\_`).

@@ -108,6 +108,14 @@ pub struct DoclingDocument {
     /// name and media type. `None` unless the converter was asked to keep
     /// it.
     pub archive_source: Option<ArchiveSource>,
+    /// The text grids of the top-level tables as they were when
+    /// [`Self::tables_mut`] was first asked for on a document with an item
+    /// tree — what an edit made through it is told from, so the exports that
+    /// read the tree (JSON, HTML, Pandoc, DocLang, the chunk references)
+    /// show it too (#1426). `None` until then, and always for a document
+    /// without a tree. Not content: no export writes it.
+    #[doc(hidden)]
+    pub table_edit_base: Option<Vec<Vec<Vec<String>>>>,
 }
 
 /// Something the reader did instead of what it does by default (#912),
@@ -1408,7 +1416,8 @@ impl Table {
     /// the grid. When a first-class cell covers the position, the whole
     /// cell is updated: its record text and every grid position its span
     /// covers, so the repair shows once in Markdown, not once per covered
-    /// column.
+    /// column. A rich cell's blocks ([`Self::cell_blocks`]) go: they held
+    /// the old content, and the exports that render them would keep it.
     pub fn set_cell_text(&mut self, row: usize, col: usize, text: impl Into<String>) -> bool {
         if self.rows.get(row).and_then(|r| r.get(col)).is_none() {
             return false;
@@ -1431,6 +1440,17 @@ impl Table {
             }
         } else {
             self.rows[row][col] = text;
+        }
+        // The cell's block content (a list, several paragraphs, a nested
+        // table — what DocLang, LaTeX and Typst render in place of the flat
+        // text) said the old text: the cell is the plain one of the new.
+        if let Some(blocks) = self
+            .cell_blocks
+            .as_mut()
+            .and_then(|b| b.get_mut(row))
+            .and_then(|r| r.get_mut(col))
+        {
+            blocks.clear();
         }
         true
     }
@@ -1818,6 +1838,7 @@ impl DoclingDocument {
             page_images: std::collections::BTreeMap::new(),
             notices: Vec::new(),
             archive_source: None,
+            table_edit_base: None,
         }
     }
 
@@ -1843,8 +1864,91 @@ impl DoclingDocument {
     /// Mutable access to the document's top-level tables, for repair
     /// workflows (#238): locate a cell via [`Table::find_cell_by_bbox`], fix
     /// its text with [`Table::set_cell_text`], then re-export — every
-    /// serializer reads the same grid.
+    /// serializer shows the edit.
+    ///
+    /// These are the flat nodes' tables. A backend that also built an item
+    /// tree (HTML, DOCX, Markdown, ODF, …) has a second copy of each table
+    /// there, which the JSON, HTML, Pandoc and DocLang exports read: a cell
+    /// whose text changes here is written into that copy when one of them
+    /// runs ([`Self::tree_with_table_edits`]), so the edit is not Markdown's
+    /// alone (#1426 — it used to be, silently). What carries over is the
+    /// cell text; an edited rich cell (one holding a list, several
+    /// paragraphs, a picture) becomes the plain cell of that text.
     pub fn tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
+        if self.tree.is_some() && self.table_edit_base.is_none() {
+            self.table_edit_base = Some(self.tables().map(|t| t.rows.clone()).collect());
+        }
+        self.node_tables_mut()
+    }
+
+    /// First-class cells for every top-level table that has none (#240):
+    /// derived from the grid and the structure overlay
+    /// ([`Table::derive_cells`]). The converter's finishing pass — it touches
+    /// no text, so unlike [`Self::tables_mut`] it leaves no edit to carry
+    /// into the item tree.
+    pub fn derive_table_cells(&mut self) {
+        for table in self.node_tables_mut() {
+            if table.cells.is_none() {
+                table.cells = Some(table.derive_cells());
+            }
+        }
+    }
+
+    /// The item tree as the tree-reading exports should see it: the
+    /// backend's, with the cell texts edited through [`Self::tables_mut`]
+    /// written into its tables. Borrowed when nothing was edited.
+    ///
+    /// A flat table is paired with the tree's by position: the top-level
+    /// tables in reading order against the tree's body tables in document
+    /// order (not those nested in another table's cell or on a non-body
+    /// layer), each taking the next one of its own shape. A table that finds
+    /// no partner keeps its edit in the flat exports only.
+    pub fn tree_with_table_edits(&self) -> Option<std::borrow::Cow<'_, crate::tree::ItemTree>> {
+        use std::borrow::Cow;
+        let tree = self.tree.as_ref()?;
+        let Some(base) = &self.table_edit_base else {
+            return Some(Cow::Borrowed(tree));
+        };
+        let shape =
+            |rows: &[Vec<String>]| (rows.len(), rows.iter().map(Vec::len).max().unwrap_or(0));
+        let targets = tree.body_tables();
+        let mut next = 0;
+        let mut edited: Option<crate::tree::ItemTree> = None;
+        for (table, before) in self.tables().zip(base) {
+            // The next tree table of this shape; the ones passed over are
+            // tables the flat stream nests or leaves out.
+            let partner = (next..targets.len()).find(|&i| match &tree.items[targets[i]].kind {
+                crate::tree::TreeKind::Table { table: t, .. } => shape(&t.rows) == shape(before),
+                _ => false,
+            });
+            let Some(found) = partner else { continue };
+            next = found + 1;
+            if table.rows == *before {
+                continue;
+            }
+            for (r, row) in table.rows.iter().enumerate() {
+                for (c, text) in row.iter().enumerate() {
+                    if before.get(r).and_then(|x| x.get(c)) == Some(text) {
+                        continue;
+                    }
+                    edited
+                        .get_or_insert_with(|| tree.clone())
+                        .set_table_cell_text(
+                            targets[found],
+                            r,
+                            c,
+                            &crate::json::plain_cell_text(text),
+                        );
+                }
+            }
+        }
+        Some(match edited {
+            Some(t) => Cow::Owned(t),
+            None => Cow::Borrowed(tree),
+        })
+    }
+
+    fn node_tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
         fn unwrap_table(n: &mut Node) -> Option<&mut Table> {
             match n {
                 Node::Table(t) => Some(t),
@@ -2183,10 +2287,9 @@ impl DoclingDocument {
         pictures: crate::doclang::Pictures,
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let (xml, assets) = self
-            .tree
-            .as_ref()
+            .tree_with_table_edits()
             .filter(|t| !t.doclang_nodes)
-            .and_then(|t| crate::doclang_tree::export(t, pictures))
+            .and_then(|t| crate::doclang_tree::export(&t, pictures))
             .unwrap_or_else(|| crate::doclang::render(&self.nodes, pictures));
         (crate::fallback::strip_owned(xml), assets)
     }

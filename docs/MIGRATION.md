@@ -2430,6 +2430,12 @@ cells (`table_cells`: text, page-point bbox, spans, header roles — #240),
 and `DoclingDocument` exposes them for in-place repair before re-export
 (#238): `tables_mut()`, `find_cell_by_bbox`, `set_cell_text`,
 `update_cell_by_bbox`; `rows`, `structure` and `cells` are public fields.
+An edit shows in every export (#1426): on a document whose backend built
+an item tree — where the JSON, HTML, Pandoc and DocLang exports read the
+tree's copy of the table, and used to keep printing the old text — the
+changed cell texts are written into that copy when one of them runs; an
+edited rich cell (a list, several paragraphs, a picture) becomes the plain
+cell of the new text in both.
 
 **Content layers** (#499, #599). The HTML and Markdown exports render the
 `body` layer by default, so page headers and footers (`furniture`),
