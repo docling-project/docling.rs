@@ -1512,9 +1512,35 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
         .collect();
     let chars: Vec<char> = md.chars().collect();
     let n = chars.len();
-    let find = |from: usize, pat: &str| -> Option<usize> {
-        let hay: String = chars[from..].iter().collect();
-        hay.find(pat).map(|p| from + hay[..p].chars().count())
+    // Both helpers work on the character slice. They used to build a
+    // `String` of everything from `i` to the end — `find` on each call, and
+    // the loop below once per character for its `starts_with` tests — which
+    // made the function quadratic in the paragraph's length: a patent's
+    // 100 000-character sequence listing took minutes to chunk.
+    let starts_with = |at: usize, pat: &str| -> bool {
+        let mut k = at;
+        pat.chars().all(|p| {
+            let hit = chars.get(k) == Some(&p);
+            k += 1;
+            hit
+        })
+    };
+    // The last search per pattern: a search from further on that the last
+    // hit still lies ahead of (or that found nothing) has the same answer,
+    // so a text full of openers without a closer is scanned once, not once
+    // per opener.
+    let memo: std::cell::RefCell<Vec<(&str, usize, Option<usize>)>> = Default::default();
+    let find = |from: usize, pat: &'static str| -> Option<usize> {
+        if let Some(&(_, since, hit)) = memo.borrow().iter().find(|m| m.0 == pat) {
+            if from >= since && hit.is_none_or(|h| h >= from) {
+                return hit;
+            }
+        }
+        let hit = (from..n).find(|&at| starts_with(at, pat));
+        let mut memo = memo.borrow_mut();
+        memo.retain(|m| m.0 != pat);
+        memo.push((pat, from, hit));
+        hit
     };
     let mut out: Vec<(String, bool)> = Vec::new();
     let mut plain = String::new();
@@ -1544,11 +1570,10 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
 
     let mut i = 0;
     while i < n {
-        let rest: String = chars[i..].iter().collect();
         // A hyperlink span (not an image): the whole `[text](url)` is one item.
         // The URL may itself contain balanced parentheses (`/Duck_(film)`),
         // so the closing `)` is found by paren depth, not first match.
-        if chars[i] == '[' && !rest.starts_with("[](") {
+        if chars[i] == '[' && !starts_with(i, "[](") {
             // The label may itself contain balanced brackets (`[[ 1 ]](#ref)`
             // has label `[ 1 ]`), but an *unbalanced* `[` means this bracket is
             // plain text preceding a real link (`[ [*note*](url) ]`).
@@ -1620,7 +1645,7 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
         // A formatted span; longest markers first.
         let mut matched = false;
         for marker in ["***", "**", "*", "~~"] {
-            if rest.starts_with(marker) {
+            if starts_with(i, marker) {
                 let mlen = marker.chars().count();
                 if let Some(end) = find(i + mlen, marker) {
                     // A whitespace-only span (`* *` from a literal asterisk in
@@ -1646,7 +1671,7 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
         }
         // A literal `$$` inside running text is not an inline formula: copy it
         // through as plain characters.
-        if rest.starts_with("$$") {
+        if starts_with(i, "$$") {
             plain.push_str("$$");
             i += 2;
             continue;
@@ -3204,6 +3229,40 @@ pub use window::{parse_sections, parse_sections_with_stack, Section, WindowChunk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The inline splitter is linear in the paragraph: it rebuilt the rest
+    /// of the text as a `String` at every character, so a patent's sequence
+    /// listing (`ipg07997973.xml`, one 100 000-character paragraph) took
+    /// minutes to chunk — and a text of openers that never close searched to
+    /// the end once per opener.
+    #[test]
+    fn a_long_paragraph_splits_in_linear_time() {
+        let started = std::time::Instant::now();
+        let long = "acgt tgca ".repeat(40_000);
+        let segs = inline_segments_tagged(&long, &[]);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].0.len(), long.len());
+        // Openers without a closer: brackets, emphasis and dollar signs.
+        for opener in ["[", "*", "**", "~~", "$x "] {
+            let text = opener.repeat(60_000);
+            let segs = inline_segments_tagged(&text, &[]);
+            let joined: String = segs.iter().map(|s| s.0.as_str()).collect();
+            assert_eq!(joined.len(), text.len(), "{opener:?} lost text");
+        }
+        // The spans are still found, at any distance.
+        let spaced = format!(
+            "**bold** {}[a](https://e.org) $x$ tail",
+            "word ".repeat(20_000)
+        );
+        let segs = inline_segments_tagged(&spaced, &[]);
+        let marked: Vec<&str> = segs.iter().filter(|s| !s.1).map(|s| s.0.as_str()).collect();
+        assert_eq!(marked, ["**bold**", "[a](https://e.org)", "$$x$$"]);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
 
     /// A whitespace "tokenizer" for algorithm tests.
     struct WordTok(usize);
