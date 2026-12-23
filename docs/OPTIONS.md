@@ -2,8 +2,8 @@
 
 Every way of driving docling.rs — the `docling-rs` CLI, `docling-rs serve` /
 `docling-serve` (query string, JSON body or multipart text parts), the
-Python `docling_rs.DocumentConverter`, the Node `docling.rs` package, the C
-ABI (`docling-ffi`), the wasm module (`convert_with_options`) and the MCP
+Python `docling_rs.DocumentConverter`, the Node `docling.rs` package, the
+Kotlin `docling-kt` builder, the C ABI (`docling-ffi`), the wasm module (`convert_with_options`) and the MCP
 server's `convert` tool (`options`, #669) — speaks
 the same conversion options: the fields of
 [`docling::ConvertOptions`](../crates/docling/src/options.rs) (#577).
@@ -14,13 +14,14 @@ input shape. The engine defaults are defined once too, in
 default on every surface.
 
 The **wire** column is the JSON key (serve, C ABI, wasm) and the Rust field;
-the CLI flag is `--` + the name with `_` → `-`, the Node option is the name
-in camelCase, the Python keyword argument is the name itself — except where
+the CLI flag is `--` + the name with `_` → `-`, the Node option and the
+Kotlin property are the name in camelCase, the Python keyword argument is the name itself — except where
 the table says otherwise. The inventory test
 (`crates/docling/tests/options_inventory.rs`) holds every surface's
 documentation to this table, and the table to the struct: an option added
 to `ConvertOptions` fails CI until it is a flag, a request option, a kwarg,
-a property of the Node option objects and a row here.
+a property of the Node option objects and of the Kotlin builder, and a row
+here.
 
 What is *not* in the set: how and where to emit the result (`to`, the image
 mode, `pandoc_api_version`, the chunker settings). Those depend on what the

@@ -1,8 +1,8 @@
 //! The option inventory (#577): every field of [`docling::ConvertOptions`]
 //! is documented on every surface that exposes it, in that surface's own
 //! spelling — the CLI help, docling-serve's OpenAPI document, the Python
-//! wrapper's keyword arguments, the Node TypeScript declarations, the C ABI
-//! README and the central table `docs/OPTIONS.md`. [`docling::OPTIONS`] says
+//! wrapper's keyword arguments, the Node TypeScript declarations, the Kotlin
+//! option builder, the C ABI README and the central table `docs/OPTIONS.md`. [`docling::OPTIONS`] says
 //! where a surface spells an option differently or does not have it, with
 //! the reason next to the row; the struct and that table are checked against
 //! each other in the library's own unit tests. A field added to the struct
@@ -150,6 +150,19 @@ fn node_option_objects_declare_every_option() {
             ));
         }
         (!missing.is_empty()).then(|| missing.join("\n"))
+    });
+}
+
+/// Every option is a property of the Kotlin builder, in camelCase — the
+/// builder derives the wire name back from it, so the two cannot disagree.
+/// `skip_ocr` is `no_ocr` under its pre-2.0 name, which Kotlin never had.
+#[test]
+fn kotlin_builder_has_every_option() {
+    let src = read("crates/docling-kt/src/main/kotlin/ai/docling/rs/ConvertOptions.kt");
+    each_option(|o| {
+        let property = camel_case(o.name);
+        (o.name != "skip_ocr" && !src.contains(&format!("    public var {property}: ")))
+            .then(|| format!("docling-kt ConvertOptionsBuilder lacks {property}"))
     });
 }
 

@@ -443,6 +443,7 @@ One engine, several front doors, the same options and outputs everywhere.
 | Python | [`docling-rs`](./crates/docling-py/README.md): docling's, MarkItDown's, Marker's and MinerU's APIs | `pip install docling-rs` (`docling-rs-cuda`) |
 | LangChain / LlamaIndex | [`DoclingLoader`](./crates/docling-py/README.md#langchain) (langchain-docling's API) · [`DoclingReader`](./crates/docling-py/README.md#llamaindex) (llama-index-readers-docling's API) | `pip install langchain-docling-rs` · `pip install llama-index-readers-docling-rs` |
 | the browser / Tauri / a PWA | [`docling.rs-wasm`](./crates/docling-wasm/README.md), fully client-side | `npm i docling.rs-wasm` |
+| Kotlin | [`docling-kt`](./crates/docling-kt/README.md): coroutines, progress as a `Flow`, typed options | built from source (not on Maven Central yet) |
 | C, C++, C#, Go, Java, Swift, Zig | [`docling-ffi`](./crates/docling-ffi/README.md): one `docling.h` | release archives `docling-ffi-<tag>-<target>` |
 
 **Rust** when you're already in Cargo; the **CLI** for scripts and batch jobs;
@@ -546,7 +547,7 @@ The declarative converters and the PDF text layer compile to WebAssembly:
 client-side** — no server, a ~3.4 MB gzipped module, optional in-browser OCR.
 Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.md).
 
-## Node.js, Python and C
+## Node.js, Python, Kotlin and C
 
 - **Node.js / Bun** — [`docling.rs`](./crates/docling-node/README.md) on npm, a
   prebuilt N-API addon: sync and async conversion, streaming, chunking, ZIP
@@ -555,6 +556,8 @@ Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.
   (`docling-rs-cuda` for NVIDIA): docling's `DocumentConverter` with a genuine
   docling-core `DoclingDocument`, MarkItDown's API, and the LangChain,
   AutoGen and Microsoft Agent Framework integrations.
+- **Kotlin** — [`docling-kt`](./crates/docling-kt/README.md), a coroutine API over
+  the C ABI for JDK 17+.
 - **C ABI** — [`docling-ffi`](./crates/docling-ffi/README.md): one library and
   one `docling.h` for C, C++, C#/.NET, Go, Java, Swift and Zig, prebuilt in
   every published release.
