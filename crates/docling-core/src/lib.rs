@@ -64,7 +64,7 @@ pub use fallback::FormattingFallback;
 pub use html::to_html_with_picture_refs;
 pub use json::{code_language_label, text_char_len};
 #[doc(hidden)]
-pub use json::{tree_table_grid, TreeGridCell};
+pub use json::{tree_table_grid, TreeGrid, TreeGridCell};
 pub use labels::DocItemLabel;
 pub use latex::escape_latex;
 pub use limits::LimitExceeded;

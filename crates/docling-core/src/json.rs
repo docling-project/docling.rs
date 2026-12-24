@@ -878,44 +878,61 @@ pub(crate) fn raw_table_data(t: &Table) -> TableData {
 #[doc(hidden)]
 pub struct TreeGridCell {
     /// The covering cell's anchor: `(row, col)` itself unless a span reaches
-    /// here from the left or from above.
-    pub start_row: usize,
-    pub start_col: usize,
+    /// here from the left or from above. `None` where the JSON grid holds
+    /// `null` — a position of a table without first-class cells that no
+    /// cell was derived for.
+    pub anchor: Option<(usize, usize)>,
+    /// docling's empty filler: no cell covers the position.
+    pub filler: bool,
     pub text: String,
     pub column_header: bool,
     pub row_header: bool,
 }
 
+/// A tree table as docling's `TableData` describes it ([`tree_table_grid`]).
+#[doc(hidden)]
+pub struct TreeGrid {
+    /// Row-major: each cell at every position it covers.
+    pub rows: Vec<Vec<TreeGridCell>>,
+    /// The anchors of `table_cells` — the cells a `RichTableCell`'s `ref`
+    /// can sit on.
+    pub anchors: Vec<(usize, usize)>,
+}
+
 /// The grid docling's `TableData` holds for a tree's table — each cell at
 /// every position it covers, an empty filler where none does — without the
 /// JSON around it: what a backend lowering its tree to the flat nodes
-/// (#1426) reads a table from. `None` for a table without first-class
-/// cells, whose JSON grid is derived differently.
+/// (#1426) reads a table from.
 #[doc(hidden)]
-pub fn tree_table_grid(t: &Table) -> Option<Vec<Vec<TreeGridCell>>> {
-    if t.cells.as_ref().is_none_or(Vec::is_empty) {
-        return None;
-    }
+pub fn tree_table_grid(t: &Table) -> TreeGrid {
     let data = raw_table_data(t);
     let (rows, cols) = data.dims();
-    Some(
-        (0..rows)
-            .map(|r| {
-                (0..cols)
-                    .map(|c| {
-                        let pos = data.at(r, c);
-                        TreeGridCell {
-                            start_row: pos.start_row,
-                            start_col: pos.start_col,
-                            text: pos.text.to_string(),
-                            column_header: pos.column_header,
-                            row_header: pos.row_header,
-                        }
-                    })
-                    .collect()
-            })
+    let rows = (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let slot = data.grid[r * cols + c];
+                    let pos = data.at(r, c);
+                    TreeGridCell {
+                        anchor: (!matches!(slot, GridSlot::Null))
+                            .then_some((pos.start_row, pos.start_col)),
+                        filler: matches!(slot, GridSlot::Filler),
+                        text: pos.text.to_string(),
+                        column_header: pos.column_header,
+                        row_header: pos.row_header,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    TreeGrid {
+        rows,
+        anchors: data
+            .cells
+            .iter()
+            .map(|c| (c.start_row, c.start_col))
             .collect(),
-    )
+    }
 }
 
 impl TableData {

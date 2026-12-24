@@ -82,7 +82,6 @@ pub(crate) mod macwp;
 pub(crate) mod markdown;
 mod mathml;
 mod mc;
-mod md_lower;
 mod md_tree;
 pub(crate) mod media;
 pub(crate) mod mediawiki;
@@ -122,6 +121,7 @@ mod styled;
 pub(crate) mod svg;
 mod symbol_fonts;
 pub mod text;
+mod tree_lower;
 #[cfg(feature = "youtube")]
 pub mod youtube;
 // DjVu (#434): pure-Rust decode via `djvu-rs`, so it builds everywhere,

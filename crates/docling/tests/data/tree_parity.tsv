@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 131 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 103 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -50,31 +50,6 @@ docx/unit_test_headers_numbered.docx	tex,typst
 docx/word6_tables.docx	layers,typst,chunks
 docx/word95_structures.docx	layers,typst,chunks
 docx/word_sample.docx	layers
-html/cp1251_meta_charset.html	layers
-html/example_06.html	layers
-html/formatting.html	layers,chunks
-html/html_code_snippets.html	layers
-html/html_description_list.html	layers,tex
-html/html_heading_in_p.html	layers,typst,chunks
-html/html_inline_group_in_table_cell.html	layers,typst,chunks
-html/html_nested_block_in_list_item.html	md,strict,layers,text,tex,typst,chunks
-html/html_rich_table_cells.html	md,strict,layers,text,tex,typst,chunks
-html/hyperlink_02.html	layers
-html/hyperlink_03.html	tex
-html/hyperlink_05.html	md,strict,layers,tex,typst,chunks
-html/hyperlink_06.html	layers
-html/kvp_data_example.html	md,strict,layers,text,tex,typst,chunks,doclang
-html/latin1_no_charset.html	layers
-html/pandoc_inlines.html	md,strict,layers,tex,typst,chunks
-html/pii_sample.html	layers
-html/table_02.html	text,tex,typst,chunks
-html/table_03.html	tex,typst,chunks
-html/table_04.html	tex,typst,chunks
-html/table_05.html	tex,typst,chunks
-html/table_06.html	tex,typst,chunks
-html/table_with_heading_02.html	md,strict,layers,text,tex,typst,chunks
-html/wiki_duck.html	md,strict,layers,text,tex,typst,chunks
-html_chandra/chandra_simple.html	text,tex,typst,chunks
 iwork/one_slide.key	doclang
 iwork/two_sheets.numbers	doclang
 jats/elife-56337.nxml	layers,chunks
@@ -91,9 +66,6 @@ keynote/keynote_iwork09_textboxes.key	doclang
 md/data_uri_images.md	md,strict,layers,text,tex,typst,chunks
 md/escaped_characters.md	md,strict,layers,text,tex,typst,chunks
 md/signature_stamp_01.md	md,strict,layers,text,tex,typst,chunks
-mhtml/cookbook_chicken_tikka-wikibooks.mhtml	md,strict,layers,text,tex,typst,chunks
-mhtml/example.mhtml	layers
-mhtml/example_saved.mhtml	layers
 numbers/numbers_2013.numbers	typst,doclang
 numbers/numbers_cell_fills.numbers	tex,typst,doclang
 numbers/numbers_cell_pictures.numbers	tex,typst,doclang

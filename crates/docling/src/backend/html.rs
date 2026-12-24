@@ -19,6 +19,7 @@
 //! cascade) visibility suppression, and the rich per-cell table provenance the
 //! Python backend computes.
 
+use docling_core::tree::TreeFlavor;
 use docling_core::{CaptionParent, ContentLayer, DoclingDocument, InlineRun, Node, Script, Table};
 use scraper::{ElementRef, Html, Node as HtmlNode, Selector};
 
@@ -172,25 +173,56 @@ pub(crate) fn convert_html_opts(
     add_title: bool,
 ) -> DoclingDocument {
     let mut doc = DoclingDocument::new(name);
-    let flattened = append_fragment_with(html, &mut doc.nodes, images, infer_furniture, add_title);
-    // The flat nodes above drive Markdown / DocLang / LaTeX; the JSON export
-    // takes docling's item tree, built by a call-for-call port of upstream's
-    // walk ([`super::html_tree`]) so the JSON structure — heading nesting,
-    // inline groups, rich cells, content layers, item numbering — is
-    // upstream's. A page past the depth cap has no tree (its DOM is never
-    // walked); the notice says so (#912).
-    match flattened {
-        Some(notice) => doc.notices.push(notice),
+    // A page nested past the depth cap is read as flat text and has no tree
+    // — its DOM is never walked; the notice says so (#912).
+    if !nesting_estimate_within(html, max_dom_depth()) {
+        doc.notices.extend(flatten_unparsed(html, &mut doc.nodes));
+        return doc;
+    }
+    let parsed = parse_html_document(html);
+    if !within_depth_limit(document_root(&parsed), MAX_DOM_DEPTH) {
+        doc.notices.extend(append_parsed(
+            &parsed,
+            &mut doc.nodes,
+            images,
+            infer_furniture,
+            add_title,
+        ));
+        return doc;
+    }
+    // One walk (#1426): docling's item tree — a call-for-call port of
+    // upstream's walk ([`super::html_tree`]), so the JSON structure is
+    // upstream's — and the flat nodes Markdown / LaTeX / Typst / the chunkers
+    // read lowered from it ([`super::tree_lower`]), so the two descriptions
+    // of the page cannot drift apart. A tree that lowering does not read (a
+    // classified picture) keeps the flat walk of the same parse.
+    prefetch_images(&parsed, images);
+    let mut tree = super::html_tree::build_tree(&parsed, images, infer_furniture, add_title);
+    tree.flavor = TreeFlavor::Html;
+    match super::tree_lower::nodes(&tree, TreeFlavor::Html) {
+        Some(nodes) => doc.nodes = nodes,
         None => {
-            let parsed = parse_html_document(html);
-            doc.tree = Some(super::html_tree::build_tree(
-                &parsed,
-                images,
-                infer_furniture,
-                add_title,
-            ));
+            append_parsed(&parsed, &mut doc.nodes, images, infer_furniture, add_title);
         }
     }
+    doc.tree = Some(tree);
+    doc
+}
+
+/// The flat walk alone, for HTML that becomes part of another document's
+/// nodes — a feed item, an email body: no tree is built, and the nodes are
+/// the structured ones (`InlineGroup`, caption links) a document without a
+/// tree is exported from.
+pub(crate) fn convert_html_flat(
+    name: &str,
+    html: &str,
+    images: &dyn ImageResolver,
+    infer_furniture: bool,
+    add_title: bool,
+) -> DoclingDocument {
+    let mut doc = DoclingDocument::new(name);
+    let flattened = append_fragment_with(html, &mut doc.nodes, images, infer_furniture, add_title);
+    doc.notices.extend(flattened);
     doc
 }
 
@@ -318,13 +350,56 @@ fn append_fragment_with(
     // flattened it anyway. Estimate the nesting first with a linear tag scan
     // and, past the limit, emit the page's text without building a DOM.
     if !nesting_estimate_within(html, max_dom_depth()) {
-        let text = normalize_ws(&strip_tags(html));
-        if !text.is_empty() {
-            out.push(Node::Paragraph { text });
-        }
-        return Some(depth_notice());
+        return flatten_unparsed(html, out);
     }
-    let parsed = parse_html_document(html);
+    append_parsed(
+        &parse_html_document(html),
+        out,
+        images,
+        infer_furniture,
+        add_title,
+    )
+}
+
+/// A page past the nesting estimate, as its text: no DOM is built.
+fn flatten_unparsed(html: &str, out: &mut Vec<Node>) -> Option<docling_core::Notice> {
+    let text = normalize_ws(&strip_tags(html));
+    if !text.is_empty() {
+        out.push(Node::Paragraph { text });
+    }
+    Some(depth_notice())
+}
+
+/// `<body>`, or the root element for a fragment.
+fn document_root(parsed: &Html) -> ElementRef<'_> {
+    parsed
+        .select(cached_selector!("body"))
+        .next()
+        .unwrap_or_else(|| parsed.root_element())
+}
+
+/// Warm remote-image fetches concurrently before a serial walk: a real web
+/// page carries dozens of `<img>`, and fetching them one at a time during
+/// the walk dominates wall-clock. The walk resolves the same strings,
+/// hitting the now-warm cache.
+fn prefetch_images(parsed: &Html, images: &dyn ImageResolver) {
+    let srcs: Vec<String> = document_root(parsed)
+        .select(cached_selector!("img"))
+        .filter_map(|img| img_src(img.value()))
+        .collect();
+    if !srcs.is_empty() {
+        images.prefetch(&srcs);
+    }
+}
+
+/// The flat walk of a parsed page ([`append_fragment_with`]).
+fn append_parsed(
+    parsed: &Html,
+    out: &mut Vec<Node>,
+    images: &dyn ImageResolver,
+    infer_furniture: bool,
+    add_title: bool,
+) -> Option<docling_core::Notice> {
     // The document `<title>` is docling's furniture-layer title heading — it
     // precedes the body content and is excluded from Markdown (the JSON gets
     // it from the item tree, `html_tree`). Fragments (e.g. Markdown-embedded
@@ -346,8 +421,7 @@ fn append_fragment_with(
     let start = out.len();
     let mut flattened = None;
     // Prefer <body>; fall back to the root element for fragments.
-    let body = parsed.select(cached_selector!("body")).next();
-    let root = body.unwrap_or_else(|| parsed.root_element());
+    let root = document_root(parsed);
     // The block/inline DOM walkers below recurse on nesting depth. A crafted
     // document with tens of thousands of nested elements (trivial to author,
     // also reachable through EPUB and Markdown-embedded HTML) would overflow
@@ -356,17 +430,7 @@ fn append_fragment_with(
     // can't overflow); past it, fall back to the flattened text so the
     // document still yields content without descending the pathological tree.
     if within_depth_limit(root, MAX_DOM_DEPTH) {
-        // Warm remote-image fetches concurrently before the serial walk: a real
-        // web page carries dozens of `<img>`, and fetching them one-at-a-time
-        // during the walk dominates wall-clock. Collect every image src up front
-        // (the walk resolves the same strings, hitting the now-warm cache).
-        let srcs: Vec<String> = root
-            .select(cached_selector!("img"))
-            .filter_map(|img| img_src(img.value()))
-            .collect();
-        if !srcs.is_empty() {
-            images.prefetch(&srcs);
-        }
+        prefetch_images(parsed, images);
         walk_block(root, out, 0, Fmt::default(), images);
     } else {
         let text = normalize_ws(&root.text().collect::<String>());
@@ -2714,15 +2778,20 @@ fn serialize_run(text: &str, fmt: Fmt, hyperlink: Option<&str>) -> String {
     res
 }
 
-fn extract_pre(pre: ElementRef) -> (Option<String>, String) {
-    let mut language = pre
-        .select(cached_selector!("code"))
+/// A `<pre>`'s language as its highlighter class names it
+/// (`language-rust` on the `<code>` inside it, else on the `<pre>`): what
+/// the flat nodes' code block carries, where the item tree's holds
+/// docling's label for it (`Rust`).
+pub(super) fn pre_class_language(pre: ElementRef) -> Option<String> {
+    pre.select(cached_selector!("code"))
         .next()
         .and_then(|code| code.value().attr("class").map(str::to_string))
-        .and_then(|c| lang_from_class(&c));
-    if language.is_none() {
-        language = pre.value().attr("class").and_then(lang_from_class);
-    }
+        .and_then(|c| lang_from_class(&c))
+        .or_else(|| pre.value().attr("class").and_then(lang_from_class))
+}
+
+fn extract_pre(pre: ElementRef) -> (Option<String>, String) {
+    let language = pre_class_language(pre);
     // Each `<br>` is a newline (#769), the spaces beside it kept (#1178).
     let mut text = String::new();
     for node in pre.descendants() {
@@ -4391,8 +4460,10 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(caption.as_deref(), Some("Img cap"));
-                    // An image caption is `add_text`'s default parent, the body.
-                    assert_eq!(*caption_parent, CaptionParent::Body);
+                    // A picture's caption hangs under the picture
+                    // (docling#5272): the item tree's parent, which the
+                    // nodes are lowered from. The flat walk said `Body`.
+                    assert_eq!(*caption_parent, CaptionParent::Item);
                 }
                 _ => {}
             }
@@ -4518,6 +4589,152 @@ mod tests {
     fn nested_lists() {
         let doc = convert("<ul><li>one<ul><li>one-a</li></ul></li><li>two</li></ul>");
         assert_eq!(doc.export_to_markdown(), "- one\n    - one-a\n- two\n");
+    }
+
+    /// The node-reading exports of a document, all layers included.
+    fn node_exports(doc: &DoclingDocument) -> Vec<(&'static str, String)> {
+        let chunks: String = docling_core::chunker::HierarchicalChunker
+            .chunk(doc)
+            .iter()
+            .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
+            .collect();
+        let layers = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            traverse_pictures: true,
+            ..Default::default()
+        };
+        vec![
+            ("md", doc.export_to_markdown()),
+            ("strict", doc.export_to_markdown_with(true)),
+            ("layers", doc.export_to_markdown_with_options(&layers).0),
+            ("text", doc.export_to_text()),
+            ("tex", doc.export_to_latex()),
+            ("typst", doc.export_to_typst()),
+            ("chunks", chunks),
+        ]
+    }
+
+    /// The page by its one walk, and with the flat walk's nodes in their
+    /// place.
+    fn one_walk_and_flat(html: &str) -> (DoclingDocument, DoclingDocument) {
+        let mut one = convert_html("t", html, &NoFetch);
+        let mut flat = one.clone();
+        flat.nodes.clear();
+        append_fragment(html, &mut flat.nodes, &NoFetch);
+        one.derive_table_cells();
+        flat.derive_table_cells();
+        (one, flat)
+    }
+
+    /// #1426: an HTML page's nodes are lowered from its item tree — one walk
+    /// — and print what the flat walk, which built them until now and still
+    /// does for a fragment spliced into another document, prints: Markdown
+    /// (body and all layers), plain text, LaTeX, Typst and the chunks, on
+    /// every HTML fixture. One difference, in the furniture layer alone: the
+    /// tree has a search box's placeholder text, which the flat walk never
+    /// read.
+    #[test]
+    fn the_tree_lowers_to_what_the_flat_walk_builds() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut pages = Vec::new();
+        for dir in [
+            "tests/data/html/sources",
+            "crates/docling/tests/data/html/sources",
+        ] {
+            for entry in std::fs::read_dir(root.join(dir))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "html") {
+                    pages.push(path);
+                }
+            }
+        }
+        pages.sort();
+        assert!(pages.len() > 30, "HTML fixtures moved? {}", pages.len());
+        let mut failures = Vec::new();
+        for path in &pages {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let html = decode_html_bytes(&std::fs::read(path).unwrap()).into_owned();
+            let (one, flat) = one_walk_and_flat(&html);
+            // The lowering was taken: no silent way back to the flat walk.
+            let tree = one.tree.as_ref().expect("a tree");
+            assert!(
+                crate::backend::tree_lower::nodes(tree, TreeFlavor::Html).is_some(),
+                "{name}: not lowered from its tree"
+            );
+            for ((kind, a), (_, b)) in node_exports(&flat).iter().zip(&node_exports(&one)) {
+                if a == b {
+                    continue;
+                }
+                if (name.as_ref(), *kind) == ("wiki_duck.html", "layers") {
+                    assert!(b.contains("Search Wikipedia") && !a.contains("Search Wikipedia"));
+                    continue;
+                }
+                failures.push(format!("{name} [{kind}]"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// The lowering walks 256 levels of items, as the docling-JSON reader
+    /// does; a page nested deeper keeps the flat walk rather than lose what
+    /// lies below. (On a thread with room for the walks themselves: a debug
+    /// build's frames outgrow a test thread's 2 MB at this depth.)
+    #[test]
+    fn a_page_nested_past_the_lowering_keeps_its_content() {
+        let check = || {
+            let depth = 300;
+            let html = format!(
+                "{}deepest{}",
+                "<ul><li>level".repeat(depth),
+                "</li></ul>".repeat(depth)
+            );
+            let doc = convert_html("t", &html, &NoFetch);
+            let tree = doc.tree.as_ref().expect("a tree");
+            assert!(crate::backend::tree_lower::nodes(tree, TreeFlavor::Html).is_none());
+            assert!(doc.export_to_markdown().contains("deepest"));
+        };
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(check)
+            .expect("a thread")
+            .join()
+            .expect("the page converts");
+    }
+
+    /// Where the two walks said different things, the tree — docling's own
+    /// walk, which the JSON always showed — now speaks for the Markdown too.
+    #[test]
+    fn what_the_tree_says_where_the_flat_walk_differed() {
+        let md = |html: &str| {
+            let (one, flat) = one_walk_and_flat(html);
+            (one.export_to_markdown(), flat.export_to_markdown())
+        };
+        // Checkbox items of one list are the lines of that list, as
+        // docling-core serializes a list group's children; the flat walk
+        // set each apart as a block of its own.
+        let (one, flat) = md("<ul><li><input type=\"checkbox\"> Small</li>\
+             <li><input type=\"checkbox\" checked> Large</li></ul>");
+        assert_eq!(one, "- [ ] Small\n- [x] Large\n");
+        assert_eq!(flat, "- [ ] Small\n\n- [x] Large\n");
+        // A relative link is docling's reading of it — a path through
+        // `pathlib.Path` — as in the JSON's `hyperlink`.
+        let (one, flat) = md("<p>See <a href=\"./docs/\">the docs</a>.</p>");
+        assert_eq!(one, "See [the docs](docs).\n");
+        assert_eq!(flat, "See [the docs](./docs/).\n");
+        // Each run carries its own markers, as docling-core's serializer
+        // writes an inline group; the flat walk merged neighbours.
+        let (one, flat) = md("<p><b>A</b> <b>B</b> c</p>");
+        assert_eq!(one, "**A** **B** c\n");
+        assert_eq!(flat, "**A B** c\n");
+        // Two `<br>` in a row end the paragraph (docling's
+        // `split_by_newline`); the flat walk repeated the first part.
+        let (one, _) =
+            md("<table><tr><td>First<br><br>Second <b>x</b></td><td>y</td></tr></table>");
+        assert!(one.contains("| First  Second **x**"), "{one}");
     }
 
     #[test]

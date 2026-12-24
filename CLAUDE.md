@@ -367,23 +367,30 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
 - A document with an item tree is described twice — the flat `Node` stream
   (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
   DocLang) — and several backends walk their input twice to build them
-  (HTML, DOCX, ODF, DocLang; Markdown under `strict` or with raw HTML).
-  #1426 retires the flat walks: a backend builds its tree and takes its
-  nodes from `backend/lower.rs` (`nodes_of`: the tree lowered through the
-  docling-JSON reader — Box Note works this way) or, since the JSON
-  `Value` in between cost a large Markdown file 5× its conversion, from a
-  walk of the tree itself: `backend/md_lower.rs` for default-mode Markdown
-  (the reader's walk over the part of the model Markdown uses, keeping
-  Markdown's own markup; `None` for a tree it does not read, and the flat
-  walk takes over — `markdown.rs`'s
-  `the_tree_lowers_to_what_the_flat_walk_builds` and
-  `every_markdown_tree_in_the_repository_lowers_from_the_tree` hold it).
-  What docling's model has no field for rides on `TreeItem`
-  (`language_hint`, `href_source`); a construct `md_tree.rs` learns to
-  build must be one `md_lower.rs` reads.
-  `backend/tree_parity.rs` holds the distance: every
-  tree-bearing fixture's node-reading exports, rendered from its nodes and
-  from the lowering, with the ones that differ listed in
+  (DOCX, ODF, DocLang; Markdown under `strict` or with raw HTML). #1426
+  retires the flat walks: a backend builds its tree and takes its nodes
+  from a walk of that tree, `backend/tree_lower.rs` — the docling-JSON
+  reader's walk read off the tree (through the tree's JSON, as
+  `backend/lower.rs` did at first, a large Markdown file cost 5× its
+  conversion). `ItemTree::flavor` says what the nodes keep beyond docling's
+  model: `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
+  `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to
+  the JSON path on every tree-bearing fixture), `Markdown` keeps the
+  source's markup, `Html` what the HTML flat walk's nodes carried (inline
+  groups, furniture as layered nodes, cell blocks, caption links). `None`
+  for a tree the walk does not read, and the flat walk (Markdown, HTML) or
+  the JSON path takes over. The flat HTML walk (`html.rs`) stays for
+  fragments spliced into a document without a tree — feed items, email
+  bodies, Markdown's raw HTML (`convert_html_flat`, `append_fragment`).
+  Tests named `the_tree_lowers_to_what_the_flat_walk_builds`
+  (`markdown.rs`, `html.rs`) hold a switched backend to its flat walk, and
+  `what_the_tree_says_where_the_flat_walk_differed` pins what changed. A
+  construct `md_tree.rs` / `html_tree.rs` learns to build must be one
+  `tree_lower.rs` reads; what docling's model has no field for rides on
+  `TreeItem` (`language_hint`, `href_source`).
+  `backend/tree_parity.rs` holds the distance of the backends not switched
+  yet: every tree-bearing fixture's node-reading exports, rendered from its
+  nodes and from the lowering, with the ones that differ listed in
   `crates/docling/tests/data/tree_parity.tsv` — a ratchet both ways (a new
   difference is a drift between two walks; `DOCLING_RS_REGEN=1 cargo test -p
   docling --lib tree_parity` records one that closed).

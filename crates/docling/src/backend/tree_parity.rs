@@ -121,12 +121,25 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
         .document;
     let lowered = super::lower::nodes_of(&mut doc)?;
     let flat = exports(&doc);
+    let flat_nodes = std::env::var_os("TREE_PARITY_DUMP")
+        .map(|_| format!("{:#?}", doc.nodes))
+        .unwrap_or_default();
     let mut twin = doc;
     twin.nodes = lowered;
     // What the converter's finishing pass did to the flat tables.
     twin.derive_table_cells();
     let tree = exports(&twin);
     let dump = std::env::var_os("TREE_PARITY_DUMP").map(PathBuf::from);
+    if let Some(dir) = &dump {
+        // The two node lists themselves, to look at a difference.
+        let stem = dir.join(key.replace('/', "__"));
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(format!("{}.flat-nodes", stem.display()), flat_nodes);
+        let _ = std::fs::write(
+            format!("{}.tree-nodes", stem.display()),
+            format!("{:#?}", twin.nodes),
+        );
+    }
     Some(
         flat.into_iter()
             .zip(tree)
@@ -218,5 +231,90 @@ fn the_nodes_and_the_tree_differ_only_where_recorded() {
          lowering) to look at; a `gone` one is progress to record with \
          DOCLING_RS_REGEN=1:\n{}",
         report.join("\n")
+    );
+}
+
+/// How the tree walk ([`super::tree_lower`]) lowers a fixture, against the
+/// lowering through the JSON: `None` out of scope, `Ok(true)` the same
+/// nodes, `Ok(false)` a tree the walk does not read, `Err` where they
+/// differ.
+fn walked(path: &Path) -> Option<Result<bool, String>> {
+    let source = SourceDocument::from_file(path).ok()?;
+    if matches!(
+        source.format,
+        InputFormat::Pdf
+            | InputFormat::Image
+            | InputFormat::Audio
+            | InputFormat::Video
+            | InputFormat::MetsGbs
+            | InputFormat::Djvu
+    ) {
+        return None;
+    }
+    let mut doc = DocumentConverter::new().convert(source).ok()?.document;
+    // As the reader reads it, whatever the tree's own flavor: a Markdown
+    // or HTML document's nodes keep more than the reader's, by design.
+    let Some(walk) = super::lower::walked_as(&doc, docling_core::tree::TreeFlavor::Docling) else {
+        return Some(Ok(false));
+    };
+    let json = super::lower::nodes_through_json(&mut doc)?;
+    if walk == json {
+        return Some(Ok(true));
+    }
+    let k = walk
+        .iter()
+        .zip(&json)
+        .position(|(a, b)| a != b)
+        .unwrap_or(walk.len().min(json.len()));
+    Some(Err(format!(
+        "{} nodes against {}, the first difference at {k}:\n  walk: {:?}\n  json: {:?}",
+        walk.len(),
+        json.len(),
+        walk.get(k),
+        json.get(k)
+    )))
+}
+
+/// The walk of the tree is the docling-JSON reader's walk: on every
+/// tree-bearing fixture it lowers to the nodes the tree's JSON reads back
+/// as, or says it does not read the tree (provenance, footnotes, a
+/// classified picture, a track — the JSON's turn then).
+#[test]
+fn the_tree_walk_lowers_to_what_the_json_reader_reads() {
+    use rayon::prelude::*;
+    let mut fixtures = fixtures();
+    if let Ok(only) = std::env::var("TREE_PARITY_ONLY") {
+        fixtures.retain(|(key, _)| key.contains(only.as_str()));
+    }
+    let results: Vec<(String, Result<bool, String>)> = fixtures
+        .par_iter()
+        .filter_map(|(key, path)| Some((key.clone(), walked(path)?)))
+        .collect();
+    let differ: Vec<String> = results
+        .iter()
+        .filter_map(|(key, r)| Some(format!("{key}: {}", r.as_ref().err()?)))
+        .collect();
+    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
+    let unread: Vec<&str> = results
+        .iter()
+        .filter(|(_, r)| *r == Ok(false))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    if std::env::var_os("TREE_PARITY_ONLY").is_some() {
+        println!(
+            "{} walked, not read: {unread:?}",
+            results.len() - unread.len()
+        );
+        return;
+    }
+    let read = results.len() - unread.len();
+    println!(
+        "{read} walked, {} through the JSON: {unread:?}",
+        unread.len()
+    );
+    assert!(
+        read > 150,
+        "the walk reads only {read} of {} trees",
+        results.len()
     );
 }

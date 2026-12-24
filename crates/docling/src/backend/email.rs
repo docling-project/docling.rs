@@ -223,7 +223,7 @@ impl EmailBackend {
             // docling's `_convert_html_part` options (no title, no inferred
             // furniture), as on the paragraph path.
             let html_doc =
-                super::html::convert_html_opts("email-body.html", &html, &resolver, false, false);
+                super::html::convert_html_flat("email-body.html", &html, &resolver, false, false);
             if html_doc
                 .nodes
                 .iter()
@@ -679,7 +679,7 @@ fn body_paragraphs(
     }
     let mut out = Vec::new();
     for html in &parts.html {
-        let html_doc = super::html::convert_html_opts(
+        let html_doc = super::html::convert_html_flat(
             "email-body.html",
             html,
             &super::images::NoFetch,

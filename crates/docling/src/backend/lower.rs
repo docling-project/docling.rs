@@ -4,7 +4,8 @@
 //! Markdown, LaTeX, Typst and plain-text serializers and the chunkers read,
 //! and docling's item tree, which the JSON export — and HTML, Pandoc and
 //! DocLang with it — serializes. Most backends that build a tree build the
-//! nodes too, several of them (HTML, DOCX, Markdown, ODF, DocLang) by walking
+//! nodes too, several of them (DOCX, ODF, DocLang — and HTML and Markdown,
+//! until they switched) by walking
 //! the input a second time, and two walks drift: text one keeps and the other
 //! loses, a heading placed differently, a list numbered by one and not the
 //! other. Each such drift is a bug somebody reports from one export.
@@ -18,13 +19,14 @@
 //!
 //! The JSON in between is a `serde_json::Value` of the whole document: fine
 //! for a note, five times the cost of the conversion for a large Markdown
-//! file (`docs/PERFORMANCE.md`). So the first backend switched for good has
-//! its lowering read the tree itself — [`super::md_lower`], which is this
-//! reader's walk over the part of the model Markdown uses, and keeps what
-//! docling's model is too lossy for (a Markdown document converted to
-//! Markdown should not come out rewritten: `ItemTree::markdown_source`,
-//! `TreeItem::language_hint` / `href_source`). [`nodes_of`] takes it for
-//! such a tree; the next backends to switch want the same.
+//! file (`docs/PERFORMANCE.md`). So the lowering reads the tree itself —
+//! [`super::tree_lower`], this reader's walk over the tree — and keeps, by
+//! the tree's flavor (`ItemTree::flavor`), what docling's model is too
+//! lossy for: a Markdown document converted to Markdown should not come
+//! out rewritten, an HTML page's nodes carry its inline runs and cell
+//! blocks. [`nodes_of`] takes that walk, and the JSON only for a tree the
+//! walk does not read (provenance, pages, footnotes, tracks); the JSON
+//! path is also what the walk is tested against.
 //!
 //! Until a backend has switched, [`super::tree_parity`] measures how far its
 //! nodes are from this lowering, fixture by fixture and export by export —
@@ -33,18 +35,44 @@
 use docling_core::tree::TreeKind;
 use docling_core::{DoclingDocument, Node, PictureImage};
 
-/// The nodes `doc`'s item tree lowers to; `None` when it has no tree. The
-/// document's own nodes are read only for what the tree does not hold (the
-/// page sizes its JSON carries), and the document is left as it was: `&mut`
-/// only so that the pictures' bitmaps can step aside while the JSON is
-/// written — they are handed to the reader directly, by picture number,
-/// rather than encoded as data URIs and decoded again.
+/// The nodes `doc`'s item tree lowers to; `None` when it has no tree: by a
+/// walk of the tree ([`super::tree_lower`] — a Markdown document's own tree
+/// with Markdown's markup kept, any other as the docling-JSON reader reads
+/// it), or through the JSON for a tree that walk does not read.
 pub(crate) fn nodes_of(doc: &mut DoclingDocument) -> Option<Vec<Node>> {
-    // A Markdown document's own tree has its own lowering, straight from
-    // the tree and with Markdown's markup kept ([`super::md_lower`]).
-    if let Some(nodes) = doc.tree.as_ref().and_then(super::md_lower::nodes) {
-        return Some(nodes);
+    match walked(doc) {
+        Some(nodes) => Some(nodes),
+        None => nodes_through_json(doc),
     }
+}
+
+/// [`nodes_of`] by the walk of the tree alone: `None` for a tree it does
+/// not read, and for a document with pages — the reader closes the nodes
+/// with the pages no item sits on, which only the document's JSON names.
+pub(crate) fn walked(doc: &DoclingDocument) -> Option<Vec<Node>> {
+    walked_as(doc, doc.tree.as_ref()?.flavor)
+}
+
+/// [`walked`] in a flavor of the caller's choosing.
+pub(crate) fn walked_as(
+    doc: &DoclingDocument,
+    flavor: docling_core::tree::TreeFlavor,
+) -> Option<Vec<Node>> {
+    let tree = doc.tree.as_ref()?;
+    if doc.nodes.iter().any(|n| matches!(n, Node::PageInfo { .. })) {
+        return None;
+    }
+    super::tree_lower::nodes(tree, flavor)
+}
+
+/// [`nodes_of`] through the tree's JSON and the docling-JSON reader — the
+/// reference [`super::tree_lower`] is held to, and the way for a tree it
+/// does not read. The document's own nodes are read only for what the tree
+/// does not hold (the page sizes its JSON carries), and the document is
+/// left as it was: `&mut` only so that the pictures' bitmaps can step aside
+/// while the JSON is written — they are handed to the reader directly, by
+/// picture number, rather than encoded as data URIs and decoded again.
+pub(crate) fn nodes_through_json(doc: &mut DoclingDocument) -> Option<Vec<Node>> {
     // `#/pictures/N` numbers the tree's live pictures in creation order.
     let mut images: Vec<Option<PictureImage>> = Vec::new();
     for item in doc.tree.as_mut()?.items.iter_mut().filter(|i| !i.deleted) {

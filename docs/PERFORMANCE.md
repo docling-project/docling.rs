@@ -880,7 +880,7 @@ read back by the docling-JSON reader — a 486 KB Markdown document (this
 repo's `MIGRATION.md`: 18 866 items, a 5.3 MB JSON) took 160 ms instead of
 32 ms, 80 of them building the `Value` and 40 reading it, and ten copies of
 it 1.9 s at 1.04 GB instead of 0.42 s at 366 MB. Lowered by a walk of the
-tree itself (`backend/md_lower.rs`), one walk is cheaper than the two it
+tree itself (`backend/tree_lower.rs`), one walk is cheaper than the two it
 replaces, which each parsed the text:
 
 | Markdown document | two walks | one walk |
@@ -890,10 +890,23 @@ replaces, which each parsed the text:
 | the same ×10, 4.8 MB | 0.40 s, 347 MB peak | 0.34 s, 331 MB peak |
 
 A document with a raw HTML block (its tree goes through the HTML backend:
-14 ms for the 38 KB `README.md`) and `strict` are unchanged. The generic
-lowering through the JSON (`backend/lower.rs`) stays for small trees (Box
-Note) and as the measure of the backends not switched yet; a backend that
-switches wants a tree walk of its own.
+14 ms for the 38 KB `README.md`) and `strict` are unchanged.
+
+The HTML backend went the same way: it parsed a page twice — once for the
+flat walk, once for the tree — and now parses it once and lowers the nodes
+from the tree.
+
+| HTML page | two walks | one walk |
+| --- | --- | --- |
+| `example_03.html`, 1 KB | 0.146 ms | 0.103 ms |
+| `formatting.html`, 1 KB | 0.158 ms | 0.121 ms |
+| `wiki_duck.html`, 239 KB | 18.4 ms | 13.0 ms |
+| its body ×10, 2.4 MB | 277 ms, 80 MB peak | 176 ms, 80 MB peak |
+
+The walk of the tree (`backend/tree_lower.rs`) reads any tree the
+docling-JSON reader reads, so the lowering through the JSON
+(`backend/lower.rs`) is left for the trees it does not — provenance,
+footnotes, tracks — and as the reference the walk is tested against.
 
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's

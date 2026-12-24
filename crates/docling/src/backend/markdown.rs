@@ -19,6 +19,7 @@
 //! the serializer.
 
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
+use docling_core::tree::TreeFlavor;
 use docling_core::{DoclingDocument, DocumentMetadata, Node, Table};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -1464,9 +1465,13 @@ impl MarkdownBackend {
         let one_walk = one_walk && !self.strict && built.as_ref().is_some_and(|b| b.markdown);
         doc.tree = built.map(|b| b.tree);
         if one_walk {
-            // Straight from the tree ([`super::md_lower`]); a tree it does
-            // not read is left to the flat walk.
-            if let Some(nodes) = doc.tree.as_ref().and_then(super::md_lower::nodes) {
+            // Straight from the tree ([`super::tree_lower`]); a tree it
+            // does not read is left to the flat walk.
+            let lowered = doc
+                .tree
+                .as_ref()
+                .and_then(|tree| super::tree_lower::nodes(tree, TreeFlavor::Markdown));
+            if let Some(nodes) = lowered {
                 doc.nodes = nodes;
                 return Ok(doc);
             }
@@ -2640,7 +2645,11 @@ mod tests {
         for md in PROBES {
             let (flat, tree) = both(md);
             // A probe with raw HTML takes the flat walk either way.
-            if !tree.tree.as_ref().is_some_and(|t| t.markdown_source) {
+            if !tree
+                .tree
+                .as_ref()
+                .is_some_and(|t| t.flavor == TreeFlavor::Markdown)
+            {
                 assert_eq!(flat.nodes, tree.nodes, "{md:?}");
                 continue;
             }
@@ -2666,10 +2675,10 @@ mod tests {
 
     /// No silent way back to the flat walk: every Markdown file in the
     /// repository whose tree is Markdown's own — the fixtures, the expected
-    /// outputs, the docs — is lowered from that tree. `md_lower` answers
+    /// outputs, the docs — is lowered from that tree. `tree_lower` answers
     /// `None` for a tree it does not read, and the backend then walks the
     /// events as before; a construct `md_tree.rs` learns to build must be
-    /// one `md_lower.rs` reads, or this fails.
+    /// one `tree_lower.rs` reads, or this fails.
     #[test]
     fn every_markdown_tree_in_the_repository_lowers_from_the_tree() {
         fn md_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -2699,11 +2708,15 @@ mod tests {
         for (name, text) in texts {
             let src = SourceDocument::from_bytes("t", InputFormat::Md, text.into_bytes());
             let flat = backend.convert_with(&src, false).unwrap();
-            let Some(tree) = flat.tree.as_ref().filter(|t| t.markdown_source) else {
+            let Some(tree) = flat
+                .tree
+                .as_ref()
+                .filter(|t| t.flavor == TreeFlavor::Markdown)
+            else {
                 continue;
             };
             assert!(
-                crate::backend::md_lower::nodes(tree).is_some(),
+                crate::backend::tree_lower::nodes(tree, TreeFlavor::Markdown).is_some(),
                 "{name}: not lowered from its tree"
             );
             lowered += 1;
@@ -2745,7 +2758,10 @@ mod tests {
             "{}",
             with_html.export_to_markdown()
         );
-        assert!(!with_html.tree.as_ref().is_some_and(|t| t.markdown_source));
+        assert!(!with_html
+            .tree
+            .as_ref()
+            .is_some_and(|t| t.flavor == TreeFlavor::Markdown));
     }
 
     /// What docling's item model has no field for reaches the nodes beside

@@ -504,7 +504,7 @@ pub(super) fn build(text: &str, images: &dyn super::images::ImageResolver) -> Op
     };
     w.iterate(&root, None, None, None);
     if w.html_blocks == 0 {
-        w.tree.markdown_source = true;
+        w.tree.flavor = docling_core::tree::TreeFlavor::Markdown;
         keep_source_hrefs(&root, &mut w.tree);
         return Some(Built {
             tree: w.tree,

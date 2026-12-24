@@ -41,6 +41,32 @@ pub struct Formatting {
     pub script: Script,
 }
 
+/// Which backend's own description of its document a tree is — what the
+/// lowering of the tree to the flat nodes (#1426) keeps beyond docling's
+/// item model, which is lossier than a source format: a document converted
+/// to Markdown should not come out rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeFlavor {
+    /// docling's model and nothing else: the nodes are the ones the tree's
+    /// JSON reads back as.
+    #[default]
+    Docling,
+    /// A Markdown document, built by the Markdown backend's walk (not
+    /// through the HTML backend): neighbouring runs share their markers
+    /// (`*b **c** d*` stays that, not `*b* ***c*** *d*`), a code item's
+    /// entities print decoded as docling-core's Markdown serializer prints
+    /// them, a link's destination and a fence's language are the ones
+    /// written, and a table cell holding a formula or a picture keeps its
+    /// blocks for the exports that render them.
+    Markdown,
+    /// An HTML page, built by the HTML backend: the nodes are the ones its
+    /// flat walk built — inline groups with their runs, furniture as
+    /// layered nodes, a rich cell's blocks, a caption's link beside its
+    /// text — which the chunker and the LaTeX / Typst exports read more
+    /// from than from the reader's.
+    Html,
+}
+
 /// A `list_item`'s docling fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListMeta {
@@ -611,16 +637,9 @@ pub struct ItemTree {
     /// that join into them ([`Self::separate_legacy_inline_runs`]) so the
     /// output reads as it did.
     pub inline_whitespace: bool,
-    /// The tree is a Markdown document's own description — built by the
-    /// Markdown backend's walk, not through the HTML backend — and the flat
-    /// nodes are lowered from it (#1426), by a walk of the tree that keeps
-    /// what Markdown-to-Markdown should not lose although docling's item
-    /// model does: neighbouring runs share their markers (`*b **c** d*`
-    /// stays that, not `*b* ***c*** *d*`), a code item's entities print
-    /// decoded as docling-core's Markdown serializer prints them, and a
-    /// table cell holding a formula or a picture keeps its blocks for the
-    /// exports that render them.
-    pub markdown_source: bool,
+    /// Whose description the tree is, for the lowering to the flat nodes
+    /// (#1426): see [`TreeFlavor`].
+    pub flavor: TreeFlavor,
     /// The DocLang export serializes the flat nodes rather than this tree,
     /// which every other tree gets its DocLang from: the tree reproduces a
     /// loss of docling's the nodes avoid (USPTO's tables, emptied when

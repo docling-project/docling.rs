@@ -1516,6 +1516,9 @@ impl<'a> Walker<'a> {
                         part.formatting,
                         part.hyperlink.clone(),
                     );
+                    // The language as the page's class names it, for the
+                    // nodes (`rust`, where the item holds `Rust`).
+                    self.tree.items[r].language_hint = super::html::pre_class_language(tag);
                     if group.is_none() {
                         added.push(r);
                     }
