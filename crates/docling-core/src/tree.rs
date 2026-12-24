@@ -65,6 +65,11 @@ pub enum TreeFlavor {
     /// text — which the chunker and the LaTeX / Typst exports read more
     /// from than from the reader's.
     Html,
+    /// A Word document, built by the DOCX backend: the structured nodes of
+    /// [`Self::Html`], and a numbered list item as Word numbers it — its
+    /// marker kept (`1.1.`, `第九条`), the ordered item of the clean text
+    /// beside it for the exports that number lists themselves.
+    Docx,
 }
 
 /// A `list_item`'s docling fields.

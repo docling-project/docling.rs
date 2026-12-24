@@ -6,8 +6,16 @@
 //! Markdown), #546 (`w:ins` in a cell — JSON), #589 (inline `w:customXml` —
 //! Markdown) were each found by a user, because nothing compared the two.
 //!
-//! These tests do. Both chains come from **one** `convert()` (`doc.nodes`
-//! and `doc.tree`), and the comparison is the one the issue's probe makes:
+//! Since #1426 the conversion has one walk: the nodes are lowered from the
+//! tree (`tree_lower.rs`), and the flat walk is what is left for a tree the
+//! lowering does not read — and what the tests here compare against
+//! (`DocxBackend::convert_with(source, false)`). Two comparisons: the
+//! flat chain's words against the tree's (below, #628), and the
+//! node-reading exports of the two node lists (the end of this file).
+//!
+//! For the words, both chains come from **one** conversion (the flat walk's
+//! `doc.nodes` and `doc.tree`), and the comparison is the one the issue's
+//! probe makes:
 //! the *set* of words (two or more letters, lower-cased) each chain carries,
 //! never their order or count — the chains legitimately place things
 //! differently (#532 keeps a cell's text-box text in the cell for the flat
@@ -19,9 +27,9 @@
 //! Two nets: a generated matrix of single-feature packages — every inline /
 //! block wrapper the walks special-case, in every container context, so a
 //! failure names the feature and the context — and the whole DOCX fixture
-//! corpus. Long term the flat chain is to be retired for the item tree
-//! (docling has one walk, `_walk_linear`; #1426); until then this is the
-//! safety net for *lost text*, and goes with it. What the word sets cannot
+//! corpus. The flat chain is to be retired for the item tree altogether
+//! (docling has one walk, `_walk_linear`; #1426); until it is deleted this
+//! is the safety net for *lost text*, and goes with it. What the word sets cannot
 //! see — order, count, markers, formatting — and every other format are
 //! [`super::tree_parity`]'s: the exports themselves, compared fixture by
 //! fixture against the tree's lowering.
@@ -203,8 +211,10 @@ fn tree_words(tree: &ItemTree) -> Words {
 /// Words one chain has and the other lacks: `(flat_only, tree_only)`.
 fn chain_divergence(bytes: Vec<u8>, name: &str) -> (Words, Words) {
     let src = SourceDocument::from_bytes(name, InputFormat::Docx, bytes);
+    // The flat walk's nodes, whatever the tree (#1426: the conversion takes
+    // its nodes from the tree now; this is still the flat chain's check).
     let doc = super::DocxBackend::default()
-        .convert(&src)
+        .convert_with(&src, false)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let flat = flat_words(&doc);
     let tree = tree_words(
@@ -691,4 +701,201 @@ fn fixture_corpus_both_chains_carry_the_same_words() {
         "the two DOCX walks disagree on:\n{}",
         failures.join("\n")
     );
+}
+
+// ---------------------------------------------------------------------------
+// One walk (#1426): the nodes lowered from the tree, against the flat walk's.
+
+/// The node-reading exports of a document.
+fn node_exports(doc: &DoclingDocument) -> Vec<(&'static str, String)> {
+    let chunks: String = docling_core::chunker::HierarchicalChunker
+        .chunk(doc)
+        .iter()
+        .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
+        .collect();
+    let all_layers = docling_core::MarkdownExportOptions {
+        layers: docling_core::ContentLayers::ALL,
+        traverse_pictures: true,
+        ..Default::default()
+    };
+    vec![
+        ("md", doc.export_to_markdown()),
+        ("strict", doc.export_to_markdown_with(true)),
+        ("layers", doc.export_to_markdown_with_options(&all_layers).0),
+        ("text", doc.export_to_text()),
+        ("tex", doc.export_to_latex()),
+        ("typst", doc.export_to_typst()),
+        ("chunks", chunks),
+    ]
+}
+
+/// The exports that differ between a document's two node lists — the flat
+/// walk's and the tree's lowering — and whether the lowering was taken.
+fn export_divergence(bytes: Vec<u8>, name: &str) -> (Vec<&'static str>, bool) {
+    let src = SourceDocument::from_bytes(name, InputFormat::Docx, bytes);
+    let backend = super::DocxBackend::default();
+    let mut flat = backend.convert_with(&src, false).expect("converts");
+    let mut one = backend.convert_with(&src, true).expect("converts");
+    // What the converter's finishing pass does to the flat tables.
+    flat.derive_table_cells();
+    one.derive_table_cells();
+    let lowered = one.tree.as_ref().is_some_and(|t| {
+        super::tree_lower::nodes(t, docling_core::tree::TreeFlavor::Docx).is_some()
+    });
+    let kinds = node_exports(&flat)
+        .iter()
+        .zip(&node_exports(&one))
+        .filter(|((_, a), (_, b))| a != b)
+        .map(|((kind, _), _)| *kind)
+        .collect();
+    (kinds, lowered)
+}
+
+/// #1426: a Word document's nodes are lowered from its item tree — one walk
+/// — and print what the flat walk, which built them until now, prints, on
+/// every DOCX fixture: Markdown (default, strict, all layers), plain text,
+/// LaTeX, Typst and the chunks. `KNOWN` lists the fixtures where the tree
+/// says something else, each with what; the list is kept honest both ways.
+/// No fixture falls back to the flat walk.
+#[test]
+fn fixture_corpus_lowers_to_what_the_flat_walk_builds() {
+    const KNOWN: &[(&str, &[&str], &str)] = &[
+        (
+            "equations.docx",
+            &["strict"],
+            "a display equation is a formula node, which strict Markdown \
+             leaves as written; the flat walk's `$$…$$` paragraph had its \
+             punctuation spacing normalized",
+        ),
+        (
+            "word6_tables.docx",
+            &["layers"],
+            "a header table's cell is docling's plain cell text; the flat \
+             walk printed its bold",
+        ),
+        (
+            "word95_structures.docx",
+            &["layers"],
+            "as word6_tables.docx",
+        ),
+        (
+            "word_sample.docx",
+            &["layers"],
+            "the footer's page-number field result (`2`) is not text in \
+             docling's tree; the flat walk read it",
+        ),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut names = Vec::new();
+    for dir in [
+        root.join("tests/data/docx/sources"),
+        root.join("crates/docling/tests/data/docx/sources"),
+    ] {
+        for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "docx") {
+                names.push(path);
+            }
+        }
+    }
+    names.sort();
+    assert!(names.len() > 50, "fixture dirs moved? {}", names.len());
+    let results: Vec<(String, Vec<&'static str>, bool)> = {
+        use rayon::prelude::*;
+        names
+            .par_iter()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let (kinds, lowered) = export_divergence(std::fs::read(path).unwrap(), &name);
+                (name, kinds, lowered)
+            })
+            .collect()
+    };
+    let mut failures = Vec::new();
+    for (name, kinds, lowered) in &results {
+        if !lowered {
+            failures.push(format!("{name}: not lowered from its tree"));
+        }
+        let known: &[&str] = KNOWN
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map_or(&[], |(_, kinds, _)| kinds);
+        if kinds.as_slice() != known {
+            failures.push(format!("{name}: differs in {kinds:?}, recorded {known:?}"));
+        }
+    }
+    for (name, _, _) in KNOWN {
+        if !results.iter().any(|(n, _, _)| n == name) {
+            failures.push(format!("{name}: in KNOWN but no such fixture"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same on the generated matrix. The combinations that differ are the
+/// ones where the flat walk lost or misplaced something the tree has:
+/// content of a table nested in a table cell (flattened to the sibling
+/// cells alone), and a text box's picture and equation, which docling's
+/// `_handle_textbox_content` writes text first.
+#[test]
+fn generated_matrix_lowers_to_what_the_flat_walk_builds() {
+    const KNOWN: &[&str] = &[
+        "block-sdt @ nested-table-cell",
+        "dml-textbox @ nested-table-cell",
+        "empty-heading-in-list @ nested-table-cell",
+        "line-break @ nested-table-cell",
+        "paragraph-outline @ nested-table-cell",
+        "table @ nested-table-cell",
+        "vml-textbox @ nested-table-cell",
+        "wrapped-rows @ nested-table-cell",
+        "image-and-equation @ block-sdt-in-cell",
+        "image-and-equation @ dml-textbox",
+        "image-and-equation @ textbox-in-cell",
+        "image-and-equation @ vml-textbox",
+    ];
+    let mut differ = Vec::new();
+    for (ctx_name, wrap) in contexts() {
+        for (payload_name, payload) in payloads() {
+            let body = format!("{}{}", para(&run("lead paragraph")), wrap(&payload));
+            let name = format!("{payload_name} @ {ctx_name}");
+            let (kinds, lowered) = export_divergence(docx_with_body(&body), &name);
+            assert!(lowered, "{name}: not lowered from its tree");
+            // With every layer shown, each of these packages differs in the
+            // order of its tail alone: the tree has the reviewer comment
+            // ahead of the footnote, as docling adds them.
+            if kinds.iter().any(|k| *k != "layers") {
+                differ.push(name);
+            }
+        }
+    }
+    let mut known: Vec<String> = KNOWN.iter().map(|k| k.to_string()).collect();
+    known.sort();
+    differ.sort();
+    assert_eq!(differ, known);
+}
+
+/// What the tree says where the flat walk said something else — the JSON
+/// always had these; the Markdown has them now.
+#[test]
+fn what_the_tree_says_where_the_flat_walk_differed() {
+    let md = |body: &str| {
+        let src = SourceDocument::from_bytes("t.docx", InputFormat::Docx, docx_with_body(body));
+        let backend = super::DocxBackend::default();
+        (
+            backend
+                .convert_with(&src, true)
+                .unwrap()
+                .export_to_markdown(),
+            backend
+                .convert_with(&src, false)
+                .unwrap()
+                .export_to_markdown(),
+        )
+    };
+    // A block content control in a table nested in a table cell: its text
+    // is in the outer cell, where the flat walk's flattening of the nested
+    // table kept the sibling cells alone.
+    let (one, flat) = md(&table(&table(&block_sdt(&para(&run("inner text alpha"))))));
+    assert!(one.contains("inner text alpha"), "{one}");
+    assert!(!flat.contains("inner text alpha"), "{flat}");
 }

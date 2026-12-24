@@ -43,6 +43,15 @@
 //!   wrote them; a field region. `html.rs`'s
 //!   `the_tree_lowers_to_what_the_flat_walk_builds` holds it to the flat
 //!   walk on every HTML fixture.
+//! * [`Flavor::Docx`], for a Word document's tree (`docx_tree.rs`): the
+//!   same structured nodes, with a numbered item as the DOCX flat walk
+//!   built it — a plain `N.` an ordered item under its marker, any other
+//!   marker (`1.1.`, `a)`, `第九条`) docling-core's bullet with the marker
+//!   kept ahead of the text, and the ordered item of the clean text in
+//!   `dclx` for the exports that number lists themselves; a table without
+//!   a structure unless a cell spans; a chart's own data table.
+//!   `docx_chain_parity.rs` holds it to the flat walk on every DOCX fixture
+//!   and on a generated matrix of wrappers and containers.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -74,7 +83,7 @@ pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
             }
             Cow::Borrowed(tree)
         }
-        Flavor::Docling | Flavor::Html => {
+        Flavor::Docling | Flavor::Html | Flavor::Docx => {
             if !readable(tree) {
                 return None;
             }
@@ -155,9 +164,8 @@ fn linked(tree: &ItemTree, item: &TreeItem) -> bool {
         && rich_ok
 }
 
-/// Whether [`Flavor::Docling`] reads every live item: no provenance (the
-/// reader places such an item on its page), no footnotes, no track, no
-/// picture with a class, a description or chart data.
+/// Whether the walk reads every live item: no provenance (the reader
+/// places such an item on its page), no footnotes, no track.
 fn readable(tree: &ItemTree) -> bool {
     tree.items.iter().filter(|i| !i.deleted).all(|item| {
         if item.prov.is_some()
@@ -169,18 +177,6 @@ fn readable(tree: &ItemTree) -> bool {
         }
         match &item.kind {
             TreeKind::Table { footnotes, .. } => footnotes.is_empty(),
-            TreeKind::Picture {
-                classification,
-                extra_classes,
-                description,
-                chart,
-                ..
-            } => {
-                classification.is_none()
-                    && extra_classes.is_empty()
-                    && description.is_none()
-                    && chart.is_none()
-            }
             TreeKind::Track { .. } => false,
             _ => true,
         }
@@ -302,7 +298,7 @@ impl<'a> Run<'a> {
             formatting: formatting.as_ref(),
             raw,
             href: hyperlink.as_deref().map(|read| match flavor {
-                Flavor::Docling | Flavor::Html => read,
+                Flavor::Docling | Flavor::Html | Flavor::Docx => read,
                 Flavor::Markdown => item.href_source.as_deref().unwrap_or(read),
             }),
         })
@@ -597,6 +593,14 @@ impl<'a> Lowering<'a> {
         matches!(&self.tree.items[id].kind, TreeKind::Group { label, .. } if label == "inline")
     }
 
+    /// A backend's own nodes ([`Flavor::Html`], [`Flavor::Docx`]): the
+    /// structured ones its flat walk built — inline groups with their runs,
+    /// furniture as layered nodes, a rich cell's blocks — where the reader
+    /// has a paragraph, a furniture text and a cell's one line.
+    fn structured(&self) -> bool {
+        matches!(self.flavor, Flavor::Html | Flavor::Docx)
+    }
+
     fn run(&self, id: usize) -> Option<Run<'a>> {
         Run::of(&self.tree.items[id], self.flavor, self.raw)
     }
@@ -620,7 +624,7 @@ impl<'a> Lowering<'a> {
 
     fn walk_inner(&mut self, id: usize, level: u8) {
         let item = &self.tree.items[id];
-        if item.layer == Some(ContentLayer::Furniture) && self.flavor != Flavor::Html {
+        if item.layer == Some(ContentLayer::Furniture) && !self.structured() {
             // A furniture text item is kept as the furniture paragraph it
             // is (#1280): Markdown and the chunker leave it out, the JSON
             // export keeps it. Other furniture items are left out.
@@ -672,7 +676,9 @@ impl<'a> Lowering<'a> {
                     let line = line.trim();
                     if !line.is_empty() {
                         let node = match self.flavor {
-                            Flavor::Html => self.inline_group_node(id, line.to_string()),
+                            Flavor::Html | Flavor::Docx => {
+                                self.inline_group_node(id, line.to_string())
+                            }
                             _ => Node::Paragraph {
                                 text: line.to_string(),
                             },
@@ -712,7 +718,9 @@ impl<'a> Lowering<'a> {
                 }
                 match self.flavor {
                     Flavor::Markdown => self.markdown_table(table, rich_cells),
-                    Flavor::Docling | Flavor::Html => self.table(id, table, rich_cells, captions),
+                    Flavor::Docling | Flavor::Html | Flavor::Docx => {
+                        self.table(id, table, rich_cells, captions)
+                    }
                 }
                 self.move_to_layer(start, layer);
             }
@@ -739,6 +747,7 @@ impl<'a> Lowering<'a> {
         let Some(layer) = layer else {
             return;
         };
+        let structured = self.structured();
         for node in &mut self.nodes[start..] {
             if matches!(
                 node,
@@ -749,9 +758,11 @@ impl<'a> Lowering<'a> {
             // The HTML backend's list items carry their layer themselves:
             // the serializers group a list from adjacent items, and a
             // wrapper around each would split it.
-            if self.flavor == Flavor::Html {
+            if structured {
                 if let Node::ListItem { layer: own, .. } = node {
-                    *own = Some(layer);
+                    // An item's own layer (a hidden item of a shown list)
+                    // stands.
+                    own.get_or_insert(layer);
                     continue;
                 }
             }
@@ -846,7 +857,7 @@ impl<'a> Lowering<'a> {
                         self.inline_runs(id, depth, &mut runs);
                         merged_runs(&runs)
                     }
-                    Flavor::Docling | Flavor::Html => self
+                    Flavor::Docling | Flavor::Html | Flavor::Docx => self
                         .children(id)
                         .map(|c| self.inline_text(c, depth + 1))
                         .collect(),
@@ -856,7 +867,7 @@ impl<'a> Lowering<'a> {
                 .run(id)
                 .map_or_else(String::new, |run| match self.flavor {
                     Flavor::Markdown => merged_runs(&[run]),
-                    Flavor::Docling | Flavor::Html => run.inline(),
+                    Flavor::Docling | Flavor::Html | Flavor::Docx => run.inline(),
                 }),
         }
     }
@@ -920,9 +931,11 @@ impl<'a> Lowering<'a> {
                         item.language_hint.clone().filter(|l| !l.is_empty()),
                         unescape_entities(run.text),
                     ),
-                    // The language as the page names it, else the one the
-                    // backend detected.
-                    Flavor::Html => (
+                    // The language as the source names it, else the one
+                    // the backend detected — in its own spelling (`mermaid`
+                    // for a DrawingML diagram, which docling has no label
+                    // for).
+                    Flavor::Html | Flavor::Docx => (
                         item.language_hint.clone().or_else(|| match &item.kind {
                             TreeKind::Code { language, .. } => language.clone(),
                             _ => None,
@@ -987,7 +1000,13 @@ impl<'a> Lowering<'a> {
             }),
             "formula" => self.nodes.push(Node::Formula {
                 latex: run.text.to_string(),
-                orig: self.orig(id).to_string(),
+                // A backend's formula is its LaTeX in both fields, as its
+                // flat walk had it; the reader keeps the item's `orig`.
+                orig: if self.structured() {
+                    run.text.to_string()
+                } else {
+                    self.orig(id).to_string()
+                },
                 location: None,
             }),
             // A caption some table, picture or code item claims renders
@@ -1022,7 +1041,7 @@ impl<'a> Lowering<'a> {
                 // One formatted run is an inline group of its own in the
                 // HTML backend's nodes: the run carries what the Markdown
                 // cannot (underline, sub/superscript).
-                _ if self.flavor == Flavor::Html => {
+                _ if self.structured() => {
                     let runs = run.inline_run().into_iter().collect();
                     let text = run.formatted();
                     self.nodes
@@ -1063,10 +1082,10 @@ impl<'a> Lowering<'a> {
         let enumerated_group = children.first().is_some_and(|&c| {
             text_label(c) == Some("list_item") && list_meta(c).is_some_and(|l| l.enumerated)
         });
-        // Where a list starts. The HTML backend marks a start at the top
-        // level alone, as its flat walk did: a `<dd>` is a list group of
-        // its own under its term, and LaTeX would open an `itemize` for
-        // each one.
+        // Where a list starts: with its group. The HTML backend marks a
+        // start at the top level alone, as its flat walk did — a `<dd>` is
+        // a list group of its own under its term, and LaTeX would open an
+        // `itemize` for each one.
         let starts = self.flavor != Flavor::Html || level == 0;
         let mut first = starts;
         for (pos, &c) in children.iter().enumerate() {
@@ -1115,6 +1134,12 @@ impl<'a> Lowering<'a> {
                 continue;
             }
             let position = pos as u64 + 1;
+            // The item's own layer: a hidden item of a shown list stays out
+            // of the body (the layer is the item's own, docling-core's
+            // `iterate_items`). Furniture is a backend's layered node only.
+            let item_layer = tree.items[c]
+                .layer
+                .filter(|l| self.structured() || *l != ContentLayer::Furniture);
             let sub: Vec<usize> = self.children(c).collect();
             // The inline groups opening the item's children continue its
             // own line.
@@ -1189,8 +1214,74 @@ impl<'a> Lowering<'a> {
                     split: None,
                     dclx: None,
                     href: None,
-                    layer: None,
+                    layer: item_layer,
                 });
+                first = false;
+                for &s in &sub[lead..] {
+                    self.walk(s, level.saturating_add(1));
+                }
+                continue;
+            }
+            if self.flavor == Flavor::Docx && !raw_marker.is_empty() {
+                // The DOCX backend's numbered item, as its flat walk built
+                // it: `number` is the marker's last numeric component; a
+                // plain `N.` is an ordered item under its marker; any other
+                // marker (`1.1.`, `a)`, `第九条`) is docling-core's bullet
+                // with the marker kept ahead of the text when it holds a
+                // letter or a digit — and, for the exports that number
+                // lists themselves (LaTeX, Typst, DocLang), an ordered item
+                // of the clean text in `dclx`.
+                let number = raw_marker
+                    .trim_end_matches(['.', ')'])
+                    .rsplit(['.', ')'])
+                    .next()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(1);
+                let (digits, close) =
+                    raw_marker.split_at(raw_marker.char_indices().last().map_or(0, |(i, _)| i));
+                let plain = matches!(close, "." | ")")
+                    && !digits.is_empty()
+                    && digits.chars().all(|c| c.is_numeric() && !c.is_alphabetic());
+                let node = if plain {
+                    Node::ListItem {
+                        ordered: true,
+                        number,
+                        first_in_list: first,
+                        text: body,
+                        level,
+                        marker: Some(raw_marker.to_string()),
+                        location: None,
+                        split: None,
+                        dclx: None,
+                        href: None,
+                        layer: item_layer,
+                    }
+                } else {
+                    let informative = raw_marker.chars().any(char::is_alphanumeric);
+                    Node::ListItem {
+                        ordered: false,
+                        number,
+                        first_in_list: first,
+                        text: if informative {
+                            format!("{raw_marker} {body}")
+                        } else {
+                            body.clone()
+                        },
+                        level,
+                        marker: None,
+                        location: None,
+                        split: None,
+                        dclx: Some(docling_core::ListItemDclx {
+                            ordered: true,
+                            marker: Some(raw_marker.to_string()),
+                            text: body,
+                            runs: Vec::new(),
+                        }),
+                        href: None,
+                        layer: item_layer,
+                    }
+                };
+                self.nodes.push(node);
                 first = false;
                 for &s in &sub[lead..] {
                     self.walk(s, level.saturating_add(1));
@@ -1221,7 +1312,7 @@ impl<'a> Lowering<'a> {
                 split: None,
                 dclx: None,
                 href: None,
-                layer: None,
+                layer: item_layer,
             });
             first = false;
             for &s in &sub[lead..] {
@@ -1302,19 +1393,76 @@ impl<'a> Lowering<'a> {
 
     fn picture(&self, id: usize) -> Node {
         let TreeKind::Picture {
-            captions, image, ..
+            captions,
+            image,
+            classification,
+            extra_classes,
+            description,
+            confidence,
+            chart,
+            ..
         } = &self.tree.items[id].kind
         else {
             unreachable!("a picture item");
         };
+        // The classifier's predictions as the JSON's `meta` holds them: the
+        // class first, with its confidence, then the further ones.
+        let classes = classification.as_ref().map(|class| {
+            std::iter::once(docling_core::PictureClass {
+                class_name: class.clone(),
+                confidence: confidence.unwrap_or(0.0) as f32,
+            })
+            .chain(extra_classes.iter().map(|c| docling_core::PictureClass {
+                class_name: c.clone(),
+                confidence: 0.0,
+            }))
+            .collect::<Vec<_>>()
+        });
+        let description = description.clone().filter(|d| !d.text.trim().is_empty());
+        // A chart picture — its data reaches the chunks as a [`Node::Chart`].
+        // One with an image or a description stays a picture: a chart node
+        // holds neither.
+        if let (Some(class), Some(data), None, None) = (
+            classification,
+            chart.as_ref().filter(|t| !t.rows.is_empty()),
+            image,
+            &description,
+        ) {
+            let grid = docling_core::chart_table_grid(data);
+            if !grid.rows.is_empty() {
+                let mut structure = TableStructure::default();
+                let mut declares_headers = false;
+                let mut rows = Vec::with_capacity(grid.rows.len());
+                for (r, cells) in grid.rows.iter().enumerate() {
+                    rows.push(cells.iter().map(|c| c.text.clone()).collect());
+                    Self::push_structure(&mut structure, &mut declares_headers, r, cells);
+                }
+                return Node::Chart {
+                    kind: class.clone(),
+                    table: if self.structured() {
+                        // The backend's own table, as its flat walk handed
+                        // it over (the header band marked by row).
+                        data.clone()
+                    } else {
+                        Table {
+                            rows,
+                            structure: Self::stated(structure, declares_headers),
+                            ..Table::default()
+                        }
+                    },
+                    caption: self.caption_of(captions),
+                    location: None,
+                };
+            }
+        }
         Node::Picture {
             caption: self.caption_of(captions),
             caption_parent: self.caption_parent(id, captions),
             caption_location: None,
             caption_href: self.caption_href(captions),
             image: image.clone(),
-            classification: None,
-            description: None,
+            classification: classes,
+            description,
         }
     }
 
@@ -1348,7 +1496,7 @@ impl<'a> Lowering<'a> {
         self.unreadable |= sub.unreadable;
         let mut doc = DoclingDocument::new("cell");
         doc.nodes = sub.nodes;
-        if self.flavor == Flavor::Html {
+        if self.structured() {
             // In-cell rendering: a heading inside the cell is plain text
             // (docling-core#540); the table serializer flattens the lines.
             let md = doc.export_to_table_cell_markdown();
@@ -1482,7 +1630,7 @@ impl<'a> Lowering<'a> {
                         .or_insert_with(|| self.rich_cell_markdown(group))
                         .clone()
                 });
-                if let Some((anchor, group)) = rich_cell.filter(|_| self.flavor == Flavor::Html) {
+                if let Some((anchor, group)) = rich_cell.filter(|_| self.structured()) {
                     if placed.insert(anchor) {
                         row_blocks[c] = self.rich_cell_blocks(group);
                     }
@@ -1503,10 +1651,20 @@ impl<'a> Lowering<'a> {
         if rows.is_empty() && caption.is_none() {
             return;
         }
+        // A Word table states its header as the first row and nothing
+        // else, which is what a table without a structure means: the DOCX
+        // backend's flat walk left it out unless a cell spans.
+        let spans = [&structure.col_continuation, &structure.row_continuation]
+            .iter()
+            .any(|flags| flags.iter().flatten().any(|&b| b));
+        let structure = match self.flavor {
+            Flavor::Docx if !spans => None,
+            _ => Self::stated(structure, declares_headers),
+        };
         self.nodes.push(Node::Table(Table {
             rows,
             location: None,
-            structure: Self::stated(structure, declares_headers),
+            structure,
             cell_blocks,
             cells: None,
             caption,

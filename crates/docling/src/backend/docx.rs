@@ -59,6 +59,19 @@ impl Default for DocxBackend {
 
 impl DeclarativeBackend for DocxBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+        self.convert_with(source, true)
+    }
+}
+
+impl DocxBackend {
+    /// [`DeclarativeBackend::convert`]; `one_walk: false` keeps the flat
+    /// walk's nodes whatever the tree — what the nodes were before #1426,
+    /// and what the tests hold the lowering to.
+    pub(crate) fn convert_with(
+        &self,
+        source: &SourceDocument,
+        one_walk: bool,
+    ) -> Result<DoclingDocument, ConversionError> {
         let mut pkg = Package::open(&source.bytes)
             .ok_or_else(|| ConversionError::Parse("docx: bad zip".into()))?;
         pkg.check_limits(&super::ooxml::PackageLimits::from_env())
@@ -155,6 +168,26 @@ impl DeclarativeBackend for DocxBackend {
         // order they become `comment_section` groups below, which is the order
         // `Node::Commented` indices refer to.
         let comments = parse_comments(&mut pkg);
+        // One walk (#1426): docling's item tree — a call-for-call port of
+        // upstream's walk ([`super::docx_tree`]), so the JSON structure
+        // (heading nesting, inline groups of formatting runs, list groups,
+        // rich-cell groups, textbox / header / footer sections, comment
+        // back-refs) is upstream's — and the flat nodes Markdown / LaTeX /
+        // Typst / the chunkers read lowered from it
+        // ([`super::tree_lower`]), so the two descriptions of the document
+        // cannot drift apart. The flat walk below is what is left for a
+        // tree that lowering does not read.
+        let mut tree = super::docx_tree::build_tree(&mut pkg, body, &ctx, &comments, &xml_notes);
+        tree.flavor = docling_core::tree::TreeFlavor::Docx;
+        if one_walk {
+            if let Some(nodes) =
+                super::tree_lower::nodes(&tree, docling_core::tree::TreeFlavor::Docx)
+            {
+                doc.nodes = nodes;
+                doc.tree = Some(tree);
+                return Ok(doc);
+            }
+        }
         let comment_slot: HashMap<&str, usize> = comments
             .iter()
             .enumerate()
@@ -216,15 +249,7 @@ impl DeclarativeBackend for DocxBackend {
         // body as `comment_section` groups: Markdown/LaTeX drop them, JSON
         // emits the group plus its notes text (and the `comments` back-refs on
         // the annotated items), DocLang the flat `<layer value="notes"/>` item.
-        // The JSON takes docling's item tree, built by a call-for-call port of
-        // upstream's walk ([`super::docx_tree`]) so the JSON structure —
-        // heading nesting, inline groups of formatting runs, list groups,
-        // rich-cell groups, textbox/header/footer sections, comment
-        // back-refs — is upstream's; the flat nodes above stay the source for
-        // Markdown / DocLang / LaTeX.
-        doc.tree = Some(super::docx_tree::build_tree(
-            &mut pkg, body, &ctx, &comments, &xml_notes,
-        ));
+        doc.tree = Some(tree);
         for (id, text) in comments {
             doc.nodes.push(Node::CommentSection {
                 name: format!("comment-{id}"),
@@ -4531,8 +4556,12 @@ mod tests {
         // Test 1: one bullet list.
         assert!(flag("List item 1"));
         assert!(!flag("List item 2"));
-        // Test 3: nested items share the parent's numId — no new list.
-        assert!(!flag("List item 1.1"));
+        // Test 3: nested items share the parent's numId, and are a list
+        // group of their own under their item in docling's tree, which the
+        // nodes are lowered from (#1426): the group opens a list. (The flat
+        // walk flagged by `numId` alone and said no; nothing printed
+        // differs — a deeper level is a list of its own in every export.)
+        assert!(flag("List item 1.1"));
         // Test 7: four items of numId 2, then two single-item lists, each a
         // numId of its own, separated by empty paragraphs.
         assert!(flag("First item with numId 2"));
@@ -4551,7 +4580,8 @@ mod tests {
             spacer,
             vec![
                 ("First section".to_string(), true),
-                ("1.1. Sub one".to_string(), false),
+                // The sub-list is a group of its own under its item.
+                ("1.1. Sub one".to_string(), true),
                 ("1.2. Sub two".to_string(), true),
                 ("Second section".to_string(), false),
             ]
@@ -4754,7 +4784,7 @@ mod fragment_rels_tests {
             .convert(&src)
             .unwrap()
             .export_to_markdown();
-        assert_eq!(md, "see the annex and [the site](https://example.com)\n");
+        assert_eq!(md, "see the annex and [the site](https://example.com/)\n");
     }
 }
 
@@ -4816,7 +4846,7 @@ mod main_part_tests {
     /// conventional package. Transitional and strict relationship types.
     #[test]
     fn main_part_named_by_the_package_relationship() {
-        let expected = "## Title\n\nHello from the [main document part](https://example.com).\n";
+        let expected = "## Title\n\nHello from the [main document part](https://example.com/).\n";
         assert_eq!(
             markdown(package("document.xml", "styles.xml", false)),
             expected

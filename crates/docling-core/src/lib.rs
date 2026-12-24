@@ -62,9 +62,9 @@ pub use encryption::EncryptionError;
 pub use fallback::FormattingFallback;
 #[doc(hidden)]
 pub use html::to_html_with_picture_refs;
-pub use json::{code_language_label, text_char_len};
 #[doc(hidden)]
-pub use json::{tree_table_grid, TreeGrid, TreeGridCell};
+pub use json::{chart_table_grid, tree_table_grid, TreeGrid, TreeGridCell};
+pub use json::{code_language_label, text_char_len};
 pub use labels::DocItemLabel;
 pub use latex::escape_latex;
 pub use limits::LimitExceeded;

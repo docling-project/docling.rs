@@ -903,6 +903,17 @@ from the tree.
 | `wiki_duck.html`, 239 KB | 18.4 ms | 13.0 ms |
 | its body ×10, 2.4 MB | 277 ms, 80 MB peak | 176 ms, 80 MB peak |
 
+The DOCX backend parsed the package once already and walked the document
+twice; one walk is no slower (the XML parse dominates):
+
+| DOCX document | two walks | one walk |
+| --- | --- | --- |
+| `tablecell.docx`, 14 KB | 1.13 ms | 1.11 ms |
+| `docx_lists.docx`, 16 KB | 2.39 ms | 2.44 ms |
+| `unit_test_formatting.docx`, 28 KB | 2.40 ms | 1.73 ms |
+| `word_sample.docx`, 101 KB | 3.21 ms | 2.95 ms |
+| `docx_rich_tables_01.docx`, 3.1 MB | 5.68 ms | 3.85 ms |
+
 The walk of the tree (`backend/tree_lower.rs`) reads any tree the
 docling-JSON reader reads, so the lowering through the JSON
 (`backend/lower.rs`) is left for the trees it does not — provenance,

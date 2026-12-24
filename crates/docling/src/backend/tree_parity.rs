@@ -252,6 +252,7 @@ fn walked(path: &Path) -> Option<Result<bool, String>> {
         return None;
     }
     let mut doc = DocumentConverter::new().convert(source).ok()?.document;
+    doc.tree.as_ref()?;
     // As the reader reads it, whatever the tree's own flavor: a Markdown
     // or HTML document's nodes keep more than the reader's, by design.
     let Some(walk) = super::lower::walked_as(&doc, docling_core::tree::TreeFlavor::Docling) else {

@@ -1301,7 +1301,9 @@ fn list_group(
             split: None,
             dclx: None,
             href: None,
-            layer: None,
+            // The layer is the item's own: a hidden item of a shown list
+            // stays out of the body.
+            layer: hidden_layer(item),
         });
         first = false;
         for s in &sub[lead..] {

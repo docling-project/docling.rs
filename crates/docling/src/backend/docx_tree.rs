@@ -1,7 +1,11 @@
 //! docling's item tree for DOCX — the structure the JSON export serializes.
 //!
-//! `docx.rs` walks `word/document.xml` into the flat node stream that
-//! Markdown / DocLang / LaTeX render. Upstream's *JSON* has a different shape:
+//! This is the DOCX backend's one walk (#1426): the JSON, HTML, Pandoc and
+//! DocLang exports serialize the tree, and the flat nodes Markdown / LaTeX /
+//! Typst / the chunkers read are lowered from it (`tree_lower.rs`).
+//! `docx.rs` still holds the flat walk it replaced — the way for a tree the
+//! lowering does not read, and the tests' reference — and the XML readers
+//! both use. Upstream's JSON has this shape:
 //! `MsWordDocumentBackend` nests everything after a heading under it (with
 //! `header-N` section groups filling skipped levels), splits a paragraph of
 //! mixed formatting into an `inline` group of one text item per formatting

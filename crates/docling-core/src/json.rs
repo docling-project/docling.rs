@@ -905,7 +905,18 @@ pub struct TreeGrid {
 /// (#1426) reads a table from.
 #[doc(hidden)]
 pub fn tree_table_grid(t: &Table) -> TreeGrid {
-    let data = raw_table_data(t);
+    grid_of(raw_table_data(t))
+}
+
+/// [`tree_table_grid`] for a chart picture's data table, whose cell text is
+/// Markdown-flavoured (`meta.tabular_chart.chart_data`: escapes undone,
+/// hard-break markers stripped).
+#[doc(hidden)]
+pub fn chart_table_grid(t: &Table) -> TreeGrid {
+    grid_of(table_data(t))
+}
+
+fn grid_of(data: TableData) -> TreeGrid {
     let (rows, cols) = data.dims();
     let rows = (0..rows)
         .map(|r| {
