@@ -205,6 +205,8 @@ pub(crate) fn emit(
         }
     }
     doc.tree = Some(tree);
+    // The nodes every other export reads are the tree's (#1426).
+    super::lower::adopt(doc, docling_core::tree::TreeFlavor::Backend);
 }
 
 /// `_sheet_extent`: how far a sheet's contents reach, from its top left.

@@ -378,7 +378,11 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   the JSON path on every tree-bearing fixture), `Markdown` keeps the
   source's markup, `Html` and `Office` (DOCX, ODF) what those backends'
   flat walks' nodes carried (inline groups, furniture as layered nodes,
-  cell blocks, caption links, list markers and `dclx`). The walk reads
+  cell blocks, caption links, list markers and `dclx`), `Backend` the
+  reader's nodes plus what a JSON round trip does not hand back (PPTX,
+  Keynote, Numbers — `lower::adopt` replaces the nodes those backends
+  built in the same pass as the tree; `lower::with_built_nodes` keeps them,
+  for the tests). The walk reads
   provenance and pages too (`nodes_paged`: the page list rides on the flat
   nodes' `PageInfo` markers, not on the tree). `None` for a tree the walk
   does not read, and the flat walk (Markdown, HTML, DOCX, ODF) or the JSON
@@ -394,9 +398,11 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   construct `md_tree.rs` / `html_tree.rs` learns to build must be one
   `tree_lower.rs` reads; what docling's model has no field for rides on
   `TreeItem` (`language_hint`, `href_source`).
-  `backend/tree_parity.rs` holds the distance of the backends not switched
-  yet: every tree-bearing fixture's node-reading exports, rendered from its
-  nodes and from the lowering, with the ones that differ listed in
+  `backend/tree_parity.rs` holds the distance between the nodes a backend
+  builds itself and the lowering — what switching it would change, and
+  for an adopted backend what it did change: every tree-bearing fixture's
+  node-reading exports, rendered both ways, with the ones that differ
+  listed in
   `crates/docling/tests/data/tree_parity.tsv` — a ratchet both ways (a new
   difference is a drift between two walks; `DOCLING_RS_REGEN=1 cargo test -p
   docling --lib tree_parity` records one that closed).

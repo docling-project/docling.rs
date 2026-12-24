@@ -101,7 +101,7 @@ pub(super) fn nodes_paged(
             }
             Cow::Borrowed(tree)
         }
-        Flavor::Docling | Flavor::Html | Flavor::Office => {
+        Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => {
             if !readable(tree, flavor) {
                 return None;
             }
@@ -155,6 +155,7 @@ pub(super) fn nodes_paged(
             clamp: clamp_sizes,
         }),
         cur_page: 0,
+        breaks: Default::default(),
         seen_pages: std::collections::BTreeSet::new(),
         seen: vec![false; tree.items.len()],
         depth: 0,
@@ -387,7 +388,7 @@ impl<'a> Run<'a> {
             formatting: formatting.as_ref(),
             raw,
             href: hyperlink.as_deref().map(|read| match flavor {
-                Flavor::Docling | Flavor::Html | Flavor::Office => read,
+                Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => read,
                 Flavor::Markdown => item.href_source.as_deref().unwrap_or(read),
             }),
         })
@@ -651,6 +652,7 @@ struct Lowering<'a> {
     pages: Rc<Pages>,
     /// The page the walk is on (`0` before the first item with one).
     cur_page: usize,
+    breaks: super::docling_json::PageBreaks,
     seen_pages: std::collections::BTreeSet<usize>,
     /// Every item is walked once (a tree gives each one parent; this holds
     /// the walk to that whatever the links say).
@@ -696,6 +698,12 @@ impl<'a> Lowering<'a> {
         matches!(self.flavor, Flavor::Html | Flavor::Office)
     }
 
+    /// Furniture as layered nodes, each kept with its provenance — every
+    /// backend's own flavor; the reader has a furniture text alone.
+    fn layered(&self) -> bool {
+        self.flavor != Flavor::Docling
+    }
+
     fn run(&self, id: usize) -> Option<Run<'a>> {
         Run::of(&self.tree.items[id], self.flavor, self.raw)
     }
@@ -719,7 +727,7 @@ impl<'a> Lowering<'a> {
 
     fn walk_inner(&mut self, id: usize, level: u8) {
         let item = &self.tree.items[id];
-        if item.layer == Some(ContentLayer::Furniture) && !self.structured() {
+        if item.layer == Some(ContentLayer::Furniture) && !self.layered() {
             // A furniture text item is kept as the furniture paragraph it
             // is (#1280): Markdown and the chunker leave it out, the JSON
             // export keeps it. Other furniture items are left out.
@@ -816,9 +824,11 @@ impl<'a> Lowering<'a> {
                 }
                 // section / chapter / unspecified / sheet … are transparent.
                 _ => {
+                    self.breaks.open();
                     for c in self.children(id) {
                         self.walk(c, level);
                     }
+                    self.breaks.close(&mut self.nodes);
                 }
             },
             TreeKind::Table {
@@ -838,7 +848,7 @@ impl<'a> Lowering<'a> {
                 }
                 match self.flavor {
                     Flavor::Markdown => self.markdown_table(table, rich_cells),
-                    Flavor::Docling | Flavor::Html | Flavor::Office => {
+                    Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => {
                         let prov = self.open_prov(id);
                         self.table(id, table, rich_cells, captions);
                         self.close_prov(prov);
@@ -848,7 +858,11 @@ impl<'a> Lowering<'a> {
             }
             TreeKind::Picture { .. } => {
                 let prov = self.open_prov(id);
-                let picture = self.picture(id);
+                let mut picture = self.picture(id);
+                // The chart's box is its `<location>` in DocLang.
+                if let Node::Chart { location, .. } = &mut picture {
+                    *location = prov.as_ref().and_then(|p| p.2);
+                }
                 self.nodes.push(picture);
                 // A picture's footnotes as standalone `footnote` items
                 // after it: the flat node carries no list of its own.
@@ -875,13 +889,15 @@ impl<'a> Lowering<'a> {
                 // A `TrackItem` (schema 1.12, docling-core#940): its cues,
                 // read as the body items they were before it, kept under
                 // one track node so the JSON export writes the track back.
+                let prov = self.open_prov(id);
+                let at = self.nodes.len();
                 for c in self.children(id) {
                     self.walk(c, level);
                 }
-                let children = self.nodes.split_off(start);
+                let children = self.nodes.split_off(at);
                 // A backend's own track keeps its cover and its media, as
                 // its flat walk had them; the reader reads the cues alone.
-                let own = self.structured();
+                let own = self.flavor != Flavor::Docling;
                 self.nodes.push(Node::TrackItem {
                     caption: self.caption_of(captions),
                     cover: image.clone().filter(|_| own),
@@ -889,6 +905,7 @@ impl<'a> Lowering<'a> {
                     video: video.clone().filter(|_| own),
                     children,
                 });
+                self.close_prov(prov);
             }
         }
     }
@@ -935,6 +952,7 @@ impl<'a> Lowering<'a> {
             return false;
         }
         if page_no == self.cur_page {
+            self.breaks.item_on(page_no, &mut self.nodes);
             return true;
         }
         let Some(&(width, height)) = self.pages.sizes.get(&page_no) else {
@@ -944,10 +962,9 @@ impl<'a> Lowering<'a> {
             return false;
         }
         // docling-core's `_iterate_items` yields a page break between two
-        // items on different pages. Not before the first item.
-        if self.cur_page != 0 {
-            self.nodes.push(Node::PageBreak);
-        }
+        // items on different pages — after the group, for an item inside
+        // one (`PageBreaks`). Not before the first item.
+        self.breaks.item_on(page_no, &mut self.nodes);
         self.cur_page = page_no;
         self.seen_pages.insert(page_no);
         self.nodes.push(Node::PageInfo {
@@ -966,8 +983,9 @@ impl<'a> Lowering<'a> {
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
+        // Python's `round`, half to even, of `xres * (v / page_w)`.
         let q = |v: f32, dim: f32| {
-            ((512.0 * v as f64 / dim as f64).round() as i64).clamp(0, 511) as u16
+            ((512.0 * (v as f64 / dim as f64)).round_ties_even() as i64).clamp(0, 511) as u16
         };
         let [l, t, r, b] = prov.bbox;
         let (top, bottom) = if prov.bottom_left {
@@ -1097,7 +1115,7 @@ impl<'a> Lowering<'a> {
         let Some(layer) = layer else {
             return;
         };
-        let structured = self.structured();
+        let structured = self.layered();
         for node in &mut self.nodes[start..] {
             if matches!(
                 node,
@@ -1220,7 +1238,7 @@ impl<'a> Lowering<'a> {
                         self.inline_runs(id, depth, &mut runs);
                         merged_runs(&runs)
                     }
-                    Flavor::Docling | Flavor::Html | Flavor::Office => self
+                    Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => self
                         .children(id)
                         .map(|c| self.inline_text(c, depth + 1))
                         .collect(),
@@ -1230,7 +1248,9 @@ impl<'a> Lowering<'a> {
                 .run(id)
                 .map_or_else(String::new, |run| match self.flavor {
                     Flavor::Markdown => merged_runs(&[run]),
-                    Flavor::Docling | Flavor::Html | Flavor::Office => run.inline(),
+                    Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => {
+                        run.inline()
+                    }
                 }),
         }
     }
@@ -1298,7 +1318,7 @@ impl<'a> Lowering<'a> {
                     // the backend detected — in its own spelling (`mermaid`
                     // for a DrawingML diagram, which docling has no label
                     // for).
-                    Flavor::Html | Flavor::Office => (
+                    Flavor::Html | Flavor::Office | Flavor::Backend => (
                         item.language_hint.clone().or_else(|| match &item.kind {
                             TreeKind::Code { language, .. } => language.clone(),
                             _ => None,
@@ -1373,7 +1393,7 @@ impl<'a> Lowering<'a> {
                 } else {
                     self.orig(id).to_string()
                 },
-                location: None,
+                location,
             }),
             // A caption some table, picture or code item claims renders
             // with it; one nobody claims renders where it sits.
@@ -1505,11 +1525,18 @@ impl<'a> Lowering<'a> {
             // `iterate_items`). Furniture is a backend's layered node only.
             let item_layer = tree.items[c]
                 .layer
-                .filter(|l| self.structured() || *l != ContentLayer::Furniture);
+                .filter(|l| self.layered() || *l != ContentLayer::Furniture);
             let sub: Vec<usize> = self.children(c).collect();
             // The inline groups opening the item's children continue its
             // own line.
             let lead = sub.iter().take_while(|&&s| self.is_inline_group(s)).count();
+            // A slide's list item that is a link names it as the item's own
+            // too: its `<href>` heads the item in DocLang, ahead of the
+            // location, as docling writes it.
+            let item_href = self
+                .run(c)
+                .filter(|_| self.flavor == Flavor::Backend && lead == 0)
+                .and_then(|r| r.href.map(str::to_string));
             let mut body = self.run(c).map_or_else(String::new, |r| r.formatted());
             for &s in &sub[..lead] {
                 if std::mem::replace(&mut self.seen[s], true) {
@@ -1654,6 +1681,15 @@ impl<'a> Lowering<'a> {
                 }
                 continue;
             }
+            // A marker docling-core prints as it stands — a bullet, a
+            // plain number — is the item's marker in DocLang too.
+            // So is a marker without a letter or digit (`•`), which
+            // Markdown replaces with its bullet.
+            let numbered = matches!(
+                marker_of(raw_marker),
+                Marker::Verbatim(_) | Marker::Bullet(None)
+            )
+            .then(|| raw_marker.to_string());
             let (ordered, number, text) = match marker_of(raw_marker) {
                 Marker::Verbatim(Some(n)) => (true, n, body),
                 Marker::Verbatim(None) => (false, position, body),
@@ -1684,11 +1720,11 @@ impl<'a> Lowering<'a> {
                 first_in_list: first,
                 text,
                 level,
-                marker: None,
+                marker: numbered,
                 location,
                 split: None,
                 dclx: None,
-                href: None,
+                href: item_href,
                 layer: item_layer,
             });
             first = false;
@@ -1853,6 +1889,7 @@ impl<'a> Lowering<'a> {
             claimed_notes: self.claimed_notes,
             pages: self.pages.clone(),
             cur_page: self.cur_page,
+            breaks: Default::default(),
             seen_pages: std::collections::BTreeSet::new(),
             seen: vec![false; self.tree.items.len()],
             depth: 0,
@@ -2011,7 +2048,11 @@ impl<'a> Lowering<'a> {
                         .or_insert_with(|| self.rich_cell_markdown(group))
                         .clone()
                 });
-                if let Some((anchor, group)) = rich_cell.filter(|_| self.structured()) {
+                // …and a slide or sheet backend's (a picture in a Numbers
+                // cell): the reader has the cell's one line alone, whose
+                // image placeholder LaTeX and Typst would print as text.
+                if let Some((anchor, group)) = rich_cell.filter(|_| self.flavor != Flavor::Docling)
+                {
                     if placed.insert(anchor) {
                         row_blocks[c] = self.rich_cell_blocks(group);
                     }

@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 55 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 45 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -12,13 +12,12 @@ doclang/docx_rich_cells.docx.dclx	text,tex,typst,chunks
 doclang/equations.docx.dclx	md,strict,layers,text,tex,typst,chunks
 doclang/hyperlink_02.html.dclx	layers
 doclang/kvp_data_example.html.dclx	md,strict,layers,text,tex,typst,chunks,doclang
-doclang/powerpoint_sample.pptx.dclx	typst,doclang
+doclang/powerpoint_sample.pptx.dclx	doclang
 doclang/unit_test_formatting.docx.dclx	layers
-doclang/word_tables.docx.dclx	typst
-doclang/xlsx_01.xlsx.dclx	typst,doclang
+doclang/xlsx_01.xlsx.dclx	doclang
 doclang/xlsx_comments.xlsx.dclx	doclang
 iwork/one_slide.key	doclang
-iwork/two_sheets.numbers	doclang
+iwork/two_sheets.numbers	typst,doclang
 jats/elife-56337.nxml	layers,chunks
 jats/elife-56337.txt	layers,chunks
 jats/elife-56337.xml	layers,chunks
@@ -26,7 +25,7 @@ jats/pntd.0008301.nxml	layers
 jats/pone.0234687.nxml	layers,chunks
 jats/ptag100.xml	layers,chunks
 keynote/keynote_2013.key	doclang
-keynote/keynote_2013_chart.key	typst,doclang
+keynote/keynote_2013_chart.key	doclang
 keynote/keynote_2018.key	doclang
 keynote/keynote_iwork09.key	doclang
 keynote/keynote_iwork09_textboxes.key	doclang
@@ -34,23 +33,14 @@ md/data_uri_images.md	md,strict,layers,text,tex,typst,chunks
 md/escaped_characters.md	md,strict,layers,text,tex,typst,chunks
 md/signature_stamp_01.md	md,strict,layers,text,tex,typst,chunks
 numbers/numbers_2013.numbers	typst,doclang
-numbers/numbers_cell_fills.numbers	tex,typst,doclang
-numbers/numbers_cell_pictures.numbers	tex,typst,doclang
-numbers/numbers_cell_pictures_repeated.numbers	tex,typst,doclang
-numbers/numbers_cell_pictures_styled.numbers	tex,typst,doclang
+numbers/numbers_cell_fills.numbers	doclang
+numbers/numbers_cell_pictures.numbers	doclang
+numbers/numbers_cell_pictures_repeated.numbers	doclang
+numbers/numbers_cell_pictures_styled.numbers	typst,doclang
 numbers/numbers_iwork09.numbers	typst,doclang
 numbers/numbers_iwork09_charts.numbers	typst,doclang
-pptx/min_math_equation.pptx	doclang
-pptx/powerpoint_comments.pptx	doclang
-pptx/powerpoint_malformed_pictures.pptx	doclang
-pptx/powerpoint_sample.pptx	typst,doclang
-pptx/powerpoint_unrecognized_shape.pptx	doclang
-pptx/powerpoint_with_image.pptx	doclang
-pptx/pptx_chart.pptx	typst,doclang
-pptx/pptx_inherited_bullets.pptx	doclang
-pptx/pptx_speaker_notes.pptx	doclang
-pptx/slide_media.pptx	md,strict,layers,doclang
-pptx/smartart_no_drawing.pptx	md,strict,layers,doclang
+pptx/powerpoint_sample.pptx	typst
+pptx/smartart_no_drawing.pptx	md,strict,layers
 ris/DSBT_20250904_2025_0_699_550_00.xml	md,strict,layers,text,tex,typst,chunks
 webvtt/webvtt_example_05.vtt	md,strict,layers,text,tex,chunks
 webvtt/webvtt_example_07.vtt	md,strict,layers,text,tex,chunks

@@ -185,9 +185,11 @@ impl DeclarativeBackend for PptxOptions {
             // after the page break, matching docling's comment_section groups.
             doc.nodes.extend(comments);
         }
-        // The JSON serializes docling's item tree (see the module docs); the
-        // flat nodes above stay the source for every other serializer.
+        // The JSON serializes docling's item tree (see the module docs) —
+        // and every other serializer reads the nodes lowered from it
+        // (#1426); the nodes built above are what the lowering is held to.
         doc.tree = Some(tree);
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }

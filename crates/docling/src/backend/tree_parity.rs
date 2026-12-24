@@ -175,12 +175,26 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
     // Without the pictures' bitmaps: every export below is in placeholder
     // mode, and the chunker and DocLang write the document's JSON on the way
     // — megabytes of base64 for a fixture with photographs in its cells.
-    let mut doc = DocumentConverter::new()
-        .keep_picture_images(false)
-        .convert(source)
-        .ok()?
-        .document;
-    let lowered = super::lower::nodes_of(&mut doc)?;
+    // …and with the nodes each backend built itself: one that hands over
+    // its tree's lowering (`lower::adopt`) is compared as one that does not.
+    let mut doc = super::lower::with_built_nodes(|| {
+        DocumentConverter::new()
+            .keep_picture_images(false)
+            .convert(source)
+    })
+    .ok()?
+    .document;
+    // `TREE_PARITY_FLAVOR=office|html|docling`: lower in a flavor other
+    // than the tree's own, to see which one a backend's nodes are closest
+    // to before switching it.
+    use docling_core::tree::TreeFlavor;
+    let lowered = match std::env::var("TREE_PARITY_FLAVOR").as_deref() {
+        Ok("office") => super::lower::walked_as(&doc, TreeFlavor::Office)?,
+        Ok("html") => super::lower::walked_as(&doc, TreeFlavor::Html)?,
+        Ok("docling") => super::lower::walked_as(&doc, TreeFlavor::Docling)?,
+        Ok("backend") => super::lower::walked_as(&doc, TreeFlavor::Backend)?,
+        _ => super::lower::nodes_of(&mut doc)?,
+    };
     let flat = exports(&doc);
     let flat_nodes = std::env::var_os("TREE_PARITY_DUMP")
         .map(|_| format!("{:#?}", doc.nodes))

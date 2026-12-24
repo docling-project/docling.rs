@@ -189,6 +189,8 @@ pub(crate) fn emit(presentation: Presentation, doc: &mut DoclingDocument) {
         }
     }
     doc.tree = Some(tree);
+    // The nodes every other export reads are the tree's (#1426).
+    super::lower::adopt(doc, docling_core::tree::TreeFlavor::Backend);
 }
 
 /// What one slide's emission accumulates.

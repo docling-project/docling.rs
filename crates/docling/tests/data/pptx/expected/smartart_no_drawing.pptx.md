@@ -2,7 +2,7 @@
 
 - Plan the release
     - Collect requirements
-        - Interview users & support
+        - Interview users &amp; support
 - Build and test
 - Ship and announce
     - Release manager

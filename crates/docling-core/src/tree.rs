@@ -65,6 +65,12 @@ pub enum TreeFlavor {
     /// text — which the chunker and the LaTeX / Typst exports read more
     /// from than from the reader's.
     Html,
+    /// A backend's own tree, lowered as the reader lowers docling's JSON —
+    /// the nodes the slide and sheet backends (PPTX, Keynote, Numbers)
+    /// built beside their trees were that shape — keeping what a round
+    /// trip through the JSON does not hand back: a track's cover and its
+    /// media.
+    Backend,
     /// An office document — Word (the DOCX backend), OpenDocument (the ODF
     /// one): the structured nodes of [`Self::Html`], and a numbered list
     /// item as the application numbers it — its marker kept (`1.1.`,

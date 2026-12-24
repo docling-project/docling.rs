@@ -448,6 +448,8 @@ struct WalkGuard {
     pages: std::collections::BTreeMap<usize, (f32, f32)>,
     /// The page the last provenanced item sat on (0 before the first).
     cur_page: usize,
+    /// Where the page breaks go.
+    breaks: PageBreaks,
     /// Pages a [`Node::PageInfo`] marker was emitted for.
     seen_pages: std::collections::BTreeSet<usize>,
     /// Refs some table, picture or code item lists in its `footnotes`
@@ -637,6 +639,7 @@ fn enter_page(
         return false;
     }
     if page_no == g.cur_page {
+        g.breaks.item_on(page_no, &mut doc.nodes);
         return true;
     }
     let Some(&(width, height)) = g.pages.get(&page_no) else {
@@ -647,10 +650,9 @@ fn enter_page(
     }
     // docling-core's `_iterate_items` yields a page break between two items
     // on different pages (DocLang's `<page_break/>`; Markdown's placeholder,
-    // which absorbs the marker pair into one). Not before the first item.
-    if g.cur_page != 0 {
-        doc.push(Node::PageBreak);
-    }
+    // which absorbs the marker pair into one). Not before the first item —
+    // and, for an item inside a group, after the group ([`PageBreaks`]).
+    g.breaks.item_on(page_no, &mut doc.nodes);
     g.cur_page = page_no;
     g.seen_pages.insert(page_no);
     doc.push(Node::PageInfo {
@@ -659,6 +661,71 @@ fn enter_page(
         height,
     });
     true
+}
+
+/// Where docling-core's serializers put a page break (`_iterate_items`,
+/// `DocSerializer.get_parts`): each group is serialized in a scope of its
+/// own — its page count starts over — while the scope around it keeps
+/// iterating the group's items and yields the break for the first one on a
+/// new page *after* the group it has already written whole. So a slide's
+/// or a sheet's break trails the slide's content (every slide beyond the
+/// first ends in one), where items straight under the body have it between
+/// them. The break nodes are numbered per scope and written once per
+/// number — `#/pb/N` in the serializer's visited set — which this keeps,
+/// quirk included: it is docling's DocLang that the conformance numbers
+/// are measured against.
+#[derive(Default)]
+pub(crate) struct PageBreaks {
+    /// The scopes around the walk, the body's first: the last page seen,
+    /// the next break's number, and the breaks to write when the group
+    /// below it closes.
+    scopes: Vec<(Option<usize>, usize, usize)>,
+    written: std::collections::HashSet<usize>,
+}
+
+impl PageBreaks {
+    /// A group opens: its content is serialized in a scope of its own.
+    pub(crate) fn open(&mut self) {
+        if self.scopes.is_empty() {
+            self.scopes.push((None, 0, 0));
+        }
+        self.scopes.push((None, 0, 0));
+    }
+
+    /// The group closes: the breaks its scope's parent owes follow it.
+    pub(crate) fn close(&mut self, nodes: &mut Vec<Node>) {
+        self.scopes.pop();
+        if let Some(parent) = self.scopes.last_mut() {
+            for _ in 0..std::mem::take(&mut parent.2) {
+                nodes.push(Node::PageBreak);
+            }
+        }
+    }
+
+    /// An item on page `page_no` is about to be written.
+    pub(crate) fn item_on(&mut self, page_no: usize, nodes: &mut Vec<Node>) {
+        if self.scopes.is_empty() {
+            self.scopes.push((None, 0, 0));
+        }
+        let innermost = self.scopes.len() - 1;
+        for depth in 0..self.scopes.len() {
+            let (prev, number, owed) = &mut self.scopes[depth];
+            if *prev == Some(page_no) {
+                continue;
+            }
+            if prev.replace(page_no).is_some() {
+                let n = *number;
+                *number += 1;
+                if self.written.insert(n) {
+                    if depth == innermost {
+                        nodes.push(Node::PageBreak);
+                    } else {
+                        *owed += 1;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Wrap the node at `index` (the first node the item pushed) in the item's
@@ -701,8 +768,11 @@ fn grid_location(prov: &Prov, g: &WalkGuard) -> Option<[u16; 4]> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let q =
-        |v: f32, dim: f32| ((512.0 * v as f64 / dim as f64).round() as i64).clamp(0, 511) as u16;
+    // `round(xres * (v / page_w))` — Python's `round`, half to even: a box
+    // edge at 354.5 of 512 is 354, as docling-core writes it.
+    let q = |v: f32, dim: f32| {
+        ((512.0 * (v as f64 / dim as f64)).round_ties_even() as i64).clamp(0, 511) as u16
+    };
     let [l, t, r, b] = prov.bbox;
     let (top, bottom) = if prov.bottom_left {
         (h - t, h - b)
@@ -825,12 +895,22 @@ fn walk_inner(
             .and_then(|n| n.parse::<usize>().ok())
             .and_then(|n| g.images.get_mut(n))
             .and_then(Option::take);
-        with_prov(item, doc, g, |doc, _| picture_item(item, root, doc, image));
+        with_prov(item, doc, g, |doc, grid| {
+            picture_item(item, root, doc, image, grid)
+        });
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/tracks/") {
         // A `TrackItem` (schema 1.12, docling-core#940): its cues, read as
         // the body items they were before it, kept under one track node so
         // the JSON export writes the track back.
+        // The track's own provenance (a slide's media frame) is read like
+        // any item's: its page, its box, its `<location>`.
+        let prov = prov_of(item);
+        let grid = prov.as_ref().and_then(|p| {
+            enter_page(p.page_no, false, doc, g)
+                .then(|| grid_location(p, g))
+                .flatten()
+        });
         let start = doc.nodes.len();
         for c in item["children"].as_array().into_iter().flatten() {
             walk(c, root, level, doc, g);
@@ -843,6 +923,9 @@ fn walk_inner(
             video: None,
             children,
         });
+        if let Some(prov) = &prov {
+            wrap_prov(doc, start, prov, grid);
+        }
     }
 }
 
@@ -1053,7 +1136,7 @@ fn text_node(
         "formula" => doc.push(Node::Formula {
             latex: raw(),
             orig: item["orig"].as_str().unwrap_or("").to_string(),
-            location: None,
+            location,
         }),
         // A caption some table/picture/code claims renders with that element;
         // one nobody claims is an ordinary body item and renders where it sits
@@ -1144,9 +1227,11 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
         }
         // section / chapter / unspecified / sheet / comment_section → transparent
         _ => {
+            g.breaks.open();
             for c in children {
                 walk(c, root, level, doc, g);
             }
+            g.breaks.close(&mut doc.nodes);
         }
     }
 }
@@ -1293,6 +1378,13 @@ fn list_group(
                 body.push_str(more);
             }
         }
+        // A marker docling-core prints as it stands — a bullet, a plain
+        // number — is the item's marker in DocLang too
+        // (`<ldiv><marker>3.</marker></ldiv>`).
+        // So is a marker without a letter or digit (`•`), which Markdown
+        // replaces with its bullet; one with (`a.`) rides in the text.
+        let numbered = matches!(marker_of(item), Marker::Verbatim(_) | Marker::Bullet(None))
+            .then(|| item["marker"].as_str().unwrap_or("").to_string());
         let (ordered, number, text) = match marker_of(item) {
             Marker::Verbatim(Some(n)) => (true, n, body),
             Marker::Verbatim(None) => (false, position, body),
@@ -1324,7 +1416,7 @@ fn list_group(
             first_in_list: first,
             text,
             level,
-            marker: None,
+            marker: numbered,
             location,
             split: None,
             dclx: None,
@@ -1574,9 +1666,14 @@ fn picture_item(
     root: &Value,
     doc: &mut DoclingDocument,
     image: Option<PictureImage>,
+    grid: Option<[u16; 4]>,
 ) {
     let image = image.or_else(|| picture_image(item));
-    if let Some(chart) = chart_of(item, root).filter(|_| image.is_none()) {
+    if let Some(mut chart) = chart_of(item, root).filter(|_| image.is_none()) {
+        // The chart's box is its `<location>` in DocLang.
+        if let Node::Chart { location, .. } = &mut chart {
+            *location = grid;
+        }
         doc.push(chart);
         push_footnotes(item, root, doc);
         return;
