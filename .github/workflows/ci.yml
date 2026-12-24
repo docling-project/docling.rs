@@ -82,6 +82,10 @@ jobs:
       - name: Models manifest (no dangling external-data refs, #973)
         run: scripts/ci/test_models_manifest.sh
 
+      # Offline: a file:// release and a dead proxy for everything else.
+      - name: DOCLING_RS_MODELS_VERIFY=require fetches nothing it cannot check
+        run: scripts/ci/test_download_require.sh
+
       # cmd resolves `call :label` reliably only in a CRLF file (.gitattributes
       # keeps the committed bytes as they are): an LF copy ran past its own
       # end and fetched half the models unverified.

@@ -19,6 +19,8 @@ rem Needs curl.exe and tar.exe (both ship with Windows 10 1803+).
 rem Integrity: every asset fetched from the release is checked with certutil
 rem against its SHA256SUMS before it is moved into place, as the .sh does;
 rem DOCLING_RS_MODELS_VERIFY=auto (default) | require | off, see there.
+rem Under require nothing is fetched that cannot be checked: a URL outside
+rem the release (the upstream fallback hosts) is not requested at all.
 setlocal enabledelayedexpansion
 
 set "BASE_URL=https://github.com/docling-project/docling.rs/releases/download/models-v1"
@@ -194,6 +196,11 @@ if not exist "%~2" goto :fetch_dl
 echo   = %~2 (already present)
 exit /b 0
 :fetch_dl
+call :unverifiable "%~1"
+if errorlevel 1 (
+  echo error: %~2: %~1 is not a release asset - nothing to check it against, and DOCLING_RS_MODELS_VERIFY=require fetches only what it can check
+  exit /b 1
+)
 echo   ^> %~2
 curl -fsSL %CURL_TIMEOUTS% -o "%~2.download" "%~1"
 if errorlevel 1 (del "%~2.download" 2>nul & exit /b 1)
@@ -207,12 +214,27 @@ if not exist "%~2" goto :fetch_opt_dl
 echo   = %~2 (already present)
 exit /b 0
 :fetch_opt_dl
+call :unverifiable "%~1"
+if errorlevel 1 (
+  echo   skipped %~2: %~1 is not a release asset ^(DOCLING_RS_MODELS_VERIFY=require^)
+  exit /b 0
+)
 curl -fsSL %CURL_TIMEOUTS% -o "%~2.download" "%~1" >nul 2>nul
 if errorlevel 1 (del "%~2.download" 2>nul & exit /b 0)
 rem A hash mismatch on an optional asset is as fatal as on a required one.
 call :verify "%~1" "%~2.download" || exit /b 1
 move /y "%~2.download" "%~2" >nul
 echo   ^> %~2
+exit /b 0
+
+rem :unverifiable <url> - errorlevel 1 when DOCLING_RS_MODELS_VERIFY=require
+rem rules the URL out: it is outside %BASE_URL%, so the manifest cannot cover
+rem it and the file would be accepted as it came. Such a URL is not requested.
+:unverifiable
+if /i not "%VERIFY%"=="require" exit /b 0
+set "UURL=%~1"
+set "UNAME=!UURL:%BASE_URL%/=!"
+if "!UNAME!"=="!UURL!" exit /b 1
 exit /b 0
 
 rem :verify <url> <downloaded-file> - a release asset against SHA256SUMS.

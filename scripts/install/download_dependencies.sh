@@ -232,14 +232,21 @@ CURL_TIMEOUTS="--connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 8
 # it after every upload into the release) before it is moved into place: a
 # truncated transfer, a tampered mirror behind DOCLING_RS_MODELS_URL or a
 # swapped asset fails here, not at run time — libpdfium.so and
-# libonnxruntime.so are code the process loads. The upstream fallback hosts
-# (Hugging Face, RapidOCR's hub, the font packages) are outside the
-# manifest and stay unchecked. A file already on disk is not re-hashed
-# (--force re-fetches and checks it).
+# libonnxruntime.so are code the process loads. Two more things are pinned in
+# this script and checked the same way: Microsoft's ONNX Runtime archive
+# (--with-onnxruntime) and the two font archives (--with-fonts). The other
+# upstream hosts (Hugging Face, RapidOCR's hub, PaddleOCR on GitHub) are
+# outside the manifest: what comes from them has nothing to be checked
+# against. A file already on disk is not re-hashed (--force re-fetches and
+# checks it).
 # DOCLING_RS_MODELS_VERIFY: `auto` (default) checks what the manifest lists
 # and warns about a release without one or an asset missing from it (a tag
 # that predates the manifest, an asset uploaded by hand since); `require`
-# fails on either; `off` skips the check.
+# fails on either, and fetches nothing it cannot check: a URL outside the
+# release is not requested at all — a fallback mirror is passed over, an
+# optional file skipped, and a model that lives only upstream (the ASR
+# presets, --embed, a release without the --with-ner copy) is an error naming
+# it; `off` skips the check.
 # DOCLING_RS_MODELS_SUMS (#951): a SHA256SUMS file (path or URL) to check
 # against INSTEAD of the release's own. models-v1 is a rolling release whose
 # assets get replaced, so its own SHA256SUMS only ever describes today's
@@ -325,10 +332,30 @@ verify() { # <url> <downloaded-file> — a release asset against SHA256SUMS; a m
   fi
 }
 
+outside_release() { # <url> — true for a URL the manifest cannot cover
+  case "$1" in
+    "$BASE_URL"/*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Under `require` nothing is fetched that cannot be checked: a URL outside
+# the release is not even requested. (It used to be downloaded and accepted
+# as it came — `verify` returns early for it — so "require" covered the
+# release and nothing else, and a release that lacked an asset quietly fell
+# back to an unchecked host.)
+unverifiable() { # <url> — true when `require` rules the URL out
+  [ "$VERIFY" = require ] && outside_release "$1"
+}
+
 fetch() { # <url> <dest>
   if [ "$FORCE" = false ] && [ -f "$2" ]; then
     echo "  = $2 (already present)"
     return 0
+  fi
+  if unverifiable "$1"; then
+    echo "error: $2: $1 is not a release asset — nothing to check it against, and DOCLING_RS_MODELS_VERIFY=require fetches only what it can check. Host the file in a release of your own (DOCLING_RS_MODELS_URL, with its SHA256SUMS), or fetch this model in a separate run without require" >&2
+    exit 1
   fi
   echo "  > $2"
   # shellcheck disable=SC2086 # CURL_TIMEOUTS is a flag list, splitting intended
@@ -340,6 +367,10 @@ fetch() { # <url> <dest>
 fetch_optional() { # <url> <dest> — ignore a missing/failed asset (sidecar files)
   # An empty URL is a mirror that doesn't apply to this run (see fetch_mirrored).
   if [ -z "$1" ] || { [ "$FORCE" = false ] && [ -f "$2" ]; }; then
+    return 0
+  fi
+  if unverifiable "$1"; then
+    echo "  ! $2: skipped — $1 is not a release asset (DOCLING_RS_MODELS_VERIFY=require)" >&2
     return 0
   fi
   # shellcheck disable=SC2086
@@ -359,10 +390,15 @@ fetch_mirrored() { # <dest> <url>... — first URL that lands wins
     echo "  = $dest (already present)"
     return 0
   fi
+  skipped_unverifiable=false
   for url in "$@"; do
     # An empty entry is a mirror that doesn't apply to this run (e.g. the
     # release mirror when $DOCLING_RS_ASR_MODELS_URL overrides the host).
     [ -n "$url" ] || continue
+    if unverifiable "$url"; then
+      skipped_unverifiable=true
+      continue
+    fi
     # shellcheck disable=SC2086
     if curl -fsSL $CURL_TIMEOUTS -o "$dest.download" "$url"; then
       verify "$url" "$dest.download"
@@ -373,6 +409,10 @@ fetch_mirrored() { # <dest> <url>... — first URL that lands wins
     rm -f "$dest.download"
     echo "  ! $url unavailable — trying the next mirror" >&2
   done
+  if [ "$skipped_unverifiable" = true ]; then
+    echo "error: $dest is not in the release at $BASE_URL, and DOCLING_RS_MODELS_VERIFY=require does not fall back to an upstream host (nothing to check its files against)" >&2
+    return 1
+  fi
   echo "error: could not fetch $dest from any mirror" >&2
   return 1
 }
@@ -479,7 +519,7 @@ osx-arm64     onnxruntime-osx-arm64-1.31.0.tgz     1031b36dd3bdaa8d976a6130d9cf2
 win-x64       onnxruntime-win-x64-1.31.0.zip       3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195  onnxruntime.dll              0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c  402979ac1bef89dcd55add41eaa7277c407599eb
 '
 
-verify_pinned() { # <file> <expected-sha256> <label> — a pinned digest; a mismatch ends the run
+verify_pinned() { # <file> <expected-sha256> <label> [<what>] — a pinned digest; a mismatch ends the run
   [ "$VERIFY" = off ] && return 0
   got="$(sha256_of "$1")"
   if [ -z "$got" ]; then
@@ -493,7 +533,7 @@ verify_pinned() { # <file> <expected-sha256> <label> — a pinned digest; a mism
   fi
   if [ "$got" != "$2" ]; then
     rm -f "$1"
-    echo "error: $3: sha256 mismatch (expected $2, got $got) — not the bytes docling.rs pins for this runtime: a corrupted download, a replaced upstream asset, or a mirror (DOCLING_RS_ONNXRUNTIME_URL) serving another build; the pin is updated with the version the linked builds carry, not bypassed" >&2
+    echo "error: $3: sha256 mismatch (expected $2, got $got) — not the bytes docling.rs pins ${4:-for this runtime: a corrupted download, a replaced upstream asset, or a mirror (DOCLING_RS_ONNXRUNTIME_URL) serving another build; the pin is updated with the version the linked builds carry, not bypassed}" >&2
     exit 1
   fi
 }
@@ -598,6 +638,13 @@ if [ "$WITH_FONTS" = true ]; then
   FONTS_DIR=.models/fonts
   LIBERATION_DEB="https://deb.debian.org/debian/pool/main/f/fonts-liberation/fonts-liberation_2.1.5-3_all.deb"
   DEJAVU_TBZ="https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
+  # Both URLs name one version, so the bytes are pinned here and checked in
+  # every mode but `off`, like the ONNX Runtime archive above: the Debian
+  # package's digest is the one in the archive's own `Packages` index
+  # (trixie, fonts-liberation 1:2.1.5-3), DejaVu's the release tarball's.
+  LIBERATION_DEB_SHA="3d5c47480067b9615f6bf9b0eda6eefcab9d837af609827015445e8e759b5b8c"
+  DEJAVU_TBZ_SHA="fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+  FONT_PIN_WHAT="for this font archive: a corrupted download or a replaced upstream file; install the fonts from your distribution instead (fonts-liberation, fonts-dejavu-core)"
   if [ "$FORCE" = false ] && [ -f "$FONTS_DIR/liberation/LiberationSans-Regular.ttf" ]; then
     echo "  = $FONTS_DIR/liberation (already present)"
   elif ! command -v ar >/dev/null 2>&1; then
@@ -606,6 +653,7 @@ if [ "$WITH_FONTS" = true ]; then
     FONTS_TMP="$(mktemp -d)"
     # shellcheck disable=SC2086
     if curl -fsSL $CURL_TIMEOUTS -o "$FONTS_TMP/liberation.deb" "$LIBERATION_DEB"; then
+      verify_pinned "$FONTS_TMP/liberation.deb" "$LIBERATION_DEB_SHA" "fonts-liberation_2.1.5-3_all.deb" "$FONT_PIN_WHAT"
       (cd "$FONTS_TMP" && ar x liberation.deb data.tar.xz && tar xJf data.tar.xz)
       rm -rf "$FONTS_DIR/liberation"
       mkdir -p "$FONTS_DIR/liberation"
@@ -623,6 +671,7 @@ if [ "$WITH_FONTS" = true ]; then
     FONTS_TMP="$(mktemp -d)"
     # shellcheck disable=SC2086
     if curl -fsSL $CURL_TIMEOUTS -o "$FONTS_TMP/dejavu.tar.bz2" "$DEJAVU_TBZ"; then
+      verify_pinned "$FONTS_TMP/dejavu.tar.bz2" "$DEJAVU_TBZ_SHA" "dejavu-fonts-ttf-2.37.tar.bz2" "$FONT_PIN_WHAT"
       tar xjf "$FONTS_TMP/dejavu.tar.bz2" -C "$FONTS_TMP"
       rm -rf "$FONTS_DIR/dejavu"
       mkdir -p "$FONTS_DIR/dejavu"

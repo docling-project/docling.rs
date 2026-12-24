@@ -5311,6 +5311,30 @@ mod unreadable_tests {
             .nodes
             .is_empty());
     }
+
+    /// #1443: a cross-reference-stream PDF (no `trailer`) followed by more
+    /// than 512 bytes of padding is still the same PDF, so it converts to
+    /// the same document as the unpadded file.
+    #[test]
+    fn text_layer_path_reads_a_cross_reference_stream_file_with_padding_after_eof() {
+        let real = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/pdf/sources/normal_4pages.pdf"),
+        )
+        .unwrap();
+        let expected = super::convert_text_layer(&real, "normal_4pages.pdf")
+            .unwrap()
+            .export_to_markdown();
+        assert!(!expected.is_empty());
+        for pad in [b"\0".as_slice(), b" ".as_slice()] {
+            let mut padded = real.clone();
+            padded.extend(pad.repeat(5000));
+            let got = super::convert_text_layer(&padded, "normal_4pages.pdf")
+                .unwrap_or_else(|err| panic!("padded with {pad:?}: {err}"))
+                .export_to_markdown();
+            assert_eq!(got, expected);
+        }
+    }
 }
 
 #[cfg(test)]

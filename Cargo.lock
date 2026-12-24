@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "docling"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "aes 0.9.2",
  "base64 0.22.1",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "docling-asr"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "docling-core",
  "docling-onnx",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "docling-cli"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "axum",
  "docling",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "docling-core"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "libc",
  "png",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "docling-ffi"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "docling",
  "serde",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "docling-node"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "docling",
  "napi",
@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "docling-onnx"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "docling-core",
  "libloading 0.8.9",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "docling-pdf"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "ctutils",
  "docling-core",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "docling-rag"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "docling-serve"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "axum",
  "docling",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "docling-wasm"
-version = "2.117.0"
+version = "2.117.4"
 dependencies = [
  "console_error_panic_hook",
  "docling",
@@ -3425,9 +3425,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lopdf"
-version = "0.45.0"
+version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfffda0fe1ab0157e1a13c14bebd3f28671f2fccb7922f0722ec53926e6922d3"
+checksum = "d43f64cb8c0d673ff84245a6de9e0172c0cc05dc5dd9d263660b5b4a02b6c4ae"
 dependencies = [
  "aes 0.9.2",
  "bitflags 2.13.2",

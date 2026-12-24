@@ -21,7 +21,7 @@
 //! HuggingFace `tokenizers` implementation ships behind the `chunking` cargo
 //! feature as [`HuggingFaceTokenizer`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::document::{DoclingDocument, Node, Table};
 
@@ -1505,43 +1505,24 @@ fn inline_segments(md: &str) -> Vec<String> {
 /// `tex_math_dollars` delimiter rule ([`dollar_math_closer`]), which no
 /// currency amount does.
 fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, bool)> {
-    let formula_runs: Vec<&str> = runs
+    if !md.contains(['[', '`', '*', '~', '$']) {
+        return vec![(unescape_text(md), true)];
+    }
+
+    let formula_runs: HashSet<&str> = runs
         .iter()
         .filter(|r| r.formula)
         .map(|r| r.text.trim())
         .collect();
-    let chars: Vec<char> = md.chars().collect();
-    let n = chars.len();
-    // Both helpers work on the character slice. They used to build a
-    // `String` of everything from `i` to the end — `find` on each call, and
-    // the loop below once per character for its `starts_with` tests — which
-    // made the function quadratic in the paragraph's length: a patent's
-    // 100 000-character sequence listing took minutes to chunk.
-    let starts_with = |at: usize, pat: &str| -> bool {
-        let mut k = at;
-        pat.chars().all(|p| {
-            let hit = chars.get(k) == Some(&p);
-            k += 1;
-            hit
-        })
-    };
-    // The last search per pattern: a search from further on that the last
-    // hit still lies ahead of (or that found nothing) has the same answer,
-    // so a text full of openers without a closer is scanned once, not once
-    // per opener.
-    let memo: std::cell::RefCell<Vec<(&str, usize, Option<usize>)>> = Default::default();
-    let find = |from: usize, pat: &'static str| -> Option<usize> {
-        if let Some(&(_, since, hit)) = memo.borrow().iter().find(|m| m.0 == pat) {
-            if from >= since && hit.is_none_or(|h| h >= from) {
-                return hit;
-            }
-        }
-        let hit = (from..n).find(|&at| starts_with(at, pat));
-        let mut memo = memo.borrow_mut();
-        memo.retain(|m| m.0 != pat);
-        memo.push((pat, from, hit));
-        hit
-    };
+    let bytes = md.as_bytes();
+    let n = bytes.len();
+
+    let mut links = LinkIndex::new(md);
+    let mut backticks = BacktickIndex::new(md);
+    let mut marker_next = [NextSearch::Unknown; 4];
+    let mut next_dollar = NextSearch::Unknown;
+    let mut ws_cache = WsCache::default();
+
     let mut out: Vec<(String, bool)> = Vec::new();
     let mut plain = String::new();
     let mut after_span = false;
@@ -1552,153 +1533,124 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
         before_span: bool,
         after_span: bool,
     ) {
-        let mut p = std::mem::take(plain);
+        let mut s = plain.as_str();
         if after_span {
-            if let Some(rest) = p.strip_prefix(' ') {
-                p = rest.to_string();
-            }
+            s = s.strip_prefix(' ').unwrap_or(s);
         }
         if before_span {
-            if let Some(rest) = p.strip_suffix(' ') {
-                p = rest.to_string();
-            }
+            s = s.strip_suffix(' ').unwrap_or(s);
         }
-        if !p.is_empty() {
-            out.push((unescape_text(&p), true));
+        if !s.is_empty() {
+            out.push((unescape_text(s), true));
         }
+        plain.clear();
     }
 
     let mut i = 0;
-    while i < n {
-        // A hyperlink span (not an image): the whole `[text](url)` is one item.
-        // The URL may itself contain balanced parentheses (`/Duck_(film)`),
-        // so the closing `)` is found by paren depth, not first match.
-        if chars[i] == '[' && !starts_with(i, "[](") {
-            // The label may itself contain balanced brackets (`[[ 1 ]](#ref)`
-            // has label `[ 1 ]`), but an *unbalanced* `[` means this bracket is
-            // plain text preceding a real link (`[ [*note*](url) ]`).
-            let balanced = |c: usize| {
-                let mut d = 0i32;
-                for &ch in &chars[i + 1..c] {
-                    match ch {
-                        '[' => d += 1,
-                        ']' => d -= 1,
-                        _ => {}
-                    }
-                }
-                d == 0
-            };
-            if let Some(close) = find(i + 1, "](").filter(|&c| balanced(c)) {
-                let mut depth = 0usize;
-                let mut url_end = None;
-                for (k, &c) in chars.iter().enumerate().skip(close + 2) {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => {
-                            if depth == 0 {
-                                url_end = Some(k);
-                                break;
-                            }
-                            depth -= 1;
+    'scan: while i < n {
+        match bytes[i] {
+            // A hyperlink span (not an image): the whole `[text](url)` is one
+            // item. The URL may itself contain balanced parentheses
+            // (`/Duck_(film)`), so the closing `)` is found by paren depth.
+            b'[' => {
+                if let Some((close, endp)) = links.match_at(bytes, i) {
+                    if let (Some(url), Some(label), Some(full)) = (
+                        md.get(close + 2..endp),
+                        md.get(i + 1..close),
+                        md.get(i..=endp),
+                    ) {
+                        // An unsafe destination (`javascript:`, #860) is plain
+                        // text, not a hyperlink item.
+                        if !crate::hyperlink::is_safe_hyperlink(url) {
+                            plain.push_str(label);
+                            i = endp + 1;
+                            continue 'scan;
                         }
-                        _ => {}
-                    }
-                }
-                if let Some(endp) = url_end {
-                    // An unsafe destination (`javascript:`, #860) is plain
-                    // text, not a hyperlink item.
-                    let url: String = chars[close + 2..endp].iter().collect();
-                    if !crate::hyperlink::is_safe_hyperlink(&url) {
-                        plain.extend(&chars[i + 1..close]);
+                        flush(&mut out, &mut plain, true, after_span);
+                        out.push((unescape_text(full), false));
                         i = endp + 1;
-                        continue;
+                        after_span = true;
+                        continue 'scan;
                     }
-                    flush(&mut out, &mut plain, true, after_span);
-                    out.push((
-                        unescape_text(&chars[i..=endp].iter().collect::<String>()),
-                        false,
-                    ));
-                    i = endp + 1;
-                    after_span = true;
-                    continue;
                 }
             }
-        }
-        // An inline code span is a code item in docling's model, whose
-        // standalone form is a fenced block; its backticks may run longer
-        // than one (#859).
-        if chars[i] == '`' {
-            if let Some((s, e, after)) = crate::markdown::code_span_bounds(&chars, i) {
-                if e > s && !chars[s..e].iter().all(|c| c.is_whitespace()) {
-                    flush(&mut out, &mut plain, true, after_span);
-                    let inner: String = chars[s..e].iter().collect();
-                    out.push((
-                        crate::markdown::code_fence("", &unescape_text(&inner)),
-                        false,
-                    ));
-                    i = after;
-                    after_span = true;
-                    continue;
-                }
-            }
-        }
-        // A formatted span; longest markers first.
-        let mut matched = false;
-        for marker in ["***", "**", "*", "~~"] {
-            if starts_with(i, marker) {
-                let mlen = marker.chars().count();
-                if let Some(end) = find(i + mlen, marker) {
-                    // A whitespace-only span (`* *` from a literal asterisk in
-                    // running text next to a real italic) is not a docling run:
-                    // treat the marker as plain text.
-                    let inner_blank = chars[i + mlen..end].iter().all(|c| c.is_whitespace());
-                    if end > i + mlen && !inner_blank {
+            // An inline code span is a code item in docling's model, whose
+            // standalone form is a fenced block; its backticks may run longer
+            // than one (#859).
+            b'`' => {
+                if let Some((s, e, after)) = backticks.match_at(md, i, &mut ws_cache) {
+                    if let Some(inner) = md.get(s..e) {
                         flush(&mut out, &mut plain, true, after_span);
                         out.push((
-                            unescape_text(&chars[i..end + mlen].iter().collect::<String>()),
+                            crate::markdown::code_fence("", &unescape_text(inner)),
                             false,
                         ));
-                        i = end + mlen;
+                        i = after;
                         after_span = true;
-                        matched = true;
+                        continue 'scan;
                     }
                 }
-                break;
             }
-        }
-        if matched {
-            continue;
-        }
-        // A literal `$$` inside running text is not an inline formula: copy it
-        // through as plain characters.
-        if starts_with(i, "$$") {
-            plain.push_str("$$");
-            i += 2;
-            continue;
-        }
-        // An inline formula: standalone it re-serializes in display form.
-        if chars[i] == '$' {
-            let end = if formula_runs.is_empty() {
-                dollar_math_closer(&chars, i)
-            } else {
-                find(i + 1, "$").filter(|&end| {
-                    let latex: String = chars[i + 1..end].iter().collect();
-                    formula_runs.contains(&latex.trim())
-                })
-            };
-            if let Some(end) = end {
-                if end > i + 1 {
-                    flush(&mut out, &mut plain, true, after_span);
-                    let latex: String = chars[i + 1..end].iter().collect();
-                    out.push((format!("$${latex}$$"), false));
-                    i = end + 1;
-                    after_span = true;
-                    continue;
+            // A formatted span; longest markers first.
+            b'*' | b'~' => {
+                if let Some(rest) = md.get(i..) {
+                    for (mi, marker) in ["***", "**", "*", "~~"].iter().enumerate() {
+                        if rest.starts_with(marker) {
+                            let mlen = marker.len();
+                            if let Some(end) =
+                                find_cached(md, i + mlen, marker, &mut marker_next[mi])
+                            {
+                                // A whitespace-only span (`* *` from a literal
+                                // asterisk next to a real italic) is not a
+                                // docling run: treat the marker as plain text.
+                                if end > i + mlen && ws_cache.has_non_ws(md, i + mlen, end) {
+                                    if let Some(span) = md.get(i..end + mlen) {
+                                        flush(&mut out, &mut plain, true, after_span);
+                                        out.push((unescape_text(span), false));
+                                        i = end + mlen;
+                                        after_span = true;
+                                        continue 'scan;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
                 }
             }
+            // A literal `$$` inside running text is not an inline formula; a
+            // single `$…$` re-serializes standalone in display form.
+            b'$' => {
+                if bytes.get(i..).is_some_and(|rest| rest.starts_with(b"$$")) {
+                    plain.push_str("$$");
+                    i += 2;
+                    continue 'scan;
+                }
+                let end = if formula_runs.is_empty() {
+                    dollar_math_closer(md, i, &mut next_dollar)
+                } else {
+                    find_cached(md, i + 1, "$", &mut next_dollar).filter(|&end| {
+                        md.get(i + 1..end)
+                            .is_some_and(|latex| formula_runs.contains(latex.trim()))
+                    })
+                };
+                if let Some(end) = end.filter(|&end| end > i + 1) {
+                    if let Some(latex) = md.get(i + 1..end) {
+                        flush(&mut out, &mut plain, true, after_span);
+                        out.push((format!("$${latex}$$"), false));
+                        i = end + 1;
+                        after_span = true;
+                        continue 'scan;
+                    }
+                }
+            }
+            _ => {}
         }
-        plain.push(chars[i]);
-        i += 1;
+        let Some(ch) = md.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        plain.push(ch);
+        i += ch.len_utf8();
     }
     flush(&mut out, &mut plain, false, after_span);
     if out.is_empty() {
@@ -1707,20 +1659,279 @@ fn inline_segments_tagged(md: &str, runs: &[crate::InlineRun]) -> Vec<(String, b
     out
 }
 
+struct LinkClose {
+    close: usize,
+    bdepth: isize,
+    url_end: Option<usize>,
+}
+
+/// Linear pre-scan of hyperlink `](` candidates so bracket balance and
+/// balanced URL closing parentheses can be queried in O(1) amortized time.
+struct LinkIndex {
+    closes: Vec<LinkClose>,
+    cursor: usize,
+    scanned: usize,
+    bdepth: isize,
+}
+
+impl LinkIndex {
+    fn new(md: &str) -> Self {
+        let mut closes = Vec::new();
+        if md.contains('[') && md.contains("](") && md.contains(')') {
+            let bytes = md.as_bytes();
+            let mut active: Vec<(isize, usize)> = Vec::new();
+            let mut bdepth = 0isize;
+            let mut last_close_bdepth = 0isize;
+            let mut pdepth = 0isize;
+            for (k, &b) in bytes.iter().enumerate() {
+                match b {
+                    b'[' => bdepth += 1,
+                    b']' => {
+                        last_close_bdepth = bdepth;
+                        bdepth -= 1;
+                    }
+                    b'(' => {
+                        pdepth += 1;
+                        if k > 0 && bytes[k - 1] == b']' {
+                            let idx = closes.len();
+                            closes.push(LinkClose {
+                                close: k - 1,
+                                bdepth: last_close_bdepth,
+                                url_end: None,
+                            });
+                            active.push((pdepth, idx));
+                        }
+                    }
+                    b')' => {
+                        while active.last().is_some_and(|&(d, _)| d == pdepth) {
+                            if let Some((_, idx)) = active.pop() {
+                                closes[idx].url_end = Some(k);
+                            }
+                        }
+                        pdepth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            closes,
+            cursor: 0,
+            scanned: 0,
+            bdepth: 0,
+        }
+    }
+
+    fn match_at(&mut self, bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+        if bytes.get(i..).is_some_and(|rest| rest.starts_with(b"[](")) {
+            return None;
+        }
+        while self.closes.get(self.cursor).is_some_and(|c| c.close <= i) {
+            self.cursor += 1;
+        }
+        let candidate = self.closes.get(self.cursor)?;
+        let endp = candidate.url_end?;
+        while self.scanned < i {
+            match bytes[self.scanned] {
+                b'[' => self.bdepth += 1,
+                b']' => self.bdepth -= 1,
+                _ => {}
+            }
+            self.scanned += 1;
+        }
+        // The label may itself contain balanced brackets (`[[ 1 ]](#ref)` has
+        // label `[ 1 ]`), but an unbalanced `[` is plain text preceding a real
+        // link (`[ [*note*](url) ]`).
+        (candidate.bdepth == self.bdepth + 1).then_some((candidate.close, endp))
+    }
+}
+
+struct BacktickBucket {
+    cursor: usize,
+    starts: Vec<usize>,
+}
+
+/// Linear pre-scan of maximal backtick runs, indexed by exact length with a
+/// monotonic cursor per length so code-span matching is O(n) total.
+struct BacktickIndex {
+    runs: Vec<(usize, usize)>,
+    by_len: HashMap<usize, BacktickBucket>,
+    cursor: usize,
+}
+
+impl BacktickIndex {
+    fn new(md: &str) -> Self {
+        let mut runs = Vec::new();
+        let mut by_len: HashMap<usize, BacktickBucket> = HashMap::new();
+        if md.contains('`') {
+            let bytes = md.as_bytes();
+            let n = bytes.len();
+            let mut k = 0;
+            while k < n {
+                if bytes[k] == b'`' {
+                    let start = k;
+                    while k < n && bytes[k] == b'`' {
+                        k += 1;
+                    }
+                    runs.push((start, k));
+                    by_len
+                        .entry(k - start)
+                        .or_insert(BacktickBucket {
+                            cursor: 0,
+                            starts: Vec::new(),
+                        })
+                        .starts
+                        .push(start);
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        Self {
+            runs,
+            by_len,
+            cursor: 0,
+        }
+    }
+
+    fn match_at(
+        &mut self,
+        md: &str,
+        i: usize,
+        ws_cache: &mut WsCache,
+    ) -> Option<(usize, usize, usize)> {
+        while self
+            .runs
+            .get(self.cursor)
+            .is_some_and(|&(_, run_end)| run_end <= i)
+        {
+            self.cursor += 1;
+        }
+        let &(_, run_end) = self.runs.get(self.cursor)?;
+        let run_len = run_end - i;
+        let bucket = self.by_len.get_mut(&run_len)?;
+        while bucket
+            .starts
+            .get(bucket.cursor)
+            .is_some_and(|&start| start < run_end)
+        {
+            bucket.cursor += 1;
+        }
+        let &k = bucket.starts.get(bucket.cursor)?;
+        let (mut s, mut e) = (run_end, k);
+        if e <= s || !ws_cache.has_non_ws(md, s, e) {
+            return None;
+        }
+        // Mirror CommonMark's one-space padding strip from
+        // `crate::markdown::code_span_bounds` (keep both in sync);
+        // `has_non_ws` above already guarantees the span is not all padding.
+        let bytes = md.as_bytes();
+        if e - s >= 2
+            && bytes
+                .get(s)
+                .is_some_and(|&b| crate::markdown::is_code_span_pad(b as char))
+            && bytes
+                .get(e - 1)
+                .is_some_and(|&b| crate::markdown::is_code_span_pad(b as char))
+        {
+            s += 1;
+            e -= 1;
+        }
+        Some((s, e, k + run_len))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NextSearch {
+    Unknown,
+    At(usize),
+    None,
+}
+
+fn find_cached(md: &str, from: usize, pat: &str, state: &mut NextSearch) -> Option<usize> {
+    match *state {
+        NextSearch::At(pos) if pos >= from => return Some(pos),
+        NextSearch::None => return None,
+        _ => {}
+    }
+    match md.get(from..)?.find(pat) {
+        Some(rel) => {
+            let pos = from + rel;
+            *state = NextSearch::At(pos);
+            Some(pos)
+        }
+        None => {
+            *state = NextSearch::None;
+            None
+        }
+    }
+}
+
+/// Caches the most recently scanned all-whitespace byte window
+/// `[blank_start, blank_end)`. When `end_is_non_ws` is true, the character at
+/// `blank_end` is known to be non-whitespace. Overlapping checks (such as
+/// `***`/`**`/`*` or adjacent backtick runs) reuse this window to avoid
+/// rescanning whitespace and keep `inline_segments_tagged` linear overall.
+#[derive(Default)]
+struct WsCache {
+    blank_start: usize,
+    blank_end: usize,
+    end_is_non_ws: bool,
+}
+
+impl WsCache {
+    fn has_non_ws(&mut self, md: &str, s: usize, e: usize) -> bool {
+        if s >= e {
+            return false;
+        }
+        let scan_start = if s >= self.blank_start && s <= self.blank_end {
+            if e <= self.blank_end {
+                return false;
+            }
+            if self.end_is_non_ws {
+                return true;
+            }
+            self.blank_end
+        } else {
+            s
+        };
+        let Some(slice) = md.get(scan_start..e) else {
+            return false;
+        };
+        for (rel, ch) in slice.char_indices() {
+            if !ch.is_whitespace() {
+                self.blank_start = s;
+                self.blank_end = scan_start + rel;
+                self.end_is_non_ws = true;
+                return true;
+            }
+        }
+        if scan_start == self.blank_end && self.blank_start <= s {
+            self.blank_end = e;
+        } else {
+            self.blank_start = s;
+            self.blank_end = e;
+            self.end_is_non_ws = false;
+        }
+        false
+    }
+}
+
 /// The closing `$` of an inline formula opened at `open`, by Pandoc's
 /// `tex_math_dollars` rule: the opener has a non-space character right after
 /// it, the closer is the next `$`, has a non-space character right before it
 /// and is not followed by a digit. `$5 riding … won $6` fails it twice (a
 /// space before the second `$`, a digit after it), so a price is never a
 /// formula, while `$x$`, `$a+b$` and `$E=mc^2$` still are.
-fn dollar_math_closer(chars: &[char], open: usize) -> Option<usize> {
-    let first = *chars.get(open + 1)?;
+fn dollar_math_closer(md: &str, open: usize, next_dollar: &mut NextSearch) -> Option<usize> {
+    let first = md.get(open + 1..)?.chars().next()?;
     if first.is_whitespace() || first == '$' {
         return None;
     }
-    let end = open + 1 + chars[open + 1..].iter().position(|&c| c == '$')?;
-    let before_ok = !chars[end - 1].is_whitespace();
-    let after_ok = !chars.get(end + 1).is_some_and(|c| c.is_ascii_digit());
+    let end = find_cached(md, open + 1, "$", next_dollar)?;
+    let last = md.get(open + 1..end)?.chars().next_back()?;
+    let before_ok = !last.is_whitespace();
+    let after_ok = !md.as_bytes().get(end + 1).is_some_and(u8::is_ascii_digit);
     (before_ok && after_ok).then_some(end)
 }
 
@@ -3230,11 +3441,12 @@ pub use window::{parse_sections, parse_sections_with_stack, Section, WindowChunk
 mod tests {
     use super::*;
 
-    /// The inline splitter is linear in the paragraph: it rebuilt the rest
-    /// of the text as a `String` at every character, so a patent's sequence
-    /// listing (`ipg07997973.xml`, one 100 000-character paragraph) took
-    /// minutes to chunk — and a text of openers that never close searched to
-    /// the end once per opener.
+    /// The inline splitter is linear in the paragraph (#1447): it used to
+    /// rebuild the rest of the text as a `String` at every character, so a
+    /// patent's sequence listing (`ipg07997973.xml`, one 100 000-character
+    /// paragraph) took minutes to chunk. Pinned here on the shapes that
+    /// search furthest: a long run without a marker, and openers that never
+    /// close.
     #[test]
     fn a_long_paragraph_splits_in_linear_time() {
         let started = std::time::Instant::now();
@@ -4409,5 +4621,93 @@ mod tests {
             .map(|(t, _)| t)
             .collect();
         assert_eq!(segs, vec!["costs $5, and", "$$x + 1$$", "is $6"]);
+    }
+
+    #[test]
+    fn inline_segments_edge_cases() {
+        // Links: nested balanced brackets, unbalanced leading bracket, balanced
+        // parens in URL, empty label, empty URL, unsafe scheme, multi-byte UTF-8.
+        assert_eq!(
+            inline_segments("see [[ 1 ]](#ref) here"),
+            vec!["see", "[[ 1 ]](#ref)", "here"]
+        );
+        assert_eq!(
+            inline_segments("[ [*note*](https://example.com) ]"),
+            vec!["[", "[*note*](https://example.com)", "]"]
+        );
+        assert_eq!(
+            inline_segments("[a]b](https://example.com)"),
+            vec!["[a]b](https://example.com)"]
+        );
+        assert_eq!(
+            inline_segments("[Duck](https://en.wikipedia.org/wiki/Duck_(film))!"),
+            vec!["[Duck](https://en.wikipedia.org/wiki/Duck_(film))", "!"]
+        );
+        assert_eq!(inline_segments("[a](x)[b](y)"), vec!["[a](x)", "[b](y)"]);
+        assert_eq!(
+            inline_segments("[a]((x[b](y))"),
+            vec!["[a]((x", "[b](y)", ")"]
+        );
+        assert_eq!(inline_segments("[a]()"), vec!["[a]()"]);
+        assert_eq!(
+            inline_segments("[](https://x.test)"),
+            vec!["[](https://x.test)"]
+        );
+        assert_eq!(
+            inline_segments("click [here](javascript:alert(1)) now"),
+            vec!["click here now"]
+        );
+        assert_eq!(
+            inline_segments("café [naïve](https://example.com/ü) résumé"),
+            vec!["café", "[naïve](https://example.com/ü)", "résumé"]
+        );
+
+        // Code spans: multi-backtick, space trimming, unmatched outer run
+        // falling through to shorter inner run, whitespace-only span.
+        assert_eq!(
+            inline_segments("run ``a ` b`` end"),
+            vec!["run", "```\na ` b\n```", "end"]
+        );
+        assert_eq!(inline_segments("` a `"), vec!["```\na\n```"]);
+        assert_eq!(inline_segments("`  `"), vec!["`  `"]);
+        assert_eq!(inline_segments("```a``"), vec!["`", "```\na\n```"]);
+
+        // Formatted spans: longest-first, whitespace-only literal, adjacent
+        // spans with space stripping, multi-byte UTF-8.
+        assert_eq!(
+            inline_segments("***hi*** and **bold** and *it* and ~~old~~"),
+            vec!["***hi***", "and", "**bold**", "and", "*it*", "and", "~~old~~"]
+        );
+        assert_eq!(inline_segments("* * ok"), vec!["* * ok"]);
+        assert_eq!(inline_segments("*αβ* **γδ**"), vec!["*αβ*", "**γδ**"]);
+
+        // Formulas: literal $$, multi-byte UTF-8 around $.
+        assert_eq!(inline_segments("a $$ b"), vec!["a $$ b"]);
+        assert_eq!(
+            inline_segments("über $λ+1$ Ende"),
+            vec!["über", "$$λ+1$$", "Ende"]
+        );
+    }
+
+    /// Exercises large plain-text and repeated-marker inputs that used to be
+    /// quadratic in `inline_segments_tagged`. Asserts exact output without a
+    /// wall-clock threshold so the test stays deterministic on slow CI and
+    /// emulated architectures (such as s390x).
+    #[test]
+    fn inline_segments_linear_time_regression() {
+        let cases = [
+            "a".repeat(100_000),
+            format!("{}{}", "[".repeat(50_000), "](".repeat(10)),
+            "[a](b".repeat(10_000),
+            "](".repeat(25_000),
+            format!("{}{}", "[a]((".repeat(10_000), ")"),
+            "`".repeat(50_000),
+            "* ".repeat(25_000),
+            "~~ ".repeat(20_000),
+            "$a ".repeat(20_000),
+        ];
+        for text in cases {
+            assert_eq!(inline_segments(&text), vec![text]);
+        }
     }
 }
