@@ -384,7 +384,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   reader's nodes plus what a JSON round trip does not hand back (a
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
-  - **tree only** — DOCX, ODF, WebVTT, YouTube, calendar: the backend
+  - **tree only** — DOCX, ODF, WebVTT, YouTube, calendar, RIS: the backend
     builds its tree and nothing else; the nodes are `lower::lowered` /
     `lower::lower_tree`. The lowering is total (past 256 levels it writes
     the rest flat), so there is no fallback and no second walk. The XML
@@ -401,7 +401,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
     `html.rs`) hold each to its flat walk.
   - **adopted, emission still there** — PPTX, Keynote, Numbers, JATS,
-    AsciiDoc, RIS: the backend emits nodes and tree in one pass, and
+    AsciiDoc: the backend emits nodes and tree in one pass, and
     `lower::adopt` replaces the nodes with the tree's lowering; the
     emitted nodes are the reference (`lower::with_built_nodes`). Deleting
     the emission is mechanical: drop the `Node` pushes (keep the

@@ -1237,7 +1237,7 @@ converted once more as that format with a warning.
 **Backend:** `ris.rs` (roxmltree)\
 **Status:** **docling.rs extension (#902)** — docling has no RIS reader (a `risdok` file saved as `.xml` came out as one `xml` code block, before #671 empty from the JATS reader); no upstream reference exists, so `crates/docling/tests/data/ris/` pins our own output for a public decision of the Austrian data-protection authority (`DSBT_20250904_2025_0_699_550_00.xml`, RIS open data), and docling-core 2.104 loads the JSON and writes the same DocLang from it
 
-- #1426: the nodes are the item tree's, lowered from it with RIS's convention (`ItemTree::text_escape`): docling's escaping and `*`, neighbouring runs of one style sharing their markers. Outputs unchanged
+- #1426: the backend builds its item tree alone; the nodes are lowered from it with RIS's convention (`ItemTree::text_escape`): docling's escaping and `*`, neighbouring runs of one style sharing their markers. Outputs unchanged
 
 - the open-data documents of `ogd.ris.bka.gv.at` (decisions, federal law): a `.xml` whose root is `<risdok>` (namespace `http://www.bka.gv.at`, or none) by the `xml` route's dialect sniff, or the `xml_ris` format id
 - in source order, under one `section` group per `abschnitt` (named `abschnitt {nr}`) so every item keeps the section it came from:
