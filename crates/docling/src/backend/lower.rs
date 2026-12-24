@@ -25,8 +25,8 @@
 //! lossy for: a Markdown document converted to Markdown should not come
 //! out rewritten, an HTML page's nodes carry its inline runs and cell
 //! blocks. [`nodes_of`] takes that walk, and the JSON only for a tree the
-//! walk does not read (provenance, pages, footnotes, tracks); the JSON
-//! path is also what the walk is tested against.
+//! walk does not read (one whose links do not hold); the JSON path is
+//! what the walk is tested against.
 //!
 //! Until a backend has switched, [`super::tree_parity`] measures how far its
 //! nodes are from this lowering, fixture by fixture and export by export —
@@ -47,8 +47,7 @@ pub(crate) fn nodes_of(doc: &mut DoclingDocument) -> Option<Vec<Node>> {
 }
 
 /// [`nodes_of`] by the walk of the tree alone: `None` for a tree it does
-/// not read, and for a document with pages — the reader closes the nodes
-/// with the pages no item sits on, which only the document's JSON names.
+/// not read.
 pub(crate) fn walked(doc: &DoclingDocument) -> Option<Vec<Node>> {
     walked_as(doc, doc.tree.as_ref()?.flavor)
 }
@@ -59,10 +58,24 @@ pub(crate) fn walked_as(
     flavor: docling_core::tree::TreeFlavor,
 ) -> Option<Vec<Node>> {
     let tree = doc.tree.as_ref()?;
-    if doc.nodes.iter().any(|n| matches!(n, Node::PageInfo { .. })) {
-        return None;
-    }
-    super::tree_lower::nodes(tree, flavor)
+    super::tree_lower::nodes_paged(tree, flavor, &pages_of(&doc.nodes))
+}
+
+/// The pages a document's flat nodes mark ([`Node::PageInfo`]), in order:
+/// what the JSON export writes as the tree's `pages`, the tree holding
+/// items and not pages.
+pub(crate) fn pages_of(nodes: &[Node]) -> Vec<(usize, f32, f32)> {
+    nodes
+        .iter()
+        .filter_map(|n| match n {
+            Node::PageInfo {
+                page_no,
+                width,
+                height,
+            } => Some((*page_no, *width, *height)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// [`nodes_of`] through the tree's JSON and the docling-JSON reader — the

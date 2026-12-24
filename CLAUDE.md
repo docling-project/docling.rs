@@ -367,7 +367,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
 - A document with an item tree is described twice — the flat `Node` stream
   (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
   DocLang) — and several backends walk their input twice to build them
-  (ODF, DocLang; Markdown under `strict` or with raw HTML). #1426
+  (DocLang; Markdown under `strict` or with raw HTML). #1426
   retires the flat walks: a backend builds its tree and takes its nodes
   from a walk of that tree, `backend/tree_lower.rs` — the docling-JSON
   reader's walk read off the tree (through the tree's JSON, as
@@ -376,17 +376,20 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   model: `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
   `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to
   the JSON path on every tree-bearing fixture), `Markdown` keeps the
-  source's markup, `Html` and `Docx` what those backends' flat walks'
-  nodes carried (inline groups, furniture as layered nodes, cell blocks,
-  caption links, list markers and `dclx`). `None` for a tree the walk does
-  not read, and the flat walk (Markdown, HTML, DOCX) or the JSON path takes
-  over. The flat HTML walk (`html.rs`) stays for
+  source's markup, `Html` and `Office` (DOCX, ODF) what those backends'
+  flat walks' nodes carried (inline groups, furniture as layered nodes,
+  cell blocks, caption links, list markers and `dclx`). The walk reads
+  provenance and pages too (`nodes_paged`: the page list rides on the flat
+  nodes' `PageInfo` markers, not on the tree). `None` for a tree the walk
+  does not read, and the flat walk (Markdown, HTML, DOCX, ODF) or the JSON
+  path takes over. The flat HTML walk (`html.rs`) stays for
   fragments spliced into a document without a tree — feed items, email
   bodies, Markdown's raw HTML (`convert_html_flat`, `append_fragment`).
   Tests named `the_tree_lowers_to_what_the_flat_walk_builds`
-  (`markdown.rs`, `html.rs`; `docx_chain_parity.rs`'s
+  (`markdown.rs`, `html.rs`, `odf.rs`; `docx_chain_parity.rs`'s
   `…_lowers_to_what_the_flat_walk_builds`) hold a switched backend to its
-  flat walk, and
+  flat walk — `TREE_PARITY_EXTRA=<dir>` adds a directory of more files to
+  look at, `TREE_PARITY_DUMP=<dir>` writes what differs — and
   `what_the_tree_says_where_the_flat_walk_differed` pins what changed. A
   construct `md_tree.rs` / `html_tree.rs` learns to build must be one
   `tree_lower.rs` reads; what docling's model has no field for rides on

@@ -104,18 +104,7 @@ pub(super) fn build_text(
     furniture: &[MasterPart],
 ) -> Built {
     let mut w = Walker::new(styles);
-    // `_detach_annotations` (docling#4436, #829): the comments and their
-    // threads, attached as `comment_section` groups right after the item
-    // holding each thread's first comment is created.
-    w.annotations = annotations.to_vec();
-    w.threads = comment_threads(annotations)
-        .into_iter()
-        .map(|comments| CommentThread {
-            anchor: annotations[comments[0]].anchor,
-            comments,
-            attached: false,
-        })
-        .collect();
+    w.detach_annotations(annotations);
     w.add_children(body.children().filter(XmlNode::is_element), None, None);
     // The master pages' headers and footers (#830): the DOCX backend's
     // `_add_header_footer` shape — a furniture-layer `page header` /
@@ -177,13 +166,7 @@ pub(super) fn build_text(
             w.tree.items[*body_id].note_body = true;
         }
     }
-    // `attach_rest`: a thread whose anchor made no item — an empty
-    // paragraph, a plain table cell's — goes under the root, last.
-    for t in 0..w.threads.len() {
-        if !w.threads[t].attached {
-            w.attach_thread(t, None);
-        }
-    }
+    w.attach_rest();
     Built {
         tree: w.tree,
         pages: Vec::new(),
@@ -235,8 +218,21 @@ pub(super) fn build_presentation(pres: XmlNode, styles: &Styles) -> Built {
 }
 
 /// `<office:spreadsheet>`: `OdsDocumentBackend.convert`.
-pub(super) fn build_spreadsheet(sheet: XmlNode, styles: &Styles) -> Built {
+pub(super) fn build_spreadsheet(
+    sheet: XmlNode,
+    styles: &Styles,
+    annotations: &[Annotation],
+) -> Built {
     let mut w = Walker::new(styles);
+    // A deliberate divergence: upstream detaches the comments of a text
+    // document only (`OdtDocumentBackend.convert` → `_detach_annotations`),
+    // so its spreadsheet cell reads `Unknown Author 2026-… Why Python?
+    // Python is great` — the comment's author, date and body spliced ahead
+    // of the cell's text. Here a cell's comment is detached the same way:
+    // out of the cell, and its thread — the cell makes no item to hang it
+    // on — a `comment_section` under the root, after the sheets, as the
+    // XLSX backend has a cell's comment.
+    w.detach_annotations(annotations);
     let mut pages = Vec::new();
     for (ix, table) in sheet
         .children()
@@ -276,6 +272,7 @@ pub(super) fn build_spreadsheet(sheet: XmlNode, styles: &Styles) -> Built {
         let (w_, h_) = ext.unwrap_or((0.0, 0.0));
         pages.push((page_no, w_, h_));
     }
+    w.attach_rest();
     Built {
         tree: w.tree,
         pages,
@@ -490,7 +487,10 @@ fn cell_has_content(cell: XmlNode) -> bool {
 fn cell_text(cell: XmlNode) -> String {
     let lines: Vec<String> = cell
         .children()
-        .filter(XmlNode::is_element)
+        // The cell's comment is not the cell's text (in a text document
+        // upstream has detached it by now, `_detach_annotations`; in a
+        // spreadsheet see [`build_spreadsheet`]).
+        .filter(|c| c.is_element() && !c.has_tag_name("annotation"))
         .flat_map(element_text_lines)
         .collect();
     let child_text = lines.join("\n");
@@ -629,6 +629,31 @@ impl<'s> Walker<'s> {
             let thread = &self.threads[t];
             if !thread.attached && thread.anchor.is_some_and(|a| anchors.contains(&a)) {
                 self.attach_thread(t, holder);
+            }
+        }
+    }
+
+    /// `_detach_annotations` (docling#4436, #829): the comments and their
+    /// threads, attached as `comment_section` groups right after the item
+    /// holding each thread's first comment is created.
+    fn detach_annotations(&mut self, annotations: &[Annotation]) {
+        self.annotations = annotations.to_vec();
+        self.threads = comment_threads(annotations)
+            .into_iter()
+            .map(|comments| CommentThread {
+                anchor: annotations[comments[0]].anchor,
+                comments,
+                attached: false,
+            })
+            .collect();
+    }
+
+    /// `attach_rest`: a thread whose anchor made no item — an empty
+    /// paragraph, a plain table cell's — goes under the root, last.
+    fn attach_rest(&mut self) {
+        for t in 0..self.threads.len() {
+            if !self.threads[t].attached {
+                self.attach_thread(t, None);
             }
         }
     }
@@ -1806,6 +1831,18 @@ impl<'s> Walker<'s> {
                     }
                 }
                 visited.extend(region.iter().copied());
+                // A deliberate divergence: upstream counts every covered
+                // cell as content, so a merged range nobody wrote in is a
+                // table of empty cells of its own. A region without a cell
+                // that holds anything is no table — as upstream's XLSX
+                // backend has it (an empty merge seeds nothing).
+                if !region.iter().any(|key| {
+                    grid.anchors
+                        .get(key)
+                        .is_some_and(|&cell| cell_has_content(cell))
+                }) {
+                    continue;
+                }
                 self.add_table(
                     table,
                     Some(group),

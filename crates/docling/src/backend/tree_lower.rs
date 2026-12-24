@@ -14,9 +14,9 @@
 //! and three times its memory (`docs/PERFORMANCE.md`).
 //!
 //! [`Flavor::Docling`] is that reader exactly — `tree_parity.rs` holds the
-//! two to the same nodes on every tree-bearing fixture. A tree with what
-//! this walk does not read (provenance, footnotes, a classified picture, a
-//! track) answers `None`, and the caller goes through the JSON.
+//! two to the same nodes on every tree-bearing fixture — provenance and
+//! pages ([`nodes_paged`]), footnotes and tracks included. A tree whose
+//! links do not hold answers `None`, and the caller goes through the JSON.
 //!
 //! The other flavors keep what docling's item model is too lossy for,
 //! because a document converted to Markdown should not come out rewritten:
@@ -43,18 +43,22 @@
 //!   wrote them; a field region. `html.rs`'s
 //!   `the_tree_lowers_to_what_the_flat_walk_builds` holds it to the flat
 //!   walk on every HTML fixture.
-//! * [`Flavor::Docx`], for a Word document's tree (`docx_tree.rs`): the
+//! * [`Flavor::Office`], for a Word or OpenDocument file's tree
+//!   (`docx_tree.rs`, `odf_tree.rs`): the
 //!   same structured nodes, with a numbered item as the DOCX flat walk
 //!   built it — a plain `N.` an ordered item under its marker, any other
 //!   marker (`1.1.`, `a)`, `第九条`) docling-core's bullet with the marker
 //!   kept ahead of the text, and the ordered item of the clean text in
 //!   `dclx` for the exports that number lists themselves; a table without
 //!   a structure unless a cell spans; a chart's own data table.
+//!   a track with its cover and media.
 //!   `docx_chain_parity.rs` holds it to the flat walk on every DOCX fixture
-//!   and on a generated matrix of wrappers and containers.
+//!   and on a generated matrix of wrappers and containers, `odf.rs`'s
+//!   `the_tree_lowers_to_what_the_flat_walk_builds` on every ODF one.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use docling_core::tree::{Formatting, ItemTree, TreeFlavor as Flavor, TreeItem, TreeKind};
 use docling_core::{
@@ -70,6 +74,20 @@ const MAX_DEPTH: usize = 256;
 /// does not read (or, for [`Flavor::Markdown`], is not a Markdown
 /// document's own tree).
 pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
+    nodes_paged(tree, flavor, &[])
+}
+
+/// [`nodes`] of a tree whose items sit on pages: `pages` is the document's
+/// page list as its flat nodes' [`Node::PageInfo`] markers give it —
+/// `(page_no, width, height)` — which the tree, holding items and not
+/// pages, does not carry. Each item's provenance is attached the way the
+/// reader attaches it (#899): a page marker ahead of the first item of a
+/// page, the exact box around the node, the location grid inside it.
+pub(super) fn nodes_paged(
+    tree: &ItemTree,
+    flavor: Flavor,
+    pages: &[(usize, f32, f32)],
+) -> Option<Vec<Node>> {
     if tree.body.iter().any(|&id| id >= tree.items.len()) {
         return None;
     }
@@ -83,8 +101,8 @@ pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
             }
             Cow::Borrowed(tree)
         }
-        Flavor::Docling | Flavor::Html | Flavor::Docx => {
-            if !readable(tree) {
+        Flavor::Docling | Flavor::Html | Flavor::Office => {
+            if !readable(tree, flavor) {
                 return None;
             }
             normalized(tree)
@@ -92,21 +110,52 @@ pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
     };
     let tree = tree.as_ref();
     let mut claimed = vec![false; tree.items.len()];
+    let mut claimed_notes = vec![false; tree.items.len()];
     for item in tree.items.iter().filter(|i| !i.deleted) {
+        // A footnote renders with the floating item listing it — a text,
+        // table or picture item's `footnotes`, as the JSON writes them.
+        if !matches!(item.kind, TreeKind::Group { .. } | TreeKind::Track { .. }) {
+            for &f in footnotes_of(tree, item) {
+                if let Some(slot) = claimed_notes.get_mut(f) {
+                    *slot = true;
+                }
+            }
+        }
         let (TreeKind::Picture { captions, .. }
         | TreeKind::Table { captions, .. }
-        | TreeKind::Code { captions, .. }) = &item.kind
+        | TreeKind::Code { captions, .. }
+        | TreeKind::Track { captions, .. }) = &item.kind
         else {
             continue;
         };
         for &c in captions {
-            claimed[c] = true;
+            if let Some(slot) = claimed.get_mut(c) {
+                *slot = true;
+            }
         }
+    }
+    // The pages as the reader meets them in the JSON: the sizes rounded to
+    // two decimals in a map by page number (a later marker of the same page
+    // replaces an earlier one), and — for the export's clamp of every box
+    // to its page — the sizes as the markers have them, the first per page.
+    let r2 = |v: f64| (v * 100.0).round() / 100.0;
+    let mut page_map = std::collections::BTreeMap::new();
+    let mut clamp_sizes: HashMap<usize, (f64, f64)> = HashMap::new();
+    for &(no, w, h) in pages.iter().filter(|p| p.0 > 0) {
+        page_map.insert(no, (r2(w as f64) as f32, r2(h as f64) as f32));
+        clamp_sizes.entry(no).or_insert((w as f64, h as f64));
     }
     let mut walk = Lowering {
         tree,
         flavor,
         claimed: &claimed,
+        claimed_notes: &claimed_notes,
+        pages: Rc::new(Pages {
+            sizes: page_map,
+            clamp: clamp_sizes,
+        }),
+        cur_page: 0,
+        seen_pages: std::collections::BTreeSet::new(),
         seen: vec![false; tree.items.len()],
         depth: 0,
         in_table_cell: false,
@@ -119,7 +168,52 @@ pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
             walk.walk(id, 0);
         }
     }
+    // A page no body item sits on (a blank page, a furniture-only one) is
+    // still a page of the document: its marker keeps it in the exported
+    // `pages` map.
+    let pages = walk.pages.clone();
+    for (&page_no, &(width, height)) in &pages.sizes {
+        if !walk.seen_pages.contains(&page_no) {
+            walk.nodes.push(Node::PageInfo {
+                page_no,
+                width,
+                height,
+            });
+        }
+    }
     (!walk.unreadable).then_some(walk.nodes)
+}
+
+/// The footnotes an item lists, as the JSON writes its `footnotes`: the
+/// float's own ([`TreeItem::footnotes`]), or a table's
+/// ([`TreeKind::Table`]'s).
+fn footnotes_of<'a>(tree: &ItemTree, item: &'a TreeItem) -> &'a [usize] {
+    let _ = tree;
+    if !item.footnotes.is_empty() {
+        return &item.footnotes;
+    }
+    match &item.kind {
+        TreeKind::Table { footnotes, .. } => footnotes,
+        _ => &[],
+    }
+}
+
+/// The document's pages (see [`nodes_paged`]).
+struct Pages {
+    /// By page number, as the reader reads them from the JSON's `pages`.
+    sizes: std::collections::BTreeMap<usize, (f32, f32)>,
+    /// What the export clamps a box to.
+    clamp: HashMap<usize, (f64, f64)>,
+}
+
+/// An item's provenance entry as the JSON carries it to the reader: the box
+/// rounded to two decimals and clamped to its page.
+#[derive(Clone, Copy)]
+struct Prov {
+    page_no: usize,
+    bbox: [f32; 4],
+    bottom_left: bool,
+    charspan: [usize; 2],
 }
 
 /// The tree as the JSON export writes it: docling-core's load-time fixes
@@ -151,35 +245,30 @@ fn linked(tree: &ItemTree, item: &TreeItem) -> bool {
     let captions: &[usize] = match &item.kind {
         TreeKind::Picture { captions, .. }
         | TreeKind::Table { captions, .. }
-        | TreeKind::Code { captions, .. } => captions,
+        | TreeKind::Code { captions, .. }
+        | TreeKind::Track { captions, .. } => captions,
         _ => &[],
     };
     let rich_ok = match &item.kind {
-        TreeKind::Table { rich_cells, .. } => rich_cells.iter().all(|&(_, _, g)| g < n),
+        TreeKind::Table {
+            rich_cells,
+            footnotes,
+            ..
+        } => rich_cells.iter().all(|&(_, _, g)| g < n) && footnotes.iter().all(|&f| f < n),
         _ => true,
     };
     item.children.iter().all(|&c| c < n)
+        && item.footnotes.iter().all(|&f| f < n)
         && item.parent.is_none_or(|p| p < n)
         && captions.iter().all(|&c| c < n)
         && rich_ok
 }
 
-/// Whether the walk reads every live item: no provenance (the reader
-/// places such an item on its page), no footnotes, no track.
-fn readable(tree: &ItemTree) -> bool {
+/// Whether the walk reads every live item: its links hold.
+fn readable(tree: &ItemTree, flavor: Flavor) -> bool {
     tree.items.iter().filter(|i| !i.deleted).all(|item| {
-        if item.prov.is_some()
-            || !item.more_prov.is_empty()
-            || !item.footnotes.is_empty()
-            || !linked(tree, item)
-        {
-            return false;
-        }
-        match &item.kind {
-            TreeKind::Table { footnotes, .. } => footnotes.is_empty(),
-            TreeKind::Track { .. } => false,
-            _ => true,
-        }
+        let _ = flavor;
+        linked(tree, item)
     })
 }
 
@@ -298,7 +387,7 @@ impl<'a> Run<'a> {
             formatting: formatting.as_ref(),
             raw,
             href: hyperlink.as_deref().map(|read| match flavor {
-                Flavor::Docling | Flavor::Html | Flavor::Docx => read,
+                Flavor::Docling | Flavor::Html | Flavor::Office => read,
                 Flavor::Markdown => item.href_source.as_deref().unwrap_or(read),
             }),
         })
@@ -557,6 +646,12 @@ struct Lowering<'a> {
     /// The captions a picture, table or code item lists: rendered with it,
     /// not where they sit.
     claimed: &'a [bool],
+    /// The footnotes a text, table or picture item lists: rendered with it.
+    claimed_notes: &'a [bool],
+    pages: Rc<Pages>,
+    /// The page the walk is on (`0` before the first item with one).
+    cur_page: usize,
+    seen_pages: std::collections::BTreeSet<usize>,
     /// Every item is walked once (a tree gives each one parent; this holds
     /// the walk to that whatever the links say).
     seen: Vec<bool>,
@@ -593,12 +688,12 @@ impl<'a> Lowering<'a> {
         matches!(&self.tree.items[id].kind, TreeKind::Group { label, .. } if label == "inline")
     }
 
-    /// A backend's own nodes ([`Flavor::Html`], [`Flavor::Docx`]): the
+    /// A backend's own nodes ([`Flavor::Html`], [`Flavor::Office`]): the
     /// structured ones its flat walk built — inline groups with their runs,
     /// furniture as layered nodes, a rich cell's blocks — where the reader
     /// has a paragraph, a furniture text and a cell's one line.
     fn structured(&self) -> bool {
-        matches!(self.flavor, Flavor::Html | Flavor::Docx)
+        matches!(self.flavor, Flavor::Html | Flavor::Office)
     }
 
     fn run(&self, id: usize) -> Option<Run<'a>> {
@@ -629,11 +724,17 @@ impl<'a> Lowering<'a> {
             // is (#1280): Markdown and the chunker leave it out, the JSON
             // export keeps it. Other furniture items are left out.
             if let Some(run) = self.run(id) {
+                let prov = self.open_prov(id);
                 self.nodes.push(Node::FurnitureText {
                     label: self.label(id).to_string(),
                     text: run.text.to_string(),
                 });
+                self.close_prov(prov);
             }
+            return;
+        }
+        if self.claimed_notes[id] {
+            // A footnote renders with the floating item listing it.
             return;
         }
         // A `notes`, `invisible` or `background` item stays on its layer.
@@ -649,12 +750,20 @@ impl<'a> Lowering<'a> {
                     if let Some(first) = self.children(id).next() {
                         self.seen[first] = true;
                     }
+                    let prov = self.open_prov(id);
                     self.nodes.push(Node::Heading {
                         level: self.heading_level(id),
                         text: runs,
                     });
+                    self.close_prov(prov);
                 } else {
-                    self.text_node(id, level);
+                    let prov = self.open_prov(id);
+                    let location = prov.as_ref().and_then(|p| p.2);
+                    self.text_node(id, level, location);
+                    self.close_prov(prov);
+                    if self.nodes.len() > start && self.label(id) != "list_item" {
+                        self.push_continuations(id);
+                    }
                 }
                 self.move_to_layer(start, layer);
                 // docling nests a section's content under its heading and a
@@ -674,9 +783,20 @@ impl<'a> Lowering<'a> {
                     // own whitespace.
                     let line = self.inline_text(id, 0);
                     let line = line.trim();
-                    if !line.is_empty() {
+                    if let Some(level) = self.heading_group_level(id).filter(|_| !line.is_empty()) {
+                        // A heading in several runs (a slide title with a
+                        // bold word): docling's presentation backends make
+                        // it an inline group of `title` runs, which
+                        // docling-core prints as `# a # b`. One heading.
+                        let text = if self.structured() {
+                            line.to_string()
+                        } else {
+                            line.replace("  \n", "\n").replace('\n', " ")
+                        };
+                        self.nodes.push(Node::Heading { level, text });
+                    } else if !line.is_empty() {
                         let node = match self.flavor {
-                            Flavor::Html | Flavor::Docx => {
+                            Flavor::Html | Flavor::Office => {
                                 self.inline_group_node(id, line.to_string())
                             }
                             _ => Node::Paragraph {
@@ -718,15 +838,22 @@ impl<'a> Lowering<'a> {
                 }
                 match self.flavor {
                     Flavor::Markdown => self.markdown_table(table, rich_cells),
-                    Flavor::Docling | Flavor::Html | Flavor::Docx => {
-                        self.table(id, table, rich_cells, captions)
+                    Flavor::Docling | Flavor::Html | Flavor::Office => {
+                        let prov = self.open_prov(id);
+                        self.table(id, table, rich_cells, captions);
+                        self.close_prov(prov);
                     }
                 }
                 self.move_to_layer(start, layer);
             }
             TreeKind::Picture { .. } => {
+                let prov = self.open_prov(id);
                 let picture = self.picture(id);
                 self.nodes.push(picture);
+                // A picture's footnotes as standalone `footnote` items
+                // after it: the flat node carries no list of its own.
+                self.push_footnotes(id);
+                self.close_prov(prov);
                 self.move_to_layer(start, layer);
             }
             TreeKind::FieldRegion { items } if self.flavor == Flavor::Html => {
@@ -738,7 +865,230 @@ impl<'a> Lowering<'a> {
             // The reader has no node for a field region or a key-value
             // graph.
             TreeKind::FieldRegion { .. } | TreeKind::KeyValueGraph { .. } => {}
-            TreeKind::Track { .. } => self.unreadable = true,
+            TreeKind::Track {
+                captions,
+                image,
+                audio,
+                video,
+                ..
+            } => {
+                // A `TrackItem` (schema 1.12, docling-core#940): its cues,
+                // read as the body items they were before it, kept under
+                // one track node so the JSON export writes the track back.
+                for c in self.children(id) {
+                    self.walk(c, level);
+                }
+                let children = self.nodes.split_off(start);
+                // A backend's own track keeps its cover and its media, as
+                // its flat walk had them; the reader reads the cues alone.
+                let own = self.structured();
+                self.nodes.push(Node::TrackItem {
+                    caption: self.caption_of(captions),
+                    cover: image.clone().filter(|_| own),
+                    audio: audio.clone().filter(|_| own),
+                    video: video.clone().filter(|_| own),
+                    children,
+                });
+            }
+        }
+    }
+
+    /// An item's `prov` entries as the JSON hands them to the reader: each
+    /// box rounded to two decimals and clamped to its page (docling-core's
+    /// `_clamp_provenance_bboxes_to_pages`); one with a non-finite
+    /// coordinate — `null` in the JSON — does not read as an entry.
+    fn provs(&self, id: usize) -> impl Iterator<Item = Option<Prov>> + '_ {
+        let item = &self.tree.items[id];
+        let r2 = |v: f64| (v * 100.0).round() / 100.0;
+        item.prov.iter().chain(&item.more_prov).map(move |p| {
+            let mut bbox = p.bbox.map(r2);
+            if bbox.iter().any(|v| !v.is_finite()) {
+                return None;
+            }
+            if let Some(&(w, h)) = self.pages.clamp.get(&p.page_no) {
+                for (v, hi) in bbox.iter_mut().zip([w, h, w, h]) {
+                    *v = r2(v.clamp(0.0, hi.max(0.0)));
+                }
+            }
+            Some(Prov {
+                page_no: p.page_no,
+                bbox: bbox.map(|v| v as f32),
+                bottom_left: p.bottom_left,
+                charspan: p.charspan,
+            })
+        })
+    }
+
+    /// The item's first `prov` entry (#899) — the page it sits on, its box
+    /// and its character span.
+    fn prov_of(&self, id: usize) -> Option<Prov> {
+        self.provs(id).next().flatten()
+    }
+
+    /// Before an item on page `page_no`: the [`Node::PageInfo`] marker,
+    /// once per change of page. `true` when the walk is on that page
+    /// afterwards. A marker between two list items would split the list,
+    /// so a list that runs onto the next page keeps that page's items in
+    /// the list, without a location.
+    fn enter_page(&mut self, page_no: usize, list_item: bool) -> bool {
+        if page_no == 0 {
+            return false;
+        }
+        if page_no == self.cur_page {
+            return true;
+        }
+        let Some(&(width, height)) = self.pages.sizes.get(&page_no) else {
+            return false;
+        };
+        if list_item && matches!(self.nodes.last(), Some(Node::ListItem { .. })) {
+            return false;
+        }
+        // docling-core's `_iterate_items` yields a page break between two
+        // items on different pages. Not before the first item.
+        if self.cur_page != 0 {
+            self.nodes.push(Node::PageBreak);
+        }
+        self.cur_page = page_no;
+        self.seen_pages.insert(page_no);
+        self.nodes.push(Node::PageInfo {
+            page_no,
+            width,
+            height,
+        });
+        true
+    }
+
+    /// A provenance entry on the DocLang location grid (`[x0, y0, x1, y1]`
+    /// on 0–511, top-left origin): docling-core's
+    /// `_create_location_tokens_for_bbox` at resolution 512.
+    fn grid_location(&self, prov: &Prov) -> Option<[u16; 4]> {
+        let &(w, h) = self.pages.sizes.get(&prov.page_no)?;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let q = |v: f32, dim: f32| {
+            ((512.0 * v as f64 / dim as f64).round() as i64).clamp(0, 511) as u16
+        };
+        let [l, t, r, b] = prov.bbox;
+        let (top, bottom) = if prov.bottom_left {
+            (h - t, h - b)
+        } else {
+            (t, b)
+        };
+        Some([q(l, w), q(top, h), q(r, w), q(bottom, h)])
+    }
+
+    /// Ahead of the node(s) an item pushes: the item's provenance, the page
+    /// marker it calls for, and where the item's first node will stand.
+    /// [`Self::close_prov`] then wraps that node.
+    fn open_prov(&mut self, id: usize) -> Option<(Prov, usize, Option<[u16; 4]>)> {
+        let prov = self.prov_of(id)?;
+        let list_item = self.label(id) == "list_item";
+        let on_page = self.enter_page(prov.page_no, list_item);
+        let grid = on_page.then(|| self.grid_location(&prov)).flatten();
+        Some((prov, self.nodes.len(), grid))
+    }
+
+    /// Wrap the first node pushed since [`Self::open_prov`] in the item's
+    /// provenance: the exact box for the JSON export ([`Node::Prov`],
+    /// outside) around the location grid for DocLang ([`Node::Located`]).
+    /// A list item keeps its place in the list: its grid is its `location`.
+    fn close_prov(&mut self, open: Option<(Prov, usize, Option<[u16; 4]>)>) {
+        let Some((prov, start, grid)) = open else {
+            return;
+        };
+        if self.nodes.len() <= start || matches!(self.nodes[start], Node::ListItem { .. }) {
+            return;
+        }
+        let inner = std::mem::replace(&mut self.nodes[start], Node::PageBreak);
+        let inner = match grid {
+            Some(location) => Node::Located {
+                location,
+                inner: Box::new(inner),
+            },
+            None => inner,
+        };
+        self.nodes[start] = Node::Prov {
+            page_no: prov.page_no,
+            bbox: prov.bbox,
+            charspan: prov.charspan,
+            bottom_left: prov.bottom_left,
+            seq: None,
+            inner: Box::new(inner),
+        };
+    }
+
+    /// A text item's further `prov` entries — docling's merged paragraph,
+    /// one per fragment (#1207) — as continuation markers after the item.
+    fn push_continuations(&mut self, id: usize) {
+        let provs: Vec<Prov> = self.provs(id).flatten().collect();
+        for pair in provs.windows(2) {
+            let (prev, p) = (&pair[0], &pair[1]);
+            self.nodes.push(Node::ProvContinuation {
+                location: self.grid_location(p).unwrap_or([0; 4]),
+                prev_end: prev.charspan[1],
+                span: p.charspan,
+                page_skip: 0,
+                exact: Some(docling_core::ContinuationProv {
+                    page_no: p.page_no,
+                    bbox: p.bbox,
+                    bottom_left: p.bottom_left,
+                }),
+            });
+        }
+    }
+
+    /// An item's footnotes, each note's plain text escaped — docling-core's
+    /// `serialize_footnotes` prints `it.text` without the run's formatting.
+    /// A note whose text lives in its inline runs (an empty item holding an
+    /// inline group, a JATS table note) reads as those runs' Markdown.
+    fn footnote_texts(&self, id: usize) -> Vec<String> {
+        footnotes_of(self.tree, &self.tree.items[id])
+            .iter()
+            .map(|&f| &self.tree.items[f])
+            .filter(|it| !it.deleted && it.layer != Some(ContentLayer::Furniture))
+            .filter_map(|it| {
+                let text = match &it.kind {
+                    TreeKind::Text { text, .. } | TreeKind::Code { text, .. } => text.as_str(),
+                    _ => "",
+                };
+                if !text.is_empty() {
+                    return Some(escape_text(text));
+                }
+                let runs: String = it
+                    .children
+                    .iter()
+                    .filter(|&&c| !self.tree.items[c].deleted)
+                    .map(|&c| self.inline_text(c, 0))
+                    .collect();
+                let runs = runs.trim();
+                (!runs.is_empty()).then(|| runs.to_string())
+            })
+            .collect()
+    }
+
+    /// Whether every footnote of the item is an empty item holding runs.
+    fn footnotes_are_runs(&self, id: usize) -> bool {
+        let notes: Vec<&TreeItem> = footnotes_of(self.tree, &self.tree.items[id])
+            .iter()
+            .map(|&f| &self.tree.items[f])
+            .filter(|it| !it.deleted)
+            .collect();
+        !notes.is_empty()
+            && notes.iter().all(|n| match &n.kind {
+                TreeKind::Text { text, .. } | TreeKind::Code { text, .. } => text.is_empty(),
+                _ => true,
+            })
+    }
+
+    fn push_footnotes(&mut self, id: usize) {
+        for text in self.footnote_texts(id) {
+            self.nodes.push(Node::LabeledText {
+                label: "footnote".into(),
+                text,
+                href: None,
+                level: None,
+            });
         }
     }
 
@@ -772,6 +1122,19 @@ impl<'a> Lowering<'a> {
                 inner: Box::new(inner),
             };
         }
+    }
+
+    /// The heading level of an inline group whose runs are all heading
+    /// items (`title`, `section_header`) — the first run's; `None` for any
+    /// other group.
+    fn heading_group_level(&self, group: usize) -> Option<u8> {
+        let mut runs = self.children(group).peekable();
+        let first = *runs.peek()?;
+        runs.all(|c| {
+            matches!(&self.tree.items[c].kind,
+                TreeKind::Text { label, .. } if label == "title" || label == "section_header")
+        })
+        .then(|| self.heading_level(first))
     }
 
     fn heading_level(&self, id: usize) -> u8 {
@@ -857,7 +1220,7 @@ impl<'a> Lowering<'a> {
                         self.inline_runs(id, depth, &mut runs);
                         merged_runs(&runs)
                     }
-                    Flavor::Docling | Flavor::Html | Flavor::Docx => self
+                    Flavor::Docling | Flavor::Html | Flavor::Office => self
                         .children(id)
                         .map(|c| self.inline_text(c, depth + 1))
                         .collect(),
@@ -867,12 +1230,12 @@ impl<'a> Lowering<'a> {
                 .run(id)
                 .map_or_else(String::new, |run| match self.flavor {
                     Flavor::Markdown => merged_runs(&[run]),
-                    Flavor::Docling | Flavor::Html | Flavor::Docx => run.inline(),
+                    Flavor::Docling | Flavor::Html | Flavor::Office => run.inline(),
                 }),
         }
     }
 
-    fn text_node(&mut self, id: usize, level: u8) {
+    fn text_node(&mut self, id: usize, level: u8, location: Option<[u16; 4]>) {
         let item = &self.tree.items[id];
         let Some(run) = self.run(id) else {
             return;
@@ -885,7 +1248,7 @@ impl<'a> Lowering<'a> {
                 self.nodes.push(Node::Formula {
                     latex: String::new(),
                     orig: self.orig(id).to_string(),
-                    location: None,
+                    location,
                 });
             }
             return;
@@ -935,7 +1298,7 @@ impl<'a> Lowering<'a> {
                     // the backend detected — in its own spelling (`mermaid`
                     // for a DrawingML diagram, which docling has no label
                     // for).
-                    Flavor::Html | Flavor::Docx => (
+                    Flavor::Html | Flavor::Office => (
                         item.language_hint.clone().or_else(|| match &item.kind {
                             TreeKind::Code { language, .. } => language.clone(),
                             _ => None,
@@ -963,6 +1326,9 @@ impl<'a> Lowering<'a> {
                     orig: None,
                     pretty: None,
                 });
+                // docling-core#675: the footnotes come right after the
+                // code, ahead of its trailing captions.
+                self.push_footnotes(id);
                 // A code item is docling's only floating text item: its
                 // captions come after its own text (`Listing 1: …` under
                 // the fence).
@@ -982,7 +1348,7 @@ impl<'a> Lowering<'a> {
                     text: run.formatted(),
                     level,
                     marker: None,
-                    location: None,
+                    location,
                     split: None,
                     dclx: None,
                     href: None,
@@ -1222,7 +1588,7 @@ impl<'a> Lowering<'a> {
                 }
                 continue;
             }
-            if self.flavor == Flavor::Docx && !raw_marker.is_empty() {
+            if self.flavor == Flavor::Office && !raw_marker.is_empty() {
                 // The DOCX backend's numbered item, as its flat walk built
                 // it: `number` is the marker's last numeric component; a
                 // plain `N.` is an ordered item under its marker; any other
@@ -1301,6 +1667,17 @@ impl<'a> Lowering<'a> {
                 }
                 Marker::FromGroup => (enumerated_group, position, body),
             };
+            // Only an item that *continues* a list holds back the page
+            // marker: the first item of a list group opens its own list
+            // either way, so its page and box are kept. The first item of
+            // a nested list stays held back — a marker between it and its
+            // parent item would cut the nesting.
+            let continues = !first
+                || matches!(self.nodes.last(), Some(Node::ListItem { level: l, .. }) if *l < level);
+            let location = match self.prov_of(c) {
+                Some(p) if self.enter_page(p.page_no, continues) => self.grid_location(&p),
+                _ => None,
+            };
             self.nodes.push(Node::ListItem {
                 ordered,
                 number,
@@ -1308,7 +1685,7 @@ impl<'a> Lowering<'a> {
                 text,
                 level,
                 marker: None,
-                location: None,
+                location,
                 split: None,
                 dclx: None,
                 href: None,
@@ -1473,6 +1850,10 @@ impl<'a> Lowering<'a> {
             tree: self.tree,
             flavor: self.flavor,
             claimed: self.claimed,
+            claimed_notes: self.claimed_notes,
+            pages: self.pages.clone(),
+            cur_page: self.cur_page,
+            seen_pages: std::collections::BTreeSet::new(),
             seen: vec![false; self.tree.items.len()],
             depth: 0,
             in_table_cell: true,
@@ -1647,8 +2028,9 @@ impl<'a> Lowering<'a> {
             .any(|b| !b.is_empty())
             .then_some(blocks);
         let caption = self.caption_of(captions);
-        // A table without cells is still kept for its caption.
-        if rows.is_empty() && caption.is_none() {
+        let footnotes = self.footnote_texts(id);
+        // A table without cells is still kept for its caption or its notes.
+        if rows.is_empty() && caption.is_none() && footnotes.is_empty() {
             return;
         }
         // A Word table states its header as the first row and nothing
@@ -1658,7 +2040,7 @@ impl<'a> Lowering<'a> {
             .iter()
             .any(|flags| flags.iter().flatten().any(|&b| b));
         let structure = match self.flavor {
-            Flavor::Docx if !spans => None,
+            Flavor::Office if !spans => None,
             _ => Self::stated(structure, declares_headers),
         };
         self.nodes.push(Node::Table(Table {
@@ -1670,8 +2052,8 @@ impl<'a> Lowering<'a> {
             caption,
             caption_parent: self.caption_parent(id, captions),
             caption_location: None,
-            footnotes: Vec::new(),
-            footnotes_as_runs: false,
+            footnotes,
+            footnotes_as_runs: self.footnotes_are_runs(id),
             document_index: table.document_index,
         }));
     }

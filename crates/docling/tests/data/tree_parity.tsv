@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 70 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 55 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -40,16 +40,6 @@ numbers/numbers_cell_pictures_repeated.numbers	tex,typst,doclang
 numbers/numbers_cell_pictures_styled.numbers	tex,typst,doclang
 numbers/numbers_iwork09.numbers	typst,doclang
 numbers/numbers_iwork09_charts.numbers	typst,doclang
-odf/odf_presentation_01.odp	tex,typst
-odf/odf_presentation_02.odp	typst
-odf/odf_table_with_title_01.ods	doclang
-odf/odt_annotations.odt	layers
-odf/odt_master_page_header_footer.odt	layers
-odf/pandoc_ordered_lists.odt	md,strict,layers,text,tex,typst,chunks
-odf/slide_media.odp	md,strict,layers
-odf/text_document_01.odt	chunks
-odf/text_document_02.odt	typst
-odf/text_document_03.odt	text,tex,typst,chunks
 pptx/min_math_equation.pptx	doclang
 pptx/powerpoint_comments.pptx	doclang
 pptx/powerpoint_malformed_pictures.pptx	doclang
@@ -62,11 +52,6 @@ pptx/pptx_speaker_notes.pptx	doclang
 pptx/slide_media.pptx	md,strict,layers,doclang
 pptx/smartart_no_drawing.pptx	md,strict,layers,doclang
 ris/DSBT_20250904_2025_0_699_550_00.xml	md,strict,layers,text,tex,typst,chunks
-staroffice/odf_presentation_01.fodp	tex,typst
-staroffice/odf_table_with_title_01.fods	doclang
-staroffice/staroffice_calc_01.sxc	doclang
-staroffice/staroffice_writer_01.sxw	chunks
-staroffice/text_document_01.fodt	chunks
 webvtt/webvtt_example_05.vtt	md,strict,layers,text,tex,chunks
 webvtt/webvtt_example_07.vtt	md,strict,layers,text,tex,chunks
 xbrl/grve_10q_htm.xml	md,strict,layers,text,tex,typst,chunks

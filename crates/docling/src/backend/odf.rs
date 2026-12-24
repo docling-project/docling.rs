@@ -216,6 +216,46 @@ pub(crate) fn convert_odf(
     track_changes: Option<TrackChanges>,
     drawings: Option<crate::DiagramFormat>,
 ) -> Result<DoclingDocument, ConversionError> {
+    convert_odf_with(source, policy, track_changes, drawings, true)
+}
+
+/// The nodes of a container the tree was built for: lowered from it
+/// (#1426, [`super::tree_lower`]) when `one_walk` asks for that and the
+/// lowering reads the tree — `true` then, and the flat walk of the
+/// container is not run. The page markers the lowering leaves among the
+/// nodes are the tree's pages, so `built` hands them over.
+fn lowered(doc: &mut DoclingDocument, built: &mut super::odf_tree::Built, one_walk: bool) -> bool {
+    use docling_core::tree::TreeFlavor;
+    built.tree.flavor = TreeFlavor::Office;
+    if !one_walk {
+        return false;
+    }
+    let pages: Vec<(usize, f32, f32)> = built
+        .pages
+        .iter()
+        .map(|&(page_no, width, height)| (page_no, width as f32, height as f32))
+        .collect();
+    match super::tree_lower::nodes_paged(&built.tree, TreeFlavor::Office, &pages) {
+        Some(nodes) => {
+            doc.nodes.extend(nodes);
+            built.pages.clear();
+            true
+        }
+        None => false,
+    }
+}
+
+/// [`convert_odf`], with the choice of where the flat nodes come from:
+/// lowered from the item tree (`one_walk`, the conversion), or built by
+/// the flat walk of the input — the way for a tree the lowering does not
+/// read, and what the tests hold the lowering to.
+pub(crate) fn convert_odf_with(
+    source: &SourceDocument,
+    policy: &ImagePolicy,
+    track_changes: Option<TrackChanges>,
+    drawings: Option<crate::DiagramFormat>,
+    one_walk: bool,
+) -> Result<DoclingDocument, ConversionError> {
     // The ODF reader gives the accepted view (#851): the text as the
     // document shows it with its `text:tracked-changes` region skipped —
     // insertions in place, deletions (kept out of line in that region)
@@ -319,10 +359,11 @@ pub(crate) fn convert_odf(
                 diagrams,
             ));
         }
-        // The JSON serializes docling's item tree, built by a call-for-call
-        // port of upstream's walk ([`super::odf_tree`]) over the same
-        // container the flat walk reads; the flat nodes stay the source for
-        // Markdown / DocLang / LaTeX.
+        // One walk (#1426): docling's item tree, built by a call-for-call
+        // port of upstream's walk ([`super::odf_tree`]), which the JSON,
+        // HTML, Pandoc and DocLang exports serialize — and the flat nodes
+        // lowered from it. The flat walks below read the same container;
+        // they run for a tree the lowering does not read.
         let mut built: Option<super::odf_tree::Built> = None;
         let mut wrapped = false;
         for office in body.children().filter(XmlNode::is_element) {
@@ -331,25 +372,34 @@ pub(crate) fn convert_odf(
                     let comments = annotations(office);
                     styles.comment_slots = comment_slots(&comments);
                     let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                    walk_text(office, &styles, &mut doc);
-                    push_master_page_furniture(&furniture, &styles, &mut doc);
-                    push_note_furniture(office, &mut doc);
-                    push_comment_sections(&comments, &mut doc);
-                    built = Some(super::odf_tree::build_text(
-                        office, &styles, &comments, &furniture,
-                    ));
+                    let mut tree =
+                        super::odf_tree::build_text(office, &styles, &comments, &furniture);
+                    if !lowered(&mut doc, &mut tree, one_walk) {
+                        walk_text(office, &styles, &mut doc);
+                        push_master_page_furniture(&furniture, &styles, &mut doc);
+                        push_note_furniture(office, &mut doc);
+                        push_comment_sections(&comments, &mut doc);
+                    }
+                    built = Some(tree);
                 }
                 "spreadsheet" => {
-                    walk_spreadsheet(office, &styles, &mut doc);
-                    built = Some(super::odf_tree::build_spreadsheet(office, &styles));
+                    let comments = annotations(office);
+                    let mut tree = super::odf_tree::build_spreadsheet(office, &styles, &comments);
+                    if !lowered(&mut doc, &mut tree, one_walk) {
+                        walk_spreadsheet(office, &styles, &mut doc);
+                    }
+                    built = Some(tree);
                 }
                 // A drawing (`.odg`, #1390) holds the same `<draw:page>`s as a
                 // presentation, without the presentation-only elements
                 // (placeholder classes, notes, transitions): its pages read
                 // as slides. docling has no OpenDocument drawing reader.
                 "presentation" | "drawing" => {
-                    walk_presentation(office, &styles, &mut doc);
-                    built = Some(super::odf_tree::build_presentation(office, &styles));
+                    let mut tree = super::odf_tree::build_presentation(office, &styles);
+                    if !lowered(&mut doc, &mut tree, one_walk) {
+                        walk_presentation(office, &styles, &mut doc);
+                    }
+                    built = Some(tree);
                 }
                 _ => continue,
             }
@@ -362,28 +412,38 @@ pub(crate) fn convert_odf(
             // document's, `office:class="drawing"`, too).
             let class = attr(content_dom.root_element(), "class");
             if class == Some("presentation") || body.children().any(|c| c.has_tag_name("page")) {
-                walk_presentation(body, &styles, &mut doc);
-                built = Some(super::odf_tree::build_presentation(body, &styles));
+                let mut tree = super::odf_tree::build_presentation(body, &styles);
+                if !lowered(&mut doc, &mut tree, one_walk) {
+                    walk_presentation(body, &styles, &mut doc);
+                }
+                built = Some(tree);
             } else if class == Some("spreadsheet") {
-                walk_spreadsheet(body, &styles, &mut doc);
-                built = Some(super::odf_tree::build_spreadsheet(body, &styles));
+                let comments = annotations(body);
+                let mut tree = super::odf_tree::build_spreadsheet(body, &styles, &comments);
+                if !lowered(&mut doc, &mut tree, one_walk) {
+                    walk_spreadsheet(body, &styles, &mut doc);
+                }
+                built = Some(tree);
             } else {
                 let comments = annotations(body);
                 styles.comment_slots = comment_slots(&comments);
                 let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                walk_text(body, &styles, &mut doc);
-                push_master_page_furniture(&furniture, &styles, &mut doc);
-                push_note_furniture(body, &mut doc);
-                push_comment_sections(&comments, &mut doc);
-                built = Some(super::odf_tree::build_text(
-                    body, &styles, &comments, &furniture,
-                ));
+                let mut tree = super::odf_tree::build_text(body, &styles, &comments, &furniture);
+                if !lowered(&mut doc, &mut tree, one_walk) {
+                    walk_text(body, &styles, &mut doc);
+                    push_master_page_furniture(&furniture, &styles, &mut doc);
+                    push_note_furniture(body, &mut doc);
+                    push_comment_sections(&comments, &mut doc);
+                }
+                built = Some(tree);
             }
         }
         if let Some(built) = built {
             // A spreadsheet's sheets are pages of the JSON, sized like
             // docling's `_find_page_size`; the markers feed the export's
-            // `pages` map and nothing else (DocLang and Markdown ignore them).
+            // `pages` map. The lowering has left them among the nodes
+            // already, each ahead of its page's first item; after a flat
+            // walk they close the list.
             for (page_no, width, height) in built.pages {
                 doc.push(Node::PageInfo {
                     page_no,
@@ -3816,6 +3876,113 @@ mod tests {
 
     use super::*;
 
+    /// The two conversions of one input: the flat walk's nodes, and the
+    /// nodes lowered from the tree.
+    fn both_walks(path: &std::path::Path) -> Option<(DoclingDocument, DoclingDocument)> {
+        let src = SourceDocument::from_file(path).ok()?;
+        if !matches!(
+            src.format,
+            crate::InputFormat::Odt | crate::InputFormat::Ods | crate::InputFormat::Odp
+        ) {
+            return None;
+        }
+        let policy = ImagePolicy::default();
+        let flat = convert_odf_with(&src, &policy, None, None, false).ok()?;
+        let one = convert_odf_with(&src, &policy, None, None, true).ok()?;
+        Some((flat, one))
+    }
+
+    /// #1426: an OpenDocument file's nodes are lowered from its item tree —
+    /// one walk — and print what the flat walk, which built them until now,
+    /// prints, on every ODF fixture (text, spreadsheet, presentation,
+    /// drawing; packages, flat XML and OpenOffice 1.x): Markdown (default,
+    /// strict, all layers), plain text, LaTeX, Typst, the chunks and
+    /// DocLang. `KNOWN` lists the fixtures where the tree says something
+    /// else, each with what; the list is kept honest both ways. No fixture
+    /// falls back to the flat walk.
+    #[test]
+    fn the_tree_lowers_to_what_the_flat_walk_builds() {
+        const KNOWN: &[(&str, &[&str], &str)] = &[
+            (
+                "odf_table_with_title_01.ods",
+                &["doclang"],
+                "a table's provenance — its cell range on the sheet's page — \
+                 is its `<location>` in DocLang, as docling-core writes it \
+                 for this JSON; the flat walk's tables had none",
+            ),
+            (
+                "odf_table_with_title_01.fods",
+                &["doclang"],
+                "as odf_table_with_title_01.ods",
+            ),
+            (
+                "staroffice_calc_01.sxc",
+                &["doclang"],
+                "as odf_table_with_title_01.ods",
+            ),
+            (
+                "odt_annotations.odt",
+                &["layers"],
+                "a comment thread follows the item it hangs on; the flat \
+                 walk printed the threads at the end of the document",
+            ),
+            (
+                "pandoc_ordered_lists.odt",
+                &["md", "strict", "layers", "text", "chunks"],
+                "a list's markers as the document numbers them — `a)`, \
+                 `iii.`, `(3)` — where the flat walk renumbered in digits",
+            ),
+        ];
+        use rayon::prelude::*;
+        let files = crate::backend::tree_parity::corpus(&["odf", "staroffice"]);
+        let results: Vec<(String, Vec<&'static str>, bool)> = files
+            .par_iter()
+            .filter_map(|path| {
+                let (flat, one) = both_walks(path)?;
+                let lowered = one.tree.as_ref().is_some_and(|t| {
+                    let pages = crate::backend::lower::pages_of(&one.nodes);
+                    crate::backend::tree_lower::nodes_paged(
+                        t,
+                        docling_core::tree::TreeFlavor::Office,
+                        &pages,
+                    )
+                    .is_some()
+                });
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                let kinds = crate::backend::tree_parity::differing_exports(flat, one);
+                Some((name, kinds, lowered))
+            })
+            .collect();
+        assert!(results.len() > 20, "fixture dirs moved? {}", results.len());
+        if std::env::var_os("TREE_PARITY_EXTRA").is_some() {
+            for (name, kinds, lowered) in &results {
+                if !kinds.is_empty() || !lowered {
+                    println!("{name}\t{}\t{lowered}", kinds.join(","));
+                }
+            }
+            return;
+        }
+        let mut wrong = Vec::new();
+        for (name, kinds, lowered) in &results {
+            if !lowered {
+                wrong.push(format!("{name}: the tree was not lowered"));
+            }
+            let known = KNOWN.iter().find(|k| k.0 == name).map(|k| k.1);
+            match (kinds.is_empty(), known) {
+                (true, None) => {}
+                (false, Some(k)) if k == kinds.as_slice() => {}
+                (true, Some(_)) => wrong.push(format!("{name}: agrees now — drop it from KNOWN")),
+                (false, _) => wrong.push(format!("{name}: differs in {kinds:?}")),
+            }
+        }
+        for (name, ..) in KNOWN {
+            if !results.iter().any(|r| r.0 == *name) {
+                wrong.push(format!("{name}: in KNOWN, not among the fixtures"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Two cells a million rows and 16 000 columns apart: the region scan
     /// visits the cells, not the 17-billion-position box between them.
     #[test]
@@ -3902,6 +4069,127 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    /// A 2×2 PNG.
+    fn tiny_png() -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([200, 30, 30]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encodes");
+        out.into_inner()
+    }
+
+    /// The Markdown of a flat-XML document of `format` holding `body`
+    /// (`<office:text>…`, `<office:spreadsheet>…`), from the flat walk's
+    /// nodes and from the tree's lowering.
+    fn both_markdowns(format: crate::InputFormat, body: &str) -> (String, String) {
+        let xml = format!(
+            r#"<office:document xmlns:office="urn:o" xmlns:text="x" xmlns:table="t"
+              xmlns:draw="d" xmlns:xlink="l" xmlns:dc="dc" xmlns:style="s"
+              xmlns:presentation="p"><office:body>{body}</office:body></office:document>"#
+        );
+        let source = crate::SourceDocument::from_bytes("t", format, xml.into_bytes());
+        let md = |one_walk: bool| {
+            convert_odf_with(&source, &ImagePolicy::default(), None, None, one_walk)
+                .expect("converts")
+                .export_to_markdown()
+                .trim()
+                .to_string()
+        };
+        (md(false), md(true))
+    }
+
+    /// #1426: where the two walks said different things, and what the
+    /// conversion says now — the tree's reading, which is docling's (the
+    /// JSON has said it all along), and two things the tree itself read
+    /// wrong.
+    #[test]
+    fn what_the_tree_says_where_the_flat_walk_differed() {
+        use crate::InputFormat::{Ods, Odt};
+        let cell = |t: &str| {
+            format!(
+                r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#
+            )
+        };
+        let sheet = |rows: &str| {
+            format!(
+                r#"<office:spreadsheet><table:table table:name="S">{rows}</table:table></office:spreadsheet>"#
+            )
+        };
+        // A merged cell's text stands in every position it covers, as in
+        // docling's Markdown of a spreadsheet; the flat walk left the
+        // covered positions empty.
+        let merged = sheet(&format!(
+            r#"<table:table-row><table:table-cell table:number-columns-spanned="2"
+               office:value-type="string"><text:p>Head</text:p></table:table-cell>
+               <table:covered-table-cell/></table:table-row>
+               <table:table-row>{}{}</table:table-row>"#,
+            cell("a"),
+            cell("b")
+        ));
+        let (flat, one) = both_markdowns(Ods, &merged);
+        assert!(flat.starts_with("| Head   |    |"), "{flat}");
+        assert!(one.starts_with("| Head   | Head   |"), "{one}");
+        // A cell's text is trimmed, as docling's `_clean_odf_text_lines`
+        // has it; the flat walk kept the trailing space.
+        let (flat, one) = both_markdowns(
+            Ods,
+            &sheet(&format!(
+                "<table:table-row>{}{}</table:table-row>",
+                cell("first "),
+                cell("second")
+            )),
+        );
+        assert!(flat.starts_with("| first    | second   |"), "{flat}");
+        assert!(one.starts_with("| first   | second   |"), "{one}");
+        // A list item's line breaks are kept (docling's `\n` in the item's
+        // text, a hard break in Markdown); the flat walk made them spaces.
+        let breaks = r#"<office:text><text:list><text:list-item><text:p>Symptoms:<text:line-break/>Fever<text:line-break/>Cough</text:p></text:list-item></text:list></office:text>"#;
+        let (flat, one) = both_markdowns(Odt, breaks);
+        assert_eq!(flat, "- Symptoms: Fever Cough");
+        assert_eq!(one, "- Symptoms:  \nFever  \nCough");
+
+        // The tree, fixed (both deliberate divergences from upstream's
+        // spreadsheet backend, see `odf_tree::build_spreadsheet`).
+        let json = |body: &str| -> serde_json::Value {
+            let xml = format!(
+                r#"<office:document xmlns:office="urn:o" xmlns:text="x" xmlns:table="t"
+                  xmlns:dc="dc"><office:body>{body}</office:body></office:document>"#
+            );
+            let source = crate::SourceDocument::from_bytes("t", Ods, xml.into_bytes());
+            let doc = OdfBackend.convert(&source).expect("converts");
+            serde_json::from_str(&doc.export_to_json()).expect("json")
+        };
+        // A cell's comment is not the cell's text: a comment thread.
+        let v = json(&sheet(
+            r#"<table:table-row><table:table-cell office:value-type="string">
+               <office:annotation><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:05</dc:date>
+               <text:p>Why?</text:p></office:annotation><text:p>Python</text:p>
+               </table:table-cell></table:table-row>"#,
+        ));
+        assert_eq!(v["tables"][0]["data"]["table_cells"][0]["text"], "Python");
+        let comment = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["label"] == "comment_section")
+            .expect("the comment's thread");
+        assert_eq!(comment["content_layer"], "notes");
+        assert_eq!(
+            v["texts"][0]["text"],
+            "[author: Ann, time: 2026-01-02T03:04:05]: Why?"
+        );
+        // A merged range nobody wrote in is not a table of empty cells.
+        let v = json(&sheet(&format!(
+            r#"<table:table-row><table:table-cell/><table:table-cell/>
+               <table:table-cell table:number-columns-spanned="3"/>
+               <table:covered-table-cell table:number-columns-repeated="2"/></table:table-row>
+               <table:table-row>{}</table:table-row>"#,
+            cell("data")
+        )));
+        assert_eq!(v["tables"].as_array().map(Vec::len), Some(1));
+        assert_eq!(v["tables"][0]["data"]["table_cells"][0]["text"], "data");
     }
 
     fn odt_markdown(body: &str) -> String {
@@ -4005,10 +4293,11 @@ mod tests {
         // An http(s) reference is a fetch — off by default, so no picture.
         assert_eq!(odt_markdown(&frame("https://example.com/x.png")), "");
         // An embedded part is a picture, as before.
+        let png = tiny_png();
         let source = crate::SourceDocument::from_bytes(
             "t.odt",
             crate::InputFormat::Odt,
-            odt_bytes(&frame("Pictures/1.png"), &[("Pictures/1.png", b"\x89PNG")]),
+            odt_bytes(&frame("Pictures/1.png"), &[("Pictures/1.png", &png)]),
         );
         let md = OdfBackend.convert(&source).unwrap().export_to_markdown();
         assert_eq!(md.trim(), "<!-- image -->");

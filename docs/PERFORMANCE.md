@@ -914,10 +914,21 @@ twice; one walk is no slower (the XML parse dominates):
 | `word_sample.docx`, 101 KB | 3.21 ms | 2.95 ms |
 | `docx_rich_tables_01.docx`, 3.1 MB | 5.68 ms | 3.85 ms |
 
-The walk of the tree (`backend/tree_lower.rs`) reads any tree the
-docling-JSON reader reads, so the lowering through the JSON
-(`backend/lower.rs`) is left for the trees it does not — provenance,
-footnotes, tracks — and as the reference the walk is tested against.
+The ODF backend the same — one parse, two walks until now; the cost of a
+file with a metafile is the metafile's rendering either way:
+
+| OpenDocument file | two walks | one walk |
+| --- | --- | --- |
+| `odf_table_with_title_01.ods`, 12 KB | 0.24 ms | 0.24 ms |
+| `text_document_03.odt`, 30 KB | 1.45 ms | 1.29 ms |
+| `odf_presentation_01.odp`, 34 KB | 3.87 ms | 3.70 ms |
+| `word_sample.docx` as `.odt`, 102 KB | 1.22 ms | 1.62 ms |
+| `xlsx_04_inflated.xlsx` as `.ods`, 180 KB | 1.30 ms | 1.33 ms |
+
+The walk of the tree (`backend/tree_lower.rs`) reads every tree the
+docling-JSON reader reads — provenance and pages, footnotes and tracks
+included — so the lowering through the JSON (`backend/lower.rs`) is the
+reference the walk is tested against, and no conversion's path.
 
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's

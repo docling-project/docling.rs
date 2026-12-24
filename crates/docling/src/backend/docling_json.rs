@@ -1101,7 +1101,35 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
             // are; an older document's were migrated on load.
             let joined: String = children.iter().map(|c| text_of(c, root)).collect();
             let joined = joined.trim().to_string();
-            if !joined.is_empty() {
+            // A heading in several runs (a slide title with a bold word):
+            // docling's presentation backends make it an inline group of
+            // `title` runs, which docling-core prints as `# a # b` — every
+            // run a heading on the one line. One heading of the runs, as
+            // `heading_runs` reads the newer shape; a paragraph lost that
+            // it is a heading at all (#1426).
+            let heading_level = children.first().and_then(|first| {
+                let heading = |c: &Value| {
+                    ref_kind(c).starts_with("#/texts/")
+                        && resolve(c, root).is_some_and(|it| {
+                            matches!(it["label"].as_str(), Some("title" | "section_header"))
+                        })
+                };
+                let first = resolve(first, root)?;
+                children
+                    .iter()
+                    .all(heading)
+                    .then(|| match first["label"].as_str() {
+                        Some("title") => 1,
+                        _ => (first["level"].as_u64().unwrap_or(1) as u8).saturating_add(1),
+                    })
+            });
+            if joined.is_empty() {
+            } else if let Some(level) = heading_level {
+                doc.push(Node::Heading {
+                    level,
+                    text: joined.replace("  \n", "\n").replace('\n', " "),
+                });
+            } else {
                 doc.push(Node::Paragraph { text: joined });
             }
             // A picture among the runs (`Before ![x](y.png) after`: docling

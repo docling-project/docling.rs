@@ -178,10 +178,10 @@ impl DocxBackend {
         // cannot drift apart. The flat walk below is what is left for a
         // tree that lowering does not read.
         let mut tree = super::docx_tree::build_tree(&mut pkg, body, &ctx, &comments, &xml_notes);
-        tree.flavor = docling_core::tree::TreeFlavor::Docx;
+        tree.flavor = docling_core::tree::TreeFlavor::Office;
         if one_walk {
             if let Some(nodes) =
-                super::tree_lower::nodes(&tree, docling_core::tree::TreeFlavor::Docx)
+                super::tree_lower::nodes(&tree, docling_core::tree::TreeFlavor::Office)
             {
                 doc.nodes = nodes;
                 doc.tree = Some(tree);

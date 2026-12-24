@@ -740,7 +740,7 @@ fn export_divergence(bytes: Vec<u8>, name: &str) -> (Vec<&'static str>, bool) {
     flat.derive_table_cells();
     one.derive_table_cells();
     let lowered = one.tree.as_ref().is_some_and(|t| {
-        super::tree_lower::nodes(t, docling_core::tree::TreeFlavor::Docx).is_some()
+        super::tree_lower::nodes(t, docling_core::tree::TreeFlavor::Office).is_some()
     });
     let kinds = node_exports(&flat)
         .iter()
