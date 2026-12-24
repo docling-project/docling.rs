@@ -131,11 +131,6 @@ struct PatentTree {
     tree: ItemTree,
     level: i32,
     parents: std::collections::BTreeMap<i32, Option<usize>>,
-    /// docling parses the tables *again* from the raw text with a regex
-    /// (`^(<table .*?</table>)`) and fills the placeholders by index only when
-    /// it found exactly as many as the handler recorded; otherwise every
-    /// table stays an empty `TableData`.
-    tables_broken: bool,
     /// Each table's entries holding a sub- or superscript: the table item and,
     /// per such cell, its grid anchor and script runs. docling fills the
     /// tables once the whole document is parsed and only then turns these
@@ -150,7 +145,6 @@ impl Default for PatentTree {
             tree: ItemTree::default(),
             level: 1,
             parents: [(1, None)].into_iter().collect(),
-            tables_broken: false,
             rich_cells: Vec::new(),
         }
     }
@@ -232,13 +226,16 @@ impl PatentTree {
     }
 
     /// The `</table>` placeholder under `parents[level]`, filled with the
-    /// table's `XmlTable` data (or left empty, see `tables_broken`).
+    /// table's `XmlTable` data. A deliberate divergence: docling parses the
+    /// tables *again* from the raw text with a regex
+    /// (`^(<table .*?</table>)`) and fills the placeholders only when it
+    /// finds exactly as many as its handler recorded — a `<table` that does
+    /// not open a line leaves every table of the file an empty `TableData`.
+    /// The table is filled whatever the file's line breaks (#1426: the
+    /// nodes, which had the tables, are this tree's now). On a file docling
+    /// reads whole — every fixture — the JSON is docling's.
     fn add_table(&mut self, node: XmlNode) {
-        let (cells, num_rows, num_cols, runs) = if self.tables_broken {
-            (Vec::new(), 0, 0, Vec::new())
-        } else {
-            xml_table_cells(node)
-        };
+        let (cells, num_rows, num_cols, runs) = xml_table_cells(node);
         let rich: Vec<RichCell> = runs
             .into_iter()
             .map(|(index, runs)| (cells[index].start_row, cells[index].start_col, runs))
@@ -419,6 +416,8 @@ impl PatentTree {
             }
         }
         doc.tree = Some(self.tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         doc
     }
 }
@@ -441,14 +440,7 @@ impl DeclarativeBackend for UsptoBackend {
             .map_err(|e| ConversionError::with_source("uspto", e))?;
 
         // The item tree for the JSON export, built alongside the flat nodes.
-        let mut tree = PatentTree {
-            tables_broken: regex_table_count(&raw)
-                != dom
-                    .descendants()
-                    .filter(|n| n.has_tag_name("table"))
-                    .count(),
-            ..PatentTree::default()
-        };
+        let mut tree = PatentTree::default();
         // Dispatch on the document root, mirroring docling's `_set_parser`.
         match dom.root_element().tag_name().name() {
             "patent-application-publication" => parse_app_v1(&dom, &mut doc, &mut tree),
@@ -464,8 +456,9 @@ impl DeclarativeBackend for UsptoBackend {
         let mut item_tree = tree.tree;
         // The rich cells' runs are the entry's strings as written.
         item_tree.inline_whitespace = true;
-        item_tree.doclang_nodes = tree.tables_broken;
         doc.tree = Some(item_tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -976,31 +969,6 @@ fn push_tables(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentTree) 
             doc.push(Node::Table(t));
         }
     }
-}
-
-/// How many tables docling's `re.findall(r"^(<table .*?</table>)", text,
-/// MULTILINE | DOTALL)` finds in the raw file: a `<table ` opening a line,
-/// up to the nearest `</table>` after it.
-fn regex_table_count(raw: &str) -> usize {
-    let mut count = 0;
-    let mut pos = 0;
-    while pos <= raw.len() {
-        let rest = &raw[pos..];
-        let start = if rest.starts_with("<table ") && (pos == 0 || raw[..pos].ends_with('\n')) {
-            0
-        } else {
-            match rest.find("\n<table ") {
-                Some(i) => i + 1,
-                None => break,
-            }
-        };
-        let Some(end) = rest[start..].find("</table>") else {
-            break;
-        };
-        count += 1;
-        pos += start + end + "</table>".len();
-    }
-    count
 }
 
 /// `XmlTable._parse_table` as docling records it in `TableData`: one
@@ -1849,9 +1817,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {s:?} in:\n{md}"))
         };
         assert!(pos("| a ") < pos("Intro Table 2: X₂"));
-        assert!(pos("| T ") < pos("### CLAIMS"));
+        // (No title in this document: the heading is one level up.)
+        assert!(pos("| T ") < pos("## CLAIMS"));
         assert!(
-            md.contains("### CLAIMS\n\n1. A compound in which R¹ is H, and\n\n2. Uses"),
+            md.contains("## CLAIMS\n\n1. A compound in which R¹ is H, and\n\n2. Uses"),
             "{md}"
         );
     }
@@ -2192,9 +2161,11 @@ mod tests {
             1,
             "empty row not dropped:\n{dclx}"
         );
+        // The entry's script is a run of its rich cell (docling#5236), as
+        // docling writes it for a table it reads.
         assert!(
-            dclx.contains("m2"),
-            "cell script converted (should be plain):\n{dclx}"
+            dclx.contains("m<superscript>2</superscript>"),
+            "the cell's script run:\n{dclx}"
         );
     }
 
@@ -2288,7 +2259,7 @@ mod tests {
         let md = UsptoBackend.convert(&src).unwrap().export_to_markdown();
         assert!(
             md.contains(
-                "### ABSTRACT\n\nThe invention relates to compounds of the formula (I) in which X has the meaning given above."
+                "## ABSTRACT\n\nThe invention relates to compounds of the formula (I) in which X has the meaning given above."
             ),
             "got:\n{md}"
         );

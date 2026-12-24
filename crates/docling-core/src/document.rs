@@ -2292,7 +2292,6 @@ impl DoclingDocument {
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let (xml, assets) = self
             .tree_with_table_edits()
-            .filter(|t| !t.doclang_nodes)
             .and_then(|t| crate::doclang_tree::export(&t, pictures))
             .unwrap_or_else(|| crate::doclang::render(&self.nodes, pictures));
         (crate::fallback::strip_owned(xml), assets)

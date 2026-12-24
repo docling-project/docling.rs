@@ -17,8 +17,7 @@
 //! ([`DoclingDocument::export_to_json`](crate::DoclingDocument::export_to_json))
 //! serializes this tree instead of deriving one from the nodes — and with it
 //! the HTML and Pandoc exports, which are built on that JSON, and DocLang
-//! ([`crate::doclang_tree`], unless the tree opts out with
-//! [`ItemTree::doclang_nodes`]). Markdown, LaTeX, Typst, plain text and the
+//! ([`crate::doclang_tree`]). Markdown, LaTeX, Typst, plain text and the
 //! chunkers keep reading the flat nodes.
 //!
 //! A document with a tree is therefore described twice, and the two feed
@@ -674,12 +673,6 @@ pub struct ItemTree {
     /// How the lowering escapes a text item's text for Markdown: see
     /// [`TextEscape`].
     pub text_escape: TextEscape,
-    /// The DocLang export serializes the flat nodes rather than this tree,
-    /// which every other tree gets its DocLang from: the tree reproduces a
-    /// loss of docling's the nodes avoid (USPTO's tables, emptied when
-    /// docling's table regex misses them), and the DocLang follows the
-    /// Markdown there.
-    pub doclang_nodes: bool,
 }
 
 impl ItemTree {

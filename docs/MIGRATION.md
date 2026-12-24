@@ -1180,6 +1180,8 @@ converted once more as that format with a warning.
 **Backend:** `uspto.rs`\
 **Status:** **9/9 exact vs docling 2.129, JSON 9/9** — was 1/5
 
+- #1426: the nodes Markdown, LaTeX, Typst, plain text and the chunks read are the item tree's, lowered from it. For that the tree holds every table: docling parses the tables a second time from the raw text with a regex (`^(<table .*?</table>)`) and leaves every table of a file an empty `TableData` when a `<table` does not open a line — a deliberate divergence, the table is filled whatever the line breaks. Every fixture is a file docling reads whole, so their JSON is docling's as before; `ItemTree::doclang_nodes`, which sent such a file's DocLang to the nodes, is gone. A document without a title has its headings one level up (`## ABSTRACT`), as docling's tree has them
+
 - the JSON tree is the one docling's SAX handlers (`PatentUsptoIce`/`GrantV2`/`AppV1`) build:
   - the title opens `parents[2]`
   - a `<heading level="N">` sits at level N+1 (or the lowest known level) and parents what follows

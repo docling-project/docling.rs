@@ -401,15 +401,17 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
     `html.rs`) hold each to its flat walk.
   - **adopted, emission still there** — PPTX, Keynote, Numbers, JATS,
-    AsciiDoc: the backend emits nodes and tree in one pass, and
+    AsciiDoc, USPTO: the backend emits nodes and tree in one pass, and
     `lower::adopt` replaces the nodes with the tree's lowering; the
     emitted nodes are the reference (`lower::with_built_nodes`). Deleting
-    the emission is mechanical: drop the `Node` pushes (keep the
-    `PageInfo` markers — the page list), call `lower::lower_tree`.
-  - **own nodes still** — USPTO (its nodes carry the tables docling's
-    tree drops and its own heading levels: the tree must hold them
-    first), XBRL (run spacing as upstream's groundtruth prints it), the
-    DocLang reader, LaTeX (it lowers its own tree, in `latex.rs`).
+    the emission: drop the `Node` pushes (keep the `PageInfo` markers —
+    the page list), call `lower::lower_tree` — by hand, the two are
+    entangled (Numbers' tree table takes its `cell_blocks` from the
+    nodes' blocks).
+  - **own nodes still** — XBRL (its runs' spacing as upstream's
+    groundtruth prints it: a superscript glued to its word, no space
+    before a colon), the DocLang reader, LaTeX (it lowers its own tree,
+    in `latex.rs`).
   `backend/tree_parity.rs` holds the distance between the nodes a backend
   builds itself and the lowering — what switching it would change, and for
   an adopted backend what it did change: every tree-bearing fixture's
@@ -419,7 +421,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   records a move). `TREE_PARITY_ONLY=<part of format/file>` narrows a run,
   `TREE_PARITY_DUMP=<dir>` writes what differs, `TREE_PARITY_FLAVOR=…`
   lowers in another flavor. A fixture agreeing is not enough to adopt
-  (LaTeX and USPTO agree on every fixture and fail ten unit tests): run
+  (LaTeX agrees on every fixture and fails five unit tests): run
   the backend's unit and suite tests. `ItemTree::text_escape` holds a
   backend's convention about its Markdown (a calendar's unescaped angle
   brackets, RIS's escaped stars) — the tree has the text as it is. A

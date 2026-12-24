@@ -539,7 +539,6 @@ fn assemble_pages(
                 place_tree_on_page(&mut t, page);
                 let merged = tree.get_or_insert_with(|| docling_core::tree::ItemTree {
                     inline_whitespace: t.inline_whitespace,
-                    doclang_nodes: t.doclang_nodes,
                     ..Default::default()
                 });
                 merged.append(t);
