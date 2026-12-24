@@ -1160,9 +1160,11 @@ fn marker_of(item: &Value) -> Marker {
             return Marker::Verbatim(digits.parse().ok());
         }
     }
+    // Python's `str.isalnum`, which is Unicode's: `（一）` and `①` are
+    // markers to keep, as `a.` is (#1426 — the ASCII test dropped them).
     Marker::Bullet(
         raw.chars()
-            .any(|c| c.is_ascii_alphanumeric())
+            .any(char::is_alphanumeric)
             .then(|| raw.to_string()),
     )
 }
@@ -1190,7 +1192,7 @@ fn list_group(
             // A bare nested list (no enclosing item). It still occupies a
             // position in this group, which is why a later item can be
             // numbered past it.
-            walk(c, root, level + 1, doc, g);
+            walk(c, root, level.saturating_add(1), doc, g);
             continue;
         }
         let Some(item) = resolve(c, root) else {
@@ -1224,7 +1226,7 @@ fn list_group(
             first = false;
             if let Some(sub) = item["children"].as_array() {
                 for s in sub {
-                    walk(s, root, level + 1, doc, g);
+                    walk(s, root, level.saturating_add(1), doc, g);
                 }
             }
             continue;
@@ -1303,7 +1305,7 @@ fn list_group(
         });
         first = false;
         for s in &sub[lead..] {
-            walk(s, root, level + 1, doc, g);
+            walk(s, root, level.saturating_add(1), doc, g);
         }
     }
 }

@@ -1424,7 +1424,14 @@ fn walk_list(
             HtmlNode::Element(e) if e.name() == "li" => ElementRef::wrap(child).expect("element"),
             HtmlNode::Element(e) if matches!(e.name(), "ul" | "ol") && prev_item => {
                 let sub = ElementRef::wrap(child).expect("element");
-                walk_list(sub, e.name() == "ol", nodes, level + 1, base, images);
+                walk_list(
+                    sub,
+                    e.name() == "ol",
+                    nodes,
+                    level.saturating_add(1),
+                    base,
+                    images,
+                );
                 continue;
             }
             HtmlNode::Text(_) | HtmlNode::Element(_) => {
@@ -1493,7 +1500,7 @@ fn walk_list(
         number += 1;
         for (kind, el) in nested {
             match kind {
-                "ol" => walk_list(el, true, nodes, level + 1, base, images),
+                "ol" => walk_list(el, true, nodes, level.saturating_add(1), base, images),
                 "dl" => walk_dl(el, nodes, level, base, images),
                 // docling nests the table under the item, and its Markdown
                 // prints the grid right below the item line; here it is the
@@ -1501,7 +1508,7 @@ fn walk_list(
                 // it — the table keeps its rows and columns in every format,
                 // where it used to flatten into the item text.
                 "table" => handle_block(el, "table", nodes, level, base, images),
-                _ => walk_list(el, false, nodes, level + 1, base, images),
+                _ => walk_list(el, false, nodes, level.saturating_add(1), base, images),
             }
         }
     }
@@ -1807,11 +1814,11 @@ fn walk_dl(
                         layer: None,
                     });
                     for el in nested {
-                        walk_dl(el, nodes, level + 1, base, images);
+                        walk_dl(el, nodes, level.saturating_add(1), base, images);
                     }
                 }
             }
-            "dd" => walk_dd(c, nodes, level + 1, base, images),
+            "dd" => walk_dd(c, nodes, level.saturating_add(1), base, images),
             _ => {}
         }
     }
