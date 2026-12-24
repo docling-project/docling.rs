@@ -4699,6 +4699,22 @@ mod tests {
             .expect("the page converts");
     }
 
+    /// A highlighted `<pre>` — every token in a `<span>` — keeps each line's
+    /// indentation: merging the spans collapsed the whitespace on both sides
+    /// of a seam, as it does in flowing text, and the newline that ends one
+    /// span took the next line's indentation with it (#1426).
+    #[test]
+    fn a_highlighted_pre_keeps_its_indentation() {
+        let html =
+            "<pre><code><span>fn f() {</span>\n<span><span>    //</span><span> c</span></span>\n\
+                    <span>    a + b</span>\n<span>}</span></code></pre>";
+        let doc = convert_html("t", html, &NoFetch);
+        assert_eq!(
+            doc.export_to_markdown(),
+            "```\nfn f() {\n    // c\n    a + b\n}\n```\n"
+        );
+    }
+
     /// Where the two walks said different things, the tree — docling's own
     /// walk, which the JSON always showed — now speaks for the Markdown too.
     #[test]

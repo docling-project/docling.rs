@@ -1474,7 +1474,7 @@ impl<'a> Walker<'a> {
                 for p in &mut parts {
                     p.code = false;
                 }
-                let mut parts = simplify(parts);
+                let mut parts = merge_runs(parts, true);
                 // Preformatted: every interior space is significant, only the
                 // block's edges are trimmed (HTML drops the newline right
                 // after `<pre>`).
@@ -2497,6 +2497,14 @@ impl<'a> Walker<'a> {
 /// parts with the same annotation, a space between them unless one side is
 /// blank.
 fn simplify(parts: Vec<Part>) -> Vec<Part> {
+    merge_runs(parts, false)
+}
+
+/// [`simplify`]; `verbatim` for preformatted text, where the whitespace on
+/// both sides of a seam is content — a highlighter wraps every token of a
+/// `<pre>` in a `<span>`, and a line's indentation follows the newline that
+/// ends the span before it.
+fn merge_runs(parts: Vec<Part>, verbatim: bool) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
     let Some(first) = parts.first() else {
         return out;
@@ -2514,7 +2522,7 @@ fn simplify(parts: Vec<Part>) -> Vec<Part> {
             // `before  after` in the item (#1426 — the flat walk had it
             // right, and hid it from the Markdown).
             let seam = |c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r';
-            if !cur.code && cur.text.ends_with(seam) && p.text.starts_with(seam) {
+            if !verbatim && !cur.code && cur.text.ends_with(seam) && p.text.starts_with(seam) {
                 cur.text.push_str(p.text.trim_start_matches(seam));
             } else {
                 cur.text.push_str(&p.text);
