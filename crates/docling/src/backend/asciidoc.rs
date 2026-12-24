@@ -110,6 +110,9 @@ fn parse(text: &str, name: &str, images: &dyn ImageResolver) -> DoclingDocument 
     // The runs keep their boundary whitespace (schema 1.11.0, #997).
     p.tree.inline_whitespace = true;
     doc.tree = Some(std::mem::take(&mut p.tree));
+    // The nodes every other export reads are the tree's (#1426), in the
+    // HTML backend's flavor: a list item's blocks stay in the item.
+    super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Html);
     doc
 }
 

@@ -1,12 +1,8 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 39 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 32 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
-asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
-calendar/google_export.ics	md,strict,layers
-calendar/outlook_cancel.ics	md,strict,layers
-calendar/outlook_invite.ics	md,strict,layers
 doclang/docx_checkboxes.docx.dclx	tex,chunks
 doclang/docx_rich_cells.docx.dclx	text,tex,typst,chunks
 doclang/equations.docx.dclx	md,strict,layers,text,tex,typst,chunks
@@ -35,8 +31,5 @@ numbers/numbers_iwork09.numbers	typst,doclang
 numbers/numbers_iwork09_charts.numbers	typst,doclang
 pptx/powerpoint_sample.pptx	typst
 pptx/smartart_no_drawing.pptx	md,strict,layers
-ris/DSBT_20250904_2025_0_699_550_00.xml	md,strict,layers,text,tex,typst,chunks
-webvtt/webvtt_example_05.vtt	md,strict,layers,text,tex,chunks
-webvtt/webvtt_example_07.vtt	md,strict,layers,text,tex,chunks
 xbrl/grve_10q_htm.xml	md,strict,layers,text,tex,typst,chunks
 xbrl/mlac-20251231.xml	md,strict,layers,text,tex,typst,chunks

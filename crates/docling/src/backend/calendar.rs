@@ -65,8 +65,14 @@ impl DeclarativeBackend for CalendarBackend {
                 writer.add_entry(component);
             }
         }
-        let Writer { mut doc, tree, .. } = writer;
+        let Writer {
+            mut doc, mut tree, ..
+        } = writer;
+        // The nodes every other export reads are the tree's (#1426), with
+        // the calendar's text as upstream's groundtruth prints it.
+        tree.text_escape = docling_core::tree::TextEscape::Underscores;
         doc.tree = Some(tree);
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }

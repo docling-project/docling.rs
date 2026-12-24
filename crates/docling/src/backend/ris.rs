@@ -147,7 +147,11 @@ impl DeclarativeBackend for RisBackend {
         tree.inline_whitespace = true;
         collect_blocks(root, &b.el_of, &mut tree);
         doc.nodes = b.nodes;
+        // The nodes every other export reads are the tree's (#1426), with
+        // RIS's pseudonymizing stars escaped (see the module docs).
+        tree.text_escape = docling_core::tree::TextEscape::Stars;
         doc.tree = Some(tree);
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }

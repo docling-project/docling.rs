@@ -115,6 +115,8 @@ impl DeclarativeBackend for WebVttBackend {
         // reader gives them (schema 1.11.0, #997).
         tree.inline_whitespace = true;
         doc.tree = Some(tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }

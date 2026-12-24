@@ -156,11 +156,19 @@ pub(super) fn nodes_paged(
         }),
         cur_page: 0,
         breaks: Default::default(),
+        list_depth: 0,
+        deferred: Vec::new(),
         seen_pages: std::collections::BTreeSet::new(),
         seen: vec![false; tree.items.len()],
         depth: 0,
         in_table_cell: false,
-        raw: false,
+        // The tree's convention is a backend's; the reader has docling's.
+        escape: match tree.text_escape {
+            _ if flavor == Flavor::Docling => Escape::Docling,
+            docling_core::tree::TextEscape::Docling => Escape::Docling,
+            docling_core::tree::TextEscape::Underscores => Escape::Underscores,
+            docling_core::tree::TextEscape::Stars => Escape::Stars,
+        },
         nodes: Vec::new(),
         unreadable: false,
     };
@@ -354,11 +362,23 @@ struct Run<'a> {
     href: Option<&'a str>,
     /// Written without Markdown escaping: the text of an HTML table cell,
     /// which docling keeps raw.
-    raw: bool,
+    escape: Escape,
+}
+
+/// What a run's text has escaped on its way into Markdown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escape {
+    /// docling-core's `_` and HTML specials.
+    Docling,
+    /// Nothing: an HTML cell's text, which docling keeps raw.
+    Raw,
+    /// The tree's [`docling_core::tree::TextEscape`] conventions.
+    Underscores,
+    Stars,
 }
 
 impl<'a> Run<'a> {
-    fn of(item: &'a TreeItem, flavor: Flavor, raw: bool) -> Option<Self> {
+    fn of(item: &'a TreeItem, flavor: Flavor, escape: Escape) -> Option<Self> {
         let (text, code, formula, formatting, hyperlink) = match &item.kind {
             TreeKind::Text {
                 label,
@@ -386,7 +406,7 @@ impl<'a> Run<'a> {
             code,
             formula,
             formatting: formatting.as_ref(),
-            raw,
+            escape,
             href: hyperlink.as_deref().map(|read| match flavor {
                 Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => read,
                 Flavor::Markdown => item.href_source.as_deref().unwrap_or(read),
@@ -462,10 +482,11 @@ impl<'a> Run<'a> {
 
     /// `text` escaped for Markdown, unless the run is written raw.
     fn escaped(&self, text: &str) -> String {
-        if self.raw {
-            text.to_string()
-        } else {
-            escape_text(text)
+        match self.escape {
+            Escape::Raw => text.to_string(),
+            Escape::Docling => escape_text(text),
+            Escape::Underscores => super::markdown::escape_underscores(text),
+            Escape::Stars => escape_text(text).replace('*', "\\*"),
         }
     }
 
@@ -586,7 +607,7 @@ fn merged_runs(runs: &[Run]) -> String {
         } else if run.formula && !run.text.is_empty() {
             format!("${}$", run.text)
         } else {
-            docling_core::inline::hoist(run.text, |core| run.fallbacks(escape_text(core)))
+            docling_core::inline::hoist(run.text, |core| run.fallbacks(run.escaped(core)))
         };
         match open.last_mut() {
             Some((_, inner)) => inner.push_str(&rendered),
@@ -653,6 +674,10 @@ struct Lowering<'a> {
     /// The page the walk is on (`0` before the first item with one).
     cur_page: usize,
     breaks: super::docling_json::PageBreaks,
+    /// The list groups open around the walk, and the hidden items met
+    /// inside them, which follow the outermost list.
+    list_depth: usize,
+    deferred: Vec<Node>,
     seen_pages: std::collections::BTreeSet<usize>,
     /// Every item is walked once (a tree gives each one parent; this holds
     /// the walk to that whatever the links say).
@@ -661,8 +686,9 @@ struct Lowering<'a> {
     /// Inside a rich table cell: a table there is flattened to its text
     /// (docling-core's `_collect_subtree_text`, #1231).
     in_table_cell: bool,
-    /// Text is written without Markdown escaping (an HTML cell's).
-    raw: bool,
+    /// What text has escaped on its way into Markdown: the tree's
+    /// convention, nothing in an HTML cell.
+    escape: Escape,
     nodes: Vec<Node>,
     /// Something the up-front check could not rule out turned up.
     unreadable: bool,
@@ -705,7 +731,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn run(&self, id: usize) -> Option<Run<'a>> {
-        Run::of(&self.tree.items[id], self.flavor, self.raw)
+        Run::of(&self.tree.items[id], self.flavor, self.escape)
     }
 
     fn walk(&mut self, id: usize, level: u8) {
@@ -774,6 +800,13 @@ impl<'a> Lowering<'a> {
                     }
                 }
                 self.move_to_layer(start, layer);
+                if layer.is_some() && self.list_depth > 0 && self.item_blocks() {
+                    // A hidden item inside a list (a comment under a list
+                    // item) waits for the list's end: a node between two
+                    // items would split the list the Markdown prints.
+                    let hidden = self.nodes.split_off(start);
+                    self.deferred.extend(hidden);
+                }
                 // docling nests a section's content under its heading and a
                 // list item's sub-list under the item: a text item's
                 // children are body content.
@@ -783,8 +816,14 @@ impl<'a> Lowering<'a> {
             }
             TreeKind::Group { label, .. } => match label.as_str() {
                 "list" | "ordered_list" => {
+                    self.list_depth += 1;
                     self.list_group(id, level);
+                    self.list_depth -= 1;
                     self.move_to_layer(start, layer);
+                    if self.list_depth == 0 {
+                        let hidden = std::mem::take(&mut self.deferred);
+                        self.nodes.extend(hidden);
+                    }
                 }
                 "inline" => {
                     // An inline group is one line of runs that carry their
@@ -1155,6 +1194,52 @@ impl<'a> Lowering<'a> {
         .then(|| self.heading_level(first))
     }
 
+    /// A list item's blocks are printed in the item (docling-core 2.109,
+    /// docling-core#830): a text under the item is a block of it, a code
+    /// block or a picture folds into its text, a text in the list's group
+    /// is a line of the list. The HTML flavor's — an HTML page's and an
+    /// AsciiDoc document's nodes had them so; the reader walks an item's
+    /// children as body content.
+    fn item_blocks(&self) -> bool {
+        self.flavor == Flavor::Html
+    }
+
+    /// The children of a list item after its own line, the item at `level`.
+    fn item_children(&mut self, rest: &[usize], level: u8) {
+        for &s in rest {
+            let plain_text = matches!(&self.tree.items[s].kind,
+                TreeKind::Text { label, .. } if label == "text" || label == "paragraph");
+            // A child on a layer of its own (a comment on the notes layer)
+            // is not a block of the item: it stays on its layer.
+            let own_layer = self.tree.items[s].layer.is_some();
+            if self.item_blocks() && !own_layer && (plain_text || self.is_inline_group(s)) {
+                if std::mem::replace(&mut self.seen[s], true) {
+                    continue;
+                }
+                let text = if plain_text {
+                    self.run(s).map_or_else(String::new, |r| r.formatted())
+                } else {
+                    self.inline_text(s, 0).trim().to_string()
+                };
+                if !text.is_empty() {
+                    self.nodes.push(Node::ListText {
+                        level,
+                        text,
+                        glue: false,
+                        item_child: true,
+                    });
+                }
+                if plain_text {
+                    for g in self.children(s) {
+                        self.walk(g, level.saturating_add(1));
+                    }
+                }
+                continue;
+            }
+            self.walk(s, level.saturating_add(1));
+        }
+    }
+
     fn heading_level(&self, id: usize) -> u8 {
         match &self.tree.items[id].kind {
             TreeKind::Text { label, .. } if label == "title" => 1,
@@ -1234,6 +1319,13 @@ impl<'a> Lowering<'a> {
                 }
                 match self.flavor {
                     Flavor::Markdown => {
+                        let mut runs = Vec::new();
+                        self.inline_runs(id, depth, &mut runs);
+                        merged_runs(&runs)
+                    }
+                    // RIS wraps neighbouring runs of one style once
+                    // (`**1. Sachverhalt:**`, not `**1.** **Sachverhalt:**`).
+                    _ if self.escape == Escape::Stars => {
                         let mut runs = Vec::new();
                         self.inline_runs(id, depth, &mut runs);
                         merged_runs(&runs)
@@ -1433,6 +1525,13 @@ impl<'a> Lowering<'a> {
                     self.nodes
                         .push(docling_core::inline_paragraph_node(text, runs, false));
                 }
+                // A backend's paragraph starts at its text: the whitespace
+                // a cue opens with is not content (and four spaces of it
+                // would be a code block). The reader keeps it, as
+                // docling-core's Markdown does.
+                _ if self.flavor == Flavor::Backend => self.nodes.push(Node::Paragraph {
+                    text: run.formatted().trim_start().to_string(),
+                }),
                 _ => self.nodes.push(Node::Paragraph {
                     text: run.formatted(),
                 }),
@@ -1475,6 +1574,22 @@ impl<'a> Lowering<'a> {
         let starts = self.flavor != Flavor::Html || level == 0;
         let mut first = starts;
         for (pos, &c) in children.iter().enumerate() {
+            if self.item_blocks() && tree.items[c].layer.is_none() && self.is_inline_group(c) {
+                // An inline group hung in the list group is glued to the
+                // line before it (see [`Node::ListText`]).
+                if !std::mem::replace(&mut self.seen[c], true) {
+                    let text = self.inline_text(c, 0);
+                    if !text.trim().is_empty() {
+                        self.nodes.push(Node::ListText {
+                            level,
+                            text,
+                            glue: true,
+                            item_child: false,
+                        });
+                    }
+                }
+                continue;
+            }
             if matches!(tree.items[c].kind, TreeKind::Group { .. }) {
                 // A bare nested list still occupies a position in this one.
                 self.walk(c, level.saturating_add(1));
@@ -1508,6 +1623,28 @@ impl<'a> Lowering<'a> {
                 first = false;
                 for s in self.children(c) {
                     self.walk(s, level.saturating_add(1));
+                }
+                continue;
+            }
+            if self.item_blocks()
+                && tree.items[c].layer.is_none()
+                && matches!(text_label(c), Some("text" | "paragraph"))
+            {
+                // A text hung in the list group — a paragraph still pending
+                // when the list opened — is one more line of the list, as
+                // docling-core's list serializer prints it.
+                if !std::mem::replace(&mut self.seen[c], true) {
+                    if let Some(run) = self.run(c).filter(|r| !r.text.is_empty()) {
+                        self.nodes.push(Node::ListText {
+                            level,
+                            text: run.formatted(),
+                            glue: false,
+                            item_child: false,
+                        });
+                    }
+                    for s in self.children(c) {
+                        self.walk(s, level);
+                    }
                 }
                 continue;
             }
@@ -1581,6 +1718,19 @@ impl<'a> Lowering<'a> {
                     }
                     body.push_str("<!-- image -->");
                 }
+                // …and so does a code block the item holds: the fence, which
+                // the Markdown serializer prints at the item's content
+                // column (docling-core#830).
+                for &s in &sub[lead..] {
+                    let TreeKind::Code { text, .. } = &tree.items[s].kind else {
+                        continue;
+                    };
+                    if std::mem::replace(&mut self.seen[s], true) {
+                        continue;
+                    }
+                    body.push('\n');
+                    body.push_str(&docling_core::code_fence("", text));
+                }
             }
             let raw_marker = list_meta(c).map_or("", |l| l.marker.as_str());
             if self.flavor == Flavor::Html {
@@ -1610,9 +1760,7 @@ impl<'a> Lowering<'a> {
                     layer: item_layer,
                 });
                 first = false;
-                for &s in &sub[lead..] {
-                    self.walk(s, level.saturating_add(1));
-                }
+                self.item_children(&sub[lead..], level);
                 continue;
             }
             if self.flavor == Flavor::Office && !raw_marker.is_empty() {
@@ -1892,11 +2040,13 @@ impl<'a> Lowering<'a> {
             pages: self.pages.clone(),
             cur_page: self.cur_page,
             breaks: Default::default(),
+            list_depth: 0,
+            deferred: Vec::new(),
             seen_pages: std::collections::BTreeSet::new(),
             seen: vec![false; self.tree.items.len()],
             depth: 0,
             in_table_cell: true,
-            raw: false,
+            escape: self.escape,
             nodes: Vec::new(),
             unreadable: false,
         }
@@ -1911,7 +2061,9 @@ impl<'a> Lowering<'a> {
         }
         let mut sub = self.sub();
         // An HTML cell's text is docling's raw text: nothing escaped.
-        sub.raw = self.flavor == Flavor::Html;
+        if self.flavor == Flavor::Html {
+            sub.escape = Escape::Raw;
+        }
         sub.walk(group, 0);
         self.unreadable |= sub.unreadable;
         let mut doc = DoclingDocument::new("cell");

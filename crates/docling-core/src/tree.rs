@@ -224,6 +224,25 @@ pub struct TreeTrack {
     pub voice: Option<String>,
 }
 
+/// What the lowering to the flat nodes escapes in a text item's text
+/// (#1426). The nodes hold Markdown; the tree — and the JSON — the text as
+/// it is, so this is where a backend's convention about its Markdown lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextEscape {
+    /// docling-core's: `_` and the HTML specials `& < >`.
+    #[default]
+    Docling,
+    /// `_` alone — a calendar's text, which upstream's groundtruth prints
+    /// with its angle brackets as they are
+    /// (`"Martin, Carla" <carla.martin@example.com>`).
+    Underscores,
+    /// docling-core's and `*` — RIS, whose documents pseudonymize with
+    /// stars (`A*** GmbH`, `FN *0*271*h`) that would open emphasis; with
+    /// it, neighbouring runs of one style share their markers
+    /// (`**1. Sachverhalt:**`), as RIS's Markdown always had them.
+    Stars,
+}
+
 /// One item of an [`ItemTree`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeItem {
@@ -652,6 +671,9 @@ pub struct ItemTree {
     /// Whose description the tree is, for the lowering to the flat nodes
     /// (#1426): see [`TreeFlavor`].
     pub flavor: TreeFlavor,
+    /// How the lowering escapes a text item's text for Markdown: see
+    /// [`TextEscape`].
+    pub text_escape: TextEscape,
     /// The DocLang export serializes the flat nodes rather than this tree,
     /// which every other tree gets its DocLang from: the tree reproduces a
     /// loss of docling's the nodes avoid (USPTO's tables, emptied when
