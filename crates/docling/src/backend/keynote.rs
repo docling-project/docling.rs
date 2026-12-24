@@ -25,9 +25,7 @@
 use docling_core::tree::{Formatting as TreeFormatting, ItemTree, ListMeta, TreeKind, TreeProv};
 use docling_core::{ContentLayer, DoclingDocument, Node};
 
-use super::pages::{
-    paragraph_node, uniform_run, Block, Comment, Formatting, Label, ListStack, Paragraph,
-};
+use super::pages::{uniform_run, Block, Comment, Formatting, Label, Paragraph};
 
 /// The slide size Keynote used before widescreen, in points. It stands in for
 /// a presentation whose own size cannot be read, so that every slide still
@@ -163,9 +161,6 @@ pub(crate) fn emit(presentation: Presentation, doc: &mut DoclingDocument) {
             tree: &mut tree,
             group,
             page_no,
-            size: (width, height),
-            nodes: Vec::new(),
-            lists: ListStack::default(),
             tree_lists: Vec::new(),
         };
         for placed in slide.blocks {
@@ -177,20 +172,10 @@ pub(crate) fn emit(presentation: Presentation, doc: &mut DoclingDocument) {
         for comment in &slide.comments {
             out.add_comment(comment);
         }
-        let children = out.nodes;
-        doc.push(Node::Group {
-            label: "chapter".into(),
-            name: Some(format!("slide-{ix}")),
-            layer: None,
-            children,
-        });
-        if ix > 0 {
-            doc.push(Node::PageBreak);
-        }
     }
     doc.tree = Some(tree);
     // The nodes every other export reads are the tree's (#1426).
-    super::lower::adopt(doc, docling_core::tree::TreeFlavor::Backend);
+    super::lower::lower_tree(doc, docling_core::tree::TreeFlavor::Backend);
 }
 
 /// What one slide's emission accumulates.
@@ -199,11 +184,6 @@ struct SlideOut<'t> {
     /// The slide's `chapter` group in the tree.
     group: usize,
     page_no: usize,
-    size: (f64, f64),
-    /// The slide group's flat children.
-    nodes: Vec<Node>,
-    /// The flat list bookkeeping (numbering, `first_in_list`).
-    lists: ListStack,
     /// docling's `_ListStack` over the tree: the `list` groups open at each
     /// depth while consecutive list items keep arriving.
     tree_lists: Vec<usize>,
@@ -221,24 +201,6 @@ impl SlideOut<'_> {
             bottom_left: false,
             charspan: [0, text.chars().count()],
         }
-    }
-
-    /// The DocLang `<location>` of a drawable: its box on the 0–511 grid of
-    /// the slide.
-    fn location(&self, geometry: Geometry) -> [u16; 4] {
-        let (w, h) = self.size;
-        let grid = |v: f64, extent: f64| -> u16 {
-            if extent <= 0.0 {
-                return 0;
-            }
-            (v / extent * 511.0).round().clamp(0.0, 511.0) as u16
-        };
-        [
-            grid(geometry.left, w),
-            grid(geometry.top, h),
-            grid(geometry.left + geometry.width, w),
-            grid(geometry.top + geometry.height, h),
-        ]
     }
 
     /// `_ListStack.group_for`: the tree group a list item at `depth` belongs
@@ -261,7 +223,6 @@ impl SlideOut<'_> {
     }
 
     fn close_lists(&mut self) {
-        self.lists.close();
         self.tree_lists.clear();
     }
 
@@ -293,18 +254,6 @@ impl SlideOut<'_> {
                     },
                     prov,
                 );
-                self.push(
-                    Node::Picture {
-                        caption: None,
-                        caption_href: None,
-                        image,
-                        classification: None,
-                        description: None,
-                        caption_parent: Default::default(),
-                        caption_location: None,
-                    },
-                    geometry,
-                );
             }
             Block::Table(table) => {
                 self.close_lists();
@@ -320,7 +269,6 @@ impl SlideOut<'_> {
                     },
                     prov,
                 );
-                self.push(Node::Table(table), geometry);
             }
             // `_add_chart`: a picture classified by the chart's kind, carrying
             // its data as a table, captioned with the title the chart shows
@@ -355,15 +303,6 @@ impl SlideOut<'_> {
                     },
                     prov,
                 );
-                self.push(
-                    Node::Chart {
-                        kind: chart.label,
-                        table: table.unwrap_or_default(),
-                        caption: chart.title,
-                        location: None,
-                    },
-                    geometry,
-                );
             }
         }
     }
@@ -394,13 +333,6 @@ impl SlideOut<'_> {
                 },
                 prov,
             );
-            let mut node = self.lists.item(p, label);
-            if let (Node::ListItem { location, .. }, Some(g)) = (&mut node, geometry) {
-                // The location rides on the item itself so consecutive items
-                // still group into one DocLang `<list>`.
-                *location = Some(self.location(g));
-            }
-            self.nodes.push(node);
             return;
         }
         self.close_lists();
@@ -426,7 +358,6 @@ impl SlideOut<'_> {
                 self.add_runs(p, "text", None, group, Some(prov));
             }
         }
-        self.push(paragraph_node(p), geometry);
     }
 
     /// `_add_runs` into the tree: a uniform paragraph is one item carrying
@@ -497,13 +428,6 @@ impl SlideOut<'_> {
         let prov = self.prov(None, &note.text());
         let group = self.group;
         self.add_runs(note, "text", Some(ContentLayer::Notes), group, Some(prov));
-        self.nodes.push(Node::Furniture {
-            layer: ContentLayer::Notes,
-            inner: Box::new(Node::Located {
-                location: [0, 0, 0, 0],
-                inner: Box::new(paragraph_node(note)),
-            }),
-        });
     }
 
     /// A comment: docling-core's `add_comment(text, parent=group)` — a bare
@@ -516,23 +440,6 @@ impl SlideOut<'_> {
             Some(ContentLayer::Notes),
             text_kind("text", &comment.text, None, None, None),
         );
-        self.nodes.push(Node::Furniture {
-            layer: ContentLayer::Notes,
-            inner: Box::new(Node::Paragraph {
-                text: super::markdown::escape_text(&comment.text),
-            }),
-        });
-    }
-
-    /// A flat node with the drawable's DocLang location, when it has one.
-    fn push(&mut self, node: Node, geometry: Option<Geometry>) {
-        match geometry {
-            Some(g) => self.nodes.push(Node::Located {
-                location: self.location(g),
-                inner: Box::new(node),
-            }),
-            None => self.nodes.push(node),
-        }
     }
 }
 
