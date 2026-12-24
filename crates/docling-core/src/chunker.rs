@@ -2079,6 +2079,27 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
             .filter(|c| !c.is_empty())
             .map(unescape_text)
             .unwrap_or_default(),
+        // A chart in a cell (a spreadsheet's chart anchored in a cell): its
+        // caption, humanized class and data grid, as the chart's own chunk
+        // has them. Without this arm the cell — and a table that is nothing
+        // but that cell — chunked to nothing.
+        Node::Chart {
+            kind,
+            table,
+            caption,
+            ..
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(c) = caption.as_deref().filter(|c| !c.is_empty()) {
+                parts.push(unescape_text(c));
+            }
+            parts.push(humanize_label(kind));
+            let grid = crate::markdown::render_table(table, false);
+            if !grid.is_empty() {
+                parts.push(unescape_text(&grid));
+            }
+            parts.join("\n\n")
+        }
         Node::ListItem {
             ordered,
             number,
