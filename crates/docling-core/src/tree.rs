@@ -258,6 +258,19 @@ pub struct TreeItem {
     /// blocks (HTML). `None` when the backend does not, or for an item no
     /// single block produced.
     pub block: Option<usize>,
+    /// A code item's language as its source named it — a Markdown fence's
+    /// info string (`rust`, `R`, `mermaid`). [`TreeKind::Code`]'s `language`
+    /// is what docling's label is derived from, and a Markdown backend's is
+    /// docling's *detection* (the hint when docling knows it, a guess from
+    /// the code otherwise): the JSON wants that, the flat nodes lowered from
+    /// the tree (#1426) want the name as written. No JSON field.
+    pub language_hint: Option<String>,
+    /// A linked item's destination as its source wrote it, when that
+    /// differs from the item's `hyperlink` — which is docling's reading of
+    /// it (`https://e.org` gains a `/`, a relative `./docs/` loses its `./`
+    /// and its trailing slash). The JSON writes docling's; the flat nodes
+    /// lowered from the tree (#1426) keep the author's. No JSON field.
+    pub href_source: Option<String>,
 }
 
 /// A block of the source document (#903, #904): the original element an
@@ -598,6 +611,16 @@ pub struct ItemTree {
     /// that join into them ([`Self::separate_legacy_inline_runs`]) so the
     /// output reads as it did.
     pub inline_whitespace: bool,
+    /// The tree is a Markdown document's own description — built by the
+    /// Markdown backend's walk, not through the HTML backend — and the flat
+    /// nodes are lowered from it (#1426). Read by that lowering, which then
+    /// keeps what Markdown-to-Markdown should not lose although docling's
+    /// item model does: neighbouring runs share their markers (`*b **c** d*`
+    /// stays that, not `*b* ***c*** *d*`), a code item's entities print
+    /// decoded as docling-core's Markdown serializer prints them, and a
+    /// table cell holding a formula or a picture keeps its blocks for the
+    /// exports that render them.
+    pub markdown_source: bool,
     /// The DocLang export serializes the flat nodes rather than this tree,
     /// which every other tree gets its DocLang from: the tree reproduces a
     /// loss of docling's the nodes avoid (USPTO's tables, emptied when
@@ -698,6 +721,8 @@ impl ItemTree {
             revision: None,
             code_meta: None,
             block: None,
+            language_hint: None,
+            href_source: None,
         });
         match parent {
             Some(p) => self.items[p].children.push(id),

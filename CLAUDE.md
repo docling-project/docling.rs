@@ -367,10 +367,16 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
 - A document with an item tree is described twice — the flat `Node` stream
   (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
   DocLang) — and several backends walk their input twice to build them
-  (HTML, DOCX, Markdown, ODF, DocLang). #1426 retires the flat walks: a
-  backend builds its tree and takes its nodes from `backend/lower.rs`
-  (`nodes_of`: the tree lowered through the docling-JSON reader — Box Note
-  works this way). `backend/tree_parity.rs` holds the distance: every
+  (HTML, DOCX, ODF, DocLang; Markdown under `strict` or with raw HTML).
+  #1426 retires the flat walks: a backend builds its tree and takes its
+  nodes from `backend/lower.rs` (`nodes_of`: the tree lowered through the
+  docling-JSON reader — Box Note and default-mode Markdown work this way;
+  `ItemTree::markdown_source` makes the lowering keep Markdown's own
+  markup, and `markdown.rs`'s `the_tree_lowers_to_what_the_flat_walk_builds`
+  holds it to the flat walk on a probe list). What the tree has no JSON
+  field for rides on `TreeItem` (`language_hint`, `href_source`) and
+  reaches the reader as `_`-keys on the lowering's private JSON.
+  `backend/tree_parity.rs` holds the distance: every
   tree-bearing fixture's node-reading exports, rendered from its nodes and
   from the lowering, with the ones that differ listed in
   `crates/docling/tests/data/tree_parity.tsv` — a ratchet both ways (a new

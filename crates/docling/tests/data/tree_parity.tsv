@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 138 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 131 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -56,7 +56,7 @@ html/formatting.html	layers,chunks
 html/html_code_snippets.html	layers
 html/html_description_list.html	layers,tex
 html/html_heading_in_p.html	layers,typst,chunks
-html/html_inline_group_in_table_cell.html	md,strict,layers,text,tex,typst,chunks
+html/html_inline_group_in_table_cell.html	layers,typst,chunks
 html/html_nested_block_in_list_item.html	md,strict,layers,text,tex,typst,chunks
 html/html_rich_table_cells.html	md,strict,layers,text,tex,typst,chunks
 html/hyperlink_02.html	layers
@@ -75,11 +75,6 @@ html/table_06.html	tex,typst,chunks
 html/table_with_heading_02.html	md,strict,layers,text,tex,typst,chunks
 html/wiki_duck.html	md,strict,layers,text,tex,typst,chunks
 html_chandra/chandra_simple.html	text,tex,typst,chunks
-ipynb/cross_entropy_notes.ipynb	strict
-ipynb/milk_quiz.ipynb	strict
-ipynb/recommendations.ipynb	strict
-ipynb/test_notebook.ipynb	strict
-ipynb/vgg16.ipynb	md,strict,layers,typst,chunks
 iwork/one_slide.key	doclang
 iwork/two_sheets.numbers	doclang
 jats/elife-56337.nxml	layers,chunks
@@ -93,10 +88,8 @@ keynote/keynote_2013_chart.key	typst,doclang
 keynote/keynote_2018.key	doclang
 keynote/keynote_iwork09.key	doclang
 keynote/keynote_iwork09_textboxes.key	doclang
-md/blocks.md	strict
 md/data_uri_images.md	md,strict,layers,text,tex,typst,chunks
 md/escaped_characters.md	md,strict,layers,text,tex,typst,chunks
-md/inline_and_formatting.md	md,strict,layers,typst,chunks
 md/signature_stamp_01.md	md,strict,layers,text,tex,typst,chunks
 mhtml/cookbook_chicken_tikka-wikibooks.mhtml	md,strict,layers,text,tex,typst,chunks
 mhtml/example.mhtml	layers

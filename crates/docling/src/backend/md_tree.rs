@@ -196,6 +196,11 @@ fn parse(text: &str) -> El {
 /// Deepest container nesting rebuilt — `markdown.rs`'s `MAX_NESTING`
 /// (markdown-it's, which docling's parser runs on): a 5 000-level list or
 /// 50 000 `>` would otherwise overflow the stack here as it did there.
+/// Every container counts — a list and its items both — so a list keeps 50
+/// levels; that is the Markdown's depth too now that the nodes are lowered
+/// from this tree (#1426; the flat walk, counting lists alone, kept 100 —
+/// which this walk, the JSON writer and the reader behind it cannot follow
+/// without overflowing the stack themselves).
 const MAX_NESTING: u16 = 100;
 
 fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
@@ -460,10 +465,26 @@ const HTML_STOP: &str = "#_#_DOCLING_DOC_MD_HTML_EXPORT_STOP_#_#";
 /// backend when it holds a raw HTML block, see the module docs); `None`
 /// when that detour fails, as upstream's conversion would — the flat
 /// export's JSON stays then.
+#[cfg(test)]
 pub(super) fn build_tree(
     text: &str,
     images: &dyn super::images::ImageResolver,
 ) -> Option<ItemTree> {
+    build(text, images).map(|built| built.tree)
+}
+
+/// A Markdown document's item tree and how it was made.
+pub(super) struct Built {
+    pub tree: ItemTree,
+    /// The tree is this module's own walk of the Markdown — no raw HTML
+    /// block sent it through the HTML backend. Such a tree is the whole
+    /// document as Markdown describes it, and the flat nodes are lowered
+    /// from it (#1426); the HTML backend's still come from its own walk.
+    pub markdown: bool,
+}
+
+/// [`build_tree`], saying which walk built the tree.
+pub(super) fn build(text: &str, images: &dyn super::images::ImageResolver) -> Option<Built> {
     let root = parse(text);
     let mut w = Walker {
         images,
@@ -483,9 +504,70 @@ pub(super) fn build_tree(
     };
     w.iterate(&root, None, None, None);
     if w.html_blocks == 0 {
-        return Some(w.tree);
+        w.tree.markdown_source = true;
+        keep_source_hrefs(&root, &mut w.tree);
+        return Some(Built {
+            tree: w.tree,
+            markdown: true,
+        });
     }
-    reparse_as_html(w.tree, w.html_blocks, images)
+    reparse_as_html(w.tree, w.html_blocks, images).map(|tree| Built {
+        tree,
+        markdown: false,
+    })
+}
+
+/// Give every linked item the destination its link was written with, where
+/// docling's reading of it ([`docling_href`]) changed it
+/// ([`docling_core::tree::TreeItem::href_source`]). The items are matched
+/// to the links by that reading, so an address the document writes in two
+/// ways (`https://e.org` here, `https://e.org/` there) keeps docling's one
+/// form for both rather than one author's form for the wrong link.
+fn keep_source_hrefs(root: &El, tree: &mut ItemTree) {
+    /// docling's reading → the one way the document wrote it (`None`: more
+    /// than one).
+    fn links(el: &El, out: &mut HashMap<String, Option<String>>) {
+        if let El::Link { dest, .. } = el {
+            if !super::odf::malformed_link(dest) {
+                out.entry(docling_href(dest))
+                    .and_modify(|written| {
+                        if written.as_deref() != Some(dest.as_str()) {
+                            *written = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(dest.clone()));
+            }
+        }
+        if let El::Table(rows) = el {
+            for cell in rows.iter().flatten() {
+                for child in cell {
+                    links(child, out);
+                }
+            }
+        }
+        for child in el.children() {
+            links(child, out);
+        }
+    }
+    let mut written = HashMap::new();
+    links(root, &mut written);
+    let written: HashMap<String, String> = written
+        .into_iter()
+        .filter_map(|(read, source)| Some((read, source?)))
+        .filter(|(read, source)| read != source)
+        .collect();
+    if written.is_empty() {
+        return;
+    }
+    for item in &mut tree.items {
+        let hyperlink = match &item.kind {
+            TreeKind::Text { hyperlink, .. } | TreeKind::Code { hyperlink, .. } => hyperlink,
+            _ => continue,
+        };
+        if let Some(source) = hyperlink.as_ref().and_then(|h| written.get(h)) {
+            item.href_source = Some(source.clone());
+        }
+    }
 }
 
 /// The key prefix of a picture's `<img src>` in the detour's HTML: upstream's
@@ -1163,7 +1245,7 @@ impl Walker<'_> {
                 // else the content's own markers.
                 let language =
                     super::code_language::detect_code_language(&snippet, lang.as_deref());
-                self.tree.add(
+                let id = self.tree.add(
                     parent,
                     None,
                     TreeKind::Code {
@@ -1175,6 +1257,8 @@ impl Walker<'_> {
                         captions: Vec::new(),
                     },
                 );
+                // The fence's own word for the language, for the nodes.
+                self.tree.items[id].language_hint = lang.clone();
             }
             El::LineBreak { soft } => {
                 if *soft {

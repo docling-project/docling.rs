@@ -176,6 +176,20 @@ fn text_of(reference: &Value, root: &Value) -> String {
     inline_text(reference, root, 0)
 }
 
+/// The key [`super::lower`] sets on the JSON it hands over: `"markdown"`
+/// for a Markdown document's own item tree (`ItemTree::markdown_source`).
+/// Never in a file — docling's schema has no such key.
+pub(crate) const LOWERING: &str = "_lowering";
+
+/// A code item's language as its source wrote it, set by [`super::lower`]
+/// next to docling's `code_language` label when the tree kept the hint.
+pub(crate) const CODE_LANGUAGE: &str = "_language";
+
+/// Whether this JSON is a Markdown document's tree being lowered.
+fn lowers_markdown(root: &Value) -> bool {
+    root[LOWERING].as_str() == Some("markdown")
+}
+
 fn inline_text(reference: &Value, root: &Value, depth: usize) -> String {
     let Some(item) = resolve(reference, root) else {
         return String::new();
@@ -183,6 +197,11 @@ fn inline_text(reference: &Value, root: &Value, depth: usize) -> String {
     if ref_kind(reference).starts_with("#/groups/") {
         if item["label"].as_str() != Some("inline") || depth >= MAX_DEPTH {
             return String::new();
+        }
+        if lowers_markdown(root) {
+            let mut runs = Vec::new();
+            inline_runs(item, root, depth, &mut runs);
+            return merged_runs(&runs);
         }
         let empty = Vec::new();
         return item["children"]
@@ -192,7 +211,151 @@ fn inline_text(reference: &Value, root: &Value, depth: usize) -> String {
             .map(|c| inline_text(c, root, depth + 1))
             .collect();
     }
+    if lowers_markdown(root) {
+        return merged_runs(&[item]);
+    }
     run_text(item)
+}
+
+/// An inline group's text runs in order, nested inline groups flattened.
+fn inline_runs<'a>(group: &'a Value, root: &'a Value, depth: usize, out: &mut Vec<&'a Value>) {
+    for c in group["children"].as_array().into_iter().flatten() {
+        let Some(item) = resolve(c, root) else {
+            continue;
+        };
+        if ref_kind(c).starts_with("#/groups/") {
+            if item["label"].as_str() == Some("inline") && depth < MAX_DEPTH {
+                inline_runs(item, root, depth + 1, out);
+            }
+        } else if ref_kind(c).starts_with("#/texts/") {
+            out.push(item);
+        }
+    }
+}
+
+/// A marker a run sits in.
+#[derive(Clone, PartialEq)]
+enum Mark {
+    Link(String),
+    Bold,
+    Italic,
+    Strike,
+}
+
+impl Mark {
+    /// `inner` inside the marker, its edge whitespace kept outside
+    /// (`hoist_decoration_whitespace`).
+    fn wrap(&self, inner: &str) -> String {
+        docling_core::inline::hoist(inner, |core| match self {
+            Mark::Bold => format!("**{core}**"),
+            Mark::Italic => format!("*{core}*"),
+            Mark::Strike => format!("~~{core}~~"),
+            Mark::Link(url) => docling_core::hyperlink::markdown_link(core, url),
+        })
+    }
+}
+
+/// The runs of a Markdown document's paragraph as Markdown, with the markers
+/// neighbouring runs share written once.
+///
+/// docling's item model keeps formatting per run, and its serializer marks
+/// each run up on its own: `A *b **c** d* e` comes back as
+/// `A *b* ***c*** *d* e`, `[linked **bold**](u)` as `[linked](u)
+/// [**bold**](u)`. They render the same, but a Markdown document converted
+/// to Markdown should not come out rewritten, and the flat walk this
+/// lowering stands in for (#1426) kept the source's spans. So a marker stays
+/// open across the runs that carry it: at each run, the markers it lacks
+/// are closed (and whatever was opened inside them), the ones it adds are
+/// opened — the one that lasts longest first, outermost.
+fn merged_runs(items: &[&Value]) -> String {
+    let marks_of = |item: &Value| -> Vec<Mark> {
+        let text = item["text"].as_str().unwrap_or("");
+        // A whitespace-only run is never decorated.
+        if docling_core::inline::is_blank(text) {
+            return Vec::new();
+        }
+        let fmt = &item["formatting"];
+        let on = |key: &str| fmt[key].as_bool() == Some(true);
+        // Outermost first, for markers that open together: docling-core's
+        // nesting of one run's markers (`[~~***x***~~](u)`).
+        let mut marks = Vec::new();
+        if let Some(url) = item["hyperlink"].as_str() {
+            marks.push(Mark::Link(url.to_string()));
+        }
+        if on("strikethrough") {
+            marks.push(Mark::Strike);
+        }
+        if on("italic") {
+            marks.push(Mark::Italic);
+        }
+        if on("bold") {
+            marks.push(Mark::Bold);
+        }
+        marks
+    };
+    let marks: Vec<Vec<Mark>> = items.iter().map(|i| marks_of(i)).collect();
+    // The open markers, outermost first, each with what it holds so far.
+    let mut open: Vec<(Mark, String)> = Vec::new();
+    let mut out = String::new();
+    fn close_to(open: &mut Vec<(Mark, String)>, out: &mut String, keep: usize) {
+        while open.len() > keep {
+            let (mark, inner) = open.pop().expect("an open marker");
+            let wrapped = mark.wrap(&inner);
+            match open.last_mut() {
+                Some((_, parent)) => parent.push_str(&wrapped),
+                None => out.push_str(&wrapped),
+            }
+        }
+    }
+    for (k, item) in items.iter().enumerate() {
+        let keep = open
+            .iter()
+            .position(|(m, _)| !marks[k].contains(m))
+            .unwrap_or(open.len());
+        close_to(&mut open, &mut out, keep);
+        let mut added: Vec<&Mark> = marks[k]
+            .iter()
+            .filter(|m| !open.iter().any(|(o, _)| o == *m))
+            .collect();
+        // How many runs from here on carry the marker without a gap.
+        let lasts = |m: &Mark| marks[k..].iter().take_while(|run| run.contains(m)).count();
+        added.sort_by_key(|m| std::cmp::Reverse(lasts(m)));
+        for mark in added {
+            open.push((mark.clone(), String::new()));
+        }
+        let text = item["text"].as_str().unwrap_or("");
+        // Code and formulas are written unescaped; a code span's entities
+        // decoded, as docling-core's Markdown serializer prints a code item.
+        let rendered = match item["label"].as_str() {
+            Some("code") if !text.is_empty() => {
+                docling_core::code_span(&crate::backend::markdown::unescape_entities(text))
+            }
+            Some("formula") if !text.is_empty() => format!("${text}$"),
+            _ => {
+                let fmt = &item["formatting"];
+                docling_core::inline::hoist(text, |core| {
+                    let res = docling_core::fallback::underline(
+                        escape_text(core),
+                        fmt["underline"].as_bool() == Some(true),
+                    );
+                    docling_core::fallback::script(
+                        res,
+                        match fmt["script"].as_str() {
+                            Some("sub") => docling_core::Script::Sub,
+                            Some("super") => docling_core::Script::Super,
+                            _ => docling_core::Script::Baseline,
+                        },
+                    )
+                })
+            }
+        };
+        match open.last_mut() {
+            Some((_, inner)) => inner.push_str(&rendered),
+            None => out.push_str(&rendered),
+        }
+    }
+    close_to(&mut open, &mut out, 0);
+    out
 }
 
 /// An inline run's Markdown: a `code` run as a code span and a `formula`
@@ -203,7 +366,10 @@ fn inline_text(reference: &Value, root: &Value, depth: usize) -> String {
 fn run_text(item: &Value) -> String {
     let text = item["text"].as_str().unwrap_or("");
     match item["label"].as_str() {
-        Some("code") if !text.is_empty() => docling_core::code_span(text),
+        // A code run keeps its formatting and its link around the span —
+        // ``*`formatted_code`*``, as docling-core prints it; the markers
+        // used to be dropped.
+        Some("code") if !text.is_empty() => apply_markers(docling_core::code_span(text), item),
         Some("formula") if !text.is_empty() => format!("${text}$"),
         _ => formatted_text(item),
     }
@@ -397,7 +563,12 @@ fn formatted_text(item: &Value) -> String {
 }
 
 fn decorate(text: &str, item: &Value) -> String {
-    let mut res = escape_text(text);
+    apply_markers(escape_text(text), item)
+}
+
+/// The item's formatting markers and hyperlink around `res`, which is
+/// Markdown already.
+fn apply_markers(mut res: String, item: &Value) -> String {
     let fmt = &item["formatting"];
     if fmt["bold"].as_bool() == Some(true) {
         res = format!("**{res}**");
@@ -809,7 +980,13 @@ fn walk_inner(
             }
             return;
         }
-        with_prov(item, doc, g, |doc, _| table_item(item, root, doc));
+        // The table's pictures (a Markdown cell's) take their payloads
+        // from the side table too.
+        let mut images = std::mem::take(&mut g.images);
+        with_prov(item, doc, g, |doc, _| {
+            table_item(item, root, doc, &mut images)
+        });
+        g.images = images;
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/pictures/") {
         let image = kind
@@ -998,13 +1175,35 @@ fn text_node(
                 _ => doc.push(Node::Heading { level, text }),
             }
         }
+        // A code span standing alone *with* formatting or a link
+        // (``**`x`**``) stays the line it was written as; only a bare one is
+        // a code block, as the flat walk had it.
+        "code"
+            if lowers_markdown(root)
+                && (has_formatting(item) || item["hyperlink"].as_str().is_some()) =>
+        {
+            doc.push(Node::Paragraph {
+                text: merged_runs(&[item]),
+            });
+        }
         "code" => {
             doc.push(Node::Code {
-                language: item["code_language"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && *s != "unknown")
-                    .map(String::from),
-                text: raw(),
+                // The source's own name when the lowering hands it over
+                // (empty: the source named none), docling's label otherwise.
+                language: match item[CODE_LANGUAGE].as_str() {
+                    Some(written) => Some(written),
+                    None => item["code_language"].as_str().filter(|s| *s != "unknown"),
+                }
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+                // A Markdown document's code prints with its entities
+                // decoded (docling-core's Markdown serializer does that to a
+                // code item; the item itself, and so the JSON, keeps them).
+                text: if lowers_markdown(root) {
+                    crate::backend::markdown::unescape_entities(&raw())
+                } else {
+                    raw()
+                },
                 orig: None,
                 pretty: None,
             });
@@ -1091,10 +1290,24 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
             // An inline group is one line: its runs carry their own
             // whitespace (schema 1.11.0, #997) and are concatenated as they
             // are; an older document's were migrated on load.
-            let joined: String = children.iter().map(|c| text_of(c, root)).collect();
+            let joined = if lowers_markdown(root) {
+                let mut runs = Vec::new();
+                inline_runs(item, root, 0, &mut runs);
+                merged_runs(&runs)
+            } else {
+                children.iter().map(|c| text_of(c, root)).collect()
+            };
             let joined = joined.trim().to_string();
             if !joined.is_empty() {
                 doc.push(Node::Paragraph { text: joined });
+            }
+            // A picture among the runs (`Before ![x](y.png) after`: docling
+            // parents it to the group) follows the line it sits in. It was
+            // not rendered at all: only the group's text runs were read.
+            for c in children {
+                if ref_kind(c).starts_with("#/pictures/") {
+                    walk(c, root, level, doc, g);
+                }
             }
         }
         // section / chapter / unspecified / sheet / comment_section → transparent
@@ -1404,14 +1617,121 @@ fn subtree_text(
     parts.join(sep)
 }
 
+/// A Markdown table cell's inline content: its text runs and the pictures
+/// among them, in order.
+struct MarkdownCell<'a> {
+    /// The cell's Markdown: the runs, a picture as its title and the image
+    /// placeholder where it stands.
+    text: String,
+    /// The text without the pictures.
+    rest: String,
+    pictures: Vec<&'a Value>,
+    formula: bool,
+}
+
+/// Read a rich cell of a Markdown document's table (`None` when its group
+/// holds anything but inline content, which a Markdown cell cannot).
+fn markdown_cell<'a>(cell: &Value, root: &'a Value) -> Option<MarkdownCell<'a>> {
+    let group = cell
+        .get("ref")
+        .filter(|r| ref_kind(r).starts_with("#/groups/"))
+        .and_then(|r| resolve(r, root))?;
+    enum Seg<'a> {
+        Runs(Vec<&'a Value>),
+        Picture(&'a Value),
+    }
+    fn collect<'a>(
+        item: &'a Value,
+        reference: &Value,
+        root: &'a Value,
+        depth: usize,
+        segs: &mut Vec<Seg<'a>>,
+    ) -> Option<()> {
+        let kind = ref_kind(reference);
+        if kind.starts_with("#/texts/") {
+            match segs.last_mut() {
+                Some(Seg::Runs(runs)) => runs.push(item),
+                _ => segs.push(Seg::Runs(vec![item])),
+            }
+        } else if kind.starts_with("#/pictures/") {
+            segs.push(Seg::Picture(item));
+        } else if kind.starts_with("#/groups/")
+            && item["label"].as_str() == Some("inline")
+            && depth < MAX_DEPTH
+        {
+            for c in item["children"].as_array().into_iter().flatten() {
+                collect(resolve(c, root)?, c, root, depth + 1, segs)?;
+            }
+        } else {
+            return None;
+        }
+        Some(())
+    }
+    let mut segs = Vec::new();
+    for c in group["children"].as_array().into_iter().flatten() {
+        collect(resolve(c, root)?, c, root, 0, &mut segs)?;
+    }
+    let mut out = MarkdownCell {
+        text: String::new(),
+        rest: String::new(),
+        pictures: Vec::new(),
+        formula: false,
+    };
+    for seg in segs {
+        match seg {
+            Seg::Runs(runs) => {
+                out.formula |= runs.iter().any(|r| r["label"].as_str() == Some("formula"));
+                let md = merged_runs(&runs);
+                out.text.push_str(&md);
+                let md = md.trim();
+                if !md.is_empty() {
+                    if !out.rest.is_empty() {
+                        out.rest.push(' ');
+                    }
+                    out.rest.push_str(md);
+                }
+            }
+            Seg::Picture(picture) => {
+                // docling's rich cell prints a picture with its title caption
+                // ahead of the placeholder (#760, docling#4777).
+                match caption_of(picture, root) {
+                    Some(title) => out.text.push_str(&format!("{title}  <!-- image -->")),
+                    None => out.text.push_str("<!-- image -->"),
+                }
+                out.pictures.push(picture);
+            }
+        }
+    }
+    out.text = out.text.trim().to_string();
+    Some(out)
+}
+
+/// The cells' block content for a Markdown document's table
+/// ([`Table::cell_blocks`]), as its flat walk built it: a cell with a
+/// picture holds its text and its pictures (#1346), one with an inline
+/// formula its paragraph (#1377) — the exports that render a cell's blocks
+/// (LaTeX, Typst, DocLang) then carry the image and typeset the formula —
+/// and every other cell nothing.
+type CellBlocks = Vec<Vec<Vec<Node>>>;
+
 /// A `TableData` value's grid as rows of cell text with docling's header and
-/// span flags, and whether the file states the header flags at all. Shared by
-/// table items and a chart picture's `meta.tabular_chart.chart_data`.
+/// span flags, whether the file states the header flags at all, and — for a
+/// Markdown document's tree being lowered — the cells' blocks
+/// ([`CellBlocks`]). Shared by table items and a chart picture's
+/// `meta.tabular_chart.chart_data`.
 fn read_grid(
     data: &Value,
     rich: &std::collections::HashMap<(u64, u64), &Value>,
     root: &Value,
-) -> (Vec<Vec<String>>, docling_core::TableStructure, bool) {
+    images: &mut [Option<PictureImage>],
+) -> (
+    Vec<Vec<String>>,
+    docling_core::TableStructure,
+    bool,
+    Option<CellBlocks>,
+) {
+    let markdown = lowers_markdown(root);
+    let mut blocks: CellBlocks = Vec::new();
     let mut rows = Vec::new();
     // Per-cell flags carried through so DocTags export and the chunker's
     // triplet serialization see docling's header/span structure, not just the
@@ -1430,6 +1750,7 @@ fn read_grid(
             let Some(cells) = row.as_array() else {
                 continue;
             };
+            let mut row_blocks: Vec<Vec<Node>> = Vec::new();
             rows.push(
                 cells
                     .iter()
@@ -1438,6 +1759,44 @@ fn read_grid(
                             cell["start_row_offset_idx"].as_u64().unwrap_or(u64::MAX),
                             cell["start_col_offset_idx"].as_u64().unwrap_or(u64::MAX),
                         );
+                        let md_cell = rich
+                            .get(&anchor)
+                            .filter(|_| markdown)
+                            .and_then(|rc| markdown_cell(rc, root));
+                        if let Some(md) = md_cell {
+                            let mut children = Vec::new();
+                            if md.pictures.is_empty() {
+                                if md.formula {
+                                    children.push(Node::Paragraph {
+                                        text: md.text.clone(),
+                                    });
+                                }
+                            } else {
+                                if !md.rest.is_empty() {
+                                    children.push(Node::Paragraph {
+                                        text: md.rest.clone(),
+                                    });
+                                }
+                                for picture in &md.pictures {
+                                    let image = picture["self_ref"]
+                                        .as_str()
+                                        .and_then(|r| r.strip_prefix("#/pictures/"))
+                                        .and_then(|n| n.parse::<usize>().ok())
+                                        .and_then(|n| images.get_mut(n))
+                                        .and_then(Option::take);
+                                    let mut sub = DoclingDocument::new("cell");
+                                    picture_item(picture, root, &mut sub, image);
+                                    children.append(&mut sub.nodes);
+                                }
+                            }
+                            row_blocks.push(if children.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![docling_core::rich_cell_group(children)]
+                            });
+                            return md.text;
+                        }
+                        row_blocks.push(Vec::new());
                         rich.get(&anchor)
                             .and_then(|rc| {
                                 rich_md
@@ -1449,6 +1808,7 @@ fn read_grid(
                     })
                     .collect::<Vec<_>>(),
             );
+            blocks.push(row_blocks);
             // A spanning cell is repeated at each grid position it covers; its
             // start offsets mark the anchor, everything past it a continuation.
             let past = |cell: &Value, key: &str, idx: usize| {
@@ -1474,11 +1834,22 @@ fn read_grid(
                 .push(flags(cells, |c| past(c, "start_row_offset_idx", r)));
         }
     }
-    (rows, structure, declares_headers)
+    let blocks = blocks
+        .iter()
+        .flatten()
+        .any(|b| !b.is_empty())
+        .then_some(blocks);
+    (rows, structure, declares_headers, blocks)
 }
 
-fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
-    let (rows, structure, declares_headers) = read_grid(&item["data"], &rich_cells(item), root);
+fn table_item(
+    item: &Value,
+    root: &Value,
+    doc: &mut DoclingDocument,
+    images: &mut [Option<PictureImage>],
+) {
+    let (rows, structure, declares_headers, cell_blocks) =
+        read_grid(&item["data"], &rich_cells(item), root, images);
     // A table without cells is still kept for its caption or its notes
     // (docling-core#897's `test_table_with_only_footnotes`: the LaTeX float
     // and the Markdown carry them); one with neither renders nothing.
@@ -1499,7 +1870,7 @@ fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
             // differently from the one exported (#1042). A JSON without the
             // keys keeps `None` and the row-0 default.
             structure: (has_structure || declares_headers).then_some(structure),
-            cell_blocks: None,
+            cell_blocks,
             cells: None,
             caption: caption_of(item, root),
             caption_parent: caption_parent_of(item, root),
@@ -1563,8 +1934,8 @@ fn chart_of(item: &Value, root: &Value) -> Option<Node> {
         return None;
     }
     let kind = picture_classification(item)?.into_iter().next()?.class_name;
-    let (rows, structure, declares_headers) =
-        read_grid(data, &std::collections::HashMap::new(), root);
+    let (rows, structure, declares_headers, _) =
+        read_grid(data, &std::collections::HashMap::new(), root, &mut []);
     let has_structure = structure.col_header.iter().flatten().any(|&b| b)
         || structure.row_header.iter().flatten().any(|&b| b)
         || structure.col_continuation.iter().flatten().any(|&b| b)
@@ -1818,6 +2189,26 @@ fn caption_of(item: &Value, root: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use crate::format::InputFormat;
+
+    /// #1426, found by lowering Markdown's own tree: an inline `code` run
+    /// lost its formatting and its link on the way back, and a picture
+    /// parented to an inline group was not read at all.
+    #[test]
+    fn a_formatted_code_run_and_a_picture_inside_a_line_read_back() {
+        let md = "Run *`formatted_code`* and [`linked`](https://e.org/x) here.\n\n\
+                  Before ![alt](y.png) after.\n";
+        let src = SourceDocument::from_bytes("d.md", InputFormat::Md, md.as_bytes().to_vec());
+        let json = crate::backend::MarkdownBackend::default()
+            .convert(&src)
+            .unwrap()
+            .export_to_json_value();
+        // A file's JSON, not the lowering's: no private key in it.
+        assert!(json.get(LOWERING).is_none());
+        let back = read_document(json, "d", None).unwrap().export_to_markdown();
+        assert!(back.contains("*`formatted_code`*"), "{back}");
+        assert!(back.contains("[`linked`](https://e.org/x)"), "{back}");
+        assert!(back.contains("<!-- image -->"), "{back}");
+    }
 
     /// #1231: tables nested in rich table cells read back flattened, as
     /// docling-core's Markdown serializer does (`_collect_subtree_text`),
