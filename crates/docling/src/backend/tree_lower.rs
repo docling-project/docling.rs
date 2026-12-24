@@ -51,10 +51,21 @@
 //!   kept ahead of the text, and the ordered item of the clean text in
 //!   `dclx` for the exports that number lists themselves; a table without
 //!   a structure unless a cell spans; a chart's own data table.
-//!   a track with its cover and media.
-//!   `docx_chain_parity.rs` holds it to the flat walk on every DOCX fixture
-//!   and on a generated matrix of wrappers and containers, `odf.rs`'s
-//!   `the_tree_lowers_to_what_the_flat_walk_builds` on every ODF one.
+//!   a track with its cover and media. These two backends have no other
+//!   walk: the lowering was held to their flat walks on every fixture, a
+//!   generated wrapper × container matrix and 136 converted files before
+//!   those walks were deleted.
+//! * [`Flavor::Backend`], for a backend whose own nodes were the reader's
+//!   shape (PPTX, Keynote, Numbers, JATS, WebVTT, YouTube, calendar, RIS):
+//!   the reader's nodes plus what a round trip through the JSON does not
+//!   hand back — a track's cover and media, a rich cell's blocks, furniture
+//!   as layered nodes, an inline group's runs, the code language as
+//!   written, a linked list item's link on the item.
+//!
+//! The lowering is total for a backend's flavor: past the depth bound it
+//! writes what lies below flat ([`Lowering::flatten_below`]) rather than
+//! give up, and a tree's own convention about its Markdown — what is
+//! escaped — rides on the tree (`ItemTree::text_escape`).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

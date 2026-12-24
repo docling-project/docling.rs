@@ -84,6 +84,19 @@ pub(crate) fn lowered(
     nodes_through_json(&mut doc).unwrap_or_default()
 }
 
+/// The nodes of a backend that builds only its tree: the tree's lowering
+/// in `flavor`. What `doc.nodes` holds on entry is the page list — the
+/// [`Node::PageInfo`] markers of a paged document, which the tree, holding
+/// items and not pages, does not carry.
+pub(crate) fn lower_tree(doc: &mut DoclingDocument, flavor: docling_core::tree::TreeFlavor) {
+    let Some(tree) = doc.tree.as_mut() else {
+        return;
+    };
+    tree.flavor = flavor;
+    let pages = pages_of(&doc.nodes);
+    doc.nodes = lowered(tree, flavor, &pages);
+}
+
 /// Make a backend's nodes its tree's: `doc.nodes` — which the backend
 /// built beside the tree, in the same pass — are replaced by the tree's
 /// lowering in `flavor`, so every export says what the tree says. `false`,

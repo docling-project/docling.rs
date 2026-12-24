@@ -7,9 +7,8 @@
 //! DocLang; the nodes: Markdown, LaTeX, Typst, plain text, the chunks). When
 //! they disagree, one export says something another does not — #532, #533,
 //! #534, #546, #589 and #593 were each that, found by a user.
-//! `docx_chain_parity` compares the two for DOCX by the *set of words* each
-//! carries; order, count, digits, markers and formatting are invisible to
-//! it, and no other format has even that.
+//! A word-set comparison (#628, for DOCX) could not see order, count,
+//! digits, markers or formatting, and no other format had even that.
 //!
 //! This compares what the exports actually print. Each tree-bearing fixture
 //! is converted once, with the nodes its backend builds itself
@@ -23,11 +22,11 @@
 //!
 //! For a backend that has not switched, a line is what switching it would
 //! change. For one whose nodes are the lowering already (`lower::adopt`:
-//! PPTX, Keynote, Numbers, JATS, YouTube), it is what the switch did
+//! PPTX, Keynote, Numbers, JATS, AsciiDoc, RIS), it is what the switch did
 //! change — there the lowering is the conversion and the built nodes the
-//! reference. The backends with one walk (Markdown, HTML, DOCX, ODF) do
-//! not appear: their nodes are the lowering whichever way they are
-//! converted here, and their own tests hold them to their flat walks.
+//! reference. A backend that builds only its tree (DOCX, ODF, WebVTT,
+//! YouTube, calendar) or lowers it whichever way it is converted here
+//! (Markdown, HTML) does not appear.
 //!
 //! A difference is not always a bug of the built nodes: some are gaps of
 //! the lowering (a block inside an AsciiDoc list item, a LaTeX item's

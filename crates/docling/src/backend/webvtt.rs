@@ -17,9 +17,8 @@
 //! identifier and the enclosing voice) plus the inherited `formatting`.
 
 use docling_core::tree::{Formatting, ItemTree, TreeKind, TreeTrack};
-use docling_core::{DoclingDocument, Node};
+use docling_core::DoclingDocument;
 
-use crate::backend::markdown::escape_text;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
@@ -103,31 +102,27 @@ impl DeclarativeBackend for WebVttBackend {
         if let Some(rest) = header.strip_prefix("WEBVTT") {
             let title = rest.trim();
             if !title.is_empty() {
-                doc.push(Node::Heading {
-                    level: 1,
-                    text: escape_text(title),
-                });
                 tree.add(None, None, text_kind("title", title, None));
             }
         }
-        append_cues(&mut doc, &mut tree, body);
+        append_cues(&mut tree, body);
         // A cue's runs keep their own whitespace, as docling-core's WebVTT
         // reader gives them (schema 1.11.0, #997).
         tree.inline_whitespace = true;
         doc.tree = Some(tree);
         // The nodes every other export reads are the tree's (#1426).
-        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
 
 /// Append the cues of a WebVTT body (everything after the header line) to
-/// `doc` and `tree`: one paragraph per cue line, each tree item carrying the
+/// `tree`: one text item per cue line, each carrying the
 /// cue's `TrackSource`, all of them under one track (docling#4752's
 /// `add_track()`, docling-core#940 — made when the file has a cue block,
 /// even one that gives no item). Shared with the YouTube transcript (#681),
 /// which puts the video's title and description ahead of the cues.
-pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: &str) {
+pub(crate) fn append_cues(tree: &mut ItemTree, body: &str) {
     let body = strip_note_blocks(skip_header(body));
     let mut cues: Vec<Cue> = blank_line_blocks(&body)
         .iter()
@@ -150,7 +145,6 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             video: None,
         },
     );
-    let mut cue_nodes = Vec::new();
     for cue in &cues {
         let mut paras: Vec<Vec<Run>> = vec![Vec::new()];
         extract_components(&cue.payload, &mut Vec::new(), &mut paras);
@@ -162,13 +156,7 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             if para.iter().all(|run| run.text.trim().is_empty()) {
                 continue;
             }
-            // The runs carry their own whitespace (the tree's are schema
-            // 1.11.0's); concatenated as docling-core 2.106 does (#997).
-            let text = para.iter().map(serialize_run).collect::<String>();
-            let text = text.trim().to_string();
-            if !text.is_empty() {
-                cue_nodes.push(Node::Paragraph { text });
-            }
+            // The runs carry their own whitespace (schema 1.11.0, #997).
             let track = |run: &Run| TreeTrack {
                 start_time: cue.start,
                 end_time: cue.end,
@@ -202,13 +190,6 @@ pub(crate) fn append_cues(doc: &mut DoclingDocument, tree: &mut ItemTree, body: 
             }
         }
     }
-    doc.push(Node::TrackItem {
-        caption: None,
-        cover: None,
-        audio: None,
-        video: None,
-        children: cue_nodes,
-    });
 }
 
 fn text_kind(label: &str, text: &str, formatting: Option<Formatting>) -> TreeKind {
@@ -733,27 +714,6 @@ fn extract_components(comps: &[Comp], parents: &mut Vec<Meta>, paras: &mut Vec<V
             }
         }
     }
-}
-
-/// Wrap a run's (escaped) text in its Markdown markers — bold inner, italic
-/// outer, so bold+italic collapses to `***…***`. Underline carries none.
-fn serialize_run(run: &Run) -> String {
-    // Edge whitespace goes outside the markers; a whitespace-only run is
-    // returned as it is (docling-core's `hoist_decoration_whitespace`).
-    docling_core::inline::hoist(&run.text, |core| serialize_core(run, core))
-}
-
-fn serialize_core(run: &Run, text: &str) -> String {
-    let mut s = escape_text(text);
-    let fmt = run.meta.formatting.unwrap_or_default();
-    if fmt.bold {
-        s = format!("**{s}**");
-    }
-    if fmt.italic {
-        s = format!("*{s}*");
-    }
-    // The Markdown formatting fallback (#1205): a `<u>` cue span as `<u>`.
-    docling_core::fallback::underline(s, fmt.underline)
 }
 
 #[cfg(test)]
