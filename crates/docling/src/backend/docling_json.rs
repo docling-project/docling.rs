@@ -1391,7 +1391,9 @@ fn list_group(
             Marker::Bullet(kept) => {
                 let text = match kept {
                     Some(m) if !body.is_empty() => format!("{m} {body}"),
-                    Some(m) => m,
+                    // A marker alone keeps the space docling-core's `{marker} {text}`
+                    // leaves after it.
+                    Some(m) => format!("{m} "),
                     None => body,
                 };
                 (false, position, text)

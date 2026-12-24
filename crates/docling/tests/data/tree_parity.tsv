@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 45 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 39 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -18,12 +18,6 @@ doclang/xlsx_01.xlsx.dclx	doclang
 doclang/xlsx_comments.xlsx.dclx	doclang
 iwork/one_slide.key	doclang
 iwork/two_sheets.numbers	typst,doclang
-jats/elife-56337.nxml	layers,chunks
-jats/elife-56337.txt	layers,chunks
-jats/elife-56337.xml	layers,chunks
-jats/pntd.0008301.nxml	layers
-jats/pone.0234687.nxml	layers,chunks
-jats/ptag100.xml	layers,chunks
 keynote/keynote_2013.key	doclang
 keynote/keynote_2013_chart.key	doclang
 keynote/keynote_2018.key	doclang

@@ -804,7 +804,7 @@ impl<'a> Lowering<'a> {
                         self.nodes.push(Node::Heading { level, text });
                     } else if !line.is_empty() {
                         let node = match self.flavor {
-                            Flavor::Html | Flavor::Office => {
+                            Flavor::Html | Flavor::Office | Flavor::Backend => {
                                 self.inline_group_node(id, line.to_string())
                             }
                             _ => Node::Paragraph {
@@ -1696,7 +1696,9 @@ impl<'a> Lowering<'a> {
                 Marker::Bullet(kept) => {
                     let text = match kept {
                         Some(m) if !body.is_empty() => format!("{m} {body}"),
-                        Some(m) => m,
+                        // A marker alone keeps the space docling-core's `{marker} {text}`
+                        // leaves after it.
+                        Some(m) => format!("{m} "),
                         None => body,
                     };
                     (false, position, text)

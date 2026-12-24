@@ -12,20 +12,28 @@
 //! it, and no other format has even that.
 //!
 //! This compares what the exports actually print. Each tree-bearing fixture
-//! is converted once; its nodes are then replaced by the tree's lowering,
-//! and every node-reading export is rendered both ways. A fixture whose
-//! exports all agree is one a backend could build from the tree alone today;
-//! one that differs is listed in `tests/data/tree_parity.tsv` with the
-//! exports that differ. The list is a ratchet in both directions: a
-//! new difference fails (the two walks drifted), and so does one that went
-//! away (record the progress: `DOCLING_RS_REGEN=1`). Its length is the work
-//! left before the flat walks can go.
+//! is converted once, with the nodes its backend builds itself
+//! ([`super::lower::with_built_nodes`]); the nodes are then replaced by the
+//! tree's lowering, and every node-reading export is rendered both ways. A
+//! fixture whose exports all agree is one a backend could take from the
+//! tree alone; one that differs is listed in `tests/data/tree_parity.tsv`
+//! with the exports that differ. The list is a ratchet in both directions:
+//! a new difference fails (the two descriptions drifted), and so does one
+//! that went away (record the progress: `DOCLING_RS_REGEN=1`).
 //!
-//! A difference is not always a bug of the flat walk: some are things the
-//! tree — a port of docling's model — has no place for yet (a DrawingML
-//! diagram's Mermaid source, a rich cell's blocks for LaTeX, an even-page
-//! header docling leaves out), some are gaps of the lowering. Either way it
-//! is what switching that backend to one walk would change, by name.
+//! For a backend that has not switched, a line is what switching it would
+//! change. For one whose nodes are the lowering already (`lower::adopt`:
+//! PPTX, Keynote, Numbers, JATS, YouTube), it is what the switch did
+//! change — there the lowering is the conversion and the built nodes the
+//! reference. The backends with one walk (Markdown, HTML, DOCX, ODF) do
+//! not appear: their nodes are the lowering whichever way they are
+//! converted here, and their own tests hold them to their flat walks.
+//!
+//! A difference is not always a bug of the built nodes: some are gaps of
+//! the lowering (a block inside an AsciiDoc list item, a LaTeX item's
+//! continuation), some are a backend's convention (a calendar's text
+//! printed unescaped). And agreeing on every fixture is not enough to
+//! switch — the backend's unit tests cover constructs the fixtures do not.
 //!
 //! To work on a line: `TREE_PARITY_ONLY=<part of format/file>` keeps the
 //! run to the fixtures that match (and skips the comparison with the list),

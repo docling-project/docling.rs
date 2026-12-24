@@ -391,6 +391,8 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
     // The cues' runs keep their own whitespace (schema 1.11.0, #997).
     tree.inline_whitespace = true;
     doc.tree = Some(tree);
+    // The nodes every other export reads are the tree's (#1426).
+    super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
     doc.metadata.title = page.title.clone();
     doc.metadata.description = page.description.clone();
     doc.metadata.keywords = page.keywords.clone();

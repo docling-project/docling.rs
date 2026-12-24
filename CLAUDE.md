@@ -366,46 +366,57 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   model) warns and degrades; only "nothing convertible at all" errors.
 - A document with an item tree is described twice — the flat `Node` stream
   (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
-  DocLang) — and several backends walk their input twice to build them
-  (DocLang; Markdown under `strict` or with raw HTML). #1426
-  retires the flat walks: a backend builds its tree and takes its nodes
-  from a walk of that tree, `backend/tree_lower.rs` — the docling-JSON
-  reader's walk read off the tree (through the tree's JSON, as
+  DocLang). #1426 makes the tree the one model: a backend builds its tree
+  and its nodes are a walk of that tree, `backend/tree_lower.rs` — the
+  docling-JSON reader's walk read off the tree (through the tree's JSON, as
   `backend/lower.rs` did at first, a large Markdown file cost 5× its
-  conversion). `ItemTree::flavor` says what the nodes keep beyond docling's
-  model: `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
+  conversion), provenance and pages included (`nodes_paged`: the page list
+  rides on the flat nodes' `PageInfo` markers, not on the tree).
+  `ItemTree::flavor` says what the nodes keep beyond docling's model:
+  `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
   `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to
-  the JSON path on every tree-bearing fixture), `Markdown` keeps the
-  source's markup, `Html` and `Office` (DOCX, ODF) what those backends'
-  flat walks' nodes carried (inline groups, furniture as layered nodes,
-  cell blocks, caption links, list markers and `dclx`), `Backend` the
-  reader's nodes plus what a JSON round trip does not hand back (PPTX,
-  Keynote, Numbers — `lower::adopt` replaces the nodes those backends
-  built in the same pass as the tree; `lower::with_built_nodes` keeps them,
-  for the tests). The walk reads
-  provenance and pages too (`nodes_paged`: the page list rides on the flat
-  nodes' `PageInfo` markers, not on the tree). `None` for a tree the walk
-  does not read, and the flat walk (Markdown, HTML, DOCX, ODF) or the JSON
-  path takes over. The flat HTML walk (`html.rs`) stays for
-  fragments spliced into a document without a tree — feed items, email
-  bodies, Markdown's raw HTML (`convert_html_flat`, `append_fragment`).
-  Tests named `the_tree_lowers_to_what_the_flat_walk_builds`
-  (`markdown.rs`, `html.rs`, `odf.rs`; `docx_chain_parity.rs`'s
-  `…_lowers_to_what_the_flat_walk_builds`) hold a switched backend to its
-  flat walk — `TREE_PARITY_EXTRA=<dir>` adds a directory of more files to
-  look at, `TREE_PARITY_DUMP=<dir>` writes what differs — and
-  `what_the_tree_says_where_the_flat_walk_differed` pins what changed. A
-  construct `md_tree.rs` / `html_tree.rs` learns to build must be one
-  `tree_lower.rs` reads; what docling's model has no field for rides on
-  `TreeItem` (`language_hint`, `href_source`).
+  the JSON path on every tree-bearing fixture — a reader change is made in
+  `docling_json.rs` *and* `tree_lower.rs`), `Markdown` keeps the source's
+  markup, `Html` and `Office` (DOCX, ODF) what those backends' flat walks'
+  nodes carried (inline groups, furniture as layered nodes, cell blocks,
+  caption links, list markers and `dclx`), `Backend` the reader's nodes
+  plus what a JSON round trip does not hand back (a track's media, a rich
+  cell's blocks, layered furniture, an item's link).
+  Where each backend stands:
+  - **one walk** — Markdown (default mode, no raw HTML), HTML, DOCX, ODF:
+    the tree is built and the nodes lowered; the flat walk stays as the
+    fallback for a tree the walk does not read (`None`) and as the tests'
+    reference (`convert_with(…, false)`, `convert_odf_with`). The flat HTML
+    walk also serves fragments spliced into a document without a tree —
+    feed items, email bodies, Markdown's raw HTML (`convert_html_flat`).
+    Tests named `the_tree_lowers_to_what_the_flat_walk_builds`
+    (`markdown.rs`, `html.rs`, `odf.rs`; `docx_chain_parity.rs`'s
+    `…_lowers_to_what_the_flat_walk_builds`) hold each to its flat walk,
+    `what_the_tree_says_where_the_flat_walk_differed` pins what changed.
+  - **adopted** — PPTX, Keynote, Numbers, JATS, YouTube: the backend emits
+    nodes and tree in one pass, and `lower::adopt` replaces the nodes with
+    the tree's lowering; the emitted nodes are the fallback and the
+    reference (`lower::with_built_nodes`).
+  - **own nodes still** — AsciiDoc, LaTeX, USPTO, calendar, RIS, WebVTT,
+    XBRL, the DocLang reader, Markdown under `strict` or with raw HTML:
+    their nodes carry what the lowering does not yet (a block inside a
+    list item indented into it, a continuation paragraph, caption order,
+    text printed unescaped or trimmed). Adopting one means teaching
+    `tree_lower.rs` that first; its unit tests say what.
   `backend/tree_parity.rs` holds the distance between the nodes a backend
-  builds itself and the lowering — what switching it would change, and
-  for an adopted backend what it did change: every tree-bearing fixture's
+  builds itself and the lowering — what switching it would change, and for
+  an adopted backend what it did change: every tree-bearing fixture's
   node-reading exports, rendered both ways, with the ones that differ
-  listed in
-  `crates/docling/tests/data/tree_parity.tsv` — a ratchet both ways (a new
-  difference is a drift between two walks; `DOCLING_RS_REGEN=1 cargo test -p
-  docling --lib tree_parity` records one that closed).
+  listed in `crates/docling/tests/data/tree_parity.tsv` — a ratchet both
+  ways (`DOCLING_RS_REGEN=1 cargo test -p docling --lib tree_parity`
+  records a move). `TREE_PARITY_ONLY=<part of format/file>` narrows a run,
+  `TREE_PARITY_DUMP=<dir>` writes what differs, `TREE_PARITY_FLAVOR=…`
+  lowers in another flavor, `TREE_PARITY_EXTRA=<dir>` adds a directory of
+  files to a backend's own test. A fixture agreeing is not enough to adopt
+  (LaTeX and USPTO agree on every fixture and fail ten unit tests): run
+  the backend's unit and suite tests. A construct a tree builder learns to
+  build must be one `tree_lower.rs` reads; what docling's model has no
+  field for rides on `TreeItem` (`language_hint`, `href_source`).
 - DOCX has one walk since #1426: `docx_tree.rs` builds the item tree and the
   nodes are lowered from it. `docx.rs` still holds the flat walk
   (`DocxBackend::convert_with(source, false)`) — the fallback for a tree the

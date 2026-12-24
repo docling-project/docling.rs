@@ -402,6 +402,8 @@ impl DeclarativeBackend for JatsBackend {
         add_statements(&dom, root, &mut hlevel, fig_base, &mut out);
         let tree = out.tree;
         doc.tree = Some(tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::adopt(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
