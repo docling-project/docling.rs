@@ -737,10 +737,13 @@ impl<'a> Lowering<'a> {
     fn walk(&mut self, id: usize, level: u8) {
         if self.depth >= MAX_DEPTH {
             // The reader stops here and drops what lies deeper. A backend's
-            // own lowering must not lose content silently: the tree is one
-            // this walk does not read, and the backend's flat walk — which
-            // has its own, wider, bound — takes over.
-            self.unreadable |= self.flavor != Flavor::Docling;
+            // own lowering must not lose content: what lies below is
+            // written out flat — its texts, pictures and tables, in
+            // document order, without the nesting no export could show at
+            // this depth anyway (a list level is a `u8`).
+            if self.flavor != Flavor::Docling {
+                self.flatten_below(id);
+            }
             return;
         }
         if std::mem::replace(&mut self.seen[id], true) {
@@ -749,6 +752,58 @@ impl<'a> Lowering<'a> {
         self.depth += 1;
         self.walk_inner(id, level);
         self.depth -= 1;
+    }
+
+    /// The subtree at `id`, flat: every item not walked yet, in document
+    /// order, without recursion — the tree may be thousands of levels deep.
+    fn flatten_below(&mut self, id: usize) {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            if std::mem::replace(&mut self.seen[id], true) {
+                continue;
+            }
+            let item = &self.tree.items[id];
+            match &item.kind {
+                TreeKind::Text { .. } | TreeKind::Code { .. } => {
+                    if let Some(run) = self.run(id).filter(|r| !r.text.is_empty()) {
+                        self.nodes.push(Node::Paragraph {
+                            text: run.formatted(),
+                        });
+                    }
+                }
+                TreeKind::Picture { .. } => {
+                    let picture = self.picture(id);
+                    self.nodes.push(picture);
+                    continue;
+                }
+                TreeKind::Table { table, .. } => {
+                    let grid = docling_core::tree_table_grid(table);
+                    let text = grid
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(|c| c.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.trim().is_empty() {
+                        self.nodes.push(Node::TextDump(text));
+                    }
+                }
+                _ => {}
+            }
+            let tree = self.tree;
+            stack.extend(
+                item.children
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|&c| !tree.items[c].deleted),
+            );
+        }
     }
 
     fn walk_inner(&mut self, id: usize, level: u8) {

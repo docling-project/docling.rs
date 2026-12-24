@@ -48,67 +48,6 @@ use docling_core::DoclingDocument;
 
 const BASELINE: &str = "tests/data/tree_parity.tsv";
 
-/// The exports that differ between two conversions of one input — the flat
-/// walk's nodes and the tree's lowering (a backend's
-/// `the_tree_lowers_to_what_the_flat_walk_builds`).
-pub(super) fn differing_exports(
-    mut flat: DoclingDocument,
-    mut one: DoclingDocument,
-) -> Vec<&'static str> {
-    // What the converter's finishing pass does to the flat tables.
-    flat.derive_table_cells();
-    one.derive_table_cells();
-    let (a, b) = (exports(&flat), exports(&one));
-    if let Some(dir) = std::env::var_os("TREE_PARITY_DUMP").map(PathBuf::from) {
-        let _ = std::fs::create_dir_all(&dir);
-        let stem = dir.join(flat.name.replace('/', "__"));
-        if a != b {
-            let _ = std::fs::write(
-                format!("{}.flat-nodes", stem.display()),
-                format!("{:#?}", flat.nodes),
-            );
-            let _ = std::fs::write(
-                format!("{}.tree-nodes", stem.display()),
-                format!("{:#?}", one.nodes),
-            );
-            let _ = std::fs::write(format!("{}.json", stem.display()), one.export_to_json());
-        }
-        for ((kind, x), (_, y)) in a.iter().zip(&b).filter(|(x, y)| x.1 != y.1) {
-            let _ = std::fs::write(format!("{}.{kind}.nodes", stem.display()), x);
-            let _ = std::fs::write(format!("{}.{kind}.tree", stem.display()), y);
-        }
-    }
-    a.iter()
-        .zip(&b)
-        .filter(|(x, y)| x.1 != y.1)
-        .map(|(x, _)| x.0)
-        .collect()
-}
-
-/// The files of the fixture corpora's `formats` directories, and — to look
-/// at more than the fixtures — of the directory `TREE_PARITY_EXTRA` names.
-pub(super) fn corpus(formats: &[&str]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = fixtures()
-        .into_iter()
-        .filter(|(key, _)| formats.iter().any(|f| key.split('/').next() == Some(f)))
-        .map(|(_, path)| path)
-        .collect();
-    if let Some(dir) = std::env::var_os("TREE_PARITY_EXTRA") {
-        let mut stack = vec![PathBuf::from(dir)];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    out.push(path);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The exports that read the flat nodes, each rendered from a document.
 fn exports(doc: &DoclingDocument) -> Vec<(&'static str, String)> {
     let all_layers = docling_core::MarkdownExportOptions {

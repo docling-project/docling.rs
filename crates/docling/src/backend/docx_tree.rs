@@ -169,31 +169,6 @@ struct Walker {
     para_comments: Vec<(Key, Vec<String>)>,
 }
 
-/// How many empty inline groups a rich table cell leaves behind on the body
-/// (#527). `_create_or_reuse_parent` opens an inline group on the current
-/// parent for every paragraph with more than one formatting run and adds
-/// the runs to it, but the cell walk returns the runs themselves as
-/// `provs_in_cell`, and `_group_cell_elements` moves them into the cell
-/// group: the inline group stays where it was opened, empty, after the
-/// table. Markdown, HTML and JSON-derived output never show it; DocLang
-/// writes it as `<text></text>`.
-pub(super) fn rich_cell_orphan_groups(tc: XmlNode, ctx: &Ctx) -> usize {
-    let mut w = Walker::new();
-    let provs = w.walk_linear(tc, ctx);
-    let g = w.add(None, None, group_kind("unspecified", "rich_cell"));
-    move_into_cell(&mut w.tree, &provs, g);
-    w.tree
-        .items
-        .iter()
-        .filter(|it| {
-            !it.deleted
-                && it.parent.is_none()
-                && it.children.is_empty()
-                && matches!(&it.kind, TreeKind::Group { label, .. } if label == "inline")
-        })
-        .count()
-}
-
 /// `_group_cell_elements`' move of a rich cell's items into its group: a run
 /// of an inline group takes the whole group along (docling#3891 — the
 /// runs stay in their inline group, which moves into the cell as a whole),

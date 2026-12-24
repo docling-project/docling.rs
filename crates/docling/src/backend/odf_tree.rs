@@ -1288,16 +1288,38 @@ impl<'s> Walker<'s> {
     }
 
     /// A list item's `<text:h>` children (#827) as headings under `parent`.
+    /// With the list's `group` among `parent`'s children already, a heading
+    /// met before the list's first item stands before the group, where the
+    /// document has it — appended, it read after the items that follow it.
     fn add_item_headings(
         &mut self,
         item: XmlNode,
         parent: Option<usize>,
         layer: Option<ContentLayer>,
+        group: Option<usize>,
     ) {
         for h in item_headings(item) {
             let first_new = self.tree.items.len();
+            let before = match parent {
+                Some(p) => self.tree.items[p].children.len(),
+                None => self.tree.body.len(),
+            };
             self.add_heading(h, parent, layer);
             self.anchor_notes(h, first_new);
+            let Some(group) = group.filter(|&g| self.tree.items[g].children.is_empty()) else {
+                continue;
+            };
+            let list = match parent {
+                Some(p) => &mut self.tree.items[p].children,
+                None => &mut self.tree.body,
+            };
+            if let Some(at) = list[..before.min(list.len())]
+                .iter()
+                .rposition(|&c| c == group)
+            {
+                let moved: Vec<usize> = list.drain(before..).collect();
+                list.splice(at..at, moved);
+            }
         }
     }
 
@@ -1321,7 +1343,7 @@ impl<'s> Walker<'s> {
         if !should_continue && !list_has_direct_text(list, styles) {
             for item in list_items(list) {
                 let (_, nested) = odf_item_content(item, styles);
-                self.add_item_headings(item, parent, layer);
+                self.add_item_headings(item, parent, layer, None);
                 for n in nested {
                     self.add_list(n, parent, layer, style_enum, level + 1, None);
                 }
@@ -1353,7 +1375,7 @@ impl<'s> Walker<'s> {
                 .collect();
             // The item's headings (#827) are `section_header`s of the list's
             // parent, created before the item.
-            self.add_item_headings(item, parent, layer);
+            self.add_item_headings(item, parent, layer, Some(group));
             if !has_content && nested.is_empty() {
                 continue;
             }

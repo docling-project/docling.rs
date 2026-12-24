@@ -194,17 +194,11 @@ pub(crate) fn convert_html_opts(
     // upstream's walk ([`super::html_tree`]), so the JSON structure is
     // upstream's — and the flat nodes Markdown / LaTeX / Typst / the chunkers
     // read lowered from it ([`super::tree_lower`]), so the two descriptions
-    // of the page cannot drift apart. A tree that lowering does not read (a
-    // classified picture) keeps the flat walk of the same parse.
+    // of the page cannot drift apart.
     prefetch_images(&parsed, images);
     let mut tree = super::html_tree::build_tree(&parsed, images, infer_furniture, add_title);
     tree.flavor = TreeFlavor::Html;
-    match super::tree_lower::nodes(&tree, TreeFlavor::Html) {
-        Some(nodes) => doc.nodes = nodes,
-        None => {
-            append_parsed(&parsed, &mut doc.nodes, images, infer_furniture, add_title);
-        }
-    }
+    doc.nodes = super::lower::lowered(&tree, TreeFlavor::Html, &[]);
     doc.tree = Some(tree);
     doc
 }
@@ -4680,9 +4674,9 @@ mod tests {
     }
 
     /// The lowering walks 256 levels of items, as the docling-JSON reader
-    /// does; a page nested deeper keeps the flat walk rather than lose what
-    /// lies below. (On a thread with room for the walks themselves: a debug
-    /// build's frames outgrow a test thread's 2 MB at this depth.)
+    /// does; of a page nested deeper it writes what lies below flat rather
+    /// than lose it. (On a thread with room for the walks themselves: a
+    /// debug build's frames outgrow a test thread's 2 MB at this depth.)
     #[test]
     fn a_page_nested_past_the_lowering_keeps_its_content() {
         let check = || {
@@ -4694,7 +4688,7 @@ mod tests {
             );
             let doc = convert_html("t", &html, &NoFetch);
             let tree = doc.tree.as_ref().expect("a tree");
-            assert!(crate::backend::tree_lower::nodes(tree, TreeFlavor::Html).is_none());
+            assert!(crate::backend::tree_lower::nodes(tree, TreeFlavor::Html).is_some());
             assert!(doc.export_to_markdown().contains("deepest"));
         };
         std::thread::Builder::new()

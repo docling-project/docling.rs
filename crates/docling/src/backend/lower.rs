@@ -61,6 +61,29 @@ pub(crate) fn walked_as(
     super::tree_lower::nodes_paged(tree, flavor, &pages_of(&doc.nodes))
 }
 
+/// The nodes a backend's tree lowers to, whatever the tree: by the walk in
+/// `flavor`, and — for a tree the walk does not read, which a backend's own
+/// builder does not produce — through the tree's JSON and the reader.
+pub(crate) fn lowered(
+    tree: &docling_core::tree::ItemTree,
+    flavor: docling_core::tree::TreeFlavor,
+    pages: &[(usize, f32, f32)],
+) -> Vec<Node> {
+    if let Some(nodes) = super::tree_lower::nodes_paged(tree, flavor, pages) {
+        return nodes;
+    }
+    let mut doc = DoclingDocument::new("");
+    for &(page_no, width, height) in pages {
+        doc.nodes.push(Node::PageInfo {
+            page_no,
+            width,
+            height,
+        });
+    }
+    doc.tree = Some(tree.clone());
+    nodes_through_json(&mut doc).unwrap_or_default()
+}
+
 /// Make a backend's nodes its tree's: `doc.nodes` — which the backend
 /// built beside the tree, in the same pass — are replaced by the tree's
 /// lowering in `flavor`, so every export says what the tree says. `false`,
