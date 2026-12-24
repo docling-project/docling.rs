@@ -720,13 +720,19 @@ fn render_table(ctx: &mut Ctx, t: &Table) -> String {
             // column-header cells that do not span past it (and leaving a
             // body under it).
             for h in 1..num_rows {
+                // A blank cell on a header row — the corner over a column
+                // of row labels, which docling leaves unflagged — does not
+                // take the row out of the header.
                 let rows_ok = (0..h).all(|r| {
+                    let mut flagged = false;
                     (0..num_cols).all(|c| {
                         owner[r][c].is_some_and(|p| {
                             let cell = &cells[placed[p].k];
-                            cell.column_header && cell.start_row + placed[p].rs <= h
+                            flagged |= cell.column_header;
+                            (cell.column_header || cell.text.trim().is_empty())
+                                && cell.start_row + placed[p].rs <= h
                         })
-                    })
+                    }) && flagged
                 });
                 if !rows_ok {
                     break;
@@ -774,10 +780,15 @@ fn render_table(ctx: &mut Ctx, t: &Table) -> String {
             }
             // The default structure: row 0 is the header (Markdown's
             // reading), when there is a body under it.
-            let declared = t
-                .structure
-                .as_ref()
-                .map(|s| s.header_row.iter().take_while(|h| **h).count());
+            // Per-cell `column_header` flags (a docling JSON's, a chart's)
+            // supersede the per-row ones.
+            let declared = t.structure.as_ref().map(|s| {
+                if s.col_header.is_empty() {
+                    s.header_row.iter().take_while(|h| **h).count()
+                } else {
+                    t.column_header_row_count()
+                }
+            });
             header_rows = match declared {
                 Some(h) => h.min(num_rows),
                 None => usize::from(num_rows > 1),
