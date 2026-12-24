@@ -739,6 +739,12 @@ pub fn code_fence(language: &str, body: &str) -> String {
     format!("{fence}{language}\n{body}\n{fence}")
 }
 
+/// CommonMark's one-space code-span padding character, shared by
+/// [`code_span_bounds`] and `crate::chunker::BacktickIndex::match_at`.
+pub(crate) fn is_code_span_pad(c: char) -> bool {
+    matches!(c, ' ' | '\n' | '\r')
+}
+
 /// The code span (or flattened fence) opening at `chars[i]`, a run of
 /// backticks: `(content start, content end, index after the closing run)`.
 /// The closing run is the first later run of exactly the same length — a
@@ -747,6 +753,8 @@ pub fn code_fence(language: &str, body: &str) -> String {
 /// space (or line ending) at each end, the content not all spaces. A
 /// single-backtick span gets one since docling-core#981 (`` `  x  ` ``
 /// is the code `" x "`).
+///
+/// Keep the padding rule in sync with `crate::chunker::BacktickIndex::match_at`.
 pub(crate) fn code_span_bounds(chars: &[char], i: usize) -> Option<(usize, usize, usize)> {
     let n = chars[i..].iter().take_while(|&&c| c == '`').count();
     if n == 0 {
@@ -761,11 +769,10 @@ pub(crate) fn code_span_bounds(chars: &[char], i: usize) -> Option<(usize, usize
         let run = chars[k..].iter().take_while(|&&c| c == '`').count();
         if run == n {
             let (mut s, mut e) = (i + n, k);
-            let space = |c: char| matches!(c, ' ' | '\n' | '\r');
             if e - s >= 2
-                && space(chars[s])
-                && space(chars[e - 1])
-                && chars[s..e].iter().any(|&c| !space(c))
+                && is_code_span_pad(chars[s])
+                && is_code_span_pad(chars[e - 1])
+                && chars[s..e].iter().any(|&c| !is_code_span_pad(c))
             {
                 s += 1;
                 e -= 1;
