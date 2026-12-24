@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 103 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 102 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_03.asciidoc	md,strict,layers,text,tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
@@ -17,7 +17,6 @@ doclang/unit_test_formatting.docx.dclx	layers
 doclang/word_tables.docx.dclx	typst
 doclang/xlsx_01.xlsx.dclx	typst,doclang
 doclang/xlsx_comments.xlsx.dclx	doclang
-docx/custom_heading_styles.docx	md,strict,layers,text,tex,typst,chunks
 docx/doc_table_cell_pictures.docx	tex,typst
 docx/docx_checkboxes.docx	tex,typst,chunks
 docx/docx_even_headers_footers.docx	layers
@@ -29,7 +28,7 @@ docx/docx_lists.docx	tex,typst
 docx/docx_page_header_footer_first_page.docx	layers
 docx/docx_rich_cells.docx	text,tex,typst,chunks
 docx/docx_rich_tables_01.docx	layers,typst,chunks
-docx/docx_two_textboxes_cell.docx	md,strict,layers,tex,typst,chunks
+docx/docx_two_textboxes_cell.docx	tex,typst,chunks
 docx/drawingml.docx	typst
 docx/drawingml_arrow_head.docx	md,strict,layers,typst,chunks
 docx/drawingml_arrow_tail.docx	md,strict,layers,typst,chunks

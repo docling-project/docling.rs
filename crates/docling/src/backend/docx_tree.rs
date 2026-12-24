@@ -1096,7 +1096,18 @@ fn equations_in_text(element: XmlNode, text: &str) -> (String, Vec<String>) {
                 }
             }
         } else {
-            for n in element.descendants() {
+            // A text box anchored in the paragraph holds paragraphs of its
+            // own, which the text-box walk emits: their runs and equations
+            // are not this paragraph's. Counted here, an equation in a text
+            // box came out twice — once in the box, once as the anchoring
+            // paragraph's (#1426; the flat walk had it once).
+            let in_box = |n: XmlNode| {
+                n.ancestors()
+                    .skip(1)
+                    .take_while(|a| a.id() != element.id())
+                    .any(|a| a.has_tag_name("txbxContent"))
+            };
+            for n in element.descendants().filter(|n| !in_box(*n)) {
                 if n.has_tag_name("r") && !is_math(n) {
                     let s = run_text(n);
                     only_texts.push(s.clone());
@@ -1371,7 +1382,7 @@ impl Walker {
                     }
                 }
                 if !others.is_empty() {
-                    self.handle_drawingml(&others, ctx);
+                    added.extend(self.handle_drawingml(&others, ctx));
                 }
                 if tag == "p" && has_text() {
                     added.extend(self.handle_text_elements(element, ctx, true));
@@ -1560,7 +1571,7 @@ impl Walker {
             } else if !vml.is_empty() {
                 refs.extend(self.handle_pictures(&vml, "id", ctx));
             } else if !drawings.is_empty() {
-                self.handle_drawingml(&drawings, ctx);
+                refs.extend(self.handle_drawingml(&drawings, ctx));
             }
         }
         self.set_parent(level, original);
@@ -1621,7 +1632,13 @@ impl Walker {
     /// through LibreOffice into one picture; here they are drawn in-process
     /// into one SVG payload (#858, `docx_drawingml`), the picture staying
     /// payload-less when nothing in them can be drawn.
-    fn handle_drawingml(&mut self, drawings: &[XmlNode], ctx: &Ctx) {
+    ///
+    /// Returns the items it added. Upstream's returns nothing, so a drawing
+    /// inside a rich table cell is not among the refs the cell collects and
+    /// stays in the body, after the table; with the refs it is in the cell
+    /// it is drawn in — where the flat walk always had it (#1426).
+    fn handle_drawingml(&mut self, drawings: &[XmlNode], ctx: &Ctx) -> Vec<usize> {
+        let mut refs = Vec::new();
         let level = self.get_level();
         let parent = self.parent_at(level - 1);
         let rendered = super::docx_drawingml::render(drawings, ctx.theme, ctx.smart_art);
@@ -1629,7 +1646,7 @@ impl Walker {
             .as_ref()
             .and_then(|r| super::docx_drawingml::diagram(r, ctx.extract_diagrams));
         let image = rendered.map(|r| r.image);
-        self.add(
+        refs.push(self.add(
             parent,
             self.layer,
             TreeKind::Picture {
@@ -1642,11 +1659,11 @@ impl Walker {
                 chart: None,
                 dpi: None,
             },
-        );
+        ));
         // The diagram extracted from the drawing (#858), a code item after
         // its picture, as in the flat chain.
         if let Some((language, text)) = diagram {
-            self.add(
+            refs.push(self.add(
                 parent,
                 self.layer,
                 TreeKind::Code {
@@ -1657,8 +1674,9 @@ impl Walker {
                     hyperlink: None,
                     captions: Vec::new(),
                 },
-            );
+            ));
         }
+        refs
     }
 
     /// `_is_chart_drawing`: the drawing embeds a `c:chart` part reference.
@@ -2273,6 +2291,16 @@ impl Walker {
     ) -> Vec<usize> {
         let mut refs = Vec::new();
         let level = self.get_level();
+        // A heading style that names no level (a custom style called
+        // "Heading", docling's level-less default) is a level-1 heading
+        // where it stands. Upstream hangs it on `self.level - 1` — the body,
+        // with the levels as an earlier heading left them — so the item
+        // lands *after* its own section's text in the tree (the next
+        // paragraphs keep the previous heading as their parent), and every
+        // export that walks the tree prints the heading below its body. The
+        // flat walk never did; the nodes are lowered from this tree now
+        // (#1426). A deliberate divergence.
+        let curr_level = Some(curr_level.unwrap_or(1));
         let (current_level, parent_level, add_level) = match curr_level {
             Some(cl) => {
                 if cl > level {

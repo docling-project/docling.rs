@@ -19,9 +19,6 @@
     "children": [
       {
         "$ref": "#/groups/0"
-      },
-      {
-        "$ref": "#/texts/4"
       }
     ],
     "content_layer": "body",
@@ -40,6 +37,9 @@
         },
         {
           "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/4"
         }
       ],
       "content_layer": "body",
@@ -106,9 +106,6 @@
       "children": [
         {
           "$ref": "#/texts/3"
-        },
-        {
-          "$ref": "#/texts/5"
         }
       ],
       "content_layer": "body",
@@ -140,9 +137,13 @@
     {
       "self_ref": "#/texts/4",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/texts/5"
+        }
+      ],
       "content_layer": "body",
       "label": "section_header",
       "prov": [],
@@ -153,7 +154,7 @@
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/texts/2"
+        "$ref": "#/texts/4"
       },
       "children": [],
       "content_layer": "body",
