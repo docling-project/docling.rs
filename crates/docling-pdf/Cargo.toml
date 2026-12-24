@@ -119,7 +119,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 flate2 = "1"
 tar = { version = "0.4", optional = true }
 regex = { version = "1.11", optional = true }
-lopdf = "0.45"
+lopdf = "0.46"
 # Not used directly: a floor for the `ctutils` lopdf's digest 0.11 pulls in
 # (lopdf / md-5 / sha2 → digest → ctutils), past RUSTSEC-2026-0385
 # (non-constant-time mask generation and u128 comparisons, fixed in 0.4.4).
@@ -175,14 +175,14 @@ tokenizers = { version = "0.20", default-features = false, features = ["onig"], 
 # explicit backend, so enable lopdf's `wasm_js` feature there (JS crypto) —
 # the text-layer path never draws randomness, but the code must still compile.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-lopdf = { version = "0.45", features = ["wasm_js"] }
+lopdf = { version = "0.46", features = ["wasm_js"] }
 
 # The text-layer diagnostic example reaches for lopdf directly to tell a load
 # failure apart from "loaded, but no text came out".
 [dev-dependencies]
 # Decodes the corpus figures the picture-classifier test (#517) feeds the model.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
-lopdf = "0.45"
+lopdf = "0.46"
 
 [lib]
 name = "docling_pdf"
