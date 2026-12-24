@@ -873,21 +873,27 @@ export) the export went from 256 ms to 179 ms, on an EBCDIC table dump from
 remaining cost; the rest is the `Value` allocation itself, so a further
 step would be serializing straight from the document.
 
-The same `Value` tree is what a Markdown conversion now pays for having one
-walk (#1426): a Markdown document's flat nodes are lowered from its item tree
-through that JSON and the docling-JSON reader, instead of built by a second
-walk of the events. On the corpus's Markdown fixtures (1–4 KB) a conversion
-went from 0.06–0.18 ms to 0.10–0.60 ms; on a 486 KB document (this repo's
-`MIGRATION.md`: 18 866 items, a 5.3 MB JSON) from 32 ms to 160 ms — 80 ms
-building the `Value`, 40 ms reading it — about 0.25 ms per KB of Markdown.
-The `Value` is also the peak: ten copies of that file (4.8 MB of Markdown,
-190 000 items) convert in 1.9 s at 1.04 GB, where the two walks took 0.42 s
-at 366 MB — the peak a JSON export of the same document reaches anyway
-(1.06 GB, a 72 MB file). A document with a raw HTML block was already there
-(its tree goes through the HTML backend: 14 ms for the 38 KB `README.md`)
-and is unchanged, as is `strict`. Lowering straight from the tree, without
-the JSON in between, takes both back; it is the step after the backends
-have one walk each.
+That `Value` tree is why a backend's flat nodes are not lowered from its item
+tree *through* the JSON (#1426, where the Markdown backend went from two
+walks of its input to one). Done that way — the tree written as a `Value`,
+read back by the docling-JSON reader — a 486 KB Markdown document (this
+repo's `MIGRATION.md`: 18 866 items, a 5.3 MB JSON) took 160 ms instead of
+32 ms, 80 of them building the `Value` and 40 reading it, and ten copies of
+it 1.9 s at 1.04 GB instead of 0.42 s at 366 MB. Lowered by a walk of the
+tree itself (`backend/md_lower.rs`), one walk is cheaper than the two it
+replaces, which each parsed the text:
+
+| Markdown document | two walks | one walk |
+| --- | --- | --- |
+| corpus fixtures, 1–4 KB | 0.06–0.18 ms | 0.04–0.14 ms |
+| `MIGRATION.md`, 486 KB | 30 ms | 24 ms |
+| the same ×10, 4.8 MB | 0.40 s, 347 MB peak | 0.34 s, 331 MB peak |
+
+A document with a raw HTML block (its tree goes through the HTML backend:
+14 ms for the 38 KB `README.md`) and `strict` are unchanged. The generic
+lowering through the JSON (`backend/lower.rs`) stays for small trees (Box
+Note) and as the measure of the backends not switched yet; a backend that
+switches wants a tree walk of its own.
 
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's

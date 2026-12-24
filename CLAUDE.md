@@ -370,12 +370,17 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   (HTML, DOCX, ODF, DocLang; Markdown under `strict` or with raw HTML).
   #1426 retires the flat walks: a backend builds its tree and takes its
   nodes from `backend/lower.rs` (`nodes_of`: the tree lowered through the
-  docling-JSON reader — Box Note and default-mode Markdown work this way;
-  `ItemTree::markdown_source` makes the lowering keep Markdown's own
-  markup, and `markdown.rs`'s `the_tree_lowers_to_what_the_flat_walk_builds`
-  holds it to the flat walk on a probe list). What the tree has no JSON
-  field for rides on `TreeItem` (`language_hint`, `href_source`) and
-  reaches the reader as `_`-keys on the lowering's private JSON.
+  docling-JSON reader — Box Note works this way) or, since the JSON
+  `Value` in between cost a large Markdown file 5× its conversion, from a
+  walk of the tree itself: `backend/md_lower.rs` for default-mode Markdown
+  (the reader's walk over the part of the model Markdown uses, keeping
+  Markdown's own markup; `None` for a tree it does not read, and the flat
+  walk takes over — `markdown.rs`'s
+  `the_tree_lowers_to_what_the_flat_walk_builds` and
+  `every_markdown_tree_in_the_repository_lowers_from_the_tree` hold it).
+  What docling's model has no field for rides on `TreeItem`
+  (`language_hint`, `href_source`); a construct `md_tree.rs` learns to
+  build must be one `md_lower.rs` reads.
   `backend/tree_parity.rs` holds the distance: every
   tree-bearing fixture's node-reading exports, rendered from its nodes and
   from the lowering, with the ones that differ listed in

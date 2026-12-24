@@ -1433,39 +1433,6 @@ impl MarkdownBackend {
         opts.insert(Options::ENABLE_STRIKETHROUGH);
         opts.insert(Options::ENABLE_MATH);
 
-        // Merge neighbouring text events into one run. pulldown splits both
-        // `[11]` (a failed link) and `2\.` (an escape) into several text
-        // events; the escape leaves an offset gap — the backslash. docling
-        // merges marko's neighbouring `RawText` and escaped `Literal` nodes
-        // into one run too (docling#4991, #1022: `snake\_case here` is one
-        // text, not `snake` / `_` / `case here`), as it always did for a
-        // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
-        let raw: Vec<(Event, std::ops::Range<usize>)> =
-            Parser::new_ext(text, opts).into_offset_iter().collect();
-        let raw = marko_strikethrough(raw, text);
-        let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
-        let mut events: Vec<Event> = Vec::with_capacity(raw.len());
-        let mut k = 0;
-        while k < raw.len() {
-            if matches!(raw[k].0, Event::Text(_)) {
-                let mut merged = String::new();
-                let mut end = raw[k].1.start;
-                while let Some((Event::Text(t), range)) = raw.get(k) {
-                    let escape_gap = escaped_at(text, range.start) && range.start == end + 1;
-                    if range.start != end && !escape_gap {
-                        break;
-                    }
-                    merged.push_str(t);
-                    end = range.end;
-                    k += 1;
-                }
-                events.push(Event::Text(merged.into()));
-            } else {
-                events.push(raw[k].0.clone());
-                k += 1;
-            }
-        }
-
         // One resolver (and one per-document budget) for both walks; the
         // `None` tier keeps the no-op resolver, so the default path is the
         // pre-#646 one.
@@ -1497,15 +1464,58 @@ impl MarkdownBackend {
         let one_walk = one_walk && !self.strict && built.as_ref().is_some_and(|b| b.markdown);
         doc.tree = built.map(|b| b.tree);
         if one_walk {
-            if let Some(nodes) = super::lower::nodes_of(&mut doc) {
+            // Straight from the tree ([`super::md_lower`]); a tree it does
+            // not read is left to the flat walk.
+            if let Some(nodes) = doc.tree.as_ref().and_then(super::md_lower::nodes) {
                 doc.nodes = nodes;
                 return Ok(doc);
             }
         }
+        // The flat walk parses the text itself — only now, so the one walk
+        // above does not pay for a parse it has no use for.
+        let events = flat_events(text, opts);
         let mut i = 0;
         self.parse_blocks(&events, &mut i, &mut doc.nodes, 0, Stop::Eof, 0, images);
         Ok(doc)
     }
+}
+
+/// The flat walk's events: pulldown's, with marko's strikethrough rule, math
+/// and bare URLs folded in and neighbouring text events merged into one run.
+fn flat_events(text: &str, opts: Options) -> Vec<Event<'_>> {
+    // Merge neighbouring text events into one run. pulldown splits both
+    // `[11]` (a failed link) and `2\.` (an escape) into several text
+    // events; the escape leaves an offset gap — the backslash. docling
+    // merges marko's neighbouring `RawText` and escaped `Literal` nodes
+    // into one run too (docling#4991, #1022: `snake\_case here` is one
+    // text, not `snake` / `_` / `case here`), as it always did for a
+    // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
+    let raw: Vec<(Event, std::ops::Range<usize>)> =
+        Parser::new_ext(text, opts).into_offset_iter().collect();
+    let raw = marko_strikethrough(raw, text);
+    let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
+    let mut events: Vec<Event> = Vec::with_capacity(raw.len());
+    let mut k = 0;
+    while k < raw.len() {
+        if matches!(raw[k].0, Event::Text(_)) {
+            let mut merged = String::new();
+            let mut end = raw[k].1.start;
+            while let Some((Event::Text(t), range)) = raw.get(k) {
+                let escape_gap = escaped_at(text, range.start) && range.start == end + 1;
+                if range.start != end && !escape_gap {
+                    break;
+                }
+                merged.push_str(t);
+                end = range.end;
+                k += 1;
+            }
+            events.push(Event::Text(merged.into()));
+        } else {
+            events.push(raw[k].0.clone());
+            k += 1;
+        }
+    }
+    events
 }
 
 /// What terminates a `parse_blocks` run.
@@ -2654,6 +2664,53 @@ mod tests {
         assert!(one_walk > 60, "only {one_walk} probes took the one walk");
     }
 
+    /// No silent way back to the flat walk: every Markdown file in the
+    /// repository whose tree is Markdown's own — the fixtures, the expected
+    /// outputs, the docs — is lowered from that tree. `md_lower` answers
+    /// `None` for a tree it does not read, and the backend then walks the
+    /// events as before; a construct `md_tree.rs` learns to build must be
+    /// one `md_lower.rs` reads, or this fails.
+    #[test]
+    fn every_markdown_tree_in_the_repository_lowers_from_the_tree() {
+        fn md_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                        md_files(&path, out);
+                    }
+                } else if name.ends_with(".md") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in ["tests/data", "crates/docling/tests/data", "docs"] {
+            md_files(&root.join(dir), &mut files);
+        }
+        let texts = files
+            .iter()
+            .filter_map(|f| Some((f.display().to_string(), std::fs::read_to_string(f).ok()?)))
+            .chain(PROBES.iter().map(|p| (format!("{p:?}"), p.to_string())));
+        let backend = MarkdownBackend::default();
+        let mut lowered = 0;
+        for (name, text) in texts {
+            let src = SourceDocument::from_bytes("t", InputFormat::Md, text.into_bytes());
+            let flat = backend.convert_with(&src, false).unwrap();
+            let Some(tree) = flat.tree.as_ref().filter(|t| t.markdown_source) else {
+                continue;
+            };
+            assert!(
+                crate::backend::md_lower::nodes(tree).is_some(),
+                "{name}: not lowered from its tree"
+            );
+            lowered += 1;
+        }
+        assert!(lowered > 500, "only {lowered} Markdown trees found");
+    }
+
     /// One walk it is: the default conversion of a document without raw
     /// HTML takes its nodes from the tree; `strict` and raw HTML keep the
     /// flat walk.
@@ -2715,11 +2772,6 @@ mod tests {
             .filter_map(|t| t["hyperlink"].as_str())
             .collect();
         assert_eq!(links, ["https://e.org/", "docs"]);
-        let json = json.to_string();
-        assert!(
-            !json.contains("\"_lowering\"") && !json.contains("\"_language\""),
-            "a key of the lowering's leaked"
-        );
 
         // One address written two ways: docling's form for both, never one
         // author's form on the other's link.

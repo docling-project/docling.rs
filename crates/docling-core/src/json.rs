@@ -873,6 +873,51 @@ pub(crate) fn raw_table_data(t: &Table) -> TableData {
     table_data_with(t, true)
 }
 
+/// One position of a tree table's grid, as the JSON export writes it
+/// ([`tree_table_grid`]).
+#[doc(hidden)]
+pub struct TreeGridCell {
+    /// The covering cell's anchor: `(row, col)` itself unless a span reaches
+    /// here from the left or from above.
+    pub start_row: usize,
+    pub start_col: usize,
+    pub text: String,
+    pub column_header: bool,
+    pub row_header: bool,
+}
+
+/// The grid docling's `TableData` holds for a tree's table — each cell at
+/// every position it covers, an empty filler where none does — without the
+/// JSON around it: what a backend lowering its tree to the flat nodes
+/// (#1426) reads a table from. `None` for a table without first-class
+/// cells, whose JSON grid is derived differently.
+#[doc(hidden)]
+pub fn tree_table_grid(t: &Table) -> Option<Vec<Vec<TreeGridCell>>> {
+    if t.cells.as_ref().is_none_or(Vec::is_empty) {
+        return None;
+    }
+    let data = raw_table_data(t);
+    let (rows, cols) = data.dims();
+    Some(
+        (0..rows)
+            .map(|r| {
+                (0..cols)
+                    .map(|c| {
+                        let pos = data.at(r, c);
+                        TreeGridCell {
+                            start_row: pos.start_row,
+                            start_col: pos.start_col,
+                            text: pos.text.to_string(),
+                            column_header: pos.column_header,
+                            row_header: pos.row_header,
+                        }
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 impl TableData {
     /// `(num_rows, num_cols)`.
     pub(crate) fn dims(&self) -> (usize, usize) {

@@ -613,9 +613,9 @@ pub struct ItemTree {
     pub inline_whitespace: bool,
     /// The tree is a Markdown document's own description — built by the
     /// Markdown backend's walk, not through the HTML backend — and the flat
-    /// nodes are lowered from it (#1426). Read by that lowering, which then
-    /// keeps what Markdown-to-Markdown should not lose although docling's
-    /// item model does: neighbouring runs share their markers (`*b **c** d*`
+    /// nodes are lowered from it (#1426), by a walk of the tree that keeps
+    /// what Markdown-to-Markdown should not lose although docling's item
+    /// model does: neighbouring runs share their markers (`*b **c** d*`
     /// stays that, not `*b* ***c*** *d*`), a code item's entities print
     /// decoded as docling-core's Markdown serializer prints them, and a
     /// table cell holding a formula or a picture keeps its blocks for the

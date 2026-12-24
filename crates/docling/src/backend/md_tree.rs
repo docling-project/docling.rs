@@ -199,8 +199,8 @@ fn parse(text: &str) -> El {
 /// Every container counts — a list and its items both — so a list keeps 50
 /// levels; that is the Markdown's depth too now that the nodes are lowered
 /// from this tree (#1426; the flat walk, counting lists alone, kept 100 —
-/// which this walk, the JSON writer and the reader behind it cannot follow
-/// without overflowing the stack themselves).
+/// which this walk and the JSON writer behind it cannot follow without
+/// overflowing the stack themselves).
 const MAX_NESTING: u16 = 100;
 
 fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
