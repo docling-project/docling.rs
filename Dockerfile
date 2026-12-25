@@ -10,6 +10,8 @@
 #
 #   docker build -t docling-rs-mcp .
 #   docker run -i --rm -v "$PWD:/data" docling-rs-mcp
+# (it runs as the unprivileged `docling` user, uid 10001: reading the mount is
+# all it needs; add `--user "$(id -u):$(id -g)"` for a folder only you may read)
 #
 # The server starts and lists its tools without the models; Office, HTML,
 # e-mail, text and the other non-image formats convert in full, PDFs from
@@ -29,7 +31,15 @@ LABEL io.modelcontextprotocol.server.name="io.github.docling-project/docling-rs"
 ARG DOCLING_RS_MCP_VERSION=""
 RUN pip install --no-cache-dir "docling-rs-mcp${DOCLING_RS_MCP_VERSION:+==$DOCLING_RS_MCP_VERSION}"
 
-RUN mkdir -p /data
+# Not root (#1439): the server parses whatever a client hands it. Its
+# model cache (`--download-models`) is under the user's home; run the
+# download as this user (`USER docling` comes first in a derived image's
+# `RUN docling-rs-mcp --download-models`) or mount a models directory at
+# DOCLING_RS_MODELS_DIR.
+RUN groupadd --gid 10001 docling \
+    && useradd --uid 10001 --gid docling --create-home --shell /usr/sbin/nologin docling \
+    && mkdir -p /data && chown docling:docling /data
 WORKDIR /data
+USER docling
 
 CMD ["docling-rs-mcp", "--root", "/data"]

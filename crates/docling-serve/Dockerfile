@@ -15,9 +15,12 @@
 #   docker build -f crates/docling-serve/Dockerfile --target cli-cuda   -t docling-rs-cuda .
 #
 # CLI image: the entrypoint is `docling-rs`, the working directory /data — mount
-# the documents there and pass the usual flags:
-#   docker run --rm -v "$PWD:/data" docling-rs report.pdf --to md
-#   docker run --rm -v "$PWD:/data" docling-rs --input in --output out --to latex
+# the documents there and pass the usual flags. Every image runs as the
+# unprivileged `docling` user (uid 10001, #1439); run the CLI as yourself so
+# what it writes into the mount is yours and it may write into your folder:
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" docling-rs report.pdf --to md
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" docling-rs --input in --output out --to latex
+# (`--user root` restores the pre-#1439 behaviour.)
 #
 # Run. The ML assets (the ONNX models) are fetched into the image by
 # `download_dependencies.sh` at build time; to keep the image slim instead,
@@ -305,11 +308,25 @@ RUN tesseract --version \
 # DOCLING_RS_FONT_DIRS, or unsetting DOCLING_RS_SYSTEM_FONTS to search the
 # host again.
 ENV DOCLING_RS_SYSTEM_FONTS=0 \
-    DOCLING_RS_FONT_DIRS=/usr/share/fonts/truetype/liberation:/usr/share/fonts/truetype/dejavu
+    DOCLING_RS_FONT_DIRS=/usr/share/fonts/truetype/liberation:/usr/share/fonts/truetype/dejavu \
+    DOCLING_RS_GRAPH_CACHE_DIR=/var/cache/docling-rs/graphs
 COPY crates/docling-pdf/data/mapping-resources-pdf/LICENSE.txt /usr/share/doc/docling.rs/LICENSE-mapping-resources-pdf.txt
 COPY crates/docling-pdf/data/adobe-glyph-list/LICENSE.txt /usr/share/doc/docling.rs/LICENSE-adobe-glyph-list.txt
 WORKDIR /app
 COPY --from=assets /src/.models ./.models
+# The unprivileged user every final target runs as (#1439): serve and rag
+# parse untrusted uploads, and nothing in them needs root. uid/gid 10001 —
+# clear of the distro's ids (Ubuntu 24.04's `ubuntu` is 1000). The ONNX
+# graph cache (DOCLING_RS_GRAPH_CACHE_DIR) is a world-writable sticky
+# directory, so a run under another uid (`docker run --user "$(id -u):$(id -g)"`,
+# OpenShift's arbitrary ids) still caches; the models stay root-owned and
+# read-only, which is all a conversion needs.
+RUN groupadd --gid 10001 docling \
+    && useradd --uid 10001 --gid docling --create-home --home-dir /home/docling \
+       --shell /usr/sbin/nologin docling \
+    && mkdir -p /var/cache/docling-rs/graphs /data \
+    && chmod 1777 /var/cache/docling-rs /var/cache/docling-rs/graphs \
+    && chown docling:docling /data
 
 # ------------------------------------------------------------------------------
 # Stage: runtime-cuda (CUDA 13 + cuDNN 9 base on Ubuntu 24.04)
@@ -328,6 +345,19 @@ COPY crates/docling-pdf/data/mapping-resources-pdf/LICENSE.txt /usr/share/doc/do
 COPY crates/docling-pdf/data/adobe-glyph-list/LICENSE.txt /usr/share/doc/docling.rs/LICENSE-adobe-glyph-list.txt
 WORKDIR /app
 COPY --from=assets /src/.models ./.models
+# The unprivileged user every final target runs as (#1439): serve and rag
+# parse untrusted uploads, and nothing in them needs root. uid/gid 10001 —
+# clear of the distro's ids (Ubuntu 24.04's `ubuntu` is 1000). The ONNX
+# graph cache (DOCLING_RS_GRAPH_CACHE_DIR) is a world-writable sticky
+# directory, so a run under another uid (`docker run --user "$(id -u):$(id -g)"`,
+# OpenShift's arbitrary ids) still caches; the models stay root-owned and
+# read-only, which is all a conversion needs.
+RUN groupadd --gid 10001 docling \
+    && useradd --uid 10001 --gid docling --create-home --home-dir /home/docling \
+       --shell /usr/sbin/nologin docling \
+    && mkdir -p /var/cache/docling-rs/graphs /data \
+    && chmod 1777 /var/cache/docling-rs /var/cache/docling-rs/graphs \
+    && chown docling:docling /data
 # ONNX Runtime opens its providers by absolute path from the directory of the
 # binary it is linked into — never through LD_LIBRARY_PATH (#664) — so they
 # must be reachable next to /usr/local/bin/docling-{serve,rs}: the files live
@@ -340,7 +370,8 @@ RUN ln -s /usr/local/lib/libonnxruntime_providers_*.so /usr/local/bin/
 ENV LD_LIBRARY_PATH=/usr/local/lib:${LD_LIBRARY_PATH:-} \
     DOCLING_RS_EP=auto \
     DOCLING_RS_SYSTEM_FONTS=0 \
-    DOCLING_RS_FONT_DIRS=/usr/share/fonts/truetype/liberation:/usr/share/fonts/truetype/dejavu
+    DOCLING_RS_FONT_DIRS=/usr/share/fonts/truetype/liberation:/usr/share/fonts/truetype/dejavu \
+    DOCLING_RS_GRAPH_CACHE_DIR=/var/cache/docling-rs/graphs
 
 # ==============================================================================
 # Final targets: CPU
@@ -357,6 +388,7 @@ COPY --from=build /src/target/release/docling-rs /usr/local/bin/docling-rs
 # CWD-relative; point the whole-directory override (#285) at the baked assets.
 ENV DOCLING_RS_MODELS_DIR=/app/.models
 WORKDIR /data
+USER docling
 ENTRYPOINT ["docling-rs"]
 
 # --- ghcr.io/docling-project/docling-rs-serve: the HTTP API (CPU) -------------
@@ -366,6 +398,7 @@ COPY --from=build /src/target/release/docling-serve /usr/local/bin/docling-serve
 EXPOSE 5001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -f http://localhost:5001/ready || exit 1
+USER docling
 # Liveness: GET /health; readiness: GET /ready (503 until --warmup has loaded the
 # models, and for good if they fail to load — the healthcheck then reports it).
 CMD ["docling-serve", "--addr", "0.0.0.0:5001", "--warmup"]
@@ -386,6 +419,7 @@ LABEL io.modelcontextprotocol.server.name="io.github.docling-project/docling-rs"
 COPY --from=build-s390x /src/target/s390x-unknown-linux-gnu/release/docling-rs /usr/local/bin/docling-rs
 ENV DOCLING_RS_MODELS_DIR=/app/.models
 WORKDIR /data
+USER docling
 ENTRYPOINT ["docling-rs"]
 
 # --- ghcr.io/docling-project/docling-rs-serve (linux/s390x): the HTTP API -----
@@ -394,6 +428,7 @@ COPY --from=build-s390x /src/target/s390x-unknown-linux-gnu/release/docling-serv
 EXPOSE 5001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -f http://localhost:5001/ready || exit 1
+USER docling
 CMD ["docling-serve", "--addr", "0.0.0.0:5001", "--warmup"]
 
 # ==============================================================================
@@ -409,6 +444,7 @@ LABEL io.modelcontextprotocol.server.name="io.github.docling-project/docling-rs"
 COPY --from=build-cuda /src/target/release/docling-rs /usr/local/bin/docling-rs
 ENV DOCLING_RS_MODELS_DIR=/app/.models
 WORKDIR /data
+USER docling
 # Absolute, so ONNX Runtime finds its providers next to the binary (#664).
 ENTRYPOINT ["/usr/local/bin/docling-rs"]
 
@@ -418,6 +454,7 @@ COPY --from=build-cuda /src/target/release/docling-serve /usr/local/bin/docling-
 EXPOSE 5001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -f http://localhost:5001/ready || exit 1
+USER docling
 # Absolute, so ONNX Runtime finds its providers next to the binary (#664).
 CMD ["/usr/local/bin/docling-serve", "--addr", "0.0.0.0:5001", "--warmup"]
 
@@ -432,7 +469,9 @@ CMD ["/usr/local/bin/docling-serve", "--addr", "0.0.0.0:5001", "--warmup"]
 # key) and RAG_MASTER_KEY (seals the secrets set from the browser).
 FROM runtime AS rag
 COPY --from=build-rag /src/target/release/docling-rag /usr/local/bin/docling-rag
-RUN mkdir -p /data /library
+# /data is the user's (a fresh named volume takes the image's ownership);
+# /library is read, so it stays root's.
+RUN mkdir -p /data /library && chown docling:docling /data
 ENV RAG_HTTP_ADDR=0.0.0.0:8080 \
     RAG_DB_BACKEND=sqlite \
     RAG_DATABASE_URL=sqlite:///data/rag.db \
@@ -443,13 +482,15 @@ VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
+USER docling
 CMD ["docling-rag", "serve"]
 
 # --- ghcr.io/docling-project/docling-rs-rag-cuda: the same on CUDA 13 ---------
 FROM runtime-cuda AS rag-cuda
 COPY --from=build-rag-cuda /src/target/release/docling-rag /usr/local/bin/docling-rag
 COPY --from=build-rag-cuda /src/cuda-dylibs/ /usr/local/lib/
-RUN ln -sf /usr/local/lib/libonnxruntime_providers_*.so /usr/local/bin/ && mkdir -p /data /library
+RUN ln -sf /usr/local/lib/libonnxruntime_providers_*.so /usr/local/bin/ \
+    && mkdir -p /data /library && chown docling:docling /data
 ENV RAG_HTTP_ADDR=0.0.0.0:8080 \
     RAG_DB_BACKEND=sqlite \
     RAG_DATABASE_URL=sqlite:///data/rag.db \
@@ -459,5 +500,6 @@ VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
+USER docling
 # Absolute, so ONNX Runtime finds its providers next to the binary (#664).
 CMD ["/usr/local/bin/docling-rag", "serve"]

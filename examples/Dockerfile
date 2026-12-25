@@ -198,8 +198,17 @@ ENV DOCLING_LAYOUT_ONNX=/opt/models/layout_heron_active.onnx \
     LD_LIBRARY_PATH=/usr/local/lib
 
 # Default: read a file arg and print Markdown to stdout, e.g.
-#   docker run --rm -v "$PWD:/data" docling-rs /data/input.pdf --to json
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" docling-rs /data/input.pdf --to json
 # The HTTP conversion API is compiled in as well:
 #   docker run --rm -p 5001:5001 docling-rs serve --addr 0.0.0.0:5001
 EXPOSE 5001
+# Not root (#1439): run with `--user "$(id -u):$(id -g)"` to write into the
+# mount as yourself. The models under /opt/models are read-only; the ONNX
+# graph cache is a directory any uid may write.
+RUN groupadd --gid 10001 docling \
+    && useradd --uid 10001 --gid docling --create-home --shell /usr/sbin/nologin docling \
+    && mkdir -p /var/cache/docling-rs/graphs \
+    && chmod 1777 /var/cache/docling-rs /var/cache/docling-rs/graphs
+ENV DOCLING_RS_GRAPH_CACHE_DIR=/var/cache/docling-rs/graphs
+USER docling
 ENTRYPOINT ["docling-rs"]
