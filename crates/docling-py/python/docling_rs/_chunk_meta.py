@@ -32,8 +32,8 @@ class ResolvedMeta:
         by_alias=True, exclude_none=True)``, the items serialized through
         the field's declared ``DocItem`` type as pydantic does (base fields
         only — ``label``, ``prov``, refs; no ``text``)."""
-        from pydantic import TypeAdapter
         from docling_core.types.doc import DocItem
+        from pydantic import TypeAdapter
 
         dump = dict(mode="json", by_alias=True, exclude_none=True)
         out: Dict[str, Any] = {
