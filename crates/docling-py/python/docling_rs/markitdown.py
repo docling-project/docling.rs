@@ -89,7 +89,7 @@ import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar, Dict, Iterable, List, Optional, Tuple, Union
-from urllib.parse import unquote, unquote_to_bytes, urlparse, parse_qs
+from urllib.parse import parse_qs, unquote, unquote_to_bytes, urlparse
 from urllib.request import url2pathname
 
 from . import ConversionError, DocumentConverter
