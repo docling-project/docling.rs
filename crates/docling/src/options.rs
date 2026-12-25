@@ -1930,6 +1930,172 @@ impl fmt::Display for DiagramFormat {
 mod tests {
     use super::*;
 
+    /// The fields [`ConvertOptions::apply`] leaves alone on purpose, each
+    /// with where it is read instead (#1434). A field that is in neither
+    /// this list nor `apply()` fails
+    /// [`every_option_reaches_the_converter`] — the guard that makes "add a
+    /// field" also mean "apply it".
+    const NOT_APPLIED: &[(&str, &str)] = &[
+        // The remote VLM pipeline is a sibling of the converter, built by
+        // `vlm_options()` on every surface.
+        ("pipeline", "vlm_options()"),
+        ("vlm_endpoint", "vlm_options()"),
+        ("vlm_model", "vlm_options()"),
+        ("vlm_api_key", "vlm_options()"),
+        ("vlm_prompt", "vlm_options()"),
+        ("vlm_max_tokens", "vlm_options()"),
+    ];
+
+    /// Whether this build's `apply()` can set `field` at all: the picture
+    /// description pass exists only with the `vlm` feature.
+    fn applied_in_this_build(field: &str) -> bool {
+        cfg!(feature = "vlm")
+            || !(field.starts_with("picture_description_") || field == "do_picture_description")
+    }
+
+    /// A field and the options it only means something under — a redaction
+    /// knob without `redact_pii`, a picture-description knob without the
+    /// pass — set on both sides of the comparison.
+    fn context(field: &str) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        if field.starts_with("redact_") && field != "redact_pii" {
+            m.insert("redact_pii".into(), true.into());
+        }
+        // The pass needs an endpoint and a model; a candidate replaces the
+        // one under test with another value.
+        if field.starts_with("picture_description_") || field == "do_picture_description" {
+            if field != "do_picture_description" {
+                m.insert("do_picture_description".into(), true.into());
+            }
+            m.insert(
+                "picture_description_endpoint".into(),
+                "http://127.0.0.1:8/v1".into(),
+            );
+            m.insert("picture_description_model".into(), "m0".into());
+        }
+        if field == "picture_ocr_classes" || field == "picture_ocr_min_side" {
+            m.insert("do_picture_ocr".into(), true.into());
+        }
+        m
+    }
+
+    /// Values worth trying for any field: the converter built from the
+    /// first one the options accept that moves it counts. Booleans both
+    /// ways (some default on), numbers off the defaults, and the enum
+    /// spellings the text options take.
+    fn candidates() -> Vec<serde_json::Value> {
+        let mut v: Vec<serde_json::Value> = vec![
+            true.into(),
+            false.into(),
+            3.into(),
+            7.into(),
+            0.5.into(),
+            2.5.into(),
+            serde_json::json!(["example.org"]),
+        ];
+        for text in [
+            "2-3",
+            "html",
+            "all",
+            "remote",
+            "embedded",
+            "local",
+            "full_page",
+            "tesseract",
+            "ch",
+            "de",
+            "on",
+            "auto",
+            "legacy",
+            "1.5",
+            "both",
+            "json",
+            "front_matter",
+            "accept",
+            "reject",
+            "image",
+            "raw",
+            "inline",
+            "footnotes",
+            "cp037",
+            "latin1",
+            "whisper_tiny",
+            "en",
+            "chart",
+            "pseudonymize",
+            "EMAIL",
+            "drop",
+            "box_out",
+            "keep",
+            "secret",
+            "x-model",
+            "describe",
+            "fixed",
+            "dense",
+            "\\d{3}",
+            "ACME",
+            "hide",
+            "visible",
+            "summary",
+            "text",
+            "none",
+            "logo",
+            "ocr",
+            "pseudonym",
+            "http://127.0.0.1:9/v1",
+        ] {
+            v.push(text.into());
+        }
+        v
+    }
+
+    fn converter_with(map: serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        let o: ConvertOptions = serde_json::from_value(serde_json::Value::Object(map)).ok()?;
+        let c = o.apply(DocumentConverter::new()).ok()?;
+        Some(format!("{c:?}"))
+    }
+
+    /// #1434: every [`ConvertOptions`] field reaches the converter `apply()`
+    /// builds — set to some value it accepts, the converter's state differs
+    /// from the one without it — or is listed in [`NOT_APPLIED`] with the
+    /// place it is read. `apply()` is 200 lines of hand-written `if let`s; a
+    /// field added to the struct, the `OPTIONS` table and every surface but
+    /// never applied used to compile and pass the inventory.
+    #[test]
+    fn every_option_reaches_the_converter() {
+        let mut missing = Vec::new();
+        for field in ConvertOptions::field_names() {
+            if let Some((_, why)) = NOT_APPLIED.iter().find(|(f, _)| *f == field) {
+                assert!(!why.is_empty());
+                continue;
+            }
+            if !applied_in_this_build(&field) {
+                continue;
+            }
+            let base = converter_with(context(&field))
+                .unwrap_or_else(|| panic!("{field}: its context options do not apply"));
+            let moved = candidates().into_iter().any(|value| {
+                let mut map = context(&field);
+                map.insert(field.clone(), value);
+                converter_with(map).is_some_and(|c| c != base)
+            });
+            if !moved {
+                missing.push(field);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "options apply() never sets on the converter (apply them, or list them in \
+             NOT_APPLIED with where they are read): {missing:?}"
+        );
+        for (field, _) in NOT_APPLIED {
+            assert!(
+                ConvertOptions::field_names().iter().any(|f| f == field),
+                "NOT_APPLIED names {field}, which is no field"
+            );
+        }
+    }
+
     /// The spelling table and the struct describe the same fields, both ways
     /// — the guard that makes "add a field" also mean "add its row".
     #[test]

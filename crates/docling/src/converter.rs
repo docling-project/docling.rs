@@ -682,6 +682,16 @@ impl PipelineSwitches {
     }
 }
 
+/// Which PDF conversion a [`DocumentConverter::pdf_pipeline`] serves.
+#[cfg(feature = "pdf")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfRoute {
+    /// `convert`: one document, page images when asked for.
+    Buffered,
+    /// The Markdown stream: page batches, no page images.
+    Streamed,
+}
+
 /// A conversion's pipeline: its own, or the warm one held for the call.
 #[cfg(feature = "pdf")]
 enum PipelineLease<'a> {
@@ -1003,6 +1013,43 @@ impl DocumentConverter {
         Ok(ReportingLease { lease, reporter })
     }
 
+    /// [`ml_pipeline`](Self::ml_pipeline) set up for a PDF input: what the
+    /// PDF route sets on top of [`configure_pipeline`](Self::configure_pipeline)
+    /// — the OCR forcing and the page window, which every other route leaves
+    /// off. The one place both the buffered `convert` and the PDF stream
+    /// take their pipeline from (#1434): an option added here reaches both,
+    /// so the stream cannot drift from the buffered output. A stream has no
+    /// document to carry page images, so it asks for none.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn pdf_pipeline<'r>(
+        &self,
+        reporter: &'r std::sync::Arc<ProgressReporter>,
+        route: PdfRoute,
+    ) -> Result<ReportingLease<'_, 'r>, docling_pdf::PdfError> {
+        let mut p = self.ml_pipeline(reporter)?;
+        p.set_force_full_page_ocr(self.force_full_page_ocr);
+        p.set_force_ocr_pages(self.force_ocr_pages.clone());
+        p.set_pages(self.page_range);
+        if route == PdfRoute::Streamed {
+            p.set_images(docling_pdf::ImageOutput {
+                page_images: false,
+                ..self.image_output()
+            });
+        }
+        Ok(p)
+    }
+
+    /// The picture and page image settings ([`Self::images_scale`],
+    /// [`Self::generate_page_images`], [`Self::use_embedded_picture_images`]).
+    #[cfg(feature = "pdf")]
+    fn image_output(&self) -> docling_pdf::ImageOutput {
+        docling_pdf::ImageOutput {
+            scale: self.images_scale,
+            page_images: self.generate_page_images,
+            embedded_pictures: self.use_embedded_picture_images,
+        }
+    }
+
     /// Every per-conversion setting, set unconditionally — on a warm
     /// pipeline a setting left alone would be the previous conversion's
     /// (its progress hook included: a lent pipeline must not report this
@@ -1028,11 +1075,7 @@ impl DocumentConverter {
         // text inside its pictures; `ocr_pictures` leaves PDFs to it.
         p.set_picture_ocr(self.picture_ocr);
         p.set_script_positions(self.script_positions);
-        p.set_images(docling_pdf::ImageOutput {
-            scale: self.images_scale,
-            page_images: self.generate_page_images,
-            embedded_pictures: self.use_embedded_picture_images,
-        });
+        p.set_images(self.image_output());
         p.set_heading_hierarchy(docling_pdf::HeadingHierarchyOptions {
             enabled: self.heading_hierarchy,
             ..self.heading_hierarchy_options.clone().unwrap_or_default()
@@ -3244,11 +3287,7 @@ impl DocumentConverter {
         crate::stream::StreamSettings {
             strict: self.strict,
             password: self.password.clone(),
-            force_full_page_ocr: self.force_full_page_ocr,
-            force_ocr_pages: self.force_ocr_pages.clone(),
             page_range: self.page_range,
-            images_scale: self.images_scale,
-            embedded_pictures: self.use_embedded_picture_images,
             keep_picture_images: self.keep_picture_images,
             page_break_placeholder: self.page_break_placeholder.clone(),
             compact_tables: self.compact_tables,
@@ -3718,11 +3757,8 @@ impl DocumentConverter {
                 #[cfg(feature = "pdf")]
                 InputFormat::Pdf => {
                     let converted = self
-                        .ml_pipeline(reporter)
+                        .pdf_pipeline(reporter, PdfRoute::Buffered)
                         .and_then(|mut p| {
-                            p.set_force_full_page_ocr(self.force_full_page_ocr);
-                            p.set_force_ocr_pages(self.force_ocr_pages.clone());
-                            p.set_pages(self.page_range);
                             p.convert_outcome(&source.bytes, self.password.as_deref(), &source.name)
                         })
                         .map_err(|e| ConversionError::with_source("pdf", e))?;
