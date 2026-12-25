@@ -1,0 +1,34 @@
+# Ruff for every Python package under crates/docling-py: the `docling_rs`
+# wheel (the MarkItDown / Marker / MinerU facades, the LangChain, LlamaIndex,
+# AutoGen and Agent Framework integrations included), the standalone
+# `langchain-docling-rs`, `llama-index-readers-docling-rs` and `docling-rs-mcp`
+# packages, their tests and the examples. CI runs it (`ci.yml`, job
+# `python-lint`) with the version pinned there; locally:
+#   pipx run ruff==<that version> check crates/docling-py
+#
+# The sub-packages' pyproject.toml files carry no `[tool.ruff]`, so this file
+# is the configuration for all of them.
+target-version = "py39" # `requires-python = ">=3.9"` in pyproject.toml
+line-length = 120
+# Where first-party imports live, so `I` sorts them apart from third-party ones.
+src = ["python", "langchain/src", "llamaindex", "mcp/src", "tests"]
+
+[lint]
+# An explicit set, not ruff's default: the default grows between releases, and
+# a lint gate should only move when this file does.
+#   E4/E7/E9, F — syntax errors, undefined names, unused imports and variables
+#   I           — import order
+#   B           — bugbear's likely-bug patterns
+# Not selected on purpose: `UP` (rewrites `Optional[X]` to `X | None`, which
+# pydantic evaluates at run time and Python 3.9 cannot), and the formatter —
+# `ruff format` would rewrite most files; adopt it in its own change.
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[lint.per-file-ignores]
+# A package's `__init__` re-exports its public names, and the order of its
+# imports is how the package loads (`docling_rs/__init__.py` imports its own
+# submodules before the native module), so `I` leaves it as written.
+"__init__.py" = ["F401", "I001"]
+# `pytest.raises(Exception)`: the engine's errors reach Python as several
+# exception types, and these tests only assert that the call is refused.
+"tests/**" = ["B017"]

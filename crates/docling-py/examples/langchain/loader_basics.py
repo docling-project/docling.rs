@@ -44,6 +44,6 @@ print(f"\n{len(whole)} Markdown document(s), {sum(len(d.page_content) for d in w
 
 # 3. lazy_load() streams: each input is converted and chunked only as the
 #    iterator reaches it — large batches never sit in memory at once.
-for i, doc in enumerate(DoclingLoader(file_path=SOURCES).lazy_load()):
+for i, _doc in enumerate(DoclingLoader(file_path=SOURCES).lazy_load()):
     if i == 2:
         break

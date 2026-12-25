@@ -4,7 +4,6 @@ The first two tests are the upstream package's own (test/test_loader.py), run
 against this loader with upstream's fixtures (tests/data/langchain/), so the
 LangChain output is checked to be *identical* to langchain-docling's."""
 
-import functools
 import http.server
 import json
 import threading
