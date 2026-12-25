@@ -2074,6 +2074,16 @@ impl DoclingDocument {
     }
 
     pub fn push(&mut self, node: Node) {
+        // Appending is how a backend builds its list. On a document whose
+        // nodes are owed it lowers the tree first and then adds a node the
+        // tree does not hold — or holds too, and the node is there twice
+        // (an inline XBRL report's fact graph was). Add the item to the
+        // tree; a caller that means the list to part from the tree says
+        // so with `nodes_mut()`.
+        debug_assert!(
+            self.node_store.lower.is_none(),
+            "a node was pushed onto a document whose nodes are owed to its tree"
+        );
         self.nodes_mut().push(node);
     }
 
