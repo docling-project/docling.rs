@@ -191,11 +191,14 @@ pub(super) fn stream(
     true
 }
 
+/// Where a streamed lowering sends its pieces, and how many nodes make one.
+type Sink<'s> = (usize, &'s mut dyn FnMut(Vec<Node>));
+
 fn lower(
     tree: &ItemTree,
     flavor: Flavor,
     pages: &[(usize, f32, f32)],
-    sink: Option<(usize, &mut dyn FnMut(Vec<Node>))>,
+    sink: Option<Sink<'_>>,
 ) -> Option<Vec<Node>> {
     if tree.body.iter().any(|&id| id >= tree.items.len()) {
         return None;
