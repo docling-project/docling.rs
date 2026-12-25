@@ -6,7 +6,11 @@ for it, and the knobs around it. Back to the [project README](../README.md).
 The PDF/image pipeline needs three ONNX models that aren't bundled in the
 crate or the npm addon — RT-DETR layout, PP-OCRv3 recognition, and
 TableFormer (optional; tables fall back to geometric reconstruction without
-it); the PDF pages themselves are parsed and rendered in pure Rust.
+it — a TableFormer that is installed but fails to load, #1431, is warned
+about once with the load errors, reported on each affected document as a
+`model` / `table_structure` error item — `partial_success` — and shown as
+`load_error` in serve's `/v1/config`); the PDF pages themselves are parsed
+and rendered in pure Rust.
 `scripts/install/download_dependencies.sh` fetches all of them from this
 repo's [GitHub Releases](https://github.com/docling-project/docling.rs/releases)
 (tag `models-v1`) straight into `./.models`, relative to the

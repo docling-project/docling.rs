@@ -1371,6 +1371,9 @@ impl PyDocumentConverter {
                     .message()
                     .map(docling::ErrorItem::timeout)
                     .into_iter()
+                    // What the pipeline ran into (#1431: a TableFormer that
+                    // failed to load), as `convert` reports it.
+                    .chain(c.document.notices.iter().map(docling::ErrorItem::notice))
                     .collect();
                 // The picture enrichment `convert` runs (#896):
                 // `keep_picture_images=False` and the picture description.
