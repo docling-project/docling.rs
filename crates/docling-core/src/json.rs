@@ -2724,6 +2724,18 @@ impl Builder {
             }
             // A rich inline group is a text item over its Markdown text; the
             // structured runs are DocLang-only, so the JSON matches a paragraph.
+            // A derived tree's group (#1448): the runs as its Markdown spells
+            // them — spaces, code spans and links included, which the
+            // trimmed `runs` do not hold — unless a run carries what
+            // Markdown cannot (underline, a script, a formula).
+            Node::InlineGroup { runs, md_text, .. }
+                if self.every_layer
+                    && !runs.iter().any(|r| {
+                        r.underline || r.formula || r.strike || r.script != crate::Script::Baseline
+                    }) =>
+            {
+                Some(self.add_marked_text("text", md_text, parent, json!({})))
+            }
             Node::InlineGroup { runs, .. } if self.inline_run_items && !runs.is_empty() => {
                 Some(self.add_inline_runs(runs, parent))
             }
@@ -3495,6 +3507,9 @@ impl Builder {
         let mut data = table_data_with(t, raw);
         if !raw {
             self.add_cell_pictures(t, &self_ref, &mut data, &mut children);
+            if self.every_layer {
+                self.add_cell_runs(t, &self_ref, &mut data, &mut children);
+            }
         }
         let item = json!({
             "self_ref": self_ref,
@@ -3602,6 +3617,65 @@ impl Builder {
                 cell.text = "".into();
                 cell.cell_ref = Some(Box::new(pic));
             }
+        }
+    }
+
+    /// A derived tree's cells (#1448), as docling's DOCX backend has them:
+    /// a cell holding blocks (a list, several paragraphs) or mixed runs is a
+    /// `RichTableCell` over a `rich_cell_group_<table>_<col>_<row>` group
+    /// with its items; a cell that is one formatted run is its plain text,
+    /// the formatting dropped as docling drops it (`word_tables.docx`'s
+    /// bold header cells are `Header 0.0`); a linked or code cell keeps its
+    /// run in a group. The flat JSON has all of these as Markdown in the
+    /// cell text. Only on a rectangular grid, where a cell's position names
+    /// its source text.
+    fn add_cell_runs(
+        &mut self,
+        t: &Table,
+        self_ref: &str,
+        data: &mut TableData,
+        children: &mut Vec<Value>,
+    ) {
+        if t.rows.iter().any(|r| r.len() != data.num_cols) {
+            return;
+        }
+        for i in 0..data.cells.len() {
+            if data.cells[i].cell_ref.is_some() {
+                continue;
+            }
+            let (r, c) = (data.cells[i].start_row, data.cells[i].start_col);
+            let Some(md) = t.rows.get(r).and_then(|row| row.get(c)) else {
+                continue;
+            };
+            let name = format!("rich_cell_group_{}_{c}_{r}", self.tables.len() + 1);
+            let blocks = t
+                .cell_blocks
+                .as_ref()
+                .and_then(|b| b.get(r)?.get(c))
+                .filter(|b| b.len() > 1 || !matches!(b.as_slice(), [] | [Node::Paragraph { .. }]));
+            let md = crate::markdown::strip_hard_breaks(md);
+            let runs = self.markdown_runs(&md);
+            if let Some(runs) = &runs {
+                let plain: String = runs.iter().map(|r| unescape_text(&r.text)).collect();
+                data.cells[i].text = plain.into();
+            }
+            let group = match (blocks, &runs) {
+                (Some(blocks), _) => {
+                    self.add_group("unspecified", Some(&name), None, blocks, self_ref)
+                }
+                (None, Some(runs))
+                    if runs.len() > 1 || runs.iter().any(|r| r.code || r.hyperlink.is_some()) =>
+                {
+                    let paragraph = [Node::Paragraph {
+                        text: md.to_string(),
+                    }];
+                    self.add_group("unspecified", Some(&name), None, &paragraph, self_ref)
+                }
+                _ => continue,
+            };
+            let group = ref_value(group);
+            children.push(group.clone());
+            data.cells[i].cell_ref = Some(Box::new(group));
         }
     }
 

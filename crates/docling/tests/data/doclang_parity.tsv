@@ -1,22 +1,23 @@
 # Fixtures without an item tree whose DocLang differs between the flat nodes'
 # writer and the tree their JSON reads into (#1448), with the lines that differ
-# — see src/backend/tree_parity.rs. 49 of 193 fixtures.
+# — see src/backend/tree_parity.rs. 52 of 193 fixtures.
 # Regenerate: DOCLING_RS_REGEN=1.
-abiword/unit_test_formatting.abw	30
-abiword/word_sample.abw	36
-abiword/word_sample.zabw	36
+abiword/unit_test_formatting.abw	35
+abiword/word_sample.abw	38
+abiword/word_sample.zabw	38
 doc/doc_run_formatting.doc	2
 doc/docx_lists.doc	162
 doc/docx_rich_tables_01.doc	377
 doc/legacy_sample.doc	18
-doc/word2_heading_styles.doc	2
+doc/poi_word6_sections2.doc	2
+doc/word2_heading_styles.doc	6
 doc/word6_bullets.doc	4
 doc/word6_lists.doc	4
 doc/word6_style_lists.doc	12
 doc/word6_tables.doc	4
 feed/go_blog.atom	232
-feed/rust_blog.atom	229
-feed/w3c_news.rss	164
+feed/rust_blog.atom	233
+feed/w3c_news.rss	252
 hwp/hwplib_para_head.hwp	120
 hwp/hwpxlib_table.hwpx	12
 iwork/proposal_nested_dir.pages	6
@@ -29,7 +30,7 @@ print_file/lotus_report.prn	1
 rtf/docx_checkboxes.rtf	2
 rtf/docx_lists.doc.rtf	154
 rtf/docx_lists.rtf	154
-rtf/docx_rich_cells.rtf	16
+rtf/docx_rich_cells.rtf	20
 rtf/docx_rich_tables_01.doc.rtf	24
 rtf/docx_rich_tables_01.rtf	24
 rtf/equations.rtf	12
@@ -41,6 +42,8 @@ rtf/unit_test_headers_numbered.rtf	66
 rtf/word_sample.rtf	18
 rtf/word_tables.rtf	46
 t602/libreoffice_cti_t602.602	44
+wordperfect/formatcorpus_wp61_win.wpd	2
+wordperfect/tika_wp51.wp	14
 works/works2_dos.wps	2
 works/works3.wps	2
 works/works45.wps	2
