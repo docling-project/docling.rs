@@ -240,10 +240,50 @@ struct RefMapper {
     low: usize,
     /// One past the latest match.
     last: usize,
-    seen: std::collections::HashMap<(String, ChunkItemKind, String), Vec<usize>>,
     /// Ref → position in `order`, when the walk's refs are the export's
     /// numbering (no item tree) and are tried first.
     own: Option<std::collections::HashMap<String, usize>>,
+    /// Single-slot cache for consecutive `own_ref` hits on split text items,
+    /// avoiding storing a copy of every text item in `seen` on tree-less docs.
+    last_own_text: Option<(String, String, usize)>,
+    seen: SeenRefs,
+}
+
+/// Cached `RefMapper` resolutions, split by `ChunkItemKind` and nested by
+/// `(self_ref, text_key)` so lookups borrow `&str` without cloning keys.
+#[derive(Default)]
+struct SeenRefs {
+    by_kind: [HashMap<String, HashMap<String, Vec<usize>>>; 3],
+}
+
+impl SeenRefs {
+    fn kind_index(kind: ChunkItemKind) -> usize {
+        match kind {
+            ChunkItemKind::Text => 0,
+            ChunkItemKind::Table => 1,
+            ChunkItemKind::Picture => 2,
+        }
+    }
+
+    fn get(&self, kind: ChunkItemKind, self_ref: &str, text_key: &str) -> Option<&[usize]> {
+        self.by_kind[Self::kind_index(kind)]
+            .get(self_ref)
+            .and_then(|m| m.get(text_key))
+            .map(Vec::as_slice)
+    }
+
+    fn insert(
+        &mut self,
+        kind: ChunkItemKind,
+        self_ref: String,
+        text_key: String,
+        runs: Vec<usize>,
+    ) {
+        self.by_kind[Self::kind_index(kind)]
+            .entry(self_ref)
+            .or_default()
+            .insert(text_key, runs);
+    }
 }
 
 /// Whether the chunkers' walk numbers the items as the JSON export does: a
@@ -368,8 +408,9 @@ impl RefMapper {
             taken: vec![false; n],
             low: 0,
             last: 0,
-            seen: std::collections::HashMap::new(),
             own,
+            last_own_text: None,
+            seen: SeenRefs::default(),
         }
     }
 
@@ -533,53 +574,100 @@ impl RefMapper {
         let hi = self.order.len().min(self.last + Self::WINDOW + n);
         let mut used: Vec<usize> = Vec::new();
         let mut items = Vec::with_capacity(n);
-        for item in std::mem::take(&mut chunk.doc_items) {
-            let text = norm(&item.text);
-            let key = (item.self_ref.clone(), item.kind, text.clone());
-            let mut runs = self.own_ref(&item, &text).map(|h| vec![h]).or_else(|| {
+        for mut item in std::mem::take(&mut chunk.doc_items) {
+            let is_text = item.kind == ChunkItemKind::Text;
+            let mut norm_text: Option<String> = None;
+            let mut runs = if !is_text {
+                // For tables and pictures, `own_ref` is a single O(1) ref
+                // lookup and never touches `item.text`; skip `seen` for those
+                // hits.
+                self.own_ref(&item, "").map(|h| vec![h]).or_else(|| {
+                    self.seen
+                        .get(item.kind, &item.self_ref, "")
+                        .filter(|r| !r.iter().any(|h| used.contains(h)))
+                        .map(|r| r.to_vec())
+                })
+            } else if let Some((_, _, h)) = self
+                .last_own_text
+                .as_ref()
+                .filter(|(r, t, h)| *r == item.self_ref && *t == item.text && !used.contains(h))
+            {
+                Some(vec![*h])
+            } else {
                 self.seen
-                    .get(&key)
+                    .get(item.kind, &item.self_ref, item.text.as_str())
                     .filter(|r| !r.iter().any(|h| used.contains(h)))
-                    .cloned()
-            });
-            if runs.is_none() && lo < hi {
-                let hit = self
-                    .find((lo, hi), &used, item.kind, &text)
-                    .or_else(|| self.find_far(&used, item.kind, &text, false));
-                // A piece of an item (#1400: a line holding two footnotes,
-                // split by the walk's inline parser) belongs to that item
-                // when it is closer than what the piece merely contains — a
-                // lookalike further on (the next page's copy of one of the
-                // footnotes) moves `last`, and every later repeat follows it
-                // a page ahead.
-                let part = (item.kind == ChunkItemKind::Text
-                    && hit.is_none_or(|h| !self.matches(h, &text, &plain(&text))))
-                .then(|| self.part_of(lo, hi, &text))
-                .flatten()
-                .filter(|&p| hit.is_none_or(|h| self.distance(p) < self.distance(h)));
-                if let Some(h) = part {
+                    .map(|r| r.to_vec())
+            };
+            if runs.is_none() {
+                let text = if is_text {
+                    norm_text.insert(norm(&item.text)).as_str()
+                } else {
+                    ""
+                };
+                if let Some(h) = is_text.then(|| self.own_ref(&item, text)).flatten() {
+                    self.last_own_text = Some((item.self_ref.clone(), item.text.clone(), h));
                     runs = Some(vec![h]);
-                } else if let Some(hit) =
-                    hit.or_else(|| self.find_far(&used, item.kind, &text, true))
-                {
-                    let mut r = vec![hit];
-                    if item.kind == ChunkItemKind::Text && !self.matches(hit, &text, &plain(&text))
+                } else if lo < hi {
+                    let hit = self
+                        .find((lo, hi), &used, item.kind, text)
+                        .or_else(|| self.find_far(&used, item.kind, text, false));
+                    let mut plain_text: Option<String> = None;
+                    // A piece of an item (#1400: a line holding two footnotes,
+                    // split by the walk's inline parser) belongs to that item
+                    // when it is closer than what the piece merely contains — a
+                    // lookalike further on (the next page's copy of one of the
+                    // footnotes) moves `last`, and every later repeat follows it
+                    // a page ahead.
+                    let hit_exact = hit.is_some_and(|h| {
+                        is_text
+                            && self.matches(h, text, plain_text.get_or_insert_with(|| plain(text)))
+                    });
+                    let part = (is_text && !hit_exact)
+                        .then(|| self.part_of(lo, hi, text))
+                        .flatten()
+                        .filter(|&p| hit.is_none_or(|h| self.distance(p) < self.distance(h)));
+                    if let Some(h) = part {
+                        runs = Some(vec![h]);
+                    } else if let Some(hit) =
+                        hit.or_else(|| self.find_far(&used, item.kind, text, true))
                     {
-                        r.extend(self.runs_after(hit, hi, &used, &text));
+                        let mut r = vec![hit];
+                        let exact_after = is_text
+                            && self.matches(
+                                hit,
+                                text,
+                                plain_text.get_or_insert_with(|| plain(text)),
+                            );
+                        if is_text && !exact_after {
+                            r.extend(self.runs_after(hit, hi, &used, text));
+                        }
+                        let cache_key = if is_text {
+                            item.text.clone()
+                        } else {
+                            String::new()
+                        };
+                        self.seen
+                            .insert(item.kind, item.self_ref.clone(), cache_key, r.clone());
+                        runs = Some(r);
                     }
-                    self.seen.insert(key, r.clone());
-                    runs = Some(r);
                 }
             }
             let Some(runs) = runs else {
                 crate::debug_log!(
                     "chunker: no JSON item for {} ({:?}) in [{lo}, {hi}), last {}",
                     item.self_ref,
-                    text.chars().take(60).collect::<String>(),
+                    norm_text
+                        .as_deref()
+                        .unwrap_or(&item.text)
+                        .chars()
+                        .take(60)
+                        .collect::<String>(),
                     self.last
                 );
                 continue;
             };
+            let mut item_text = Some(std::mem::take(&mut item.text));
             for (k, &h) in runs.iter().enumerate() {
                 if items
                     .iter()
@@ -596,7 +684,7 @@ impl RefMapper {
                     self_ref: self.order[h].0.clone(),
                     kind: item.kind,
                     text: if k == 0 {
-                        item.text.clone()
+                        item_text.take().unwrap_or_default()
                     } else {
                         self.order[h].2.clone()
                     },
@@ -2329,15 +2417,29 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         }
         let available = max - other_len;
 
-        let make = |segments: Vec<String>| -> Vec<DocChunk> {
+        let heading_prefix: Option<String> =
+            chunk.headings.as_ref().filter(|h| !h.is_empty()).map(|h| {
+                let mut s = h.join("\n");
+                s.push('\n');
+                s
+            });
+        let max_overflow = |segments: &[String]| -> usize {
+            let mut buf = String::new();
             segments
-                .into_iter()
-                .map(|s| DocChunk {
-                    text: s,
-                    headings: chunk.headings.clone(),
-                    doc_items: chunk.doc_items.clone(),
+                .iter()
+                .map(|s| {
+                    let count = if let Some(prefix) = &heading_prefix {
+                        buf.clear();
+                        buf.push_str(prefix);
+                        buf.push_str(s);
+                        self.tokenizer.count_tokens(&buf)
+                    } else {
+                        self.tokenizer.count_tokens(s)
+                    };
+                    count.saturating_sub(max)
                 })
-                .collect()
+                .max()
+                .unwrap_or(0)
         };
         let one_table =
             chunk.doc_items.len() == 1 && chunk.doc_items[0].kind == ChunkItemKind::Table;
@@ -2348,18 +2450,10 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
             // contextualized piece fits.
             let mut budget = available;
             while budget > 0 {
-                let pieces = make(markdown_table::segment(
-                    &chunk.text,
-                    budget,
-                    &self.tokenizer,
-                ));
-                let overflow = pieces
-                    .iter()
-                    .map(|p| self.count_chunk_tokens(p).saturating_sub(max))
-                    .max()
-                    .unwrap_or(0);
+                let segments = markdown_table::segment(&chunk.text, budget, &self.tokenizer);
+                let overflow = max_overflow(&segments);
                 if overflow == 0 {
-                    return pieces;
+                    return build_split_chunks(segments, chunk.headings, chunk.doc_items);
                 }
                 budget = budget.saturating_sub(overflow);
             }
@@ -2370,7 +2464,8 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                     ..chunk
                 });
             }
-            return make(markdown_table::segment(&chunk.text, max, &self.tokenizer));
+            let segments = markdown_table::segment(&chunk.text, max, &self.tokenizer);
+            return build_split_chunks(segments, chunk.headings, chunk.doc_items);
         }
         if one_table {
             // Table: split line-based. The triplet serializer has no header
@@ -2382,27 +2477,23 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
             // additive, so the subtraction alone can leave a piece a token
             // or two over. (≤ 2.102 packed the full window, so every piece
             // overran by the heading length — a deliberate fix here.)
-            let lines: Vec<String> = chunk
+            let lines: Vec<&str> = chunk
                 .text
                 .split('\n')
                 .filter(|l| !l.trim().is_empty())
-                .map(|l| l.to_string())
                 .collect();
             let mut budget = available;
             loop {
-                let pieces = make(line_chunk_text(&lines, &self.tokenizer, budget));
-                let overflow = pieces
-                    .iter()
-                    .map(|p| self.count_chunk_tokens(p).saturating_sub(max))
-                    .max()
-                    .unwrap_or(0);
+                let segments = line_chunk_text(&lines, &self.tokenizer, budget);
+                let overflow = max_overflow(&segments);
                 if overflow == 0 || budget <= overflow {
-                    return pieces;
+                    return build_split_chunks(segments, chunk.headings, chunk.doc_items);
                 }
                 budget -= overflow;
             }
         }
-        make(semchunk(&chunk.text, available, &self.tokenizer))
+        let segments = semchunk(&chunk.text, available, &self.tokenizer);
+        build_split_chunks(segments, chunk.headings, chunk.doc_items)
     }
 
     /// One step of docling's `_merge_chunks_with_matching_metadata`, streamed:
@@ -2566,52 +2657,182 @@ struct PeerMerger {
     delim: Option<i64>,
 }
 
+/// Wrap split text segments back into [`DocChunk`]s, moving `headings` and
+/// `doc_items` into the final chunk to avoid one unnecessary clone while
+/// preserving each `ChunkItem`'s text.
+fn build_split_chunks(
+    segments: Vec<String>,
+    mut headings: Option<Vec<String>>,
+    mut doc_items: Vec<ChunkItem>,
+) -> Vec<DocChunk> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let last = segments.len() - 1;
+    segments
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            if i == last {
+                DocChunk {
+                    text,
+                    headings: headings.take(),
+                    doc_items: std::mem::take(&mut doc_items),
+                }
+            } else {
+                DocChunk {
+                    text,
+                    headings: headings.clone(),
+                    doc_items: doc_items.clone(),
+                }
+            }
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Line-based token chunking (docling's LineBasedTokenChunker, empty prefix)
 // ---------------------------------------------------------------------------
 
+/// `str::floor_char_boundary` compatible with `docling-core`'s MSRV (1.85).
+fn floor_char_boundary(s: &str, index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    let mut i = index;
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// `str::ceil_char_boundary` compatible with `docling-core`'s MSRV (1.85).
+fn ceil_char_boundary(s: &str, index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    let mut i = index;
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+enum TokenFit {
+    /// The entire slice fits within `limit` with exact token count.
+    All(usize),
+    /// `text[..lo]` fits (`<= limit`, or `lo == 0`) while `text[..hi]` exceeds
+    /// `limit`, with `0 <= lo < hi <= text.len()` both valid UTF-8 char boundaries.
+    Exceeds { lo: usize, hi: usize },
+}
+
+/// Exponentially probe `text` from `hint` to either confirm the whole slice
+/// fits within `limit` or bracket the split point in `[lo, hi]`.
+fn gallop_token_limit<T: ChunkTokenizer>(
+    text: &str,
+    limit: usize,
+    tok: &T,
+    hint: usize,
+) -> TokenFit {
+    if text.is_empty() {
+        let n = tok.count_tokens("");
+        return if n <= limit {
+            TokenFit::All(n)
+        } else {
+            TokenFit::Exceeds { lo: 0, hi: 0 }
+        };
+    }
+    let mut lo = 0usize;
+    let mut probe = ceil_char_boundary(text, hint.max(1).min(text.len()));
+    loop {
+        let count = tok.count_tokens(text.get(..probe).unwrap_or(text));
+        if count > limit {
+            // Bounded heuristic covering only the final doubling step: guards
+            // near-end slices against minor non-monotonicity of BPE/WordPiece
+            // tokenizers when `probe` cuts mid-word close to the end.
+            if probe < text.len() && text.len() <= probe.saturating_mul(2) {
+                let full = tok.count_tokens(text);
+                if full <= limit {
+                    return TokenFit::All(full);
+                }
+            }
+            return TokenFit::Exceeds { lo, hi: probe };
+        }
+        if probe == text.len() {
+            return TokenFit::All(count);
+        }
+        lo = probe;
+        let next = probe.saturating_mul(2).min(text.len());
+        probe = ceil_char_boundary(text, next);
+        if probe <= lo {
+            probe = text.len();
+        }
+    }
+}
+
 /// Pack lines into chunks of at most `max_tokens`, splitting a line only when
 /// it exceeds the budget on its own — docling's `LineBasedTokenChunker
 /// .chunk_text` with an empty prefix (which is what the triplet table
-/// serializer yields). Reproduces its exact output, including the `\n` it
-/// prepends to a carried-over segment of an oversized line.
-fn line_chunk_text<T: ChunkTokenizer>(lines: &[String], tok: &T, max_tokens: usize) -> Vec<String> {
+/// serializer yields), preserving the `\n` it prepends to a carried-over
+/// segment of an oversized line.
+///
+/// Uses exponential galloping and bounded bisect over `&str` slices to stay
+/// linear-time on large newline-free triplet tables. Output matches docling's
+/// full-remainder `len / 2` bisect identically for monotone tokenizers; for
+/// non-monotone WordPiece/BPE tokenizers (where cutting mid-word can
+/// temporarily increase token count), probing different prefixes may shift a
+/// split boundary by a word while keeping every chunk within budget, lossless,
+/// and space-aligned when spaces are available. See `docs/MIGRATION.md`.
+fn line_chunk_text<T: ChunkTokenizer>(lines: &[&str], tok: &T, max_tokens: usize) -> Vec<String> {
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut current_len = 0usize;
+    let mut hint = max_tokens.saturating_mul(4).max(16);
 
-    for line in lines {
-        let mut remaining: Vec<char> = line.chars().collect();
+    for &line in lines {
+        let mut remaining = line;
         loop {
-            let rem_str: String = remaining.iter().collect();
-            let line_tokens = tok.count_tokens(&rem_str);
             let available = max_tokens.saturating_sub(current_len);
-
-            if line_tokens <= available {
-                current.push_str(&rem_str);
-                current_len += line_tokens;
-                break;
-            }
-            if line_tokens <= max_tokens {
-                chunks.push(std::mem::take(&mut current));
-                current_len = 0;
-                continue;
-            }
-            // Too large even for an empty chunk: split off what fits.
-            let (mut take, rest) = split_by_token_limit(&remaining, available, tok);
-            let mut rest = rest;
-            if take.is_empty() {
-                if rest.is_empty() {
+            match gallop_token_limit(remaining, max_tokens, tok, hint) {
+                TokenFit::All(line_tokens) => {
+                    if line_tokens <= available {
+                        current.push_str(remaining);
+                        current_len += line_tokens;
+                    } else {
+                        chunks.push(std::mem::take(&mut current));
+                        current.push_str(remaining);
+                        current_len = line_tokens;
+                    }
                     break;
                 }
-                take = rest[..1].iter().collect();
-                rest = rest[1..].to_vec();
+                TokenFit::Exceeds { lo, hi } => {
+                    // Too large even for an empty chunk: split off what fits.
+                    let search_lo = if available == max_tokens { lo } else { 0 };
+                    let (mut take, mut rest) =
+                        split_by_token_limit_in_range(remaining, available, tok, search_lo, hi);
+                    if take.is_empty() {
+                        if rest.is_empty() {
+                            break;
+                        }
+                        let first_len = rest.chars().next().map_or(0, char::len_utf8);
+                        if let Some((head, tail)) = rest.split_at_checked(first_len) {
+                            take = head;
+                            rest = tail;
+                        }
+                    }
+                    if available == max_tokens {
+                        hint = take.len().max(16);
+                    }
+                    current.push('\n');
+                    current.push_str(take);
+                    chunks.push(std::mem::take(&mut current));
+                    current_len = 0;
+                    remaining = rest;
+                    if remaining.is_empty() {
+                        break;
+                    }
+                }
             }
-            current.push('\n');
-            current.push_str(&take);
-            chunks.push(std::mem::take(&mut current));
-            current_len = 0;
-            remaining = rest;
         }
     }
     if !current.is_empty() {
@@ -2620,47 +2841,51 @@ fn line_chunk_text<T: ChunkTokenizer>(lines: &[String], tok: &T, max_tokens: usi
     chunks
 }
 
-/// Binary-search the longest char-prefix of `text` within `token_limit`
-/// tokens, preferring to break at the last ASCII space — docling's
-/// `split_by_token_limit`.
-fn split_by_token_limit<T: ChunkTokenizer>(
-    text: &[char],
+/// Binary-search the longest UTF-8 char-boundary prefix of `text` within
+/// `token_limit` tokens in `[lo, hi]`, preferring to break at the last ASCII
+/// space — docling's `split_by_token_limit`.
+fn split_by_token_limit_in_range<'a, T: ChunkTokenizer>(
+    text: &'a str,
     token_limit: usize,
     tok: &T,
-) -> (String, Vec<char>) {
+    mut lo: usize,
+    mut hi: usize,
+) -> (&'a str, &'a str) {
     if token_limit == 0 || text.is_empty() {
-        return (String::new(), text.to_vec());
+        return ("", text);
     }
-    let full: String = text.iter().collect();
-    if tok.count_tokens(&full) <= token_limit {
-        return (full, Vec::new());
-    }
-    let (mut lo, mut hi) = (0usize, text.len());
-    let mut best: Option<usize> = None;
-    while lo <= hi {
-        let mid = (lo + hi) / 2;
-        let head: String = text[..mid].iter().collect();
-        if tok.count_tokens(&head) <= token_limit {
-            best = Some(mid);
-            lo = mid + 1;
+    while lo < hi {
+        let Some(ch) = text.get(lo..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        let next = lo + ch.len_utf8();
+        if next >= hi {
+            break;
+        }
+        let mut mid = floor_char_boundary(text, lo + (hi - lo) / 2);
+        if mid <= lo {
+            mid = next;
+        }
+        if text
+            .get(..mid)
+            .is_some_and(|head| tok.count_tokens(head) <= token_limit)
+        {
+            lo = mid;
         } else {
-            if mid == 0 {
-                break;
-            }
-            hi = mid - 1;
+            hi = mid;
         }
     }
-    let mut best_idx = match best {
-        Some(b) if b > 0 => b,
-        _ => return (String::new(), text.to_vec()),
-    };
+    if lo == 0 {
+        return ("", text);
+    }
+    let mut best_idx = lo;
     // Snap back to the last space, if that leaves a non-empty head.
-    if let Some(pos) = text[..best_idx].iter().rposition(|c| *c == ' ') {
+    if let Some(pos) = text.get(..best_idx).and_then(|head| head.rfind(' ')) {
         if pos > 0 {
             best_idx = pos;
         }
     }
-    (text[..best_idx].iter().collect(), text[best_idx..].to_vec())
+    text.split_at_checked(best_idx).unwrap_or(("", text))
 }
 
 // ---------------------------------------------------------------------------
@@ -4739,6 +4964,337 @@ mod tests {
         ];
         for text in cases {
             assert_eq!(inline_segments(&text), vec![text]);
+        }
+    }
+
+    fn naive_split_by_token_limit<T: ChunkTokenizer>(
+        text: &[char],
+        token_limit: usize,
+        tok: &T,
+    ) -> (String, Vec<char>) {
+        if token_limit == 0 || text.is_empty() {
+            return (String::new(), text.to_vec());
+        }
+        let full: String = text.iter().collect();
+        if tok.count_tokens(&full) <= token_limit {
+            return (full, Vec::new());
+        }
+        let (mut lo, mut hi) = (0usize, text.len());
+        let mut best: Option<usize> = None;
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let head: String = text[..mid].iter().collect();
+            if tok.count_tokens(&head) <= token_limit {
+                best = Some(mid);
+                lo = mid + 1;
+            } else {
+                if mid == 0 {
+                    break;
+                }
+                hi = mid - 1;
+            }
+        }
+        let mut best_idx = match best {
+            Some(b) if b > 0 => b,
+            _ => return (String::new(), text.to_vec()),
+        };
+        if let Some(pos) = text[..best_idx].iter().rposition(|c| *c == ' ') {
+            if pos > 0 {
+                best_idx = pos;
+            }
+        }
+        (text[..best_idx].iter().collect(), text[best_idx..].to_vec())
+    }
+
+    fn naive_line_chunk_text<T: ChunkTokenizer>(
+        lines: &[&str],
+        tok: &T,
+        max_tokens: usize,
+    ) -> Vec<String> {
+        let mut chunks: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut current_len = 0usize;
+        for &line in lines {
+            let mut remaining: Vec<char> = line.chars().collect();
+            loop {
+                let rem_str: String = remaining.iter().collect();
+                let line_tokens = tok.count_tokens(&rem_str);
+                let available = max_tokens.saturating_sub(current_len);
+                if line_tokens <= available {
+                    current.push_str(&rem_str);
+                    current_len += line_tokens;
+                    break;
+                }
+                if line_tokens <= max_tokens {
+                    chunks.push(std::mem::take(&mut current));
+                    current_len = 0;
+                    continue;
+                }
+                let (mut take, mut rest) = naive_split_by_token_limit(&remaining, available, tok);
+                if take.is_empty() {
+                    if rest.is_empty() {
+                        break;
+                    }
+                    take = rest[..1].iter().collect();
+                    rest = rest[1..].to_vec();
+                }
+                current.push('\n');
+                current.push_str(&take);
+                chunks.push(std::mem::take(&mut current));
+                current_len = 0;
+                remaining = rest;
+            }
+        }
+        if !current.is_empty() {
+            chunks.push(current);
+        }
+        chunks
+    }
+
+    #[test]
+    fn line_chunk_text_matches_naive_reference() {
+        let inputs: Vec<Vec<&str>> = vec![
+            vec!["r0, col1 = v1. r0, col2 = v2. r1, col1 = v3. r1, col2 = v4. r2, col1 = v5"],
+            vec!["café, naïve = 日本語. 🌍, αβγ = 🚀✨🎉. λ, μ = δ"],
+            vec!["   leading   spaces   and    gaps   here   "],
+            vec!["supercalifragilisticexpialidociouswithoutanyspaces"],
+            vec!["", "short", ""],
+            vec![
+                "a b",
+                "c0, h1 = v1. c0, h2 = v2. c0, h3 = v3. c0, h4 = v4. c0, h5 = v5",
+                "tail word",
+            ],
+        ];
+        for lines in &inputs {
+            for max in [0, 1, 2, 3, 5, 16, 64] {
+                assert_eq!(
+                    line_chunk_text(lines, &WordTok(max), max),
+                    naive_line_chunk_text(lines, &WordTok(max), max),
+                    "WordTok({max}) on {lines:?}"
+                );
+                assert_eq!(
+                    line_chunk_text(lines, &QuadCharTok(max), max),
+                    naive_line_chunk_text(lines, &QuadCharTok(max), max),
+                    "QuadCharTok({max}) on {lines:?}"
+                );
+            }
+        }
+    }
+
+    struct CountingWordTok {
+        max: usize,
+        bytes_seen: std::cell::Cell<usize>,
+    }
+
+    impl CountingWordTok {
+        fn new(max: usize) -> Self {
+            Self {
+                max,
+                bytes_seen: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl ChunkTokenizer for CountingWordTok {
+        fn count_tokens(&self, text: &str) -> usize {
+            self.bytes_seen.set(self.bytes_seen.get() + text.len());
+            text.split_whitespace().count()
+        }
+
+        fn max_tokens(&self) -> usize {
+            self.max
+        }
+    }
+
+    #[test]
+    fn line_chunk_text_linear_token_work() {
+        let mut line = String::new();
+        for i in 0..2_000 {
+            if i > 0 {
+                line.push_str(". ");
+            }
+            line.push_str(&format!("row{i}, col{} = val{i}", i % 17));
+        }
+        let tok = CountingWordTok::new(64);
+        let chunks = line_chunk_text(&[line.as_str()], &tok, 64);
+        assert!(chunks.len() > 100);
+        for c in &chunks {
+            assert!(c.split_whitespace().count() <= 64);
+        }
+        assert!(
+            tok.bytes_seen.get() <= line.len() * 32,
+            "super-linear tokenization: {} bytes seen for {}-byte line",
+            tok.bytes_seen.get(),
+            line.len()
+        );
+    }
+
+    #[test]
+    fn hybrid_triplet_table_linear_scaling_and_refs() {
+        let make_table = |rows: usize, cols: usize| -> Table {
+            let mut grid = Vec::with_capacity(rows + 1);
+            grid.push((0..cols).map(|c| format!("h{c}")).collect());
+            for r in 0..rows {
+                grid.push((0..cols).map(|c| format!("r{r}c{c}")).collect());
+            }
+            Table {
+                rows: grid,
+                ..Default::default()
+            }
+        };
+        let t0 = make_table(40, 30);
+        let t1 = make_table(40, 30);
+        let t2 = make_table(2, 2);
+        let total_triplet_bytes = triplet_table_text(&t0).len() + triplet_table_text(&t1).len();
+        let doc = doc_with(vec![
+            Node::Heading {
+                level: 1,
+                text: "Section 1".into(),
+            },
+            Node::Table(t0),
+            Node::Heading {
+                level: 1,
+                text: "Section 2".into(),
+            },
+            Node::Table(t1),
+            Node::Heading {
+                level: 1,
+                text: "Small".into(),
+            },
+            Node::Table(t2),
+        ]);
+        let tok = CountingWordTok::new(64);
+        let h = HybridChunker::new(tok);
+        let chunks = h.chunk(&doc);
+        assert!(chunks.len() > 100);
+        let mut seen_t0 = 0usize;
+        let mut seen_t1 = 0usize;
+        for c in &chunks {
+            assert!(
+                contextualize(c).split_whitespace().count() <= 64,
+                "chunk over budget"
+            );
+            match c.headings.as_deref() {
+                Some([s]) if s == "Section 1" => {
+                    assert_eq!(c.doc_items.len(), 1);
+                    assert_eq!(c.doc_items[0].self_ref, "#/tables/0");
+                    assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
+                    assert!(!c.doc_items[0].text.is_empty());
+                    seen_t0 += 1;
+                }
+                Some([s]) if s == "Section 2" => {
+                    assert_eq!(c.doc_items.len(), 1);
+                    assert_eq!(c.doc_items[0].self_ref, "#/tables/1");
+                    assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
+                    assert!(!c.doc_items[0].text.is_empty());
+                    seen_t1 += 1;
+                }
+                Some([s]) if s == "Small" => {
+                    assert_eq!(c.doc_items.len(), 1);
+                    assert_eq!(c.doc_items[0].self_ref, "#/tables/2");
+                    assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
+                    assert_eq!(c.doc_items[0].text, c.text);
+                }
+                other => panic!("unexpected headings: {other:?}"),
+            }
+        }
+        assert!(seen_t0 > 50 && seen_t1 > 50);
+        assert!(
+            h.tokenizer().bytes_seen.get() <= total_triplet_bytes * 32,
+            "super-linear tokenization: {} bytes seen for {total_triplet_bytes} triplet bytes",
+            h.tokenizer().bytes_seen.get()
+        );
+    }
+
+    /// With a real non-monotone WordPiece tokenizer (`tests/data/chunks/tokenizer.json`),
+    /// gallop-and-bisect may probe different mid-word prefixes than docling's
+    /// full-remainder `len / 2` bisect. Assert the actual guarantees: every
+    /// piece stays within budget, pieces reassemble losslessly, and splits
+    /// happen on space boundaries when spaces are available.
+    #[cfg(feature = "chunking")]
+    #[test]
+    fn line_chunk_text_and_hybrid_invariants_with_real_tokenizer() {
+        let tok_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/data/chunks/tokenizer.json");
+        if !tok_path.exists() {
+            return;
+        }
+        let words = [
+            "tokenization",
+            "internationalization",
+            "supercalifragilistic",
+            "café",
+            "naïve",
+            "measurement",
+            "configuration",
+            "12345.67",
+        ];
+        let cols = 15usize;
+        let rows = 40usize;
+        let mut grid = Vec::with_capacity(rows + 1);
+        grid.push(
+            (0..cols)
+                .map(|c| format!("header_{}", words[c % words.len()]))
+                .collect(),
+        );
+        for r in 0..rows {
+            grid.push(
+                (0..cols)
+                    .map(|c| format!("{}_{r}_{c}", words[(r + c) % words.len()]))
+                    .collect(),
+            );
+        }
+        let table = Table {
+            rows: grid,
+            ..Default::default()
+        };
+        let triplet = triplet_table_text(&table);
+        let doc = doc_with(vec![
+            Node::Heading {
+                level: 1,
+                text: "Oversized table".into(),
+            },
+            Node::Table(table),
+        ]);
+
+        for max in [32, 64, 128, 254] {
+            let tok = HuggingFaceTokenizer::from_file(&tok_path, max).expect("load tokenizer.json");
+            let pieces = line_chunk_text(&[triplet.as_str()], &tok, max);
+            assert!(pieces.len() > 1, "expected split at max={max}");
+            for p in &pieces {
+                let count = tok.count_tokens(p);
+                assert!(count <= max, "piece over budget at max={max}: {count}");
+            }
+            let reassembled: String = pieces
+                .iter()
+                .map(|p| p.strip_prefix('\n').unwrap_or(p))
+                .collect();
+            assert_eq!(reassembled, triplet, "lossless reassembly at max={max}");
+            for pair in pieces.windows(2) {
+                let next = pair[1].strip_prefix('\n').unwrap_or(&pair[1]);
+                let tail_start = ceil_char_boundary(&pair[0], pair[0].len().saturating_sub(24));
+                let head_end = floor_char_boundary(next, next.len().min(24));
+                assert!(
+                    next.starts_with(' '),
+                    "mid-word cut at max={max}: {:?} | {:?}",
+                    pair[0].get(tail_start..).unwrap_or(&pair[0]),
+                    next.get(..head_end).unwrap_or(next)
+                );
+            }
+
+            let h = HybridChunker::new(tok);
+            let chunks = h.chunk(&doc);
+            assert!(chunks.len() > 1, "expected hybrid split at max={max}");
+            for c in &chunks {
+                let count = h.tokenizer().count_tokens(&contextualize(c));
+                assert!(
+                    count <= max,
+                    "hybrid chunk over budget at max={max}: {count}"
+                );
+                assert_eq!(c.doc_items.len(), 1);
+                assert_eq!(c.doc_items[0].self_ref, "#/tables/0");
+                assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
+            }
         }
     }
 }

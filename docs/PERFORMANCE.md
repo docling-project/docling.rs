@@ -975,6 +975,20 @@ map their items onto. Time is unchanged throughout. The streamed Markdown
 (`convert_streaming`, the Node binding's stream) now goes out a chunk per
 run for a declarative document instead of in one piece.
 
+**Linear triplet-table splitting and ref mapping in `HybridChunker`.** On large
+newline-free `TableFormat::Triplet` tables, `line_chunk_text` and
+`split_by_token_limit` previously re-collected the entire remaining `Vec<char>`
+and binary-searched from `remaining.len() / 2` on every chunk, while
+`split_using_plain_text` rebuilt `Vec<DocChunk>` inside retry loops and
+`RefMapper::remap` re-normalized table text per emitted chunk. Switching to
+`&str` char-boundary slicing with exponential galloping, a reusable overflow
+buffer, and nested `SeenRefs` lookups (skipping `norm()` for non-`Text` items
+and using a single-slot `last_own_text` cache for consecutive `own_ref` text
+hits) cuts the 2,123-byte CSV reproducer at `max=64` (639 chunks, whitespace
+tokenizer, plain `--release`) from **657.85 ms → 31.63 ms (~20.8× faster)**
+and reduces `80×40` → `80×80` synthetic scaling from 3.91× to linear token work
+(with the non-monotone tokenizer caveat noted in `MIGRATION.md`).
+
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's
 per-stage wall-clock (`crates/docling-pdf/src/timing.rs`) into one table. On
