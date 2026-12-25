@@ -15,32 +15,11 @@ use crate::source::SourceDocument;
 /// [`DocumentConverter::stream_settings`](crate::DocumentConverter).
 pub(crate) struct StreamSettings {
     pub strict: bool,
-    pub no_table_former: bool,
-    pub geometric_tables: bool,
-    pub keep_table_regions: bool,
-    pub no_text_panels: bool,
-    pub text_layer_only: crate::TextLayerOnly,
-    pub no_ocr: bool,
     pub password: Option<String>,
     pub force_full_page_ocr: bool,
     /// [`DocumentConverter::force_ocr_pages`] (#1410).
     pub force_ocr_pages: Vec<(usize, usize)>,
-    pub replace_broken_text_layer: bool,
-    /// Read the text inside a text-layer PDF page's pictures (#1219); see
-    /// `docling_pdf::Pipeline::picture_ocr`.
-    pub picture_ocr: bool,
-    pub enrich: docling_pdf::EnrichmentOptions,
     pub page_range: Option<(usize, usize)>,
-    pub ocr_lang: Option<docling_pdf::OcrLang>,
-    pub ocr_engine: Option<docling_pdf::OcrEngine>,
-    pub tesseract_lang: Option<String>,
-    pub ocr_mode: Option<docling_pdf::OcrMode>,
-    pub ocr_scale: Option<f32>,
-    pub word_gap: Option<docling_pdf::WordGap>,
-    pub keep_typography: Option<bool>,
-    /// [`DocumentConverter::ocr_textline_orientation`] (#666); `None` keeps
-    /// the pipeline's environment default.
-    pub ocr_textline_orientation: Option<bool>,
     /// Picture-crop scale (#520); page images have no place in a stream.
     pub images_scale: Option<f32>,
     /// [`DocumentConverter::use_embedded_picture_images`] (#1007).
@@ -61,21 +40,20 @@ pub(crate) struct StreamSettings {
     /// Where the metadata goes (#679): read up front on the streaming
     /// path, written as front matter ahead of the first chunk.
     pub metadata_output: docling_core::MetadataOutput,
-    /// [`DocumentConverter::document_timeout`] (#497).
-    pub document_timeout: Option<std::time::Duration>,
     /// The PII pass (#621), applied to each page batch before it is
     /// serialized, so the stream matches the buffered redacted Markdown.
     pub redact: Option<docling_core::RedactionOptions>,
 }
 
 pub(super) fn run_pdf(
-    settings: StreamSettings,
+    converter: &crate::DocumentConverter,
     source: &SourceDocument,
     options: &MarkdownExportOptions,
     emit: &mut dyn FnMut(Item) -> bool,
     reporter: &std::sync::Arc<crate::progress::ProgressReporter>,
     pages: &PageSlot,
 ) {
+    let settings = converter.stream_settings();
     reporter.document_started();
     // Each page's text, counted batch by batch as it is emitted (#1405).
     let mut page_text = crate::pages::PageTextCounter::default();
@@ -124,36 +102,11 @@ pub(super) fn run_pdf(
             .filter(|_| settings.metadata_output.front_matter()),
         options,
     );
-    let mut pipeline = match docling_pdf::Pipeline::new().map(|p| {
-        let p = match settings.ocr_textline_orientation {
-            Some(enable) => p.ocr_textline_orientation(enable),
-            None => p,
-        };
-        p.no_table_former(settings.no_table_former)
-            .geometric_tables(settings.geometric_tables)
-            .keep_table_regions(settings.keep_table_regions)
-            .no_text_panels(settings.no_text_panels)
-            // docling-pdf's pre-2.0 names (see `DocumentConverter::ml_pipeline`).
-            .no_ocr(settings.text_layer_only == crate::TextLayerOnly::On)
-            .text_layer_auto(settings.text_layer_only == crate::TextLayerOnly::Auto)
-            .skip_ocr(settings.no_ocr)
-            .force_full_page_ocr(settings.force_full_page_ocr)
-            .force_ocr_pages(settings.force_ocr_pages.clone())
-            .replace_broken_text_layer(settings.replace_broken_text_layer)
-            .picture_ocr(settings.picture_ocr)
-            .ocr_lang(settings.ocr_lang)
-            .ocr_engine(settings.ocr_engine)
-            .tesseract_lang(settings.tesseract_lang.clone())
-            .ocr_mode(settings.ocr_mode)
-            .ocr_scale(settings.ocr_scale)
-            .word_gap(settings.word_gap)
-            .keep_typography(settings.keep_typography)
-            .images_scale(settings.images_scale)
-            .use_embedded_picture_images(settings.embedded_pictures)
-            .enrichments(settings.enrich)
-            .pages(settings.page_range)
-            .document_timeout(settings.document_timeout)
-    }) {
+    // The converter's pipeline (#1430): the lent warm one, its own cached
+    // one, or a fresh one — configured by the setters the buffered path
+    // uses (progress hook included), so a stream neither reloads the
+    // models a warm handle holds nor drifts from `convert`'s settings.
+    let mut pipeline = match converter.ml_pipeline(reporter) {
         Ok(p) => p,
         Err(e) => {
             reporter.document_completed(crate::ConversionStatus::Failure);
@@ -161,7 +114,16 @@ pub(super) fn run_pdf(
             return;
         }
     };
-    pipeline.set_progress(reporter.page_hook());
+    // What the PDF route sets for itself (`convert`'s `InputFormat::Pdf`
+    // arm), and no page images: a stream has no document to carry them.
+    pipeline.set_force_full_page_ocr(settings.force_full_page_ocr);
+    pipeline.set_force_ocr_pages(settings.force_ocr_pages.clone());
+    pipeline.set_pages(settings.page_range);
+    pipeline.set_images(docling_pdf::ImageOutput {
+        scale: settings.images_scale,
+        page_images: false,
+        embedded_pictures: settings.embedded_pictures,
+    });
 
     let result = pipeline.convert_streaming_outcome(
         &source.bytes,
