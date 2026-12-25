@@ -1,3 +1,12 @@
+# Nothing in this repository is line-ending-converted: what is committed is
+# what is checked out, on every platform and under any `core.autocrlf`. The
+# fixtures and their expected outputs are compared byte for byte, the PDF
+# crate embeds data files, and the shell scripts must stay LF. A Windows
+# checkout with git's default `autocrlf=true` rewrote 2175 files to CRLF: the
+# first `cargo test` on a Windows runner failed on a groundtruth file (#1438),
+# and the `.sh` scripts would not have run. (Commit new text files with LF.)
+* -text
+
 # GitHub Linguist: the test corpora and generated snapshots are fixtures, not
 # project source. Without this they dwarf the actual code and GitHub reports the
 # repo as ~87% HTML / LaTeX. Marking them vendored/generated excludes them from

@@ -124,16 +124,16 @@ jobs:
 
       - name: Set up QEMU (foreign-arch stages and smoke tests)
         if: matrix.platform == 'linux/s390x'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: s390x
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GitHub Container Registry
         if: inputs.publish
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -141,7 +141,7 @@ jobs:
 
       - name: Extract metadata labels for CPU serve image
         id: meta_serve
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.SERVE_IMAGE }}
           labels: |
@@ -152,7 +152,7 @@ jobs:
 
       - name: Extract metadata labels for CPU CLI image
         id: meta_cli
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.CLI_IMAGE }}
           labels: |
@@ -162,7 +162,7 @@ jobs:
             org.opencontainers.image.vendor=docling-project
 
       - name: Build local CPU serve image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -175,7 +175,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=docling-rs-serve-${{ matrix.platform_slug }}
 
       - name: Build local CPU CLI image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -246,7 +246,7 @@ jobs:
       - name: Build and push CPU serve image by digest
         id: build_serve
         if: inputs.publish
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -260,7 +260,7 @@ jobs:
       - name: Build and push CPU CLI image by digest
         id: build_cli
         if: inputs.publish
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -328,18 +328,18 @@ jobs:
           merge-multiple: true
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: |
             ${{ env.REGISTRY }}/${{ env.SERVE_IMAGE }}
@@ -485,12 +485,12 @@ jobs:
           df -h
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GitHub Container Registry
         # Only log in when publishing (dispatch may opt out)
         if: inputs.publish
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -499,7 +499,7 @@ jobs:
       # CUDA images are tagged exactly like the CPU ones: version tags plus :latest on a release.
       - name: Extract metadata for CUDA serve image
         id: meta_cuda_serve
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.SERVE_CUDA_IMAGE }}
           flavor: |
@@ -518,7 +518,7 @@ jobs:
 
       - name: Extract metadata for CUDA CLI image
         id: meta_cuda_cli
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.CLI_CUDA_IMAGE }}
           flavor: |
@@ -539,7 +539,7 @@ jobs:
       # Local builds & smoke tests (runs on all events including PRs)
       # ------------------------------------------------------------------------
       - name: Build local CUDA CLI image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -552,7 +552,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=docling-rs-serve-cuda-linux-amd64
 
       - name: Build local CUDA serve image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -642,7 +642,7 @@ jobs:
       - name: Push CUDA serve image to GHCR
         if: inputs.publish
         id: build_cuda_serve
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -656,7 +656,7 @@ jobs:
       - name: Push CUDA CLI image to GHCR
         if: inputs.publish
         id: build_cuda_cli
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -719,11 +719,11 @@ jobs:
           df -h
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GitHub Container Registry
         if: inputs.publish
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -731,7 +731,7 @@ jobs:
 
       - name: Extract metadata labels for the RAG image
         id: meta_rag
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.RAG_IMAGE }}
           labels: |
@@ -741,7 +741,7 @@ jobs:
             org.opencontainers.image.vendor=docling-project
 
       - name: Build local RAG image for smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -774,7 +774,7 @@ jobs:
       - name: Build and push the RAG image by digest
         id: build_rag
         if: inputs.publish
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
@@ -821,18 +821,18 @@ jobs:
           merge-multiple: true
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Extract metadata (tags) for the RAG image
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.RAG_IMAGE }}
           flavor: |
@@ -903,10 +903,10 @@ jobs:
           df -h
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -914,7 +914,7 @@ jobs:
 
       - name: Extract metadata for the RAG CUDA image
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.RAG_CUDA_IMAGE }}
           flavor: |
@@ -933,7 +933,7 @@ jobs:
 
       - name: Build and push the RAG CUDA image
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: crates/docling-serve/Dockerfile
