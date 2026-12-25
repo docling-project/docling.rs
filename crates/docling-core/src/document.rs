@@ -341,6 +341,17 @@ pub enum NoticeKind {
     /// or hOCR size is over the image cap); the other pages convert. The
     /// page keeps its number, so the pages after it keep theirs.
     PageSkipped { page_no: usize },
+    /// The input was not what its name or declared format said (#556,
+    /// #1432): the declared format's reader refused it, and it converted as
+    /// the format its bytes name — a `.pdf` that is really HTML. The
+    /// document is whole; the notice says the name was wrong. It is not a
+    /// conversion error, so it leaves the status `Success`.
+    ConvertedAsContent {
+        /// The declared format (`InputFormat::as_str`, e.g. `"pdf"`).
+        declared: &'static str,
+        /// The format it converted as.
+        detected: &'static str,
+    },
     /// A model the conversion needed is installed but would not load, and
     /// the stage `stage` took its fallback (#1431: `table_structure` — a
     /// TableFormer that failed to load, the tables reconstructed
@@ -355,6 +366,20 @@ impl Notice {
         Notice {
             kind: NoticeKind::PageSkipped { page_no },
             message: format!("Page {page_no} failed to parse: {}", reason.into()),
+        }
+    }
+
+    /// A [`NoticeKind::ConvertedAsContent`] notice for the input `name`.
+    pub fn converted_as_content(
+        name: &str,
+        declared: &'static str,
+        detected: &'static str,
+    ) -> Self {
+        Notice {
+            kind: NoticeKind::ConvertedAsContent { declared, detected },
+            message: format!(
+                "{name}: not a valid {declared} file; converted as {detected} (its content)"
+            ),
         }
     }
 

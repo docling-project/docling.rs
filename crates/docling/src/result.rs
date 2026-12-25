@@ -82,6 +82,11 @@ impl ErrorItem {
             }
             // docling's component for a model stage (#1431).
             docling_core::NoticeKind::ModelUnavailable { stage } => ("model", stage, None),
+            // Not recorded as an error by the converter (the document is
+            // whole), but a caller may still list it with the others.
+            docling_core::NoticeKind::ConvertedAsContent { .. } => {
+                ("document_backend", "format", None)
+            }
         };
         ErrorItem {
             component_type: component.into(),
@@ -153,6 +158,16 @@ pub struct ConversionResult {
 }
 
 impl ConversionResult {
+    /// The notice when the input converted as its content's format rather
+    /// than the declared one (#1432: a `.pdf` that is really HTML) — the
+    /// line the CLI warns with. `None` for an input that was what it said.
+    pub fn converted_as_content(&self) -> Option<&docling_core::Notice> {
+        self.document
+            .notices
+            .iter()
+            .find(|n| matches!(n.kind, docling_core::NoticeKind::ConvertedAsContent { .. }))
+    }
+
     /// The 1-based numbers of the pages that produced no text (#1405) — a
     /// blank page, or a scan OCR could not read. The status stays
     /// `Success` unless the converter was asked to
