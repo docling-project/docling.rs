@@ -988,6 +988,15 @@ impl<'a> Lowering<'a> {
                 });
                 self.move_to_layer(start, layer);
             }
+            // A backend's fact graph (XBRL) is a node of its own, which
+            // Markdown marks and the JSON export writes back.
+            TreeKind::KeyValueGraph { cells, links } if self.flavor != Flavor::Docling => {
+                self.nodes.push(Node::KeyValueGraph {
+                    cells: cells.clone(),
+                    links: links.clone(),
+                });
+                self.move_to_layer(start, layer);
+            }
             // The reader has no node for a field region or a key-value
             // graph.
             TreeKind::FieldRegion { .. } | TreeKind::KeyValueGraph { .. } => {}

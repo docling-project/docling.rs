@@ -385,8 +385,8 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
   - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
-    USPTO, LaTeX, WebVTT, YouTube, calendar, RIS: the backend builds its
-    tree and
+    USPTO, LaTeX, XBRL, WebVTT, YouTube, calendar, RIS: the backend builds
+    its tree and
     nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
     (`doc.nodes` on entry holds only the `PageInfo` markers — the page
     list). The lowering is total (past 256 levels it writes the rest
@@ -404,9 +404,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `<signature>` picture class. Tests named
     `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
     `html.rs`) hold each to its flat walk.
-  - **own nodes still** — XBRL (its runs' spacing as upstream's
-    groundtruth prints it: a superscript glued to its word, no space
-    before a colon), the DocLang reader.
+  - **own nodes still** — the DocLang reader.
   `backend/tree_parity.rs` holds the distance between the nodes a backend
   builds itself and the lowering — what switching it would change: every
   tree-bearing fixture's node-reading exports, rendered both ways, with

@@ -163,9 +163,15 @@ pub(crate) fn convert_xbrl(
     // A block too deep for the DOM walk has no tree: then the JSON, like the
     // other exports, comes from the flat nodes.
     if blocks.iter().all(Option::is_some) {
-        let (tree, redirects) = assemble_tree(title, blocks.into_iter().flatten().collect(), graph);
-        redirect_cell_text(&mut doc.nodes, &redirects);
-        doc.tree = Some(tree);
+        // The document is the assembled tree; its nodes are the tree's
+        // lowering (#1426), as each block's were its own tree's.
+        doc.tree = Some(assemble_tree(
+            title,
+            blocks.into_iter().flatten().collect(),
+            graph,
+        ));
+        doc.nodes.clear();
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Html);
     }
     Ok(doc)
 }
@@ -293,54 +299,6 @@ fn fact_graph(filing: &Filing, taxonomy: &Taxonomy) -> Option<(Vec<GraphCell>, V
     (!graph.cells.is_empty() && !graph.links.is_empty()).then_some((graph.cells, graph.links))
 }
 
-/// A rich table cell concatenate left pointing at another cell's group: the
-/// table (by document order), the cell and the cell whose group it shows.
-struct Redirect {
-    table: usize,
-    cell: (usize, usize),
-    shows: (usize, usize),
-}
-
-/// docling's Markdown renders a rich cell from the group it references, so a
-/// redirected cell shows the other cell's content. Apply that to the flat
-/// tables' Markdown grid.
-fn redirect_cell_text(nodes: &mut [Node], redirects: &[Redirect]) {
-    if redirects.is_empty() {
-        return;
-    }
-    fn tables<'a>(nodes: &'a mut [Node], out: &mut Vec<&'a mut docling_core::Table>) {
-        for node in nodes {
-            match node {
-                Node::Table(table) => out.push(table),
-                Node::Group { children, .. } => tables(children, out),
-                _ => {}
-            }
-        }
-    }
-    let mut found = Vec::new();
-    tables(nodes, &mut found);
-    let mut by_table: HashMap<usize, Vec<&Redirect>> = HashMap::new();
-    for r in redirects {
-        by_table.entry(r.table).or_default().push(r);
-    }
-    for (index, table) in found.into_iter().enumerate() {
-        let Some(list) = by_table.get(&index) else {
-            continue;
-        };
-        let before = table.rows.clone();
-        for r in list {
-            let text = before.get(r.shows.0).and_then(|row| row.get(r.shows.1));
-            let slot = table
-                .rows
-                .get_mut(r.cell.0)
-                .and_then(|row| row.get_mut(r.cell.1));
-            if let (Some(text), Some(slot)) = (text, slot) {
-                *slot = text.clone();
-            }
-        }
-    }
-}
-
 /// docling's document: the title, each text block's items, the fact graph —
 /// numbered as `DoclingDocument.concatenate` numbers them, in traversal
 /// order, with its one quirk reproduced. Concatenating re-points a rich
@@ -354,8 +312,14 @@ fn assemble_tree(
     title: String,
     blocks: Vec<ItemTree>,
     graph: Option<(Vec<GraphCell>, Vec<GraphLink>)>,
-) -> (ItemTree, Vec<Redirect>) {
-    let mut tree = ItemTree::default();
+) -> ItemTree {
+    // The blocks' runs carry their own whitespace (schema 1.11.0), as the
+    // HTML backend's trees do: without the flag the JSON export padded each
+    // run as a legacy document's (`'- '` became `'-  '`).
+    let mut tree = ItemTree {
+        inline_whitespace: true,
+        ..ItemTree::default()
+    };
     tree.add(
         None,
         None,
@@ -394,17 +358,13 @@ fn assemble_tree(
     let groups: Vec<usize> = (0..tree.items.len())
         .filter(|&id| matches!(tree.items[id].kind, TreeKind::Group { .. }))
         .collect();
-    let mut redirects = Vec::new();
-    let mut table_index = 0;
     for table in 0..tree.items.len() {
         let TreeKind::Table { rich_cells, .. } = &tree.items[table].kind else {
             continue;
         };
-        table_index += 1;
         if rich_cells.is_empty() {
             continue;
         }
-        let owners: Vec<(usize, usize, usize)> = rich_cells.clone();
         let mut refs: Vec<Option<usize>> =
             rich_cells.iter().map(|&(_, _, g)| old_index[g]).collect();
         for child in tree.items[table].children.clone() {
@@ -423,20 +383,8 @@ fn assemble_tree(
                 cell.2 = group;
             }
         }
-        for &(row, col, group) in rich_cells.iter() {
-            if let Some(&(r, c, _)) = owners
-                .iter()
-                .find(|o| o.2 == group && (o.0, o.1) != (row, col))
-            {
-                redirects.push(Redirect {
-                    table: table_index - 1,
-                    cell: (row, col),
-                    shows: (r, c),
-                });
-            }
-        }
     }
-    (tree, redirects)
+    tree
 }
 
 /// One fact, from an instance's top-level item or an inline report's

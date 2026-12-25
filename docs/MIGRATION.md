@@ -1204,8 +1204,9 @@ converted once more as that format with a warning.
 #### XBRL
 
 **Backend:** `xbrl.rs` + `xbrl_dts.rs`\
-**Status:** **2/2 Markdown exact**; JSON: **the key-value graphs of 2/2 identical** to upstream's groundtruth cell for cell (with docling#4483 and #4568 below), the items 8 (`mlac-20251231`) and 1 (`grve_10q_htm`) text-block runs short of identical — a run's trailing boundary space inside a bold cell (`-  ` for `- `) — vs upstream groundtruth (the upstream test passes the fixture's `*-taxonomy` dir)
+**Status:** **2/2 Markdown exact and 2/2 JSON identical** to upstream's committed groundtruth (the two instances; #1426 — before it the items were 8 and 1 text-block runs short, a run's trailing boundary space, and one table of `grve_10q_htm` printed two header cells crossed); the live sweep is in §2
 
+- #1426: the document is the assembled item tree, and the nodes Markdown, LaTeX, Typst, plain text and the chunks read are lowered from it — the title, every text block and the fact graph. Two things moved with it, both to upstream's groundtruth: the assembled tree declares the runs' own whitespace as the blocks' trees did (the JSON export padded each run as a legacy document's, `'- '` → `'-  '`, 9 runs), and a rich cell prints the group its reference names after `concatenate`'s re-pointing, where a separate emulation over the flat tables crossed two header cells of `grve_10q_htm` the other way
 - docling's `XbrlDocumentBackend` without arelle (#466):
   - dei facts → title
   - `textBlockItemType` facts (typed from the taxonomy schema, `…TextBlock`/markup by shape when it is out of reach) → HTML, each block converted with `infer_furniture=False, add_title=False` and merged the way `DoclingDocument.concatenate` numbers items (traversal order, its rich-cell ref quirk included)
