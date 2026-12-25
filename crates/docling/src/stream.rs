@@ -240,14 +240,7 @@ fn produce(
         // The stream's progress events (#783): the converter's
         // callbacks, as document 1, bracketing the page walk below.
         let reporter = std::sync::Arc::new(converter.reporter(1, &source.name, None));
-        return pdf::run_pdf(
-            converter.stream_settings(),
-            &source,
-            options,
-            emit,
-            &reporter,
-            slot,
-        );
+        return pdf::run_pdf(&converter, &source, options, emit, &reporter, slot);
     }
     // Every other backend builds the whole `DoclingDocument` synchronously, so
     // there is no latency to stream away; serialize it through the same chunk
