@@ -102,6 +102,22 @@ jobs:
             exit 1
           fi
 
+      # A tag or a branch of someone else's action can be moved to other code
+      # after review; a commit SHA cannot (#1438). GitHub's own `actions/*`
+      # stay on their major tags. To update one: put the release's commit SHA
+      # after the `@` and its version in the trailing comment.
+      - name: Third-party actions are pinned by commit SHA
+        shell: bash
+        run: |
+          bad=$(grep -rnE "^\s*(- )?uses:" .github/workflows \
+            | grep -vE "uses: +(actions/|\./)" \
+            | grep -vE "uses: +[^@ ]+@[0-9a-f]{40}( |$)" || true)
+          if [ -n "$bad" ]; then
+            echo "::error::third-party actions must be pinned by a 40-character commit SHA:"
+            echo "$bad"
+            exit 1
+          fi
+
       - name: Internal dependencies pinned exactly (lockstep releases)
         run: scripts/ci/test_internal_pins.sh
 
@@ -199,6 +215,47 @@ jobs:
           rm -rf target/debug/examples target/debug/incremental \
                  target/release/examples target/release/incremental
           find target/debug target/release -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
+
+  # The same library tests on Windows (#1438). Everything above runs on
+  # Linux; Windows only compiled the GPU feature matrix (`ep-features`), so a
+  # path separator, a CRLF or a `\\?\` prefix in the converters first showed
+  # up on a user's machine. `--lib` of the two crates that hold the
+  # declarative backends and the serializers: no models, and the unit tests
+  # are where path and line-ending handling lives. The integration suites
+  # stay Linux-only for now — they compare against expected files and have
+  # not been held to Windows.
+  test-windows:
+    name: test (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ~/AppData/Local/ort.pyke.io
+          key: ${{ runner.os }}-cargo-v2-test-windows-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v2-test-windows-
+
+      - name: Test docling-core and docling (lib)
+        shell: bash
+        run: scripts/ci/cargo_retry_ort.sh cargo test -p docling-core -p docling --lib --locked
+
+      - name: Trim target before cache save
+        if: always()
+        shell: bash
+        run: |
+          rm -rf target/debug/examples target/debug/incremental
+          find target/debug -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
 
   # The feature-sliced builds are tested, not only checked (#1428): the `wasm`
   # and `s390x` jobs `cargo check` them, which compiles no test — so a test
