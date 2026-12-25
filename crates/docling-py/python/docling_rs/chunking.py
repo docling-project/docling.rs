@@ -50,9 +50,8 @@ import html
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterator, List, Optional
-
 from pathlib import Path
+from typing import Any, Iterator, List, Optional
 
 from . import models
 from ._native import chunk_document as _chunk_document

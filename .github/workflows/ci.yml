@@ -43,6 +43,9 @@ env:
   # a new toolchain fail CI on otherwise-unrelated commits. Bump this manually
   # (and fix any new findings in the same PR) when you want to adopt a newer one.
   LINT_TOOLCHAIN: "1.96.0"
+  # Ruff for the Python packages (crates/docling-py/ruff.toml), pinned for the
+  # same reason: a new release adds and changes rules.
+  RUFF_VERSION: "0.17.8"
 
 jobs:
   lint:
@@ -134,6 +137,21 @@ jobs:
           rm -rf target/debug/examples target/debug/incremental \
                  target/release/examples target/release/incremental
           find target/debug target/release -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
+
+  # The Python side — the `docling_rs` wheel with its MarkItDown, Marker and
+  # MinerU facades and framework integrations, the standalone LangChain,
+  # LlamaIndex and MCP packages, their tests and examples — is not compiled by
+  # any job here, so nothing caught an undefined name or a dead import before
+  # a release built the wheels. Rules and scope: crates/docling-py/ruff.toml.
+  # pipx is preinstalled on the runner; no marketplace action (see `lint`).
+  python-lint:
+    name: ruff (Python packages)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ruff
+        run: pipx run "ruff==${{ env.RUFF_VERSION }}" check --output-format github crates/docling-py
 
   test:
     name: test (stable)
