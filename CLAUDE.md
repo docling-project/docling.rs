@@ -401,6 +401,12 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   that looks ahead across nodes in a new way needs that rule taught;
   `tree_parity.rs::an_export_from_owed_nodes_is_the_export_from_the_list`
   holds every writer to the list at one node a piece.
+  A docling JSON *input* is a tree too (#1448): `tree_json::tree_from_json`
+  is the inverse of the JSON export's tree writer, strict — what it reads,
+  `write_tree` writes back (`tree_parity.rs` holds that on every JSON file
+  of the corpora), and a file it refuses goes to the flat walk in
+  `docling_json.rs`. A field `write_tree` learns to write is one the
+  reader must learn to read, or every file carrying it falls back.
   `ItemTree::flavor` says what the nodes keep beyond docling's model:
   `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
   `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to
