@@ -2525,7 +2525,9 @@ an item tree — where the JSON, HTML, Pandoc and DocLang exports read the
 tree's copy of the table, and used to keep printing the old text — the
 changed cell texts are written into that copy when one of them runs; an
 edited rich cell (a list, several paragraphs, a picture) becomes the plain
-cell of the new text in both.
+cell of the new text in both. A box set with `set_cell_bbox` is carried
+over the same way (#1427) and shows in the JSON's `table_cells`, the cell's
+span and header roles unchanged.
 
 **Content layers** (#499, #599). The HTML and Markdown exports render the
 `body` layer by default, so page headers and footers (`furniture`),
