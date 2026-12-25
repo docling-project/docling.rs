@@ -125,6 +125,15 @@ jobs:
         shell: bash
         run: scripts/ci/cargo_retry_ort.sh cargo clippy --workspace --all-targets -- -D warnings
 
+      # `clippy::string_slice` flags every `&s[a..b]` of a `str` — the class
+      # of the UTF-8 boundary panics (#1421). Too many sites are fine to deny
+      # it, so its count per file is held to scripts/ci/string_slice_baseline.tsv
+      # in both directions (#1441): a new slice gets a look, a removed one
+      # lowers the baseline. Record a move with `--write`.
+      - name: str slices held to the baseline (clippy::string_slice)
+        shell: bash
+        run: scripts/ci/string_slice_ratchet.py
+
       # actions/cache saves target/ in its post-step, i.e. after this runs:
       # drop what is cheap to recreate (incremental data shouldn't exist with
       # CARGO_INCREMENTAL=0; examples and final bin-crate executables relink

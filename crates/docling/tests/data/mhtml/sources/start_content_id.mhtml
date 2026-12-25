@@ -1,0 +1,51 @@
+From: <Saved by a browser>
+Snapshot-Content-Location: https://example.com/report/index.html
+Subject: Quarterly report
+Date: Mon, 2 Nov 2026 10:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="----=_Part_7f3a";
+	start="<root.page@example.com>"
+
+This is a multi-part message in MIME format.
+
+------=_Part_7f3a
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+Content-ID: <frame.sidebar@example.com>
+Content-Location: https://example.com/report/sidebar.html
+
+<html><body><p>Sidebar frame =E2=80=94 not the start part.</p></body></html>
+
+------=_Part_7f3a
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+Content-ID: <root.page@example.com>
+Content-Location: https://example.com/report/index.html
+
+<html><head><title>Quarterly report</title></head><body>
+<h1>Quarterly report</h1>
+<p>The <code>start</code> parameter names this part; the images below are =
+referenced by <code>cid:</code> and by location.</p>
+<p><img src=3D"cid:chart.red@example.com" alt=3D"Red chart"></p>
+<p><img src=3D"images/blue.png" alt=3D"Blue chart"></p>
+<table><tr><th>Region</th><th>Revenue</th></tr><tr><td>North</td><td>12</td></tr></table>
+</body></html>
+
+------=_Part_7f3a
+Content-Type: image/png; name="red.png"
+Content-Transfer-Encoding: base64
+Content-ID: <chart.red@example.com>
+Content-Disposition: inline; filename="red.png"
+
+iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGO4IycHRAwQCgAhpgRhTxp8CQAAAABJRU5ErkJggg==
+
+------=_Part_7f3a
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://example.com/report/images/blue.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGOQk7sDRAwQCgAbtgRhi9/FKQAAAABJRU5ErkJggg==
+
+------=_Part_7f3a--
