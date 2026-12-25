@@ -598,9 +598,12 @@ fn render_one(node: &Node, list_level: usize, inline: bool, parts: &mut Vec<Stri
         // the `- [x]` marker is Markdown-only.
         Node::CheckboxItem { text, .. } => push(parts, inline_md(text)),
         Node::Code { text, .. } => {
-            let raw = unescape_text(text);
+            // A code node's text is the code as it is — never Markdown —
+            // so nothing is unescaped: `&amp;` in a listing is those five
+            // characters (it was decoded to `&`).
+            let raw = text.as_str();
             if inline {
-                push(parts, code_inline(&raw));
+                push(parts, code_inline(raw));
             } else {
                 push(
                     parts,

@@ -394,18 +394,21 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `docx.rs` (styles, numbering, run text, markers) are shared by
     `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. The generic XML
     reader (`jats::convert_generic`) lowers a tree it does not attach.
-  - **one walk, flat walk kept** — Markdown (default mode, no raw HTML),
-    HTML. Markdown's flat events still serve `strict` and documents with
-    raw HTML. HTML's walk (`html.rs`) renders a table cell's text for the
-    tree (`parse_table`) and reads HTML spliced into a document without a
-    tree — a feed item, an email body, Markdown's raw HTML
-    (`convert_html_flat`, `append_fragment`); routing those through the
-    tree loses a linked list item's code span and Markdown's
-    `<signature>` picture class. Tests named
+  - **one walk, flat walk kept** — Markdown, HTML. Markdown's default
+    mode is its tree whatever the document (a raw HTML block makes it the
+    HTML backend's tree over docling's detour, lowered in the HTML
+    flavor); its flat events serve `strict` alone — a rendering with no
+    form in the tree — and a document no tree could be built for. HTML's
+    walk (`html.rs`) renders a table cell's text for the tree
+    (`parse_table`) and reads HTML that has no tree: a page past the
+    depth cap, and a fragment spliced into a treeless document — a feed
+    item, an email body, strict Markdown's raw HTML (`convert_html_flat`,
+    `append_fragment`). Tests named
     `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
     `html.rs`) hold each to its flat walk.
-  `backend/tree_parity.rs` holds the distance between the nodes a backend
-  builds itself and the lowering — what switching it would change: every
+  `backend/tree_parity.rs` holds the distance between a document's nodes
+  and its tree's lowering — zero since every backend takes its nodes from
+  its tree; a line is a backend that drifted: every
   tree-bearing fixture's node-reading exports, rendered both ways, with
   the ones that differ listed in
   `crates/docling/tests/data/tree_parity.tsv` — a ratchet both

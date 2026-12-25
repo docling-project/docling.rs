@@ -1462,15 +1462,25 @@ impl MarkdownBackend {
         // backend's over docling's detour and that backend still has two
         // walks; and when no tree could be built at all.
         let built = super::md_tree::build(text, images);
-        let one_walk = one_walk && !self.strict && built.as_ref().is_some_and(|b| b.markdown);
+        let detour = built.as_ref().is_some_and(|b| !b.markdown);
+        let one_walk = one_walk && !self.strict && built.is_some();
         doc.tree = built.map(|b| b.tree);
+        if let (true, Some(tree)) = (detour && one_walk, doc.tree.as_mut()) {
+            // The detour's tree is the HTML backend's: lowered as a page's.
+            tree.flavor = TreeFlavor::Html;
+        }
         if one_walk {
             // Straight from the tree ([`super::tree_lower`]); a tree it
             // does not read is left to the flat walk.
+            let flavor = if detour {
+                TreeFlavor::Html
+            } else {
+                TreeFlavor::Markdown
+            };
             let lowered = doc
                 .tree
                 .as_ref()
-                .and_then(|tree| super::tree_lower::nodes(tree, TreeFlavor::Markdown));
+                .and_then(|tree| super::tree_lower::nodes(tree, flavor));
             if let Some(nodes) = lowered {
                 doc.nodes = nodes;
                 return Ok(doc);
@@ -2748,13 +2758,15 @@ mod tests {
             strict.export_to_markdown(),
             "**[bold link](https://e.org/y)**\n"
         );
+        // A document with a raw HTML block is the HTML backend's tree over
+        // docling's detour, lowered as an HTML page's is.
         let with_html = backend(false)
             .convert(&src(&format!("{md}\n<div>raw</div>\n")))
             .unwrap();
         assert!(
             with_html
                 .export_to_markdown()
-                .starts_with("**[bold link](https://e.org/y)**"),
+                .starts_with("[**bold link**](https://e.org/y)"),
             "{}",
             with_html.export_to_markdown()
         );

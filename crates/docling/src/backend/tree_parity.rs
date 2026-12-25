@@ -19,16 +19,13 @@
 //! a new difference fails (the two descriptions drifted), and so does one
 //! that went away (record the progress: `DOCLING_RS_REGEN=1`).
 //!
-//! A line is a backend that still builds nodes of its own (XBRL, LaTeX,
-//! the DocLang reader, Markdown's and HTML's flat walks where they still
-//! run): what taking them from the tree would change. A backend that builds
-//! only its tree — its nodes are the lowering — does not appear.
-//!
-//! A difference is not always a bug of the built nodes: some are gaps of
-//! the lowering (a block inside an AsciiDoc list item, a LaTeX item's
-//! continuation), some are a backend's convention (a calendar's text
-//! printed unescaped). And agreeing on every fixture is not enough to
-//! switch — the backend's unit tests cover constructs the fixtures do not.
+//! The list is empty: every backend with a tree takes its nodes from it
+//! (the lowering is the conversion), so a line that appears is a backend
+//! whose nodes drifted from its tree — a new builder of nodes beside a
+//! tree, or a lowering that stopped reading what the tree holds. It went
+//! from 138 fixtures of 280 to none as the backends switched (#1426).
+//! Agreeing on every fixture was never enough to switch one — a backend's
+//! unit tests cover constructs the fixtures do not.
 //!
 //! To work on a line: `TREE_PARITY_ONLY=<part of format/file>` keeps the
 //! run to the fixtures that match (and skips the comparison with the list),

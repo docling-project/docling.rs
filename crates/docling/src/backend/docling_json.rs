@@ -1448,7 +1448,58 @@ fn list_group(
         });
         first = false;
         for s in &sub[lead..] {
-            walk(s, root, level.saturating_add(1), doc, g);
+            item_child(s, root, level, doc, g);
+        }
+    }
+}
+
+/// A list item's child after its own line. A text, a footnote or an inline
+/// group is a block of the item — docling-core 2.109's list serializer
+/// writes it after a blank line at the item's content column
+/// ([`Node::ListText`] with `item_child`); it printed after the list, at
+/// the margin. Anything else (a nested list, a table, a picture) is walked
+/// one level deeper, as before. A child on a layer of its own stays on it.
+fn item_child(
+    reference: &Value,
+    root: &Value,
+    level: u8,
+    doc: &mut DoclingDocument,
+    g: &mut WalkGuard,
+) {
+    let kind = ref_kind(reference);
+    let item = resolve(reference, root);
+    let plain = kind.starts_with("#/texts/")
+        && item.is_some_and(|it| {
+            matches!(
+                it["label"].as_str(),
+                Some("text" | "paragraph" | "footnote")
+            )
+        });
+    let body_layer =
+        item.is_some_and(|it| matches!(it["content_layer"].as_str(), None | Some("body")));
+    if !(body_layer && (plain || leading_inline(reference, root))) {
+        walk(reference, root, level.saturating_add(1), doc, g);
+        return;
+    }
+    if g.depth >= MAX_DEPTH || !g.seen.insert(kind.to_string()) {
+        return;
+    }
+    let text = match item {
+        Some(it) if plain => formatted_text(it),
+        _ => inline_text(reference, root, 0).trim().to_string(),
+    };
+    if !text.is_empty() {
+        doc.push(Node::ListText {
+            level,
+            text,
+            glue: false,
+            item_child: true,
+        });
+    }
+    if plain {
+        let children = item.and_then(|it| it["children"].as_array());
+        for c in children.into_iter().flatten() {
+            walk(c, root, level.saturating_add(1), doc, g);
         }
     }
 }

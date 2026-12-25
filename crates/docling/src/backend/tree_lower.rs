@@ -989,7 +989,30 @@ impl<'a> Lowering<'a> {
                 if let Node::Chart { location, .. } = &mut picture {
                     *location = prov.as_ref().and_then(|p| p.2);
                 }
+                let stands_for = match (&picture, &item.kind) {
+                    // An HTML `<signature>` / `<stamp>`: a picture standing
+                    // for the element, which docling's Markdown names after
+                    // the placeholder (`<!-- image -->`, then `Signature`).
+                    (
+                        Node::Picture { image: None, .. },
+                        TreeKind::Picture {
+                            classification: Some(class),
+                            confidence: None,
+                            ..
+                        },
+                    ) if self.flavor == Flavor::Html => {
+                        let mut name = class.replace('_', " ");
+                        if let Some(first) = name.get_mut(..1) {
+                            first.make_ascii_uppercase();
+                        }
+                        Some(name)
+                    }
+                    _ => None,
+                };
                 self.nodes.push(picture);
+                if let Some(text) = stands_for {
+                    self.nodes.push(Node::Paragraph { text });
+                }
                 // A picture's footnotes as standalone `footnote` items
                 // after it: the flat node carries no list of its own.
                 self.push_footnotes(id);
@@ -1311,7 +1334,9 @@ impl<'a> Lowering<'a> {
             // A child on a layer of its own (a comment on the notes layer)
             // is not a block of the item: it stays on its layer.
             let own_layer = self.tree.items[s].layer.is_some();
-            if self.item_blocks() && !own_layer && (plain_text || self.is_inline_group(s)) {
+            // The reader prints an item's blocks too (docling-core 2.109).
+            let blocks = self.item_blocks() || self.flavor == Flavor::Docling;
+            if blocks && !own_layer && (plain_text || self.is_inline_group(s)) {
                 if std::mem::replace(&mut self.seen[s], true) {
                     continue;
                 }
