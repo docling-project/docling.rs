@@ -318,6 +318,7 @@ fn an_undecryptable_scheme_is_typed_as_not_needing_a_password() {
 /// reader's own message (docling's) unchanged. `Pipeline::new()` loads no
 /// models and the password check runs before any page is rendered, so this
 /// needs no `.models/`.
+#[cfg(feature = "pdf")] // the full pipeline and the text-layer path (#1428)
 #[test]
 fn an_encrypted_pdf_is_typed_through_the_converter() {
     let pdf = Path::new(env!("CARGO_MANIFEST_DIR"))

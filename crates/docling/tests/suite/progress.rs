@@ -94,6 +94,7 @@ fn assert_brackets(events: &[ProgressEvent], index: usize, name: &str, status: C
 /// The issue's first case: a 3-page PDF with `pages=2-3` yields a start
 /// event, two page events reaching 2/2 and a completion event. The page
 /// numbers are the source document's.
+#[cfg(feature = "pdf")] // the page pipeline; the `pdf-text` path differs (#1428)
 #[test]
 fn a_page_window_reports_its_pages_and_reaches_the_total() {
     let (callback, seen) = recorder();
@@ -121,6 +122,7 @@ fn a_page_window_reports_its_pages_and_reaches_the_total() {
 /// The issue's second case: with a tiny `document_timeout` the pages the
 /// budget cut off arrive with `success=false`, in page order, and the count
 /// still reaches the total; the document completes as a partial success.
+#[cfg(feature = "pdf")] // the page pipeline; the `pdf-text` path differs (#1428)
 #[test]
 fn cut_off_pages_are_reported_as_failed_so_the_count_reaches_the_total() {
     let (callback, seen) = recorder();
@@ -146,6 +148,7 @@ fn cut_off_pages_are_reported_as_failed_so_the_count_reaches_the_total() {
 
 /// A window plus a spent budget: only the window's pages are failed, with
 /// the window's numbering and total.
+#[cfg(feature = "pdf")] // the page pipeline; the `pdf-text` path differs (#1428)
 #[test]
 fn cut_off_pages_keep_the_window_numbering() {
     let (callback, seen) = recorder();
@@ -162,6 +165,7 @@ fn cut_off_pages_keep_the_window_numbering() {
 
 /// The streaming conversion reports the same sequence, the completion
 /// after the last chunk.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn the_streaming_conversion_reports_the_same_events() {
     let (callback, seen) = recorder();
@@ -239,6 +243,7 @@ fn per_call_callback_index_and_the_declarative_and_failed_cases() {
 }
 
 /// A callback that panics does not fail the conversion.
+#[cfg(any(feature = "pdf", feature = "pdf-text"))] // converts a PDF (#1428)
 #[test]
 fn a_panicking_callback_is_contained() {
     let bad: ProgressCallback = Arc::new(|e| {

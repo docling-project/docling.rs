@@ -292,6 +292,7 @@ fn text_clip(dir: &std::path::Path, seconds: u32) -> Option<(PathBuf, Option<&'s
 
 /// A sampled video frame is a picture like any other: the text drawn into a
 /// generated clip comes back on its frame. Needs ffmpeg with `drawtext`.
+#[cfg(feature = "asr")] // `docling::video` (#1428)
 #[test]
 fn video_frames_are_read_too() {
     if !ocr_models_ready() || !docling::video::ffmpeg_available() {
@@ -324,6 +325,7 @@ fn video_frames_are_read_too() {
 /// with `keep_picture_images(false)` no frame reaches the document with
 /// its bytes, the OCR text still does; `video_frame_dedupe` collapses the
 /// re-lit second half onto the first frame, `None` keeps both.
+#[cfg(feature = "asr")] // `docling::video` (#1428)
 #[test]
 fn video_frames_stream_through_the_enrichment() {
     if !ocr_models_ready() || !docling::video::ffmpeg_available() {

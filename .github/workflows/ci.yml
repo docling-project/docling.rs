@@ -182,6 +182,47 @@ jobs:
                  target/release/examples target/release/incremental
           find target/debug target/release -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
 
+  # The feature-sliced builds are tested, not only checked (#1428): the `wasm`
+  # and `s390x` jobs `cargo check` them, which compiles no test — so a test
+  # that needs `pdf`, `vlm` or docling's JSON field order (`preserve-order`)
+  # without saying so broke `cargo test --no-default-features` unnoticed. A
+  # test target that cannot build there names its `required-features` in
+  # crates/docling/Cargo.toml; a single test carries a `cfg`. No ONNX Runtime
+  # in these builds, so the job is small.
+  no-default-features:
+    name: test (no default features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-v2-nodefault-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v2-nodefault-
+
+      - name: Test docling-core (no default features)
+        run: cargo test -p docling-core --no-default-features --lib --tests --locked
+
+      - name: Test docling (no default features)
+        run: cargo test -p docling --no-default-features --lib --tests --locked
+
+      - name: Trim target before cache save
+        if: always()
+        shell: bash
+        run: |
+          rm -rf target/debug/examples target/debug/incremental
+          find target/debug -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true
+
   # Validate the declared `rust-version` floors against the committed
   # Cargo.lock (rust-lang.org/2023/08/29/committing-lockfiles: a committed
   # lock is what makes MSRV checkable at all). Two tiers: docling-core keeps a

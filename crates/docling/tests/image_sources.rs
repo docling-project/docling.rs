@@ -202,6 +202,7 @@ fn html_local_resolves_for_a_bare_relative_file_name() {
 /// Acceptance 3: under `Remote` with `image_hosts`, a host off the list is
 /// never contacted; the same URL resolves with the host listed (the
 /// redirect rule is proven in the resolver's unit test).
+#[cfg(feature = "fetch-images")] // the remote tier fetches nothing without it (#1428)
 #[test]
 fn html_remote_honours_the_host_allow_list() {
     let dir = temp_dir("hosts");

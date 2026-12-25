@@ -270,6 +270,7 @@ fn redaction_masks_authors_and_drops_the_position() {
 /// The JSON round trip keeps the object; the streaming export opens with
 /// the same front matter as the buffered one; the option's spelling is
 /// validated with the others.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn json_round_trip_streaming_and_the_option() {
     let json = DocumentConverter::new()

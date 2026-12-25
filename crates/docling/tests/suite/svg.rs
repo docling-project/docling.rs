@@ -90,6 +90,7 @@ fn svg_without_text_says_why_it_needs_ml() {
 
 /// Streaming and buffered Markdown must agree on the text path (the same
 /// contract the generic regression suite enforces for every other format).
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn streaming_matches_buffered_text_path() {
     for src in ["sources/flowchart.svg", "sources/bar_chart.svg"] {

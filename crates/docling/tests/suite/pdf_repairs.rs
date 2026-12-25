@@ -50,6 +50,7 @@ fn convert(converter: DocumentConverter, bytes: Vec<u8>) -> docling::ConversionR
         .expect("conversion")
 }
 
+#[cfg(feature = "pdf")] // the page pipeline; the `pdf-text` path differs (#1428)
 #[test]
 fn repairs_are_reported_only_when_asked() {
     let quiet = convert(DocumentConverter::new().pdf_report_repairs(false), pdf(7));
