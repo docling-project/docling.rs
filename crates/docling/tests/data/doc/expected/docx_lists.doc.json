@@ -1150,8 +1150,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*First item*",
-      "text": "*First item*",
+      "orig": "First item",
+      "text": "First item",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },
@@ -1164,8 +1171,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*Second item*",
-      "text": "*Second item*",
+      "orig": "Second item",
+      "text": "Second item",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },
@@ -1182,8 +1196,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*Third item*",
-      "text": "*Third item*",
+      "orig": "Third item",
+      "text": "Third item",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },
@@ -1196,8 +1217,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*Sub-item A*",
-      "text": "*Sub-item A*",
+      "orig": "Sub-item A",
+      "text": "Sub-item A",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },
@@ -1210,8 +1238,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*Sub-item B*",
-      "text": "*Sub-item B*",
+      "orig": "Sub-item B",
+      "text": "Sub-item B",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },
@@ -1224,8 +1259,15 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "*Fourth item*",
-      "text": "*Fourth item*",
+      "orig": "Fourth item",
+      "text": "Fourth item",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "enumerated": false,
       "marker": "-"
     },

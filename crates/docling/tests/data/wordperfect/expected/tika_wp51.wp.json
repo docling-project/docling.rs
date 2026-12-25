@@ -18,16 +18,10 @@
     "self_ref": "#/body",
     "children": [
       {
-        "$ref": "#/texts/0"
+        "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/texts/1"
-      },
-      {
-        "$ref": "#/texts/2"
-      },
-      {
-        "$ref": "#/texts/3"
+        "$ref": "#/groups/1"
       },
       {
         "$ref": "#/texts/4"
@@ -66,74 +60,269 @@
         "$ref": "#/texts/15"
       },
       {
-        "$ref": "#/texts/16"
+        "$ref": "#/groups/2"
       },
       {
-        "$ref": "#/texts/17"
+        "$ref": "#/groups/3"
       },
       {
-        "$ref": "#/texts/18"
+        "$ref": "#/groups/4"
       },
       {
-        "$ref": "#/texts/19"
+        "$ref": "#/groups/5"
       },
       {
-        "$ref": "#/texts/20"
-      },
-      {
-        "$ref": "#/texts/21"
-      },
-      {
-        "$ref": "#/texts/22"
-      },
-      {
-        "$ref": "#/texts/23"
-      },
-      {
-        "$ref": "#/texts/24"
-      },
-      {
-        "$ref": "#/texts/25"
+        "$ref": "#/groups/6"
       },
       {
         "$ref": "#/texts/26"
       },
       {
         "$ref": "#/texts/27"
+      },
+      {
+        "$ref": "#/texts/28"
+      },
+      {
+        "$ref": "#/texts/29"
+      },
+      {
+        "$ref": "#/texts/30"
+      },
+      {
+        "$ref": "#/texts/31"
+      },
+      {
+        "$ref": "#/texts/32"
+      },
+      {
+        "$ref": "#/groups/7"
+      },
+      {
+        "$ref": "#/texts/35"
       }
     ],
     "content_layer": "body",
     "name": "_root_",
     "label": "unspecified"
   },
-  "groups": [],
+  "groups": [
+    {
+      "self_ref": "#/groups/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/0"
+        },
+        {
+          "$ref": "#/texts/1"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/3"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/16"
+        },
+        {
+          "$ref": "#/texts/17"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/3",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/18"
+        },
+        {
+          "$ref": "#/texts/19"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/4",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/20"
+        },
+        {
+          "$ref": "#/texts/21"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/5",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/22"
+        },
+        {
+          "$ref": "#/texts/23"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/6",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/24"
+        },
+        {
+          "$ref": "#/texts/25"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/7",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/33"
+        },
+        {
+          "$ref": "#/texts/34"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    }
+  ],
   "texts": [
     {
       "self_ref": "#/texts/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**REPORT TITLE:**  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.",
-      "text": "**REPORT TITLE:**  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis."
+      "orig": "REPORT TITLE:",
+      "text": "REPORT TITLE:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**STUDY TITLE:**  Western Gulf of Alaska, Transportation Systems Analysis (TR-37).",
-      "text": "**STUDY TITLE:**  Western Gulf of Alaska, Transportation Systems Analysis (TR-37)."
+      "orig": "  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.",
+      "text": "  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/2",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "STUDY TITLE:",
+      "text": "STUDY TITLE:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "  Western Gulf of Alaska, Transportation Systems Analysis (TR-37).",
+      "text": "  Western Gulf of Alaska, Transportation Systems Analysis (TR-37).",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/4",
       "parent": {
         "$ref": "#/body"
       },
@@ -145,7 +334,7 @@
       "text": "CONTRACT NUMBER(S): BLM: CT6-61; MMS: 14-12-0001-29002; Technical Report No. 37."
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/body"
       },
@@ -157,7 +346,7 @@
       "text": "SPONSORING OCS REGION: Alaska."
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/body"
       },
@@ -169,7 +358,7 @@
       "text": "APPLICABLE PLANNING AREA(S): Gulf of Alaska."
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/7",
       "parent": {
         "$ref": "#/body"
       },
@@ -181,7 +370,7 @@
       "text": "FISCAL YEAR(S) OF PROJECT FUNDING: 1979."
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/8",
       "parent": {
         "$ref": "#/body"
       },
@@ -193,7 +382,7 @@
       "text": "COMPLETION DATE OF REPORT: January 1980."
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/9",
       "parent": {
         "$ref": "#/body"
       },
@@ -205,7 +394,7 @@
       "text": "COST(S): FY 1979: $41,679; CUMULATIVE PROJECT COST: $41,679."
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },
@@ -217,7 +406,7 @@
       "text": "PROJECT MANAGER(S): P. Eakland."
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/11",
       "parent": {
         "$ref": "#/body"
       },
@@ -229,7 +418,7 @@
       "text": "AFFILIATION: Peter Eakland and Associates."
     },
     {
-      "self_ref": "#/texts/10",
+      "self_ref": "#/texts/12",
       "parent": {
         "$ref": "#/body"
       },
@@ -241,7 +430,7 @@
       "text": "ADDRESS: 3960 Reka Drive #B-2, Anchorage, Alaska  99504."
     },
     {
-      "self_ref": "#/texts/11",
+      "self_ref": "#/texts/13",
       "parent": {
         "$ref": "#/body"
       },
@@ -253,7 +442,7 @@
       "text": "PRINCIPAL INVESTIGATOR(S)*: P. Eakland, R. Joshi."
     },
     {
-      "self_ref": "#/texts/12",
+      "self_ref": "#/texts/14",
       "parent": {
         "$ref": "#/body"
       },
@@ -265,7 +454,7 @@
       "text": "KEY WORDS: Gulf of Alaska; Alaska; transportation economics; lease sale; development; scenarios; impacts; transportation; air traffic; marine traffic; forecast; Seward; Kodiak; Anchorage; Alaska Region."
     },
     {
-      "self_ref": "#/texts/13",
+      "self_ref": "#/texts/15",
       "parent": {
         "$ref": "#/body"
       },
@@ -277,67 +466,197 @@
       "text": "ACCESS NUMBER: 29002"
     },
     {
-      "self_ref": "#/texts/14",
-      "parent": {
-        "$ref": "#/body"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "orig": "**BACKGROUND:** Transportation was selected by the U.S. Department of the Interior, Bureau of Land Management (BLM, now the Minerals Management Service) as one of the principal study topics within the Alaska Outer Continental Shelf (OCS) Socioeconomic Studies Program.  The present study of transportation impacts was part of a multidisciplinary effort designed to analyze potential impacts of oil and gas development resulting from Lease Sale 46, proposed for the western Gulf of Alaska (southeast of Kodiak Island).",
-      "text": "**BACKGROUND:** Transportation was selected by the U.S. Department of the Interior, Bureau of Land Management (BLM, now the Minerals Management Service) as one of the principal study topics within the Alaska Outer Continental Shelf (OCS) Socioeconomic Studies Program.  The present study of transportation impacts was part of a multidisciplinary effort designed to analyze potential impacts of oil and gas development resulting from Lease Sale 46, proposed for the western Gulf of Alaska (southeast of Kodiak Island)."
-    },
-    {
-      "self_ref": "#/texts/15",
-      "parent": {
-        "$ref": "#/body"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "orig": "**OBJECTIVES:** (1) To evaluate impacts on transportation facilities generated from Lease Sale 46 in the western Gulf of Alaska.",
-      "text": "**OBJECTIVES:** (1) To evaluate impacts on transportation facilities generated from Lease Sale 46 in the western Gulf of Alaska."
-    },
-    {
       "self_ref": "#/texts/16",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**DESCRIPTION:** The introductory chapter provides a statement of subject matter, a general discussion of transportation facilities and services, and an overview of the methodology used to generate transportation demands and associated impacts.  Chapter 2 contains a summary of existing regional and statewide transportation systems within the study area.  Chapter 3 contains an analysis of three base cases, which includes low, medium, and high scenarios of Beaufort Sea and northern Gulf of Alaska (Lease Sale 55) lease offerings.  Five OCS cases are discussed in Chapter 4.",
-      "text": "**DESCRIPTION:** The introductory chapter provides a statement of subject matter, a general discussion of transportation facilities and services, and an overview of the methodology used to generate transportation demands and associated impacts.  Chapter 2 contains a summary of existing regional and statewide transportation systems within the study area.  Chapter 3 contains an analysis of three base cases, which includes low, medium, and high scenarios of Beaufort Sea and northern Gulf of Alaska (Lease Sale 55) lease offerings.  Five OCS cases are discussed in Chapter 4."
+      "orig": "BACKGROUND:",
+      "text": "BACKGROUND:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/17",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**SIGNIFICANT CONCLUSIONS:** Adequacy of regional and local transportation systems within the study area varies by mode, location, and time of year.  Seasonal variations occur for all existing transportation systems serving Alaska.  In the marine transportation mode, carriers at present do not experience capacity problems, even during peak demands.  Impacts may occur in the mean or high base and OCS cases in Anchorage, Kodiak, and Seward.  In the air transportation mode, Anchorage area will have a runway capacity problem.  At Kodiak, increased jet traffic to Seattle has created a need for additional facilities.  At Seward, a basic permanent structure is needed to meet air service needs.  Deregulation of air carrier and freight service to Alaska has shown an increase in service level on major routes but a constraint on fare increases only on heavily Anchorage to Seattle nonstop flights.",
-      "text": "**SIGNIFICANT CONCLUSIONS:** Adequacy of regional and local transportation systems within the study area varies by mode, location, and time of year.  Seasonal variations occur for all existing transportation systems serving Alaska.  In the marine transportation mode, carriers at present do not experience capacity problems, even during peak demands.  Impacts may occur in the mean or high base and OCS cases in Anchorage, Kodiak, and Seward.  In the air transportation mode, Anchorage area will have a runway capacity problem.  At Kodiak, increased jet traffic to Seattle has created a need for additional facilities.  At Seward, a basic permanent structure is needed to meet air service needs.  Deregulation of air carrier and freight service to Alaska has shown an increase in service level on major routes but a constraint on fare increases only on heavily Anchorage to Seattle nonstop flights."
+      "orig": " Transportation was selected by the U.S. Department of the Interior, Bureau of Land Management (BLM, now the Minerals Management Service) as one of the principal study topics within the Alaska Outer Continental Shelf (OCS) Socioeconomic Studies Program.  The present study of transportation impacts was part of a multidisciplinary effort designed to analyze potential impacts of oil and gas development resulting from Lease Sale 46, proposed for the western Gulf of Alaska (southeast of Kodiak Island).",
+      "text": " Transportation was selected by the U.S. Department of the Interior, Bureau of Land Management (BLM, now the Minerals Management Service) as one of the principal study topics within the Alaska Outer Continental Shelf (OCS) Socioeconomic Studies Program.  The present study of transportation impacts was part of a multidisciplinary effort designed to analyze potential impacts of oil and gas development resulting from Lease Sale 46, proposed for the western Gulf of Alaska (southeast of Kodiak Island).",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/18",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/3"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**STUDY RESULTS:** Existing condition of transportation systems in the study area varies by mode, location, and season.  Summer is the peak travel time when both air traffic and traffic on intercity roads increases.  For the marine mode, completion of the Trans-Alaskan Pipeline System (TAPS) created excess capacity and developed strong competition.  However, at present, carriers do not have capacity problems, even during peak demands.  For air traffic, Anchorage area needs to improve runway capacity.  One proposed solution is to divert training and general aviation activities to satellite airports.  Terminal facilities at all study area airports need improvement, including Anchorage, Kodiak, and Seward.  Deregulation of air service has initially resulted in the level of air service on major routes but constraint on fare increases only on heavily travelled Anchorage to Seattle nonstop flights.",
-      "text": "**STUDY RESULTS:** Existing condition of transportation systems in the study area varies by mode, location, and season.  Summer is the peak travel time when both air traffic and traffic on intercity roads increases.  For the marine mode, completion of the Trans-Alaskan Pipeline System (TAPS) created excess capacity and developed strong competition.  However, at present, carriers do not have capacity problems, even during peak demands.  For air traffic, Anchorage area needs to improve runway capacity.  One proposed solution is to divert training and general aviation activities to satellite airports.  Terminal facilities at all study area airports need improvement, including Anchorage, Kodiak, and Seward.  Deregulation of air service has initially resulted in the level of air service on major routes but constraint on fare increases only on heavily travelled Anchorage to Seattle nonstop flights."
+      "orig": "OBJECTIVES:",
+      "text": "OBJECTIVES:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/19",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " (1) To evaluate impacts on transportation facilities generated from Lease Sale 46 in the western Gulf of Alaska.",
+      "text": " (1) To evaluate impacts on transportation facilities generated from Lease Sale 46 in the western Gulf of Alaska.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/20",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "DESCRIPTION:",
+      "text": "DESCRIPTION:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/21",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " The introductory chapter provides a statement of subject matter, a general discussion of transportation facilities and services, and an overview of the methodology used to generate transportation demands and associated impacts.  Chapter 2 contains a summary of existing regional and statewide transportation systems within the study area.  Chapter 3 contains an analysis of three base cases, which includes low, medium, and high scenarios of Beaufort Sea and northern Gulf of Alaska (Lease Sale 55) lease offerings.  Five OCS cases are discussed in Chapter 4.",
+      "text": " The introductory chapter provides a statement of subject matter, a general discussion of transportation facilities and services, and an overview of the methodology used to generate transportation demands and associated impacts.  Chapter 2 contains a summary of existing regional and statewide transportation systems within the study area.  Chapter 3 contains an analysis of three base cases, which includes low, medium, and high scenarios of Beaufort Sea and northern Gulf of Alaska (Lease Sale 55) lease offerings.  Five OCS cases are discussed in Chapter 4.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/22",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "SIGNIFICANT CONCLUSIONS:",
+      "text": "SIGNIFICANT CONCLUSIONS:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/23",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Adequacy of regional and local transportation systems within the study area varies by mode, location, and time of year.  Seasonal variations occur for all existing transportation systems serving Alaska.  In the marine transportation mode, carriers at present do not experience capacity problems, even during peak demands.  Impacts may occur in the mean or high base and OCS cases in Anchorage, Kodiak, and Seward.  In the air transportation mode, Anchorage area will have a runway capacity problem.  At Kodiak, increased jet traffic to Seattle has created a need for additional facilities.  At Seward, a basic permanent structure is needed to meet air service needs.  Deregulation of air carrier and freight service to Alaska has shown an increase in service level on major routes but a constraint on fare increases only on heavily Anchorage to Seattle nonstop flights.",
+      "text": " Adequacy of regional and local transportation systems within the study area varies by mode, location, and time of year.  Seasonal variations occur for all existing transportation systems serving Alaska.  In the marine transportation mode, carriers at present do not experience capacity problems, even during peak demands.  Impacts may occur in the mean or high base and OCS cases in Anchorage, Kodiak, and Seward.  In the air transportation mode, Anchorage area will have a runway capacity problem.  At Kodiak, increased jet traffic to Seattle has created a need for additional facilities.  At Seward, a basic permanent structure is needed to meet air service needs.  Deregulation of air carrier and freight service to Alaska has shown an increase in service level on major routes but a constraint on fare increases only on heavily Anchorage to Seattle nonstop flights.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/24",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "STUDY RESULTS:",
+      "text": "STUDY RESULTS:",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/25",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Existing condition of transportation systems in the study area varies by mode, location, and season.  Summer is the peak travel time when both air traffic and traffic on intercity roads increases.  For the marine mode, completion of the Trans-Alaskan Pipeline System (TAPS) created excess capacity and developed strong competition.  However, at present, carriers do not have capacity problems, even during peak demands.  For air traffic, Anchorage area needs to improve runway capacity.  One proposed solution is to divert training and general aviation activities to satellite airports.  Terminal facilities at all study area airports need improvement, including Anchorage, Kodiak, and Seward.  Deregulation of air service has initially resulted in the level of air service on major routes but constraint on fare increases only on heavily travelled Anchorage to Seattle nonstop flights.",
+      "text": " Existing condition of transportation systems in the study area varies by mode, location, and season.  Summer is the peak travel time when both air traffic and traffic on intercity roads increases.  For the marine mode, completion of the Trans-Alaskan Pipeline System (TAPS) created excess capacity and developed strong competition.  However, at present, carriers do not have capacity problems, even during peak demands.  For air traffic, Anchorage area needs to improve runway capacity.  One proposed solution is to divert training and general aviation activities to satellite airports.  Terminal facilities at all study area airports need improvement, including Anchorage, Kodiak, and Seward.  Deregulation of air service has initially resulted in the level of air service on major routes but constraint on fare increases only on heavily travelled Anchorage to Seattle nonstop flights.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/26",
       "parent": {
         "$ref": "#/body"
       },
@@ -349,7 +668,7 @@
       "text": "In the mean base case, terminal impacts for the marine mode can be expected first at Kodiak and later at Anchorage.  Marine mode impacts at Seward depend upon northern Gulf of Alaska OCS transportation requirements.  For the air mode, the extent of impacts on landing facilities depends upon ability to divert training operations to feeder airports.  Passenger terminal expansion will occur in Anchorage and needs will exist in Kodiak as two new airlines will likely enter interstate service.  Air carriers will be impacted by Federal deregulation which attempts to provide greater competition.  Traffic will steadily increase on the main road leading to Seward Highway.  Congestion will occur frequently, and in 1987 the 30th highest hour can be expected to be at service level C (although service flow is stable, substantial reductions in operating speeds are possible)."
     },
     {
-      "self_ref": "#/texts/20",
+      "self_ref": "#/texts/27",
       "parent": {
         "$ref": "#/body"
       },
@@ -361,7 +680,7 @@
       "text": "In the low base case, steady population growth in Anchorage, even if development and production do not occur in preceding OCS lease sales, will justify need for improvements in marine, air and land facilities identified in the mean base case.  A demand shift of one to two years at most will occur.  The exception is Seward where lack of northern Gulf of Alaska development will reduce need for marine and air facility improvements.  Road needs will not change dramatically, as they are based primarily on recreational rather than local traffic.  Kodiak is assumed to be isolated from impacts of previous lease sales, although transshipments to Cordova in 1977 represented 6% of outbound freight tonnage from Kodiak."
     },
     {
-      "self_ref": "#/texts/21",
+      "self_ref": "#/texts/28",
       "parent": {
         "$ref": "#/body"
       },
@@ -373,7 +692,7 @@
       "text": "Compared to the mean base case, the high base case will cause an earlier need for port improvements in Anchorage and passenger facilities at Anchorage International Airport.  Timing of separate facilities in Seward to accommodate OCS development activities does not change but additional berths and land-side storage are required.  No impacts on scheduled carriers will occur in any mode.  Existing carriers providing incremental increases in service over the study period should be able to handle projected traffic demands."
     },
     {
-      "self_ref": "#/texts/22",
+      "self_ref": "#/texts/29",
       "parent": {
         "$ref": "#/body"
       },
@@ -385,7 +704,7 @@
       "text": "Comparing the mean base case and the mean OCS-mean base case, for the marine mode, the only additional demand on facilities is accommodating direct OCS tonnage requirements at Seward and Kodiak.  Seward is assumed to have a support base constructed for serving development in the northern Gulf of Alaska and will not require improvement.  Existing facilities will be adequate during exploration.  Existing port facilities are nearing congestion in Kodiak, which makes support of exploration activities impractical.  A support base will be constructed in 1984 for development support, and a single berth will be adequate.  The mean OCS-mean base case will not change the timing of facility needs except perhaps where a larger air passenger terminal would be helpful.  The link receiving the highest percentage increase in traffic will be Kodiak-Seattle, but impacts should be slight since the three carriers currently have operating authority.  No significant impacts on the Alaska Railroad will occur in the mean OCS-mean base case.  Low employment in Kodiak and an absence of onshore processing facilities will limit road traffic generated by this scenario."
     },
     {
-      "self_ref": "#/texts/23",
+      "self_ref": "#/texts/30",
       "parent": {
         "$ref": "#/body"
       },
@@ -397,7 +716,7 @@
       "text": "Due to the low development level in the western Gulf of Alaska scenario, differences between the low OCS-mean base case and mean OCS-mean base case cases are minor.  A slightly higher exploration level in the low OCS-mean base case produces a need for the equivalent of two supply boat berths from 1981 to 1983 at Seward, but the required service base size does not change.  Congestion potential occurs only during the exploration phase.  The upper limit for three flights per day using a 19-passenger aircraft from Seward is approached two years earlier than in the mean OCS-mean base case.  Absence of marine support activities in Kodiak eliminates the need for a support base.  During exploration, approximately 20 more enplanements per week on both the Kodiak-Anchorage and Kodiak-Seattle links is expected in the low OCS-mean base case.  No changes are expected for land modes."
     },
     {
-      "self_ref": "#/texts/24",
+      "self_ref": "#/texts/31",
       "parent": {
         "$ref": "#/body"
       },
@@ -409,7 +728,7 @@
       "text": "Transportation demands that are regional in origin are virtually identical for the low OCS-low base case and low base case.  The slight bulge produced by western Gulf of Alaska exploration would not be expected to produce additional problems.  The possible exception is the requirement for the equivalent of an additional supply boat berth at Seward from 1981 to 1983.  Alternatives exist for moving both OCS and non-OCS freight to destinations should congestion become a problem."
     },
     {
-      "self_ref": "#/texts/25",
+      "self_ref": "#/texts/32",
       "parent": {
         "$ref": "#/body"
       },
@@ -421,19 +740,45 @@
       "text": "Comparing the high OCS-high base case and the high base case, relatively modest population increases caused by the high scenario will not add any additional impacts to regional transportation systems.  Direct OCS transportation demands increase need for supply boat berths at Seward beginning in 1982 and raise ultimate berth requirements from five in the base case to seven.  Local impacts for Seward and Kodiak are discussed in the high base case."
     },
     {
-      "self_ref": "#/texts/26",
+      "self_ref": "#/texts/33",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/7"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**STUDY PRODUCT(S):** Eakland, P. and R. Joshi.  1980.  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.  A final report by Peter Eakland and Associates for the U.S. Department of the Interior, Bureau of Land Management Alaska OCS Office, Anchorage, AK.  NTIS No. PB80-166630.  Social and Economic Studies Program Technical Report No. 37.  Contract No. 14-12-0001-29002.  xx + 274 pp. + app.",
-      "text": "**STUDY PRODUCT(S):** Eakland, P. and R. Joshi.  1980.  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.  A final report by Peter Eakland and Associates for the U.S. Department of the Interior, Bureau of Land Management Alaska OCS Office, Anchorage, AK.  NTIS No. PB80-166630.  Social and Economic Studies Program Technical Report No. 37.  Contract No. 14-12-0001-29002.  xx + 274 pp. + app."
+      "orig": "STUDY PRODUCT(S):",
+      "text": "STUDY PRODUCT(S):",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
-      "self_ref": "#/texts/27",
+      "self_ref": "#/texts/34",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Eakland, P. and R. Joshi.  1980.  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.  A final report by Peter Eakland and Associates for the U.S. Department of the Interior, Bureau of Land Management Alaska OCS Office, Anchorage, AK.  NTIS No. PB80-166630.  Social and Economic Studies Program Technical Report No. 37.  Contract No. 14-12-0001-29002.  xx + 274 pp. + app.",
+      "text": " Eakland, P. and R. Joshi.  1980.  Western Gulf of Alaska Petroleum Development Scenarios Transportation Systems Analysis.  A final report by Peter Eakland and Associates for the U.S. Department of the Interior, Bureau of Land Management Alaska OCS Office, Anchorage, AK.  NTIS No. PB80-166630.  Social and Economic Studies Program Technical Report No. 37.  Contract No. 14-12-0001-29002.  xx + 274 pp. + app.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/35",
       "parent": {
         "$ref": "#/body"
       },

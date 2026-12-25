@@ -138,7 +138,9 @@ const INDENT: usize = 2;
 /// Serialize `doc` to a complete LaTeX document. No trailing newline — the
 /// upstream CLI writes the serializer's text verbatim into `<stem>.tex`.
 pub fn to_latex(doc: &DoclingDocument) -> String {
-    let parts = render_nodes(doc.nodes(), 1, false);
+    // A run at a time (#1448): owed nodes are rendered as they are lowered.
+    let mut parts = Vec::new();
+    doc.for_each_node_run(&mut |run| parts.extend(render_nodes(run, 1, false)));
     let mut body = parts.join("\n\n");
 
     // Hoist the first `\title{…}` into the preamble, drop every such

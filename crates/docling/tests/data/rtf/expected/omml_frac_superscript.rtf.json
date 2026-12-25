@@ -42,8 +42,15 @@
       "content_layer": "body",
       "label": "section_header",
       "prov": [],
-      "orig": "**Issue 1: Fraction as superscript base not grouped**",
-      "text": "**Issue 1: Fraction as superscript base not grouped**",
+      "orig": "Issue 1: Fraction as superscript base not grouped",
+      "text": "Issue 1: Fraction as superscript base not grouped",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "level": 1
     },
     {

@@ -177,7 +177,7 @@
 <h2>Better HTTP/1 connection reuse</h2>
 <p>Updated on: 2026-10-14T00:00:00+00:00</p>
 <p>Go 1.27 includes a change to the HTTP client that can make programs sending many sequential HTTP/1 requests significantly faster.</p>
-<h1>[The Go Blog](https://go.dev/blog/)</h1>
+<h1><a href="https://go.dev/blog/">The Go Blog</a></h1>
 <h1>Better HTTP/1 connection reuse</h1>
 <p>Nicholas Husin and Damien Neil<br>14 October 2026</p>
 <p>Take a look at the following function:</p>
@@ -189,31 +189,43 @@
     defer resp.Body.Close()
     return resp.StatusCode, nil
 }</code></pre>
-<p>It sends a `GET` request to `url` and returns the HTTP status code.</p>
-<p>Using HTTP/1 (`GODEBUG=http2client=0`), calling this function 100 times against [index.golang.org](https://index.golang.org/) takes ~710 milliseconds on Go 1.26 on my machine. On Go 1.27, the same program takes ~150 milliseconds.</p>
+<span class='inline-group'>It sends a <code>GET</code> request to <code>url</code> and returns the HTTP status code.</span>
+<span class='inline-group'>Using HTTP/1 (<code>GODEBUG=http2client=0</code>), calling this function 100 times against <a href="https://index.golang.org/">index.golang.org</a> takes ~710 milliseconds on Go 1.26 on my machine. On Go 1.27, the same program takes ~150 milliseconds.</span>
 <p>That is almost 5 times faster! How is such a drastic performance difference possible?</p>
 <h2>The cost of establishing HTTP connections</h2>
 <p>To understand the difference, consider what happens on the network when we make an HTTP request.</p>
-<p>Go's [`net/http`](https://go.dev/pkg/net/http) package supports HTTP/1.0, HTTP/1.1, and HTTP/2. All three run over TCP, and usually over TLS when talking to HTTPS endpoints. Making a request over a new connection looks something like this:</p>
+<span class='inline-group'>Go's <code>net/http</code> package supports HTTP/1.0, HTTP/1.1, and HTTP/2. All three run over TCP, and usually over TLS when talking to HTTPS endpoints. Making a request over a new connection looks something like this:</span>
 <ol>
-<li style="list-style-type: '1. ';">**TCP handshake (1 RTT)**: the client sends a `SYN` packet, the server replies with `SYN-ACK`, and the client replies with `ACK`. Because the client can send the first TLS message alongside that final `ACK`, establishing the TCP connection takes 1 round-trip time (RTT).</li>
-<li style="list-style-type: '2. ';">**TLS handshake (2 RTT)**: next, a TLS handshake exchanges encryption keys and verifies the server's identity; using TLS 1.2, this takes 2 RTT.</li>
-<li style="list-style-type: '3. ';">**HTTP request**: with the keys exchanged, HTTP requests can finally be sent after a total of 3 RTT.</li>
+<li style="list-style-type: '1. ';">
+<span class='inline-group'><strong>TCP handshake (1 RTT)</strong>: the client sends a <code>SYN</code> packet, the server replies with <code>SYN-ACK</code>, and the client replies with <code>ACK</code>. Because the client can send the first TLS message alongside that final <code>ACK</code>, establishing the TCP connection takes 1 round-trip time (RTT).</span>
+</li>
+<li style="list-style-type: '2. ';">
+<span class='inline-group'><strong>TLS handshake (2 RTT)</strong>: next, a TLS handshake exchanges encryption keys and verifies the server's identity; using TLS 1.2, this takes 2 RTT.</span>
+</li>
+<li style="list-style-type: '3. ';">
+<span class='inline-group'><strong>HTTP request</strong>: with the keys exchanged, HTTP requests can finally be sent after a total of 3 RTT.</span>
+</li>
 </ol>
 <p>These round trips (plus some CPU time spent on TLS handshakes) add up quickly. In cross-region communications, one-way latencies often reach or exceed the 50 ms (100 ms RTT) shown in the diagram above. Compared to the 300 ms spent just setting up the connection, the HTTP request itself can be cheap to serve, taking only a little over 1 RTT when bandwidth is plentiful or the HTTP response is small.</p>
-<p>Even in more favorable conditions, opening a new connection can still be expensive. Our opening benchmark queries [index.golang.org](https://index.golang.org/), which is distributed worldwide and supports TLS 1.3. This means that latency is relatively low, and the TLS handshake can actually finish in just 1 RTT. Even so, the performance difference is still very noticeable.</p>
+<span class='inline-group'>Even in more favorable conditions, opening a new connection can still be expensive. Our opening benchmark queries <a href="https://index.golang.org/">index.golang.org</a>, which is distributed worldwide and supports TLS 1.3. This means that latency is relatively low, and the TLS handshake can actually finish in just 1 RTT. Even so, the performance difference is still very noticeable.</span>
 <h2>Connection reuse</h2>
 <p>To avoid paying this setup cost on every request, HTTP clients and servers try to reuse existing connections across multiple requests when possible. The mechanics of this differ based on the HTTP version:</p>
 <ul>
-<li style="list-style-type: '- ';">**HTTP/1.0**: while not part of the official specification, clients and servers often opt into connection reuse by sending a `Connection: keep-alive` header. Reuse continues until either endpoint omits the header or sends a `Connection: close` header.</li>
-<li style="list-style-type: '- ';">**HTTP/1.1**: connections are persistent by default, and can be reused for subsequent requests and responses unless either side declares otherwise by sending a `Connection: close` header.</li>
-<li style="list-style-type: '- ';">**HTTP/2**: multiple requests and responses can be multiplexed over a single TCP connection.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><strong>HTTP/1.0</strong>: while not part of the official specification, clients and servers often opt into connection reuse by sending a <code>Connection: keep-alive</code> header. Reuse continues until either endpoint omits the header or sends a <code>Connection: close</code> header.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><strong>HTTP/1.1</strong>: connections are persistent by default, and can be reused for subsequent requests and responses unless either side declares otherwise by sending a <code>Connection: close</code> header.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><strong>HTTP/2</strong>: multiple requests and responses can be multiplexed over a single TCP connection.</span>
+</li>
 </ul>
 <h2>When connection reuse fails</h2>
-<p>In HTTP/1 (both HTTP/1.0 and HTTP/1.1), multiple requests and responses on the same connection are sent sequentially on the wire. If two `GET` requests are sent to [index.golang.org](https://index.golang.org/) over the same TCP connection, the responses arrive as a single stream of bytes:</p>
-<p>As shown in the diagram, [`net/http.Get`](https://go.dev/pkg/net/http#Get) reads and parses the status line and headers from the byte stream to populate [`net/http.Response`](https://go.dev/pkg/net/http#Response), then returns immediately. The response body remains unread on the connection and is consumed only as the caller reads from [`net/http.Response.Body`](https://go.dev/pkg/net/http#Response.Body).</p>
-<p>Because responses are sent back-to-back on the same stream, [`net/http`](https://go.dev/pkg/net/http) can only find the start of the next response after the current response body has been read to the very end (as determined by the `Content-Length` or `Transfer-Encoding` header).</p>
-<p>Now look back at our example program, where we never read `resp.Body`:</p>
+<span class='inline-group'>In HTTP/1 (both HTTP/1.0 and HTTP/1.1), multiple requests and responses on the same connection are sent sequentially on the wire. If two <code>GET</code> requests are sent to <a href="https://index.golang.org/">index.golang.org</a> over the same TCP connection, the responses arrive as a single stream of bytes:</span>
+<span class='inline-group'>As shown in the diagram, <code>net/http.Get</code> reads and parses the status line and headers from the byte stream to populate <code>net/http.Response</code>, then returns immediately. The response body remains unread on the connection and is consumed only as the caller reads from <code>net/http.Response.Body</code>.</span>
+<span class='inline-group'>Because responses are sent back-to-back on the same stream, <code>net/http</code> can only find the start of the next response after the current response body has been read to the very end (as determined by the <code>Content-Length</code> or <code>Transfer-Encoding</code> header).</span>
+<span class='inline-group'>Now look back at our example program, where we never read <code>resp.Body</code>:</span>
 <pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
     if err != nil {
@@ -222,12 +234,12 @@
     defer resp.Body.Close()
     return resp.StatusCode, nil
 }</code></pre>
-<p>Through Go 1.26, when `resp.Body.Close` is called, [`net/http`](https://go.dev/pkg/net/http) sees that there is still an unread response body. Realizing that it cannot reuse the connection, it abandons the existing connection and creates new connections for its next requests, causing it to repeatedly incur the cost of establishing new connections.</p>
+<span class='inline-group'>Through Go 1.26, when <code>resp.Body.Close</code> is called, <code>net/http</code> sees that there is still an unread response body. Realizing that it cannot reuse the connection, it abandons the existing connection and creates new connections for its next requests, causing it to repeatedly incur the cost of establishing new connections.</span>
 <p>(HTTP/2 does not have this problem. Because it multiplexes streams of frames over a single connection rather than sending responses strictly back-to-back, an unread response body on one stream does not block other requests from sharing the connection.)</p>
 <h2>Where failed connection reuse hurts</h2>
 <p>This subtlety of HTTP/1 connection reuse can cause silent performance degradation in seemingly innocuous code.</p>
-<p>As in our opening example, a client might only care about an API response's status code. However, the API endpoint it is talking to might send bodies that provide more detailed but ultimately unused information, such as `{"success": true, "message": "update processed"}`. This will unfortunately cause connection reuse to fail.</p>
-<p>Even programs that do read the response body can run into this issue if they stop just short of the end of the body. For example, [`encoding/json.Decoder`](https://go.dev/pkg/encoding/json#Decoder) stops reading as soon as it sees the closing `}` of a JSON object. If a server sends a JSON response terminated with a newline, decoding the JSON object will leave the newline still unread. The connection cannot be reused for a new request until that newline is consumed. Thus, a healthy connection might end up being abandoned, even though it was only a single byte away from being reusable.</p>
+<span class='inline-group'>As in our opening example, a client might only care about an API response's status code. However, the API endpoint it is talking to might send bodies that provide more detailed but ultimately unused information, such as <code>{"success": true, "message": "update processed"}</code>. This will unfortunately cause connection reuse to fail.</span>
+<span class='inline-group'>Even programs that do read the response body can run into this issue if they stop just short of the end of the body. For example, <code>encoding/json.Decoder</code> stops reading as soon as it sees the closing <code>}</code> of a JSON object. If a server sends a JSON response terminated with a newline, decoding the JSON object will leave the newline still unread. The connection cannot be reused for a new request until that newline is consumed. Thus, a healthy connection might end up being abandoned, even though it was only a single byte away from being reusable.</span>
 <h2>The manual solution</h2>
 <p>The unread body problem has been a long-standing sharp edge. Over the years, many Go developers came up with their own workarounds. Most commonly, this is done by draining the response body prior to closing it:</p>
 <pre><code class="language-go">func getStatus(url string) (int, error) {
@@ -289,7 +301,7 @@ func drainAndCloseBody(body io.ReadCloser) {
 }</code></pre>
 <p>As we can see, draining response bodies safely is surprisingly tricky and cumbersome. Worse, as the practice of draining response bodies spread, some nuances were often lost. This has led to misunderstandings such as attempting to drain response bodies for HTTP/2 connections, when doing so is unnecessary.</p>
 <h2>The current state and conclusion</h2>
-<p>Starting in Go 1.27, [`net/http.Transport`](https://go.dev/pkg/net/http#Transport) automatically does everything we have implemented in the code above: it will asynchronously drain an unread HTTP/1 response body for up to 50 ms or 256 KB. It also implements additional optimizations; for example, when a response contains the `Connection: close` header, draining the body is guaranteed to be wasted work, and it therefore skips doing so. Note that this behavior might evolve in future versions of Go, as other possible enhancements become apparent.</p>
+<span class='inline-group'>Starting in Go 1.27, <code>net/http.Transport</code> automatically does everything we have implemented in the code above: it will asynchronously drain an unread HTTP/1 response body for up to 50 ms or 256 KB. It also implements additional optimizations; for example, when a response contains the <code>Connection: close</code> header, draining the body is guaranteed to be wasted work, and it therefore skips doing so. Note that this behavior might evolve in future versions of Go, as other possible enhancements become apparent.</span>
 <p>As a general best practice, we now recommend that users simply close their HTTP bodies once they no longer need them, like in our original example:</p>
 <pre><code class="language-go">func getStatus(url string) (int, error) {
     resp, err := http.Get(url)
@@ -299,64 +311,88 @@ func drainAndCloseBody(body io.ReadCloser) {
     defer resp.Body.Close()
     return resp.StatusCode, nil
 }</code></pre>
-<p>Go is all about simplicity. Let your code stay clean and simple, and let [`net/http`](https://go.dev/pkg/net/http) deal with the complexities on your behalf.</p>
-<p>**Previous article:** [Arch-specific SIMD in Go](https://go.dev/blog/archsimd) [**Blog Index**](https://go.dev/blog/all)</p>
+<span class='inline-group'>Go is all about simplicity. Let your code stay clean and simple, and let <code>net/http</code> deal with the complexities on your behalf.</span>
+<span class='inline-group'><strong>Previous article:</strong> <a href="https://go.dev/blog/archsimd">Arch-specific SIMD in Go</a> <a href="https://go.dev/blog/all"><strong>Blog Index</strong></a></span>
 <h2>Arch-specific SIMD in Go</h2>
 <p>Updated on: 2026-10-02T00:00:00+00:00</p>
 <p>Go 1.27 introduces experimental arch-specific SIMD vector APIs</p>
-<h1>[The Go Blog](https://go.dev/blog/)</h1>
+<h1><a href="https://go.dev/blog/">The Go Blog</a></h1>
 <h1>Arch-specific SIMD in Go</h1>
 <p>Junyang Shao and David Chase<br>2 October 2026</p>
-<p>Since Go 1.26, we have supported an experimental `amd64` SIMD API. Now in Go 1.27, we support two more architectures: `arm64` and `wasm`.</p>
-<p>The new APIs can be accessed by setting `GOEXPERIMENT=simd` when building a program. They are defined in the `simd/archsimd` package.</p>
-<p>`archsimd` is the lower-level infrastructure that `simd` builds on, essentially the intrinsics layer in other languages. For exotic operations that only exist on a specific architecture, users can access them by transitioning from `simd` to `archsimd` (via `ToArch` and `&lt;Types&gt;FromArch`). For details, please refer to the [simd blog](https://go.dev/blog/simd-experiment) post.</p>
-<p>For readers with prior knowledge of SIMD intrinsics in other languages, you might find that our `archsimd` API does not directly mirror the underlying hardware instructions:</p>
+<span class='inline-group'>Since Go 1.26, we have supported an experimental <code>amd64</code> SIMD API. Now in Go 1.27, we support two more architectures: <code>arm64</code> and <code>wasm</code>.</span>
+<span class='inline-group'>The new APIs can be accessed by setting <code>GOEXPERIMENT=simd</code> when building a program. They are defined in the <code>simd/archsimd</code> package.</span>
+<span class='inline-group'><code>archsimd</code> is the lower-level infrastructure that <code>simd</code> builds on, essentially the intrinsics layer in other languages. For exotic operations that only exist on a specific architecture, users can access them by transitioning from <code>simd</code> to <code>archsimd</code> (via <code>ToArch</code> and <code>&lt;Types&gt;FromArch</code>). For details, please refer to the <a href="https://go.dev/blog/simd-experiment">simd blog</a> post.</span>
+<span class='inline-group'>For readers with prior knowledge of SIMD intrinsics in other languages, you might find that our <code>archsimd</code> API does not directly mirror the underlying hardware instructions:</span>
 <ul>
-<li style="list-style-type: '- ';">We give our APIs sensible names: e.g., instead of `_mm512_slli_epi64`, we just call it `ShiftAllLeft`.</li>
-<li style="list-style-type: '- ';">We leave some architecture details to compiler optimizations rather than exposing them in the API: e.g., instead of `_mm512_maskz_add_ps(m, x, y)`, we optimize `x.Add(y).Masked(m)` into the same instruction.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>We give our APIs sensible names: e.g., instead of <code>_mm512_slli_epi64</code>, we just call it <code>ShiftAllLeft</code>.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>We leave some architecture details to compiler optimizations rather than exposing them in the API: e.g., instead of <code>_mm512_maskz_add_ps(m, x, y)</code>, we optimize <code>x.Add(y).Masked(m)</code> into the same instruction.</span>
+</li>
 </ul>
-<p>These design decisions make our APIs smaller and more accessible, and they also happily make the `simd` implementation much easier.</p>
+<span class='inline-group'>These design decisions make our APIs smaller and more accessible, and they also happily make the <code>simd</code> implementation much easier.</span>
 <p>For readers without prior knowledge of SIMD intrinsics, we hope our low-level API is a natural and pleasant journey for you.</p>
-<p>Please share your feedback and comments. Anything about usability, performance, etc., is appreciated. The parent issue for this project is [#73787](https://go.dev/issue/73787).</p>
+<span class='inline-group'>Please share your feedback and comments. Anything about usability, performance, etc., is appreciated. The parent issue for this project is <a href="https://go.dev/issue/73787">#73787</a>.</span>
 <h2>What is SIMD</h2>
 <p>SIMD stands for Single Instruction, Multiple Data. SIMD instructions operate on wide registers (128-bit, 256-bit, or more) containing multiple 8- to 64-bit elements, performing operations across all elements in parallel. Wider registers and parallel execution provide a significant performance boost to algorithms that can take advantage of them.</p>
-<p>Until now, anyone who wanted to use SIMD in Go had to endure the friction of writing assembly language. The new `archsimd` package is here to change that.</p>
+<span class='inline-group'>Until now, anyone who wanted to use SIMD in Go had to endure the friction of writing assembly language. The new <code>archsimd</code> package is here to change that.</span>
 <h2>Goals</h2>
-<p>The goal is to support as many SIMD instructions across different architectures as possible. Currently, we have `amd64`, `arm64`, and `wasm` available. Our `amd64` support has the largest API surface, covering AVX, AVX2, and many AVX-512 extensions. Our `arm64` support currently covers NEON, with SVE and some SVE2 already on the way. Our `wasm` support is also mostly complete, thanks to its well-defined 128-bit SIMD abstraction.</p>
+<span class='inline-group'>The goal is to support as many SIMD instructions across different architectures as possible. Currently, we have <code>amd64</code>, <code>arm64</code>, and <code>wasm</code> available. Our <code>amd64</code> support has the largest API surface, covering AVX, AVX2, and many AVX-512 extensions. Our <code>arm64</code> support currently covers NEON, with SVE and some SVE2 already on the way. Our <code>wasm</code> support is also mostly complete, thanks to its well-defined 128-bit SIMD abstraction.</span>
 <p>Some users might be interested in matrix extensions on certain architectures, such as AMX and SME. We haven't fully settled on how to represent matrices effectively in Go, so they are not yet supported, but we might support them in the future.</p>
 <h2>API Design and Naming</h2>
 <h3>Types</h3>
-<p>The architecture-specific SIMD API is imported from `simd/archsimd`. `archsimd` uses distinct struct types, such as `Float32x4`, `Int32x8`, or `Uint8x16`, to signal the shape and element type of each vector, and defines operations as methods on those types. At this moment, `archsimd` supports only fixed-width vector extensions. Scalable vector extensions like `arm64` SVE and RVV will have different struct types to represent vectors. Mask types also come with vector-like shapes, e.g., `Mask32x4`.</p>
+<span class='inline-group'>The architecture-specific SIMD API is imported from <code>simd/archsimd</code>. <code>archsimd</code> uses distinct struct types, such as <code>Float32x4</code>, <code>Int32x8</code>, or <code>Uint8x16</code>, to signal the shape and element type of each vector, and defines operations as methods on those types. At this moment, <code>archsimd</code> supports only fixed-width vector extensions. Scalable vector extensions like <code>arm64</code> SVE and RVV will have different struct types to represent vectors. Mask types also come with vector-like shapes, e.g., <code>Mask32x4</code>.</span>
 <h3>Methods</h3>
 <p>Across different vector widths, element types, and architectures, we use the same method name whenever operations are semantically identical:</p>
 <ul>
-<li style="list-style-type: '- ';">Regardless of vector width or architecture, element-wise addition is simply `x.Add(y)`; the type of `x` determines which instruction to emit. Instead of 18 different function names for addition, there is only one method name.</li>
-<li style="list-style-type: '- ';">When instructions on different architectures look similar at a glance but differ in edge-case behavior, we give them distinct names so differences don't silently bite you. For example, 16-byte table lookup on `amd64` (`VPSHUFB`) zeros the output byte when the index is negative (`index &lt; 0`) and wraps modulo 16 otherwise, so we call it `PermuteOrZero`. On `arm64` NEON (`VTBL`) and `wasm` (`i8x16.swizzle`), any out-of-range index (`index &lt; 0 || index &gt;= 16`) zeros the output byte, so we call it `LookupOrZero`.</li>
-<li style="list-style-type: '- ';">On `amd64`, many 256-bit and 512-bit instructions operate independently within 128-bit lanes rather than across the entire register. We explicitly suffix those methods with `Grouped` (such as `InterleaveLoGrouped` or `PermuteOrZeroGrouped`) to make the 128-bit lane boundary obvious.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Regardless of vector width or architecture, element-wise addition is simply <code>x.Add(y)</code>; the type of <code>x</code> determines which instruction to emit. Instead of 18 different function names for addition, there is only one method name.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>When instructions on different architectures look similar at a glance but differ in edge-case behavior, we give them distinct names so differences don't silently bite you. For example, 16-byte table lookup on <code>amd64</code> (<code>VPSHUFB</code>) zeros the output byte when the index is negative (<code>index &lt; 0</code>) and wraps modulo 16 otherwise, so we call it <code>PermuteOrZero</code>. On <code>arm64</code> NEON (<code>VTBL</code>) and <code>wasm</code> (<code>i8x16.swizzle</code>), any out-of-range index (<code>index &lt; 0 || index &gt;= 16</code>) zeros the output byte, so we call it <code>LookupOrZero</code>.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>On <code>amd64</code>, many 256-bit and 512-bit instructions operate independently within 128-bit lanes rather than across the entire register. We explicitly suffix those methods with <code>Grouped</code> (such as <code>InterleaveLoGrouped</code> or <code>PermuteOrZeroGrouped</code>) to make the 128-bit lane boundary obvious.</span>
+</li>
 </ul>
-<p>Methods require a receiver value, which doesn't work for creating a vector from memory or a scalar. For those, `archsimd` provides package-level functions named with the target vector type:</p>
+<span class='inline-group'>Methods require a receiver value, which doesn't work for creating a vector from memory or a scalar. For those, <code>archsimd</code> provides package-level functions named with the target vector type:</span>
 <ul>
-<li style="list-style-type: '- ';">**Slices (the default)**: In Go 1.27, loading and storing slices use the shortest names: `archsimd.LoadFloat32x4(s []float32) Float32x4` and `x.Store(s []float32)`. For tail elements that may be shorter than a full vector, `archsimd.LoadFloat32x4Part(s []float32) (Float32x4, int)` zero-fills the remaining lanes and returns the number of elements loaded, paired with `x.StorePart(s []float32) int`.</li>
-<li style="list-style-type: '- ';">**Arrays and Broadcasts**: Fixed-size array pointers use the `Array` suffix (`archsimd.LoadFloat32x4Array(y *[4]float32)` and `x.StoreArray(y *[4]float32)`), and `archsimd.BroadcastFloat32x4(v float32)` broadcasts a scalar to all lanes.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><strong>Slices (the default)</strong>: In Go 1.27, loading and storing slices use the shortest names: <code>archsimd.LoadFloat32x4(s []float32) Float32x4</code> and <code>x.Store(s []float32)</code>. For tail elements that may be shorter than a full vector, <code>archsimd.LoadFloat32x4Part(s []float32) (Float32x4, int)</code> zero-fills the remaining lanes and returns the number of elements loaded, paired with <code>x.StorePart(s []float32) int</code>.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><strong>Arrays and Broadcasts</strong>: Fixed-size array pointers use the <code>Array</code> suffix (<code>archsimd.LoadFloat32x4Array(y *[4]float32)</code> and <code>x.StoreArray(y *[4]float32)</code>), and <code>archsimd.BroadcastFloat32x4(v float32)</code> broadcasts a scalar to all lanes.</span>
+</li>
 </ul>
 <h3>Type Reinterpretation</h3>
 <p>Reinterpretations are type casts without any cost. SIMD algorithms frequently reinterpret bits across element types and widths.</p>
-<p>In the Go 1.26 experiment, we implemented this with `As&lt;Type&gt;` methods, which suffered from a quadratic explosion of type pairs and couldn't generalize to width-agnostic vectors in `simd` or SVE.</p>
+<span class='inline-group'>In the Go 1.26 experiment, we implemented this with <code>As&lt;Type&gt;</code> methods, which suffered from a quadratic explosion of type pairs and couldn't generalize to width-agnostic vectors in <code>simd</code> or SVE.</span>
 <p>In Go 1.27, we replace them with composable zero-cost conversions:</p>
 <ul>
-<li style="list-style-type: '- ';">`ToBits()` reinterprets a signed integer or float vector as an unsigned integer vector of the same element width (e.g., `Int32x4.ToBits() -&gt; Uint32x4`), and `BitsToInt32()` / `BitsToFloat32()` converts back.</li>
-<li style="list-style-type: '- ';">`ReshapeToUint&lt;W&gt;s()` on unsigned vectors changes the element width within the same register width. For example, if `x` is an `archsimd.Uint8x16`, then `x.ReshapeToUint32s().BitsToFloat32()` reinterprets the bits of `x` as an `archsimd.Float32x4` at zero runtime cost.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><code>ToBits()</code> reinterprets a signed integer or float vector as an unsigned integer vector of the same element width (e.g., <code>Int32x4.ToBits() -&gt; Uint32x4</code>), and <code>BitsToInt32()</code> / <code>BitsToFloat32()</code> converts back.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><code>ReshapeToUint&lt;W&gt;s()</code> on unsigned vectors changes the element width within the same register width. For example, if <code>x</code> is an <code>archsimd.Uint8x16</code>, then <code>x.ReshapeToUint32s().BitsToFloat32()</code> reinterprets the bits of <code>x</code> as an <code>archsimd.Float32x4</code> at zero runtime cost.</span>
+</li>
 </ul>
 <h3>Masks</h3>
-<p>Different architectures encode vector masks very differently, e.g. `k` mask registers on AVX-512, full vector bitmasks on AVX/AVX2, NEON, and `wasm`, and predicate registers on SVE. To hide this hardware detail, `archsimd` provides opaque `Mask` types (such as `Mask32x4`) matching each vector shape:</p>
+<span class='inline-group'>Different architectures encode vector masks very differently, e.g. <code>k</code> mask registers on AVX-512, full vector bitmasks on AVX/AVX2, NEON, and <code>wasm</code>, and predicate registers on SVE. To hide this hardware detail, <code>archsimd</code> provides opaque <code>Mask</code> types (such as <code>Mask32x4</code>) matching each vector shape:</span>
 <ul>
-<li style="list-style-type: '- ';">Comparisons like `x.Greater(y)` produce a `Mask`.</li>
-<li style="list-style-type: '- ';">`x.Masked(m)` zeros elements where `m` is false, and `x.IfElse(m, y)` (which replaces `Merge` from Go 1.26) selects elements from `x` where `m` is true and from `y` where `m` is false.</li>
-<li style="list-style-type: '- ';">The compiler peepholes mask operations with the surrounding instructions: on AVX-512, `x.Add(y).Masked(m)` or `x.Add(y).IfElse(m, z)` compiles into a single zero-masked or merge-masked `VPADD` instruction; on AVX2, NEON, or `wasm`, it lowers to the appropriate bitwise `AND` or blend/bitselect instruction.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Comparisons like <code>x.Greater(y)</code> produce a <code>Mask</code>.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'><code>x.Masked(m)</code> zeros elements where <code>m</code> is false, and <code>x.IfElse(m, y)</code> (which replaces <code>Merge</code> from Go 1.26) selects elements from <code>x</code> where <code>m</code> is true and from <code>y</code> where <code>m</code> is false.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>The compiler peepholes mask operations with the surrounding instructions: on AVX-512, <code>x.Add(y).Masked(m)</code> or <code>x.Add(y).IfElse(m, z)</code> compiles into a single zero-masked or merge-masked <code>VPADD</code> instruction; on AVX2, NEON, or <code>wasm</code>, it lowers to the appropriate bitwise <code>AND</code> or blend/bitselect instruction.</span>
+</li>
 </ul>
 <h2>Examples</h2>
-<p>Portable algorithms like inner product can easily be implemented using the portable `simd` package, as shown in the companion [simd blog](https://go.dev/blog/simd-experiment) post. However, we still expose `archsimd` to tap into exotic, architecture-specific instructions that do not fit into a portable intersection API, or instructions that can simply do things faster than what `simd` provides.</p>
-<p>On `amd64`, the GFNI extension exposes `GaloisFieldAffineTransform` operations. Putting aside what a Galois Field is, these operations do a simple thing:</p>
+<span class='inline-group'>Portable algorithms like inner product can easily be implemented using the portable <code>simd</code> package, as shown in the companion <a href="https://go.dev/blog/simd-experiment">simd blog</a> post. However, we still expose <code>archsimd</code> to tap into exotic, architecture-specific instructions that do not fit into a portable intersection API, or instructions that can simply do things faster than what <code>simd</code> provides.</span>
+<span class='inline-group'>On <code>amd64</code>, the GFNI extension exposes <code>GaloisFieldAffineTransform</code> operations. Putting aside what a Galois Field is, these operations do a simple thing:</span>
 <pre><code class="language-go">// Each element of A is interpreted as a matrix of 8 rows of vectors of 8 bits.
 // Each element of x is interpreted as a vector of 8 bits.
 // The b argument is likewise a vector of 8 bits.
@@ -367,8 +403,8 @@ func drainAndCloseBody(body io.ReadCloser) {
 //
 // Asm: VGF2P8AFFINEQB, CPU Feature: AVX512GFNI
 func (x Uint8x16) GaloisFieldAffineTransform(A Uint64x2, b uint8) Uint8x16</code></pre>
-<p>Each 8x8 bit matrix `A` is packed row-by-row into a single `uint64`. Because any linear combination or permutation of the 8 bits within a byte can be written as an 8x8 bit matrix, this single instruction is a Swiss Army knife for byte-level bit manipulation.</p>
-<p>For example, reversing the bit order of every byte (`bits.Reverse8`) normally requires nibble lookup tables, masks, shifts, and ORs in SIMD. With `GaloisFieldAffineTransform`, we can simply multiply each byte by the 8x8 anti-diagonal identity matrix (`0x8040201008040201`) to reverse all 8 bits of 64 bytes at a time in a single instruction:</p>
+<span class='inline-group'>Each 8x8 bit matrix <code>A</code> is packed row-by-row into a single <code>uint64</code>. Because any linear combination or permutation of the 8 bits within a byte can be written as an 8x8 bit matrix, this single instruction is a Swiss Army knife for byte-level bit manipulation.</span>
+<span class='inline-group'>For example, reversing the bit order of every byte (<code>bits.Reverse8</code>) normally requires nibble lookup tables, masks, shifts, and ORs in SIMD. With <code>GaloisFieldAffineTransform</code>, we can simply multiply each byte by the 8x8 anti-diagonal identity matrix (<code>0x8040201008040201</code>) to reverse all 8 bits of 64 bytes at a time in a single instruction:</span>
 <pre><code class="language-go">/*
     Anti-diagonal 8x8 bit matrix (0x8040201008040201):
     [ 0 0 0 0 0 0 0 1 ]   [ x7 ]   [ x0 ]
@@ -402,7 +438,7 @@ func ReverseBits(dst, src []uint8) {
         v.GaloisFieldAffineTransform(revMatrix, 0).StorePart(dst[i:])
     }
 }</code></pre>
-<p>Another example is matrix transpose. On `amd64`, the permutation instructions are shaped in a non-portable way, so using `simd` is cumbersome and might incur emulations. An efficient implementation can be written more directly in `archsimd`. The example below transposes an 8-by-8 matrix of 32-bit integers in registers on `amd64` using AVX2's 128-bit lane-grouped interleaves (`InterleaveLoGrouped`, `InterleaveHiGrouped`) and cross-lane permutations (`ConcatPermuteScalarsGrouped`, `ConcatPermute128Scalars`):</p>
+<span class='inline-group'>Another example is matrix transpose. On <code>amd64</code>, the permutation instructions are shaped in a non-portable way, so using <code>simd</code> is cumbersome and might incur emulations. An efficient implementation can be written more directly in <code>archsimd</code>. The example below transposes an 8-by-8 matrix of 32-bit integers in registers on <code>amd64</code> using AVX2's 128-bit lane-grouped interleaves (<code>InterleaveLoGrouped</code>, <code>InterleaveHiGrouped</code>) and cross-lane permutations (<code>ConcatPermuteScalarsGrouped</code>, <code>ConcatPermute128Scalars</code>):</span>
 <pre><code class="language-go">func Transpose8(a0, a1, a2, a3, a4, a5, a6, a7 archsimd.Int32x8) (
     b0, b1, b2, b3, b4, b5, b6, b7 archsimd.Int32x8) {
     if !archsimd.X86.AVX2() {
@@ -452,29 +488,41 @@ func ReverseBits(dst, src []uint8) {
 <h2>Good Practices</h2>
 <p>When walking through the examples above, you might have a few questions:</p>
 <ul>
-<li style="list-style-type: '- ';">What is `archsimd.X86.AVX512GFNI()`, and can I omit it?</li>
-<li style="list-style-type: '- ';">Why is the strided loop written as `i = 0; i &lt; len(src)-v.Len()+1; i += v.Len()`, instead of `i = 0; i + v.Len() &lt;= len(src); i += v.Len()`?</li>
-<li style="list-style-type: '- ';">Why does `Transpose8` take 8 vector parameters rather than a struct or an `[8]archsimd.Int32x8` array?</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>What is <code>archsimd.X86.AVX512GFNI()</code>, and can I omit it?</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Why is the strided loop written as <code>i = 0; i &lt; len(src)-v.Len()+1; i += v.Len()</code>, instead of <code>i = 0; i + v.Len() &lt;= len(src); i += v.Len()</code>?</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Why does <code>Transpose8</code> take 8 vector parameters rather than a struct or an <code>[8]archsimd.Int32x8</code> array?</span>
+</li>
 </ul>
 <p>At first glance these choices might look like minor stylistic preferences, but each of them is chosen for an important performance or correctness reason:</p>
 <ul>
-<li style="list-style-type: '- ';">CPU feature checks (`archsimd.X86.*`, `archsimd.ARM64.*`) On `amd64`, we provide runtime feature checks like `archsimd.X86.AVX()`, `AVX2()`, `AVX512()`, and extension checks like `AVX512GFNI()` or `AVX512VNNI()`; on `arm64`, NEON is always available, and we provide checks for optional extensions like `archsimd.ARM64.PMULL()`, `SVE()`, and `SVE2()`. The compiler doesn't know ahead of time whether the machine running your binary supports optional SIMD extensions. If you don't guard your SIMD code with the appropriate feature check, your program may crash with `SIGILL` on hardware that lacks the instruction. Just as importantly, CPU feature checks act as **compiler optimization hints**. For example, AVX-512 supports hardware merge-masking on instruction outputs. How the compiler lowers `x.Add(y).IfElse(m, z)` on a 128-bit or 256-bit vector depends on which CPU features are known to be available. If the code is not guarded by `archsimd.X86.AVX512()`, the compiler must conservatively emit a vector `VPADD` followed by a `VPBLEND` instruction. Inside an `if archsimd.X86.AVX512()` block, however, the compiler knows AVX-512 is available and fuses the sequence into a single merge-masked AVX-512 `VPADD` instruction.</li>
-<li style="list-style-type: '- ';">Bounds check elimination in strided loops How you write the loop bound determines whether the compiler's `prove` pass can eliminate slice bounds checks inside the loop. In `i + v.Len() &lt;= len(src)`, the addition `i + v.Len()` could theoretically overflow to a negative `int` if `len(src)` were near `math.MaxInt`, which prevents the compiler from proving that `i` is always non-negative and in-bounds. Writing `i &lt; len(src)-v.Len()+1` avoids that potential overflow, allowing the loop body to compile with zero bounds checks.</li>
-<li style="list-style-type: '- ';">Keeping vectors in registers (avoiding large composite types) `Transpose8` passes 8 vector parameters rather than a struct of 8 fields or an `[8]archsimd.Int32x8` array because Go's ABI and SSA backend currently place large composite types in memory rather than in registers (a known issue tracked at [#24416](https://go.dev/issue/24416)). Because SIMD vectors are 16 to 64 bytes each, spilling them to the stack hurts performance much more than spilling scalar values. This applies to both function parameters and local variables, so avoid wrapping SIMD vectors inside large arrays or structs in hot loops. There are ongoing efforts to promote composite memory accesses back into registers, which have not yet landed in Go 1.27.</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>CPU feature checks (<code>archsimd.X86.*</code>, <code>archsimd.ARM64.*</code>) On <code>amd64</code>, we provide runtime feature checks like <code>archsimd.X86.AVX()</code>, <code>AVX2()</code>, <code>AVX512()</code>, and extension checks like <code>AVX512GFNI()</code> or <code>AVX512VNNI()</code>; on <code>arm64</code>, NEON is always available, and we provide checks for optional extensions like <code>archsimd.ARM64.PMULL()</code>, <code>SVE()</code>, and <code>SVE2()</code>. The compiler doesn't know ahead of time whether the machine running your binary supports optional SIMD extensions. If you don't guard your SIMD code with the appropriate feature check, your program may crash with <code>SIGILL</code> on hardware that lacks the instruction. Just as importantly, CPU feature checks act as <strong>compiler optimization hints</strong>. For example, AVX-512 supports hardware merge-masking on instruction outputs. How the compiler lowers <code>x.Add(y).IfElse(m, z)</code> on a 128-bit or 256-bit vector depends on which CPU features are known to be available. If the code is not guarded by <code>archsimd.X86.AVX512()</code>, the compiler must conservatively emit a vector <code>VPADD</code> followed by a <code>VPBLEND</code> instruction. Inside an <code>if archsimd.X86.AVX512()</code> block, however, the compiler knows AVX-512 is available and fuses the sequence into a single merge-masked AVX-512 <code>VPADD</code> instruction.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Bounds check elimination in strided loops How you write the loop bound determines whether the compiler's <code>prove</code> pass can eliminate slice bounds checks inside the loop. In <code>i + v.Len() &lt;= len(src)</code>, the addition <code>i + v.Len()</code> could theoretically overflow to a negative <code>int</code> if <code>len(src)</code> were near <code>math.MaxInt</code>, which prevents the compiler from proving that <code>i</code> is always non-negative and in-bounds. Writing <code>i &lt; len(src)-v.Len()+1</code> avoids that potential overflow, allowing the loop body to compile with zero bounds checks.</span>
+</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Keeping vectors in registers (avoiding large composite types) <code>Transpose8</code> passes 8 vector parameters rather than a struct of 8 fields or an <code>[8]archsimd.Int32x8</code> array because Go's ABI and SSA backend currently place large composite types in memory rather than in registers (a known issue tracked at <a href="https://go.dev/issue/24416">#24416</a>). Because SIMD vectors are 16 to 64 bytes each, spilling them to the stack hurts performance much more than spilling scalar values. This applies to both function parameters and local variables, so avoid wrapping SIMD vectors inside large arrays or structs in hot loops. There are ongoing efforts to promote composite memory accesses back into registers, which have not yet landed in Go 1.27.</span>
+</li>
 </ul>
 <h2>Trying it out</h2>
-<p>In Go 1.27, `GOEXPERIMENT=simd` supports `amd64` (AVX, AVX2, and AVX-512), `arm64` (NEON), and `wasm` (WebAssembly 128-bit SIMD) out of the box. Whether you are on an Intel/AMD machine, an `arm64` server or Apple Silicon Mac (M1/M2/M3/M4), or targeting WebAssembly, you can try `archsimd` natively right away:</p>
+<span class='inline-group'>In Go 1.27, <code>GOEXPERIMENT=simd</code> supports <code>amd64</code> (AVX, AVX2, and AVX-512), <code>arm64</code> (NEON), and <code>wasm</code> (WebAssembly 128-bit SIMD) out of the box. Whether you are on an Intel/AMD machine, an <code>arm64</code> server or Apple Silicon Mac (M1/M2/M3/M4), or targeting WebAssembly, you can try <code>archsimd</code> natively right away:</span>
 <pre><code>GOEXPERIMENT=simd go test simd/archsimd/...</code></pre>
-<p>You can also cross-test `wasm` (or `amd64` via Rosetta emulation on Apple Silicon) by setting `GOARCH`:</p>
+<span class='inline-group'>You can also cross-test <code>wasm</code> (or <code>amd64</code> via Rosetta emulation on Apple Silicon) by setting <code>GOARCH</code>:</span>
 <pre><code># Run wasm SIMD tests using a WASI runtime:
 GOOS=wasip1 GOARCH=wasm GOEXPERIMENT=simd go test simd/archsimd/...
 
 # Or run amd64 AVX2 tests on Apple Silicon via Rosetta:
 GOARCH=amd64 GOEXPERIMENT=simd go test simd/archsimd/...</code></pre>
-<p>We're interested in all sorts of feedback! Early users have already helped us catch bugs (such as [#77582](https://go.dev/issue/77582)) and identify places where code generation or API ergonomics could be improved. We tried hard to pick clear, consistent names and cover the most useful instructions, but `archsimd` is a massive API surface and there is always room to improve.</p>
+<span class='inline-group'>We're interested in all sorts of feedback! Early users have already helped us catch bugs (such as <a href="https://go.dev/issue/77582">#77582</a>) and identify places where code generation or API ergonomics could be improved. We tried hard to pick clear, consistent names and cover the most useful instructions, but <code>archsimd</code> is a massive API surface and there is always room to improve.</span>
 <h2>Future work</h2>
-<p>For Go 1.28 and beyond, we are actively working on completing `arm64` SVE and SVE2 support in `archsimd` (introducing width-agnostic scalable vector types like `archsimd.Float32s` backed directly by hardware SVE registers and predicates) and wiring it into `simd`. We also plan to expand `archsimd` to additional architectures such as `riscv64`, `ppc64`, `s390x`, and `loong64`, improve register promotion for composite types, and continue filling in instructions and compiler optimizations based on community feedback.</p>
-<p>**Next article:** [Better HTTP/1 connection reuse](https://go.dev/blog/http-connection-reuse) **Previous article:** [Platform-independent SIMD in Go](https://go.dev/blog/simd-experiment) [**Blog Index**](https://go.dev/blog/all)</p>
+<span class='inline-group'>For Go 1.28 and beyond, we are actively working on completing <code>arm64</code> SVE and SVE2 support in <code>archsimd</code> (introducing width-agnostic scalable vector types like <code>archsimd.Float32s</code> backed directly by hardware SVE registers and predicates) and wiring it into <code>simd</code>. We also plan to expand <code>archsimd</code> to additional architectures such as <code>riscv64</code>, <code>ppc64</code>, <code>s390x</code>, and <code>loong64</code>, improve register promotion for composite types, and continue filling in instructions and compiler optimizations based on community feedback.</span>
+<span class='inline-group'><strong>Next article:</strong> <a href="https://go.dev/blog/http-connection-reuse">Better HTTP/1 connection reuse</a> <strong>Previous article:</strong> <a href="https://go.dev/blog/simd-experiment">Platform-independent SIMD in Go</a> <a href="https://go.dev/blog/all"><strong>Blog Index</strong></a></span>
 </div>
 </body>
 </html>

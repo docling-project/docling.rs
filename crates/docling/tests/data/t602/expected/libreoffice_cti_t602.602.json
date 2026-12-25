@@ -30,58 +30,58 @@
         "$ref": "#/texts/4"
       },
       {
-        "$ref": "#/texts/5"
-      },
-      {
-        "$ref": "#/texts/6"
-      },
-      {
-        "$ref": "#/texts/7"
-      },
-      {
-        "$ref": "#/texts/8"
-      },
-      {
-        "$ref": "#/texts/9"
-      },
-      {
-        "$ref": "#/texts/10"
-      },
-      {
-        "$ref": "#/texts/11"
-      },
-      {
-        "$ref": "#/texts/12"
-      },
-      {
-        "$ref": "#/texts/13"
-      },
-      {
-        "$ref": "#/texts/14"
-      },
-      {
         "$ref": "#/groups/1"
-      },
-      {
-        "$ref": "#/texts/19"
-      },
-      {
-        "$ref": "#/texts/20"
       },
       {
         "$ref": "#/groups/2"
       },
       {
-        "$ref": "#/texts/24"
+        "$ref": "#/groups/3"
       },
       {
-        "$ref": "#/texts/25"
+        "$ref": "#/groups/4"
       },
       {
-        "$ref": "#/texts/26"
+        "$ref": "#/groups/5"
       },
       {
-        "$ref": "#/texts/27"
+        "$ref": "#/groups/6"
+      },
+      {
+        "$ref": "#/groups/7"
+      },
+      {
+        "$ref": "#/groups/8"
+      },
+      {
+        "$ref": "#/texts/37"
+      },
+      {
+        "$ref": "#/texts/38"
+      },
+      {
+        "$ref": "#/groups/9"
+      },
+      {
+        "$ref": "#/groups/13"
+      },
+      {
+        "$ref": "#/texts/59"
+      },
+      {
+        "$ref": "#/groups/14"
+      },
+      {
+        "$ref": "#/texts/66"
+      },
+      {
+        "$ref": "#/texts/67"
+      },
+      {
+        "$ref": "#/groups/16"
+      },
+      {
+        "$ref": "#/texts/75"
       }
     ],
     "content_layer": "body",
@@ -113,6 +113,58 @@
       },
       "children": [
         {
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/texts/6"
+        },
+        {
+          "$ref": "#/texts/7"
+        },
+        {
+          "$ref": "#/texts/8"
+        },
+        {
+          "$ref": "#/texts/9"
+        },
+        {
+          "$ref": "#/texts/10"
+        },
+        {
+          "$ref": "#/texts/11"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/12"
+        },
+        {
+          "$ref": "#/texts/13"
+        },
+        {
+          "$ref": "#/texts/14"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/3",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
           "$ref": "#/texts/15"
         },
         {
@@ -120,17 +172,34 @@
         },
         {
           "$ref": "#/texts/17"
-        },
-        {
-          "$ref": "#/texts/18"
         }
       ],
       "content_layer": "body",
-      "name": "list",
-      "label": "list"
+      "name": "group",
+      "label": "inline"
     },
     {
-      "self_ref": "#/groups/2",
+      "self_ref": "#/groups/4",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/18"
+        },
+        {
+          "$ref": "#/texts/19"
+        },
+        {
+          "$ref": "#/texts/20"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/5",
       "parent": {
         "$ref": "#/body"
       },
@@ -146,8 +215,267 @@
         }
       ],
       "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/6",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/24"
+        },
+        {
+          "$ref": "#/texts/25"
+        },
+        {
+          "$ref": "#/texts/26"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/7",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/27"
+        },
+        {
+          "$ref": "#/texts/28"
+        },
+        {
+          "$ref": "#/texts/29"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/8",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/30"
+        },
+        {
+          "$ref": "#/texts/31"
+        },
+        {
+          "$ref": "#/texts/32"
+        },
+        {
+          "$ref": "#/texts/33"
+        },
+        {
+          "$ref": "#/texts/34"
+        },
+        {
+          "$ref": "#/texts/35"
+        },
+        {
+          "$ref": "#/texts/36"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/9",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/39"
+        },
+        {
+          "$ref": "#/texts/43"
+        },
+        {
+          "$ref": "#/texts/51"
+        },
+        {
+          "$ref": "#/texts/55"
+        }
+      ],
+      "content_layer": "body",
       "name": "list",
       "label": "list"
+    },
+    {
+      "self_ref": "#/groups/10",
+      "parent": {
+        "$ref": "#/texts/39"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/40"
+        },
+        {
+          "$ref": "#/texts/41"
+        },
+        {
+          "$ref": "#/texts/42"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/11",
+      "parent": {
+        "$ref": "#/texts/43"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/44"
+        },
+        {
+          "$ref": "#/texts/45"
+        },
+        {
+          "$ref": "#/texts/46"
+        },
+        {
+          "$ref": "#/texts/47"
+        },
+        {
+          "$ref": "#/texts/48"
+        },
+        {
+          "$ref": "#/texts/49"
+        },
+        {
+          "$ref": "#/texts/50"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/12",
+      "parent": {
+        "$ref": "#/texts/51"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/52"
+        },
+        {
+          "$ref": "#/texts/53"
+        },
+        {
+          "$ref": "#/texts/54"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/13",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/56"
+        },
+        {
+          "$ref": "#/texts/57"
+        },
+        {
+          "$ref": "#/texts/58"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/14",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/60"
+        },
+        {
+          "$ref": "#/texts/64"
+        },
+        {
+          "$ref": "#/texts/65"
+        }
+      ],
+      "content_layer": "body",
+      "name": "list",
+      "label": "list"
+    },
+    {
+      "self_ref": "#/groups/15",
+      "parent": {
+        "$ref": "#/texts/60"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/61"
+        },
+        {
+          "$ref": "#/texts/62"
+        },
+        {
+          "$ref": "#/texts/63"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/16",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/68"
+        },
+        {
+          "$ref": "#/texts/69"
+        },
+        {
+          "$ref": "#/texts/70"
+        },
+        {
+          "$ref": "#/texts/71"
+        },
+        {
+          "$ref": "#/texts/72"
+        },
+        {
+          "$ref": "#/texts/73"
+        },
+        {
+          "$ref": "#/texts/74"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
     }
   ],
   "texts": [
@@ -222,101 +550,613 @@
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **T602.EXE**, **T602.KLV** Exekuční soubor editoru **Text602** a připravené klávesnice KL8 a KL9 pro případnou redefinici.",
-      "text": "o **T602.EXE**, **T602.KLV** Exekuční soubor editoru **Text602** a připravené klávesnice KL8 a KL9 pro případnou redefinici."
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/6",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **T602.HLP** Soubor s nápovědou pro Text602.",
-      "text": "o **T602.HLP** Soubor s nápovědou pro Text602."
+      "orig": "T602.EXE",
+      "text": "T602.EXE",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/7",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o ***.FNT** Soubory fontů pro standardní grafické drivery devíti a čtyřiadvacetijehličkových maticových tiskáren v kvalitě: DRAFT, NLQ, LQ a pro tryskové a laserové tiskárny.",
-      "text": "o ***.FNT** Soubory fontů pro standardní grafické drivery devíti a čtyřiadvacetijehličkových maticových tiskáren v kvalitě: DRAFT, NLQ, LQ a pro tryskové a laserové tiskárny."
+      "orig": ", ",
+      "text": ", ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/8",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o ***.DST** Definiční soubory pro tiskárny. Podrobný přehled a popis vlastností DST souborů najdete v informačním souboru CTI_MATD.602.",
-      "text": "o ***.DST** Definiční soubory pro tiskárny. Podrobný přehled a popis vlastností DST souborů najdete v informačním souboru CTI_MATD.602."
+      "orig": "T602.KLV",
+      "text": "T602.KLV",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/9",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **PREVIEW.DST** Definiční soubor pro tisk zrcadlového obrazu tiskové stránky (A4) na obrazovku.",
-      "text": "o **PREVIEW.DST** Definiční soubor pro tisk zrcadlového obrazu tiskové stránky (A4) na obrazovku."
+      "orig": " Exekuční soubor editoru ",
+      "text": " Exekuční soubor editoru ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/10",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **FAX.DST** Definiční soubor pro výstup do faxového souboru.",
-      "text": "o **FAX.DST** Definiční soubor pro výstup do faxového souboru."
+      "orig": "Text602",
+      "text": "Text602",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/11",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **SLOV.MNU** Soubor pro slovenská menu (aktivuje se příkazem T602 /SLOV.MNU).",
-      "text": "o **SLOV.MNU** Soubor pro slovenská menu (aktivuje se příkazem T602 /SLOV.MNU)."
+      "orig": " a připravené klávesnice KL8 a KL9 pro případnou redefinici.",
+      "text": " a připravené klávesnice KL8 a KL9 pro případnou redefinici.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/12",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "o **HC602.COM**, **PCXTF602.EXE**, **LOGO602.TIF** Program na snímání obsahu obrazovky a ukládání do souborů ve formátu TIFF. Převodní program pro obrázky uložené ve formátu PCX (např. z programu PaintBrush (Windows)) do formátu TIFF. Jako vzor je přiložen soubor LOGO602.TIF, který obsahuje znak naší firmy",
-      "text": "o **HC602.COM**, **PCXTF602.EXE**, **LOGO602.TIF** Program na snímání obsahu obrazovky a ukládání do souborů ve formátu TIFF. Převodní program pro obrázky uložené ve formátu PCX (např. z programu PaintBrush (Windows)) do formátu TIFF. Jako vzor je přiložen soubor LOGO602.TIF, který obsahuje znak naší firmy"
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/13",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "T602.HLP",
+      "text": "T602.HLP",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/14",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Soubor s nápovědou pro Text602.",
+      "text": " Soubor s nápovědou pro Text602.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/15",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/16",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "*.FNT",
+      "text": "*.FNT",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/17",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Soubory fontů pro standardní grafické drivery devíti a čtyřiadvacetijehličkových maticových tiskáren v kvalitě: DRAFT, NLQ, LQ a pro tryskové a laserové tiskárny.",
+      "text": " Soubory fontů pro standardní grafické drivery devíti a čtyřiadvacetijehličkových maticových tiskáren v kvalitě: DRAFT, NLQ, LQ a pro tryskové a laserové tiskárny.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/18",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/19",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "*.DST",
+      "text": "*.DST",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/20",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Definiční soubory pro tiskárny. Podrobný přehled a popis vlastností DST souborů najdete v informačním souboru CTI_MATD.602.",
+      "text": " Definiční soubory pro tiskárny. Podrobný přehled a popis vlastností DST souborů najdete v informačním souboru CTI_MATD.602.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/21",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/22",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "PREVIEW.DST",
+      "text": "PREVIEW.DST",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/23",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Definiční soubor pro tisk zrcadlového obrazu tiskové stránky (A4) na obrazovku.",
+      "text": " Definiční soubor pro tisk zrcadlového obrazu tiskové stránky (A4) na obrazovku.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/24",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/25",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "FAX.DST",
+      "text": "FAX.DST",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/26",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Definiční soubor pro výstup do faxového souboru.",
+      "text": " Definiční soubor pro výstup do faxového souboru.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/27",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/28",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "SLOV.MNU",
+      "text": "SLOV.MNU",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/29",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Soubor pro slovenská menu (aktivuje se příkazem T602 /SLOV.MNU).",
+      "text": " Soubor pro slovenská menu (aktivuje se příkazem T602 /SLOV.MNU).",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/30",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "o ",
+      "text": "o ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/31",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "HC602.COM",
+      "text": "HC602.COM",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/32",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ", ",
+      "text": ", ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/33",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "PCXTF602.EXE",
+      "text": "PCXTF602.EXE",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/34",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ", ",
+      "text": ", ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/35",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "LOGO602.TIF",
+      "text": "LOGO602.TIF",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/36",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " Program na snímání obsahu obrazovky a ukládání do souborů ve formátu TIFF. Převodní program pro obrázky uložené ve formátu PCX (např. z programu PaintBrush (Windows)) do formátu TIFF. Jako vzor je přiložen soubor LOGO602.TIF, který obsahuje znak naší firmy",
+      "text": " Program na snímání obsahu obrazovky a ukládání do souborů ve formátu TIFF. Převodní program pro obrázky uložené ve formátu PCX (např. z programu PaintBrush (Windows)) do formátu TIFF. Jako vzor je přiložen soubor LOGO602.TIF, který obsahuje znak naší firmy",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/37",
       "parent": {
         "$ref": "#/body"
       },
@@ -328,7 +1168,7 @@
       "text": "Všechny soubory jsou dodávány v komprimované podobě a je nutné je instalovat pomocí programu INST602 (viz soubor CTI_1111.602)."
     },
     {
-      "self_ref": "#/texts/14",
+      "self_ref": "#/texts/38",
       "parent": {
         "$ref": "#/body"
       },
@@ -340,51 +1180,310 @@
       "text": "Změny a doplňky k manuálu"
     },
     {
-      "self_ref": "#/texts/15",
+      "self_ref": "#/texts/39",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/9"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/10"
+        }
+      ],
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "spouštěcí příkaz rezidentně instalovaného programu **HC602** byl změněn z povelu <Ctrl O><L> na <Ctrl Alt><O>.",
-      "text": "spouštěcí příkaz rezidentně instalovaného programu **HC602** byl změněn z povelu <Ctrl O><L> na <Ctrl Alt><O>.",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/16",
+      "self_ref": "#/texts/40",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/10"
       },
       "children": [],
       "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "spouštěcí příkaz rezidentně instalovaného programu ",
+      "text": "spouštěcí příkaz rezidentně instalovaného programu ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/41",
+      "parent": {
+        "$ref": "#/groups/10"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "HC602",
+      "text": "HC602",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/42",
+      "parent": {
+        "$ref": "#/groups/10"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " byl změněn z povelu <Ctrl O><L> na <Ctrl Alt><O>.",
+      "text": " byl změněn z povelu <Ctrl O><L> na <Ctrl Alt><O>.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/43",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/11"
+        }
+      ],
+      "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "při tisku více kopií je možnost zvolit režim \"**Spojitě**\" nebo \"**Po stránkách**\". Bližší informace najdete v nápovědě k příkazu **počet Kopií**.",
-      "text": "při tisku více kopií je možnost zvolit režim \"**Spojitě**\" nebo \"**Po stránkách**\". Bližší informace najdete v nápovědě k příkazu **počet Kopií**.",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/17",
+      "self_ref": "#/texts/44",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/11"
       },
       "children": [],
       "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "při tisku více kopií je možnost zvolit režim \"",
+      "text": "při tisku více kopií je možnost zvolit režim \"",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/45",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Spojitě",
+      "text": "Spojitě",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/46",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "\" nebo \"",
+      "text": "\" nebo \"",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/47",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Po stránkách",
+      "text": "Po stránkách",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/48",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "\". Bližší informace najdete v nápovědě k příkazu ",
+      "text": "\". Bližší informace najdete v nápovědě k příkazu ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/49",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "počet Kopií",
+      "text": "počet Kopií",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/50",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/51",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/12"
+        }
+      ],
+      "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "Každá klávesnice si \"pamatuje\" polohu přepínače **Z > Y**. Přepínač se nastaví podle polohy, kterou měl naposledy při použití té které klávesnice. Nápověda k rozložení kláves je zobrazena vždy pro standardní tvar; t.j. bez prohození \"Z\" a \"Y\".",
-      "text": "Každá klávesnice si \"pamatuje\" polohu přepínače **Z > Y**. Přepínač se nastaví podle polohy, kterou měl naposledy při použití té které klávesnice. Nápověda k rozložení kláves je zobrazena vždy pro standardní tvar; t.j. bez prohození \"Z\" a \"Y\".",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/18",
+      "self_ref": "#/texts/52",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/12"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Každá klávesnice si \"pamatuje\" polohu přepínače ",
+      "text": "Každá klávesnice si \"pamatuje\" polohu přepínače ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/53",
+      "parent": {
+        "$ref": "#/groups/12"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Z > Y",
+      "text": "Z > Y",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/54",
+      "parent": {
+        "$ref": "#/groups/12"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ". Přepínač se nastaví podle polohy, kterou měl naposledy při použití té které klávesnice. Nápověda k rozložení kláves je zobrazena vždy pro standardní tvar; t.j. bez prohození \"Z\" a \"Y\".",
+      "text": ". Přepínač se nastaví podle polohy, kterou měl naposledy při použití té které klávesnice. Nápověda k rozložení kláves je zobrazena vždy pro standardní tvar; t.j. bez prohození \"Z\" a \"Y\".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/55",
+      "parent": {
+        "$ref": "#/groups/9"
       },
       "children": [],
       "content_layer": "body",
@@ -396,19 +1495,64 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/19",
+      "self_ref": "#/texts/56",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/13"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "PCXTF602 *PCX_SOUBOR TIFF_SOUBOR* [/B|/C]",
-      "text": "PCXTF602 *PCX_SOUBOR TIFF_SOUBOR* [/B|/C]"
+      "orig": "PCXTF602 ",
+      "text": "PCXTF602 ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
-      "self_ref": "#/texts/20",
+      "self_ref": "#/texts/57",
+      "parent": {
+        "$ref": "#/groups/13"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "PCX_SOUBOR TIFF_SOUBOR",
+      "text": "PCX_SOUBOR TIFF_SOUBOR",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/58",
+      "parent": {
+        "$ref": "#/groups/13"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " [/B|/C]",
+      "text": " [/B|/C]",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/59",
       "parent": {
         "$ref": "#/body"
       },
@@ -420,23 +1564,84 @@
       "text": "parametr /B znamená bílé pozadí (default), /C znamená černé pozadí."
     },
     {
-      "self_ref": "#/texts/21",
+      "self_ref": "#/texts/60",
       "parent": {
-        "$ref": "#/groups/2"
+        "$ref": "#/groups/14"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/15"
+        }
+      ],
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "Editor umožňuje načíst soubory označené atributem Read Only. Tyto soubory jsou indikovány hvězdičkou, zobrazenou před názvem souboru. Soubor můžete **pouze prohlížet**, nemůžete jej však uložit ! Pokud jste však již v souboru provedli \"nenahraditelné\" úpravy a té hvězdičky jste si všimli až pozdě, poradíme vám malý trik: označte text jako blok a uložte jej do nového souboru.",
-      "text": "Editor umožňuje načíst soubory označené atributem Read Only. Tyto soubory jsou indikovány hvězdičkou, zobrazenou před názvem souboru. Soubor můžete **pouze prohlížet**, nemůžete jej však uložit ! Pokud jste však již v souboru provedli \"nenahraditelné\" úpravy a té hvězdičky jste si všimli až pozdě, poradíme vám malý trik: označte text jako blok a uložte jej do nového souboru.",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/22",
+      "self_ref": "#/texts/61",
       "parent": {
-        "$ref": "#/groups/2"
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Editor umožňuje načíst soubory označené atributem Read Only. Tyto soubory jsou indikovány hvězdičkou, zobrazenou před názvem souboru. Soubor můžete ",
+      "text": "Editor umožňuje načíst soubory označené atributem Read Only. Tyto soubory jsou indikovány hvězdičkou, zobrazenou před názvem souboru. Soubor můžete ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/62",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "pouze prohlížet",
+      "text": "pouze prohlížet",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/63",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ", nemůžete jej však uložit ! Pokud jste však již v souboru provedli \"nenahraditelné\" úpravy a té hvězdičky jste si všimli až pozdě, poradíme vám malý trik: označte text jako blok a uložte jej do nového souboru.",
+      "text": ", nemůžete jej však uložit ! Pokud jste však již v souboru provedli \"nenahraditelné\" úpravy a té hvězdičky jste si všimli až pozdě, poradíme vám malý trik: označte text jako blok a uložte jej do nového souboru.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/64",
+      "parent": {
+        "$ref": "#/groups/14"
       },
       "children": [],
       "content_layer": "body",
@@ -448,9 +1653,9 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/23",
+      "self_ref": "#/texts/65",
       "parent": {
-        "$ref": "#/groups/2"
+        "$ref": "#/groups/14"
       },
       "children": [],
       "content_layer": "body",
@@ -462,7 +1667,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/24",
+      "self_ref": "#/texts/66",
       "parent": {
         "$ref": "#/body"
       },
@@ -474,7 +1679,7 @@
       "text": "COPY /B T602.EXE + SLOV.MNU T602.EXE"
     },
     {
-      "self_ref": "#/texts/25",
+      "self_ref": "#/texts/67",
       "parent": {
         "$ref": "#/body"
       },
@@ -486,19 +1691,140 @@
       "text": "Reklamace"
     },
     {
-      "self_ref": "#/texts/26",
+      "self_ref": "#/texts/68",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/16"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Oprávněné reklamace budou vyřízeny **výměnným způsobem**. Vyměňuje se zásadně **celý** komplet dodávky (bez manuálu). Při telefonických dotazech zásadně uvádějte verzi editoru (3.00), své sériové číslo (uvedené na obalu diskety), případně verzi instalačního programu. Převážná většina reklamací je způsobena nekompatibilitou disketových mechanik. Při prvním neúspěchu proto nejprve zkuste instalovat z jiné disketové mechaniky nebo na jiném zařízení. **Před prvním spuštěním instalačních disket je zajistěte proti přepisu a tedy i zavirování (zalepte nebo u 3.5\" přesuňte šoupátko do \"otevřené\" polohy)**.",
-      "text": "Oprávněné reklamace budou vyřízeny **výměnným způsobem**. Vyměňuje se zásadně **celý** komplet dodávky (bez manuálu). Při telefonických dotazech zásadně uvádějte verzi editoru (3.00), své sériové číslo (uvedené na obalu diskety), případně verzi instalačního programu. Převážná většina reklamací je způsobena nekompatibilitou disketových mechanik. Při prvním neúspěchu proto nejprve zkuste instalovat z jiné disketové mechaniky nebo na jiném zařízení. **Před prvním spuštěním instalačních disket je zajistěte proti přepisu a tedy i zavirování (zalepte nebo u 3.5\" přesuňte šoupátko do \"otevřené\" polohy)**."
+      "orig": "Oprávněné reklamace budou vyřízeny ",
+      "text": "Oprávněné reklamace budou vyřízeny ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
-      "self_ref": "#/texts/27",
+      "self_ref": "#/texts/69",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "výměnným způsobem",
+      "text": "výměnným způsobem",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/70",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ". Vyměňuje se zásadně ",
+      "text": ". Vyměňuje se zásadně ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/71",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "celý",
+      "text": "celý",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/72",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " komplet dodávky (bez manuálu). Při telefonických dotazech zásadně uvádějte verzi editoru (3.00), své sériové číslo (uvedené na obalu diskety), případně verzi instalačního programu. Převážná většina reklamací je způsobena nekompatibilitou disketových mechanik. Při prvním neúspěchu proto nejprve zkuste instalovat z jiné disketové mechaniky nebo na jiném zařízení. ",
+      "text": " komplet dodávky (bez manuálu). Při telefonických dotazech zásadně uvádějte verzi editoru (3.00), své sériové číslo (uvedené na obalu diskety), případně verzi instalačního programu. Převážná většina reklamací je způsobena nekompatibilitou disketových mechanik. Při prvním neúspěchu proto nejprve zkuste instalovat z jiné disketové mechaniky nebo na jiném zařízení. ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/73",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Před prvním spuštěním instalačních disket je zajistěte proti přepisu a tedy i zavirování (zalepte nebo u 3.5\" přesuňte šoupátko do \"otevřené\" polohy)",
+      "text": "Před prvním spuštěním instalačních disket je zajistěte proti přepisu a tedy i zavirování (zalepte nebo u 3.5\" přesuňte šoupátko do \"otevřené\" polohy)",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/74",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/75",
       "parent": {
         "$ref": "#/body"
       },

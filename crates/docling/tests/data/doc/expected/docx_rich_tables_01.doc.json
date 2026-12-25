@@ -33,19 +33,19 @@
         "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/texts/6"
+        "$ref": "#/texts/10"
       },
       {
         "$ref": "#/tables/0"
       },
       {
-        "$ref": "#/texts/7"
+        "$ref": "#/texts/80"
       },
       {
         "$ref": "#/tables/1"
       },
       {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/101"
       }
     ],
     "content_layer": "body",
@@ -63,7 +63,7 @@
           "$ref": "#/texts/4"
         },
         {
-          "$ref": "#/texts/5"
+          "$ref": "#/texts/7"
         }
       ],
       "content_layer": "body",
@@ -73,11 +73,1714 @@
     {
       "self_ref": "#/groups/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/4"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/texts/6"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/texts/7"
       },
       "children": [
         {
           "$ref": "#/texts/8"
+        },
+        {
+          "$ref": "#/texts/9"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/3",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/11"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_0_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/4",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/12"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_1_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/5",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/13"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/6",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/7"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/7",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/14"
+        },
+        {
+          "$ref": "#/texts/15"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/8",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/9"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_2",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/9",
+      "parent": {
+        "$ref": "#/groups/8"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/16"
+        },
+        {
+          "$ref": "#/texts/17"
+        },
+        {
+          "$ref": "#/texts/18"
+        },
+        {
+          "$ref": "#/texts/19"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/10",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/11"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_3",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/11",
+      "parent": {
+        "$ref": "#/groups/10"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/20"
+        },
+        {
+          "$ref": "#/texts/21"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/12",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/13"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_4",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/13",
+      "parent": {
+        "$ref": "#/groups/12"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/22"
+        },
+        {
+          "$ref": "#/texts/23"
+        },
+        {
+          "$ref": "#/texts/24"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/14",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/15"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_5",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/15",
+      "parent": {
+        "$ref": "#/groups/14"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/25"
+        },
+        {
+          "$ref": "#/texts/26"
+        },
+        {
+          "$ref": "#/texts/27"
+        },
+        {
+          "$ref": "#/texts/28"
+        },
+        {
+          "$ref": "#/texts/29"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/16",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/17"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_6",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/17",
+      "parent": {
+        "$ref": "#/groups/16"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/30"
+        },
+        {
+          "$ref": "#/texts/31"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/18",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/19"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_7",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/19",
+      "parent": {
+        "$ref": "#/groups/18"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/32"
+        },
+        {
+          "$ref": "#/texts/33"
+        },
+        {
+          "$ref": "#/texts/34"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/20",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/21"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_8",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/21",
+      "parent": {
+        "$ref": "#/groups/20"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/35"
+        },
+        {
+          "$ref": "#/texts/36"
+        },
+        {
+          "$ref": "#/texts/37"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/22",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/23"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_9",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/23",
+      "parent": {
+        "$ref": "#/groups/22"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/38"
+        },
+        {
+          "$ref": "#/texts/39"
+        },
+        {
+          "$ref": "#/texts/40"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/24",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/25"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_10",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/25",
+      "parent": {
+        "$ref": "#/groups/24"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/41"
+        },
+        {
+          "$ref": "#/texts/42"
+        },
+        {
+          "$ref": "#/texts/43"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/26",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/27"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_11",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/27",
+      "parent": {
+        "$ref": "#/groups/26"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/44"
+        },
+        {
+          "$ref": "#/texts/45"
+        },
+        {
+          "$ref": "#/texts/46"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/28",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/29"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_12",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/29",
+      "parent": {
+        "$ref": "#/groups/28"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/47"
+        },
+        {
+          "$ref": "#/texts/48"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/30",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/31"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_13",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/31",
+      "parent": {
+        "$ref": "#/groups/30"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/49"
+        },
+        {
+          "$ref": "#/texts/50"
+        },
+        {
+          "$ref": "#/texts/51"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/32",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/33"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_14",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/33",
+      "parent": {
+        "$ref": "#/groups/32"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/52"
+        },
+        {
+          "$ref": "#/texts/53"
+        },
+        {
+          "$ref": "#/texts/54"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/34",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/35"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_15",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/35",
+      "parent": {
+        "$ref": "#/groups/34"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/55"
+        },
+        {
+          "$ref": "#/texts/56"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/36",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/37"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_16",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/37",
+      "parent": {
+        "$ref": "#/groups/36"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/57"
+        },
+        {
+          "$ref": "#/texts/58"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/38",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/39"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_17",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/39",
+      "parent": {
+        "$ref": "#/groups/38"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/59"
+        },
+        {
+          "$ref": "#/texts/60"
+        },
+        {
+          "$ref": "#/texts/61"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/40",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/41"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_18",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/41",
+      "parent": {
+        "$ref": "#/groups/40"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/62"
+        },
+        {
+          "$ref": "#/texts/63"
+        },
+        {
+          "$ref": "#/texts/64"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/42",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/43"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_19",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/43",
+      "parent": {
+        "$ref": "#/groups/42"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/65"
+        },
+        {
+          "$ref": "#/texts/66"
+        },
+        {
+          "$ref": "#/texts/67"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/44",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/45"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_20",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/45",
+      "parent": {
+        "$ref": "#/groups/44"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/68"
+        },
+        {
+          "$ref": "#/texts/69"
+        },
+        {
+          "$ref": "#/texts/70"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/46",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/47"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_21",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/47",
+      "parent": {
+        "$ref": "#/groups/46"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/71"
+        },
+        {
+          "$ref": "#/texts/72"
+        },
+        {
+          "$ref": "#/texts/73"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/48",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/49"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_22",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/49",
+      "parent": {
+        "$ref": "#/groups/48"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/74"
+        },
+        {
+          "$ref": "#/texts/75"
+        },
+        {
+          "$ref": "#/texts/76"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/50",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/51"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_23",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/51",
+      "parent": {
+        "$ref": "#/groups/50"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/77"
+        },
+        {
+          "$ref": "#/texts/78"
+        },
+        {
+          "$ref": "#/texts/79"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/52",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/81"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_0_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/53",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/82"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_1_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/54",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/83"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_0",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/55",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/56"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/56",
+      "parent": {
+        "$ref": "#/groups/55"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/84"
+        },
+        {
+          "$ref": "#/texts/85"
+        },
+        {
+          "$ref": "#/texts/86"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/57",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/58"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_2",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/58",
+      "parent": {
+        "$ref": "#/groups/57"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/87"
+        },
+        {
+          "$ref": "#/texts/88"
+        },
+        {
+          "$ref": "#/texts/89"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/59",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/60"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_3",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/60",
+      "parent": {
+        "$ref": "#/groups/59"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/90"
+        },
+        {
+          "$ref": "#/texts/91"
+        },
+        {
+          "$ref": "#/texts/92"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/61",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/62"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_4",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/62",
+      "parent": {
+        "$ref": "#/groups/61"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/93"
+        },
+        {
+          "$ref": "#/texts/94"
+        },
+        {
+          "$ref": "#/texts/95"
+        },
+        {
+          "$ref": "#/texts/96"
+        },
+        {
+          "$ref": "#/texts/97"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/63",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/64"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_5",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/64",
+      "parent": {
+        "$ref": "#/groups/63"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/98"
+        },
+        {
+          "$ref": "#/texts/99"
+        },
+        {
+          "$ref": "#/texts/100"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/65",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/66"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_6",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/66",
+      "parent": {
+        "$ref": "#/groups/65"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/101"
+        },
+        {
+          "$ref": "#/texts/102"
+        },
+        {
+          "$ref": "#/texts/103"
+        },
+        {
+          "$ref": "#/texts/104"
+        },
+        {
+          "$ref": "#/texts/105"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/67",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/68"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_7",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/68",
+      "parent": {
+        "$ref": "#/groups/67"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/106"
+        },
+        {
+          "$ref": "#/texts/107"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/69",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/70"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_8",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/70",
+      "parent": {
+        "$ref": "#/groups/69"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/108"
+        },
+        {
+          "$ref": "#/texts/109"
+        },
+        {
+          "$ref": "#/texts/110"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/71",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/72"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_9",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/72",
+      "parent": {
+        "$ref": "#/groups/71"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/111"
+        },
+        {
+          "$ref": "#/texts/112"
+        },
+        {
+          "$ref": "#/texts/113"
+        },
+        {
+          "$ref": "#/texts/114"
+        },
+        {
+          "$ref": "#/texts/115"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/73",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/74"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_10",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/74",
+      "parent": {
+        "$ref": "#/groups/73"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/116"
+        },
+        {
+          "$ref": "#/texts/117"
+        },
+        {
+          "$ref": "#/texts/118"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/75",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/76"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_11",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/76",
+      "parent": {
+        "$ref": "#/groups/75"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/119"
+        },
+        {
+          "$ref": "#/texts/120"
+        },
+        {
+          "$ref": "#/texts/121"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/77",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/78"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_12",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/78",
+      "parent": {
+        "$ref": "#/groups/77"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/122"
+        },
+        {
+          "$ref": "#/texts/123"
+        },
+        {
+          "$ref": "#/texts/124"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/79",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/80"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_13",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/80",
+      "parent": {
+        "$ref": "#/groups/79"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/125"
+        },
+        {
+          "$ref": "#/texts/126"
+        },
+        {
+          "$ref": "#/texts/127"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/81",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/82"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_14",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/82",
+      "parent": {
+        "$ref": "#/groups/81"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/128"
+        },
+        {
+          "$ref": "#/texts/129"
+        },
+        {
+          "$ref": "#/texts/130"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/83",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/84"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_15",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/84",
+      "parent": {
+        "$ref": "#/groups/83"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/131"
+        },
+        {
+          "$ref": "#/texts/132"
+        },
+        {
+          "$ref": "#/texts/133"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/85",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/86"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_16",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/86",
+      "parent": {
+        "$ref": "#/groups/85"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/134"
+        },
+        {
+          "$ref": "#/texts/135"
+        },
+        {
+          "$ref": "#/texts/136"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/87",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/88"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_17",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/88",
+      "parent": {
+        "$ref": "#/groups/87"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/137"
+        },
+        {
+          "$ref": "#/texts/138"
+        },
+        {
+          "$ref": "#/texts/139"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/89",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/90"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_18",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/90",
+      "parent": {
+        "$ref": "#/groups/89"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/140"
+        },
+        {
+          "$ref": "#/texts/141"
+        },
+        {
+          "$ref": "#/texts/142"
+        },
+        {
+          "$ref": "#/texts/143"
+        },
+        {
+          "$ref": "#/texts/144"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/91",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/92"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_19",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/92",
+      "parent": {
+        "$ref": "#/groups/91"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/145"
+        },
+        {
+          "$ref": "#/texts/146"
+        },
+        {
+          "$ref": "#/texts/147"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/93",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/94"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_20",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/94",
+      "parent": {
+        "$ref": "#/groups/93"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/148"
+        },
+        {
+          "$ref": "#/texts/149"
+        },
+        {
+          "$ref": "#/texts/150"
+        },
+        {
+          "$ref": "#/texts/151"
+        },
+        {
+          "$ref": "#/texts/152"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/95",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/96"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_21",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/96",
+      "parent": {
+        "$ref": "#/groups/95"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/153"
+        },
+        {
+          "$ref": "#/texts/154"
+        },
+        {
+          "$ref": "#/texts/155"
+        },
+        {
+          "$ref": "#/texts/156"
+        },
+        {
+          "$ref": "#/texts/157"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/97",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/98"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_22",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/98",
+      "parent": {
+        "$ref": "#/groups/97"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/158"
+        },
+        {
+          "$ref": "#/texts/159"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/99",
+      "parent": {
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/100"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_2_2_23",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/100",
+      "parent": {
+        "$ref": "#/groups/99"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/160"
+        },
+        {
+          "$ref": "#/texts/161"
+        },
+        {
+          "$ref": "#/texts/162"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/101",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/163"
         }
       ],
       "content_layer": "furniture",
@@ -146,31 +1849,115 @@
       "parent": {
         "$ref": "#/groups/0"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/1"
+        }
+      ],
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "**Phase 1** (Macro-Level Structural Realignment) fixes the document's main layout. It forces the strict standard clause order, removes forbidden company and author names, cuts out critiques of competing formats, and changes all casual requirement language or uppercase tokens into standard lowercase ISO verbal forms (shall, should, may).",
-      "text": "**Phase 1** (Macro-Level Structural Realignment) fixes the document's main layout. It forces the strict standard clause order, removes forbidden company and author names, cuts out critiques of competing formats, and changes all casual requirement language or uppercase tokens into standard lowercase ISO verbal forms (shall, should, may).",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Phase 1",
+      "text": "Phase 1",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/6",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " (Macro-Level Structural Realignment) fixes the document's main layout. It forces the strict standard clause order, removes forbidden company and author names, cuts out critiques of competing formats, and changes all casual requirement language or uppercase tokens into standard lowercase ISO verbal forms (shall, should, may).",
+      "text": " (Macro-Level Structural Realignment) fixes the document's main layout. It forces the strict standard clause order, removes forbidden company and author names, cuts out critiques of competing formats, and changes all casual requirement language or uppercase tokens into standard lowercase ISO verbal forms (shall, should, may).",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/7",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/2"
+        }
+      ],
+      "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "**Phase 2** (Micro-Level Editorial Optimization) cleans up the small details required by the ISO House Style. This fixes layout bugs like ha nging paragraphs, adds spaces to large numbers (e.g., 65 535), writes out printable web links for physical paper copies, uses proper math subscript formatting, and limits all typography to standard fonts so it passes the final publishing system.",
-      "text": "**Phase 2** (Micro-Level Editorial Optimization) cleans up the small details required by the ISO House Style. This fixes layout bugs like ha nging paragraphs, adds spaces to large numbers (e.g., 65 535), writes out printable web links for physical paper copies, uses proper math subscript formatting, and limits all typography to standard fonts so it passes the final publishing system.",
+      "orig": "",
+      "text": "",
       "enumerated": false,
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/8",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Phase 2",
+      "text": "Phase 2",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/9",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " (Micro-Level Editorial Optimization) cleans up the small details required by the ISO House Style. This fixes layout bugs like ha nging paragraphs, adds spaces to large numbers (e.g., 65 535), writes out printable web links for physical paper copies, uses proper math subscript formatting, and limits all typography to standard fonts so it passes the final publishing system.",
+      "text": " (Micro-Level Editorial Optimization) cleans up the small details required by the ISO House Style. This fixes layout bugs like ha nging paragraphs, adds spaces to large numbers (e.g., 65 535), writes out printable web links for physical paper copies, uses proper math subscript formatting, and limits all typography to standard fonts so it passes the final publishing system.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },
@@ -189,7 +1976,1343 @@
       }
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/11",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Feature",
+      "text": "Feature",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/12",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Action Needed",
+      "text": "Action Needed",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/13",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Comment/Links",
+      "text": "Comment/Links",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/14",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See ",
+      "text": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/15",
+      "parent": {
+        "$ref": "#/groups/7"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO/IEC Directives, Part 2, Clause 6.",
+      "text": "ISO/IEC Directives, Part 2, Clause 6.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/16",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, ",
+      "text": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/17",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clauses 4",
+      "text": "Clauses 4",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/18",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and ",
+      "text": " and ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/19",
+      "parent": {
+        "$ref": "#/groups/9"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "12.5.2.",
+      "text": "12.5.2.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/20",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/21",
+      "parent": {
+        "$ref": "#/groups/11"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 12.",
+      "text": "Clause 12.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://docs.google.com/document/d/1mDyHe9XrUcG0BTZP13OYKl2D_0M9XUyG/edit"
+    },
+    {
+      "self_ref": "#/texts/22",
+      "parent": {
+        "$ref": "#/groups/13"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/23",
+      "parent": {
+        "$ref": "#/groups/13"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 4",
+      "text": "Clause 4",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/24",
+      "parent": {
+        "$ref": "#/groups/13"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/25",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses ",
+      "text": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/26",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "11",
+      "text": "11",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/27",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and ",
+      "text": " and ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/28",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "12",
+      "text": "12",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/29",
+      "parent": {
+        "$ref": "#/groups/15"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/30",
+      "parent": {
+        "$ref": "#/groups/17"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause ",
+      "text": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/31",
+      "parent": {
+        "$ref": "#/groups/17"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "22.2.",
+      "text": "22.2.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/32",
+      "parent": {
+        "$ref": "#/groups/19"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause ",
+      "text": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/33",
+      "parent": {
+        "$ref": "#/groups/19"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "10.6",
+      "text": "10.6",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/34",
+      "parent": {
+        "$ref": "#/groups/19"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/35",
+      "parent": {
+        "$ref": "#/groups/21"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, ",
+      "text": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/36",
+      "parent": {
+        "$ref": "#/groups/21"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 14",
+      "text": "Clause 14",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/37",
+      "parent": {
+        "$ref": "#/groups/21"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/38",
+      "parent": {
+        "$ref": "#/groups/23"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, ",
+      "text": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/39",
+      "parent": {
+        "$ref": "#/groups/23"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 15",
+      "text": "Clause 15",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/40",
+      "parent": {
+        "$ref": "#/groups/23"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/41",
+      "parent": {
+        "$ref": "#/groups/25"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, ",
+      "text": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/42",
+      "parent": {
+        "$ref": "#/groups/25"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 15",
+      "text": "Clause 15",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/43",
+      "parent": {
+        "$ref": "#/groups/25"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/44",
+      "parent": {
+        "$ref": "#/groups/27"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, ",
+      "text": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/45",
+      "parent": {
+        "$ref": "#/groups/27"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 16",
+      "text": "Clause 16",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/46",
+      "parent": {
+        "$ref": "#/groups/27"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/47",
+      "parent": {
+        "$ref": "#/groups/29"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, ",
+      "text": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/48",
+      "parent": {
+        "$ref": "#/groups/29"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 16.5.9.",
+      "text": "Clause 16.5.9.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/49",
+      "parent": {
+        "$ref": "#/groups/31"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, ",
+      "text": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/50",
+      "parent": {
+        "$ref": "#/groups/31"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 16.5.10",
+      "text": "Clause 16.5.10",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/51",
+      "parent": {
+        "$ref": "#/groups/31"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/52",
+      "parent": {
+        "$ref": "#/groups/33"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/53",
+      "parent": {
+        "$ref": "#/groups/33"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 16",
+      "text": "Clause 16",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/54",
+      "parent": {
+        "$ref": "#/groups/33"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/55",
+      "parent": {
+        "$ref": "#/groups/35"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, ",
+      "text": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/56",
+      "parent": {
+        "$ref": "#/groups/35"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 17.",
+      "text": "Clause 17.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/57",
+      "parent": {
+        "$ref": "#/groups/37"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, ",
+      "text": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/58",
+      "parent": {
+        "$ref": "#/groups/37"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 33.",
+      "text": "Clause 33.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/59",
+      "parent": {
+        "$ref": "#/groups/39"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, ",
+      "text": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/60",
+      "parent": {
+        "$ref": "#/groups/39"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 33",
+      "text": "Clause 33",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/61",
+      "parent": {
+        "$ref": "#/groups/39"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/62",
+      "parent": {
+        "$ref": "#/groups/41"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, ",
+      "text": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/63",
+      "parent": {
+        "$ref": "#/groups/41"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 33",
+      "text": "Clause 33",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/64",
+      "parent": {
+        "$ref": "#/groups/41"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/65",
+      "parent": {
+        "$ref": "#/groups/43"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/66",
+      "parent": {
+        "$ref": "#/groups/43"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 7",
+      "text": "Clause 7",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/67",
+      "parent": {
+        "$ref": "#/groups/43"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/68",
+      "parent": {
+        "$ref": "#/groups/45"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "The Introduction is informative only. See ISO/IEC Directives, Part 2, ",
+      "text": "The Introduction is informative only. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/69",
+      "parent": {
+        "$ref": "#/groups/45"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 13",
+      "text": "Clause 13",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/70",
+      "parent": {
+        "$ref": "#/groups/45"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/71",
+      "parent": {
+        "$ref": "#/groups/47"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, ",
+      "text": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/72",
+      "parent": {
+        "$ref": "#/groups/47"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 20.2",
+      "text": "Clause 20.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/73",
+      "parent": {
+        "$ref": "#/groups/47"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/74",
+      "parent": {
+        "$ref": "#/groups/49"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/75",
+      "parent": {
+        "$ref": "#/groups/49"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 20",
+      "text": "Clause 20",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/76",
+      "parent": {
+        "$ref": "#/groups/49"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/77",
+      "parent": {
+        "$ref": "#/groups/51"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, ",
+      "text": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/78",
+      "parent": {
+        "$ref": "#/groups/51"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 20",
+      "text": "Clause 20",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/79",
+      "parent": {
+        "$ref": "#/groups/51"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/80",
       "parent": {
         "$ref": "#/body"
       },
@@ -208,9 +3331,1596 @@
       }
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/81",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/52"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Feature",
+      "text": "Feature",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/82",
+      "parent": {
+        "$ref": "#/groups/53"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Action Needed",
+      "text": "Action Needed",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/83",
+      "parent": {
+        "$ref": "#/groups/54"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Comment/Links",
+      "text": "Comment/Links",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/84",
+      "parent": {
+        "$ref": "#/groups/56"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, ",
+      "text": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/85",
+      "parent": {
+        "$ref": "#/groups/56"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 10",
+      "text": "Clause 10",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/86",
+      "parent": {
+        "$ref": "#/groups/56"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/87",
+      "parent": {
+        "$ref": "#/groups/58"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, ",
+      "text": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/88",
+      "parent": {
+        "$ref": "#/groups/58"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 22.3.3",
+      "text": "Clause 22.3.3",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/89",
+      "parent": {
+        "$ref": "#/groups/58"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/90",
+      "parent": {
+        "$ref": "#/groups/60"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/91",
+      "parent": {
+        "$ref": "#/groups/60"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 22.3.2",
+      "text": "Clause 22.3.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/92",
+      "parent": {
+        "$ref": "#/groups/60"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/93",
+      "parent": {
+        "$ref": "#/groups/62"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Distinguishes identifiers from prose and reduces ambiguity. See ",
+      "text": "Distinguishes identifiers from prose and reduces ambiguity. See ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/94",
+      "parent": {
+        "$ref": "#/groups/62"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO/IEC Directives, Part 2, Clauses 9",
+      "text": "ISO/IEC Directives, Part 2, Clauses 9",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/95",
+      "parent": {
+        "$ref": "#/groups/62"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and ",
+      "text": " and ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/96",
+      "parent": {
+        "$ref": "#/groups/62"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "24",
+      "text": "24",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/97",
+      "parent": {
+        "$ref": "#/groups/62"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/98",
+      "parent": {
+        "$ref": "#/groups/64"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, ",
+      "text": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/99",
+      "parent": {
+        "$ref": "#/groups/64"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 9.2",
+      "text": "Clause 9.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/100",
+      "parent": {
+        "$ref": "#/groups/64"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/101",
+      "parent": {
+        "$ref": "#/groups/66"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, ",
+      "text": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/102",
+      "parent": {
+        "$ref": "#/groups/66"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 5.6",
+      "text": "Clause 5.6",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/103",
+      "parent": {
+        "$ref": "#/groups/66"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " & ",
+      "text": " & ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/104",
+      "parent": {
+        "$ref": "#/groups/66"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 29",
+      "text": "Clause 29",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/105",
+      "parent": {
+        "$ref": "#/groups/66"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/106",
+      "parent": {
+        "$ref": "#/groups/68"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/107",
+      "parent": {
+        "$ref": "#/groups/68"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 9.1.",
+      "text": "Clause 9.1.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/108",
+      "parent": {
+        "$ref": "#/groups/70"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, ",
+      "text": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/109",
+      "parent": {
+        "$ref": "#/groups/70"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 10.3",
+      "text": "Clause 10.3",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/110",
+      "parent": {
+        "$ref": "#/groups/70"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/111",
+      "parent": {
+        "$ref": "#/groups/72"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, ",
+      "text": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/112",
+      "parent": {
+        "$ref": "#/groups/72"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clauses 10.1",
+      "text": "Clauses 10.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/113",
+      "parent": {
+        "$ref": "#/groups/72"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and ",
+      "text": " and ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/114",
+      "parent": {
+        "$ref": "#/groups/72"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "15.1",
+      "text": "15.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/115",
+      "parent": {
+        "$ref": "#/groups/72"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/116",
+      "parent": {
+        "$ref": "#/groups/74"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, ",
+      "text": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/117",
+      "parent": {
+        "$ref": "#/groups/74"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 1",
+      "text": "Clause 1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/118",
+      "parent": {
+        "$ref": "#/groups/74"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/119",
+      "parent": {
+        "$ref": "#/groups/76"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, ",
+      "text": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/120",
+      "parent": {
+        "$ref": "#/groups/76"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 25",
+      "text": "Clause 25",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/121",
+      "parent": {
+        "$ref": "#/groups/76"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/122",
+      "parent": {
+        "$ref": "#/groups/78"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Examples are informative only. See ISO/IEC Directives, Part 2, ",
+      "text": "Examples are informative only. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/123",
+      "parent": {
+        "$ref": "#/groups/78"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 25",
+      "text": "Clause 25",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/124",
+      "parent": {
+        "$ref": "#/groups/78"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/125",
+      "parent": {
+        "$ref": "#/groups/80"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, ",
+      "text": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/126",
+      "parent": {
+        "$ref": "#/groups/80"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 29",
+      "text": "Clause 29",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/127",
+      "parent": {
+        "$ref": "#/groups/80"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/128",
+      "parent": {
+        "$ref": "#/groups/82"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, ",
+      "text": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/129",
+      "parent": {
+        "$ref": "#/groups/82"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 24",
+      "text": "Clause 24",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/130",
+      "parent": {
+        "$ref": "#/groups/82"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/131",
+      "parent": {
+        "$ref": "#/groups/84"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, ",
+      "text": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/132",
+      "parent": {
+        "$ref": "#/groups/84"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 28.6.4",
+      "text": "Clause 28.6.4",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/133",
+      "parent": {
+        "$ref": "#/groups/84"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/134",
+      "parent": {
+        "$ref": "#/groups/86"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, ",
+      "text": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/135",
+      "parent": {
+        "$ref": "#/groups/86"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 28.5.2",
+      "text": "Clause 28.5.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/136",
+      "parent": {
+        "$ref": "#/groups/86"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/137",
+      "parent": {
+        "$ref": "#/groups/88"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/138",
+      "parent": {
+        "$ref": "#/groups/88"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 21",
+      "text": "Clause 21",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/139",
+      "parent": {
+        "$ref": "#/groups/88"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/140",
+      "parent": {
+        "$ref": "#/groups/90"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/141",
+      "parent": {
+        "$ref": "#/groups/90"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 28.2",
+      "text": "Clause 28.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/142",
+      "parent": {
+        "$ref": "#/groups/90"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " & ",
+      "text": " & ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/143",
+      "parent": {
+        "$ref": "#/groups/90"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 29.2",
+      "text": "Clause 29.2",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/144",
+      "parent": {
+        "$ref": "#/groups/90"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/145",
+      "parent": {
+        "$ref": "#/groups/92"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/146",
+      "parent": {
+        "$ref": "#/groups/92"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 31",
+      "text": "Clause 31",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/147",
+      "parent": {
+        "$ref": "#/groups/92"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/148",
+      "parent": {
+        "$ref": "#/groups/94"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/149",
+      "parent": {
+        "$ref": "#/groups/94"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clauses 9.1",
+      "text": "Clauses 9.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/150",
+      "parent": {
+        "$ref": "#/groups/94"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and ",
+      "text": " and ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/151",
+      "parent": {
+        "$ref": "#/groups/94"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "9.4.1",
+      "text": "9.4.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/152",
+      "parent": {
+        "$ref": "#/groups/94"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/153",
+      "parent": {
+        "$ref": "#/groups/96"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, ",
+      "text": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/154",
+      "parent": {
+        "$ref": "#/groups/96"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 9.4.1",
+      "text": "Clause 9.4.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005"
+    },
+    {
+      "self_ref": "#/texts/155",
+      "parent": {
+        "$ref": "#/groups/96"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " & ",
+      "text": " & ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/156",
+      "parent": {
+        "$ref": "#/groups/96"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Annex B",
+      "text": "Annex B",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor467"
+    },
+    {
+      "self_ref": "#/texts/157",
+      "parent": {
+        "$ref": "#/groups/96"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/158",
+      "parent": {
+        "$ref": "#/groups/98"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, ",
+      "text": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/159",
+      "parent": {
+        "$ref": "#/groups/98"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 4.1.",
+      "text": "Clause 4.1.",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor040"
+    },
+    {
+      "self_ref": "#/texts/160",
+      "parent": {
+        "$ref": "#/groups/100"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "See ISO/IEC Directives, Part 2, ",
+      "text": "See ISO/IEC Directives, Part 2, ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/161",
+      "parent": {
+        "$ref": "#/groups/100"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Clause 9.3.1",
+      "text": "Clause 9.3.1",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor117"
+    },
+    {
+      "self_ref": "#/texts/162",
+      "parent": {
+        "$ref": "#/groups/100"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ".",
+      "text": ".",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/163",
+      "parent": {
+        "$ref": "#/groups/101"
       },
       "children": [],
       "content_layer": "furniture",
@@ -227,7 +4937,86 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/3"
+        },
+        {
+          "$ref": "#/groups/4"
+        },
+        {
+          "$ref": "#/groups/5"
+        },
+        {
+          "$ref": "#/groups/6"
+        },
+        {
+          "$ref": "#/groups/8"
+        },
+        {
+          "$ref": "#/groups/10"
+        },
+        {
+          "$ref": "#/groups/12"
+        },
+        {
+          "$ref": "#/groups/14"
+        },
+        {
+          "$ref": "#/groups/16"
+        },
+        {
+          "$ref": "#/groups/18"
+        },
+        {
+          "$ref": "#/groups/20"
+        },
+        {
+          "$ref": "#/groups/22"
+        },
+        {
+          "$ref": "#/groups/24"
+        },
+        {
+          "$ref": "#/groups/26"
+        },
+        {
+          "$ref": "#/groups/28"
+        },
+        {
+          "$ref": "#/groups/30"
+        },
+        {
+          "$ref": "#/groups/32"
+        },
+        {
+          "$ref": "#/groups/34"
+        },
+        {
+          "$ref": "#/groups/36"
+        },
+        {
+          "$ref": "#/groups/38"
+        },
+        {
+          "$ref": "#/groups/40"
+        },
+        {
+          "$ref": "#/groups/42"
+        },
+        {
+          "$ref": "#/groups/44"
+        },
+        {
+          "$ref": "#/groups/46"
+        },
+        {
+          "$ref": "#/groups/48"
+        },
+        {
+          "$ref": "#/groups/50"
+        }
+      ],
       "content_layer": "body",
       "label": "table",
       "prov": [],
@@ -243,11 +5032,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 0,
             "end_col_offset_idx": 1,
-            "text": "**Feature**",
+            "text": "Feature",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/3"
+            }
           },
           {
             "row_span": 1,
@@ -256,11 +5048,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 1,
             "end_col_offset_idx": 2,
-            "text": "**Action Needed**",
+            "text": "Action Needed",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/4"
+            }
           },
           {
             "row_span": 1,
@@ -269,11 +5064,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "**Comment/Links**",
+            "text": "Comment/Links",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/5"
+            }
           },
           {
             "row_span": 1,
@@ -308,11 +5106,14 @@
             "end_row_offset_idx": 2,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See [ISO/IEC Directives, Part 2, Clause 6.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See ISO/IEC Directives, Part 2, Clause 6.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/6"
+            }
           },
           {
             "row_span": 1,
@@ -347,11 +5148,14 @@
             "end_row_offset_idx": 3,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, [Clauses 4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [12.5.2.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, Clauses 4 and 12.5.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/8"
+            }
           },
           {
             "row_span": 1,
@@ -386,11 +5190,14 @@
             "end_row_offset_idx": 4,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, [Clause 12.](https://docs.google.com/document/d/1mDyHe9XrUcG0BTZP13OYKl2D_0M9XUyG/edit)",
+            "text": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, Clause 12.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/10"
+            }
           },
           {
             "row_span": 1,
@@ -425,11 +5232,14 @@
             "end_row_offset_idx": 5,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, [Clause 4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, Clause 4.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/12"
+            }
           },
           {
             "row_span": 1,
@@ -464,11 +5274,14 @@
             "end_row_offset_idx": 6,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses [11](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [12](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses 11 and 12.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/14"
+            }
           },
           {
             "row_span": 1,
@@ -503,11 +5316,14 @@
             "end_row_offset_idx": 7,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause [22.2.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause 22.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/16"
+            }
           },
           {
             "row_span": 1,
@@ -542,11 +5358,14 @@
             "end_row_offset_idx": 8,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause [10.6](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause 10.6.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/18"
+            }
           },
           {
             "row_span": 1,
@@ -581,11 +5400,14 @@
             "end_row_offset_idx": 9,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, [Clause 14](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, Clause 14.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/20"
+            }
           },
           {
             "row_span": 1,
@@ -620,11 +5442,14 @@
             "end_row_offset_idx": 10,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, [Clause 15](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, Clause 15.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/22"
+            }
           },
           {
             "row_span": 1,
@@ -659,11 +5484,14 @@
             "end_row_offset_idx": 11,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, [Clause 15](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, Clause 15.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/24"
+            }
           },
           {
             "row_span": 1,
@@ -698,11 +5526,14 @@
             "end_row_offset_idx": 12,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, [Clause 16](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, Clause 16.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/26"
+            }
           },
           {
             "row_span": 1,
@@ -737,11 +5568,14 @@
             "end_row_offset_idx": 13,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, [Clause 16.5.9.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, Clause 16.5.9.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/28"
+            }
           },
           {
             "row_span": 1,
@@ -776,11 +5610,14 @@
             "end_row_offset_idx": 14,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, [Clause 16.5.10](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, Clause 16.5.10.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/30"
+            }
           },
           {
             "row_span": 1,
@@ -815,11 +5652,14 @@
             "end_row_offset_idx": 15,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, [Clause 16](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, Clause 16.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/32"
+            }
           },
           {
             "row_span": 1,
@@ -854,11 +5694,14 @@
             "end_row_offset_idx": 16,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, [Clause 17.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, Clause 17.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/34"
+            }
           },
           {
             "row_span": 1,
@@ -893,11 +5736,14 @@
             "end_row_offset_idx": 17,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, [Clause 33.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, Clause 33.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/36"
+            }
           },
           {
             "row_span": 1,
@@ -932,11 +5778,14 @@
             "end_row_offset_idx": 18,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, [Clause 33](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, Clause 33.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/38"
+            }
           },
           {
             "row_span": 1,
@@ -971,11 +5820,14 @@
             "end_row_offset_idx": 19,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, [Clause 33](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, Clause 33.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/40"
+            }
           },
           {
             "row_span": 1,
@@ -1010,11 +5862,14 @@
             "end_row_offset_idx": 20,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, [Clause 7](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, Clause 7.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/42"
+            }
           },
           {
             "row_span": 1,
@@ -1049,11 +5904,14 @@
             "end_row_offset_idx": 21,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "The Introduction is informative only. See ISO/IEC Directives, Part 2, [Clause 13](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "The Introduction is informative only. See ISO/IEC Directives, Part 2, Clause 13.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/44"
+            }
           },
           {
             "row_span": 1,
@@ -1088,11 +5946,14 @@
             "end_row_offset_idx": 22,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, [Clause 20.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, Clause 20.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/46"
+            }
           },
           {
             "row_span": 1,
@@ -1127,11 +5988,14 @@
             "end_row_offset_idx": 23,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, [Clause 20](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, Clause 20.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/48"
+            }
           },
           {
             "row_span": 1,
@@ -1166,11 +6030,14 @@
             "end_row_offset_idx": 24,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, [Clause 20](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, Clause 20.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/50"
+            }
           }
         ],
         "num_rows": 24,
@@ -1185,7 +6052,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 0,
               "end_col_offset_idx": 1,
-              "text": "**Feature**",
+              "text": "Feature",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -1198,7 +6065,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 1,
               "end_col_offset_idx": 2,
-              "text": "**Action Needed**",
+              "text": "Action Needed",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -1211,7 +6078,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "**Comment/Links**",
+              "text": "Comment/Links",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -1252,7 +6119,7 @@
               "end_row_offset_idx": 2,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See [ISO/IEC Directives, Part 2, Clause 6.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "The current draft improperly mixes introductory narrative, design principles, and examples before standard layout clauses are established. See ISO/IEC Directives, Part 2, Clause 6.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1293,7 +6160,7 @@
               "end_row_offset_idx": 3,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, [Clauses 4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [12.5.2.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "Personal names, corporate branding, logos, and affiliations are prohibited in the normative body of an ISO publication. See ISO/IEC Directives, Part 2, Clauses 4 and 12.5.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1334,7 +6201,7 @@
               "end_row_offset_idx": 4,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, [Clause 12.](https://docs.google.com/document/d/1mDyHe9XrUcG0BTZP13OYKl2D_0M9XUyG/edit)",
+              "text": "ISO forewords follow prescribed wording and structure. See ISO/IEC Directives, Part 2, Clause 12.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1375,7 +6242,7 @@
               "end_row_offset_idx": 5,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, [Clause 4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO standards shall remain technologically neutral and avoid comparative or competitive claims. See ISO/IEC Directives, Part 2, Clause 4.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1416,7 +6283,7 @@
               "end_row_offset_idx": 6,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses [11](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [12](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO standards describe current requirements, not product-development history. See ISO/IEC Directives, Part 2, Clauses 11 and 12.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1457,7 +6324,7 @@
               "end_row_offset_idx": 7,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause [22.2.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "Title-case headings are not permitted by ISO house style. See ISO/IEC Directives, Part 2, Clause 22.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1498,7 +6365,7 @@
               "end_row_offset_idx": 8,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause [10.6](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO publications refer to themselves exclusively as “this document”. See ISO/IEC Directives, Part 2, Clause 10.6.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1539,7 +6406,7 @@
               "end_row_offset_idx": 9,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, [Clause 14](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "The Scope clause shall define the extent and field of application of the document and shall not contain requirements. See ISO/IEC Directives, Part 2, Clause 14.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1580,7 +6447,7 @@
               "end_row_offset_idx": 10,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, [Clause 15](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Clause 2 is mandatory. See ISO/IEC Directives, Part 2, Clause 15.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1621,7 +6488,7 @@
               "end_row_offset_idx": 11,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, [Clause 15](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Any referenced document required to implement this document shall appear in Clause 2. See ISO/IEC Directives, Part 2, Clause 15.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1662,7 +6529,7 @@
               "end_row_offset_idx": 12,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, [Clause 16](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Definitions shall follow the prescribed ISO structure. See ISO/IEC Directives, Part 2, Clause 16.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1703,7 +6570,7 @@
               "end_row_offset_idx": 13,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, [Clause 16.5.9.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "Informal notes embedded in definitions are not permitted. See ISO/IEC Directives, Part 2, Clause 16.5.9.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1744,7 +6611,7 @@
               "end_row_offset_idx": 14,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, [Clause 16.5.10](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Borrowed definitions require source attribution. See ISO/IEC Directives, Part 2, Clause 16.5.10.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1785,7 +6652,7 @@
               "end_row_offset_idx": 15,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, [Clause 16](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO drafting follows a one-concept–one-term principle. See ISO/IEC Directives, Part 2, Clause 16.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1826,7 +6693,7 @@
               "end_row_offset_idx": 16,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, [Clause 17.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "Acronyms such as OTSL, XML, VLM, RAG, PII, GDPR, and XSD require centralized treatment. See ISO/IEC Directives, Part 2, Clause 17.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1867,7 +6734,7 @@
               "end_row_offset_idx": 17,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, [Clause 33.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "Requirements cannot exist without identifying the responsible implementation target. See ISO/IEC Directives, Part 2, Clause 33.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1908,7 +6775,7 @@
               "end_row_offset_idx": 18,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, [Clause 33](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Distinct implementation categories may require different obligations and test criteria. See ISO/IEC Directives, Part 2, Clause 33.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1949,7 +6816,7 @@
               "end_row_offset_idx": 19,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, [Clause 33](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Requirements must be measurable and verifiable. See ISO/IEC Directives, Part 2, Clause 33.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -1990,7 +6857,7 @@
               "end_row_offset_idx": 20,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, [Clause 7](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO does not recognize RFC keyword conventions. See ISO/IEC Directives, Part 2, Clause 7.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -2031,7 +6898,7 @@
               "end_row_offset_idx": 21,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "The Introduction is informative only. See ISO/IEC Directives, Part 2, [Clause 13](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "The Introduction is informative only. See ISO/IEC Directives, Part 2, Clause 13.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -2072,7 +6939,7 @@
               "end_row_offset_idx": 22,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, [Clause 20.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Informative annexes shall not contain requirements. See ISO/IEC Directives, Part 2, Clause 20.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -2113,7 +6980,7 @@
               "end_row_offset_idx": 23,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, [Clause 20](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO does not use the term “Appendix”. See ISO/IEC Directives, Part 2, Clause 20.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -2154,7 +7021,7 @@
               "end_row_offset_idx": 24,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, [Clause 20](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Unreferenced annexes are commonly flagged during editorial review. See ISO/IEC Directives, Part 2, Clause 20.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -2170,7 +7037,86 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/52"
+        },
+        {
+          "$ref": "#/groups/53"
+        },
+        {
+          "$ref": "#/groups/54"
+        },
+        {
+          "$ref": "#/groups/55"
+        },
+        {
+          "$ref": "#/groups/57"
+        },
+        {
+          "$ref": "#/groups/59"
+        },
+        {
+          "$ref": "#/groups/61"
+        },
+        {
+          "$ref": "#/groups/63"
+        },
+        {
+          "$ref": "#/groups/65"
+        },
+        {
+          "$ref": "#/groups/67"
+        },
+        {
+          "$ref": "#/groups/69"
+        },
+        {
+          "$ref": "#/groups/71"
+        },
+        {
+          "$ref": "#/groups/73"
+        },
+        {
+          "$ref": "#/groups/75"
+        },
+        {
+          "$ref": "#/groups/77"
+        },
+        {
+          "$ref": "#/groups/79"
+        },
+        {
+          "$ref": "#/groups/81"
+        },
+        {
+          "$ref": "#/groups/83"
+        },
+        {
+          "$ref": "#/groups/85"
+        },
+        {
+          "$ref": "#/groups/87"
+        },
+        {
+          "$ref": "#/groups/89"
+        },
+        {
+          "$ref": "#/groups/91"
+        },
+        {
+          "$ref": "#/groups/93"
+        },
+        {
+          "$ref": "#/groups/95"
+        },
+        {
+          "$ref": "#/groups/97"
+        },
+        {
+          "$ref": "#/groups/99"
+        }
+      ],
       "content_layer": "body",
       "label": "table",
       "prov": [],
@@ -2186,11 +7132,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 0,
             "end_col_offset_idx": 1,
-            "text": "**Feature**",
+            "text": "Feature",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/52"
+            }
           },
           {
             "row_span": 1,
@@ -2199,11 +7148,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 1,
             "end_col_offset_idx": 2,
-            "text": "**Action Needed**",
+            "text": "Action Needed",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/53"
+            }
           },
           {
             "row_span": 1,
@@ -2212,11 +7164,14 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "**Comment/Links**",
+            "text": "Comment/Links",
             "column_header": true,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/54"
+            }
           },
           {
             "row_span": 1,
@@ -2251,11 +7206,14 @@
             "end_row_offset_idx": 2,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, [Clause 10](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, Clause 10.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/55"
+            }
           },
           {
             "row_span": 1,
@@ -2290,11 +7248,14 @@
             "end_row_offset_idx": 3,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, [Clause 22.3.3](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, Clause 22.3.3.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/57"
+            }
           },
           {
             "row_span": 1,
@@ -2329,11 +7290,14 @@
             "end_row_offset_idx": 4,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, [Clause 22.3.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, Clause 22.3.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/59"
+            }
           },
           {
             "row_span": 1,
@@ -2368,11 +7332,14 @@
             "end_row_offset_idx": 5,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Distinguishes identifiers from prose and reduces ambiguity. See [ISO/IEC Directives, Part 2, Clauses 9](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [24](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Distinguishes identifiers from prose and reduces ambiguity. See ISO/IEC Directives, Part 2, Clauses 9 and 24.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/61"
+            }
           },
           {
             "row_span": 1,
@@ -2407,11 +7374,14 @@
             "end_row_offset_idx": 6,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, [Clause 9.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, Clause 9.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/63"
+            }
           },
           {
             "row_span": 1,
@@ -2446,11 +7416,14 @@
             "end_row_offset_idx": 7,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, [Clause 5.6](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Clause 29](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, Clause 5.6 & Clause 29.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/65"
+            }
           },
           {
             "row_span": 1,
@@ -2485,11 +7458,14 @@
             "end_row_offset_idx": 8,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clause 9.1.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+            "text": "See ISO/IEC Directives, Part 2, Clause 9.1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/67"
+            }
           },
           {
             "row_span": 1,
@@ -2524,11 +7500,14 @@
             "end_row_offset_idx": 9,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, [Clause 10.3](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, Clause 10.3.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/69"
+            }
           },
           {
             "row_span": 1,
@@ -2563,11 +7542,14 @@
             "end_row_offset_idx": 10,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, [Clauses 10.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [15.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, Clauses 10.1 and 15.1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/71"
+            }
           },
           {
             "row_span": 1,
@@ -2602,11 +7584,14 @@
             "end_row_offset_idx": 11,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, [Clause 1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, Clause 1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/73"
+            }
           },
           {
             "row_span": 1,
@@ -2641,11 +7626,14 @@
             "end_row_offset_idx": 12,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, [Clause 25](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, Clause 25.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/75"
+            }
           },
           {
             "row_span": 1,
@@ -2680,11 +7668,14 @@
             "end_row_offset_idx": 13,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Examples are informative only. See ISO/IEC Directives, Part 2, [Clause 25](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Examples are informative only. See ISO/IEC Directives, Part 2, Clause 25.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/77"
+            }
           },
           {
             "row_span": 1,
@@ -2719,11 +7710,14 @@
             "end_row_offset_idx": 14,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, [Clause 29](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, Clause 29.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/79"
+            }
           },
           {
             "row_span": 1,
@@ -2758,11 +7752,14 @@
             "end_row_offset_idx": 15,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, [Clause 24](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, Clause 24.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/81"
+            }
           },
           {
             "row_span": 1,
@@ -2797,11 +7794,14 @@
             "end_row_offset_idx": 16,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, [Clause 28.6.4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, Clause 28.6.4.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/83"
+            }
           },
           {
             "row_span": 1,
@@ -2836,11 +7836,14 @@
             "end_row_offset_idx": 17,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, [Clause 28.5.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, Clause 28.5.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/85"
+            }
           },
           {
             "row_span": 1,
@@ -2875,11 +7878,14 @@
             "end_row_offset_idx": 18,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clause 21](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "See ISO/IEC Directives, Part 2, Clause 21.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/87"
+            }
           },
           {
             "row_span": 1,
@@ -2914,11 +7920,14 @@
             "end_row_offset_idx": 19,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clause 28.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Clause 29.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "See ISO/IEC Directives, Part 2, Clause 28.2 & Clause 29.2.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/89"
+            }
           },
           {
             "row_span": 1,
@@ -2953,11 +7962,14 @@
             "end_row_offset_idx": 20,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clause 31](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "See ISO/IEC Directives, Part 2, Clause 31.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/91"
+            }
           },
           {
             "row_span": 1,
@@ -2992,11 +8004,14 @@
             "end_row_offset_idx": 21,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clauses 9.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [9.4.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+            "text": "See ISO/IEC Directives, Part 2, Clauses 9.1 and 9.4.1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/93"
+            }
           },
           {
             "row_span": 1,
@@ -3031,11 +8046,14 @@
             "end_row_offset_idx": 22,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, [Clause 9.4.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Annex B](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor467).",
+            "text": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, Clause 9.4.1 & Annex B.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/95"
+            }
           },
           {
             "row_span": 1,
@@ -3070,11 +8088,14 @@
             "end_row_offset_idx": 23,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, [Clause 4.1.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor040)",
+            "text": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, Clause 4.1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/97"
+            }
           },
           {
             "row_span": 1,
@@ -3109,11 +8130,14 @@
             "end_row_offset_idx": 24,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "See ISO/IEC Directives, Part 2, [Clause 9.3.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor117).",
+            "text": "See ISO/IEC Directives, Part 2, Clause 9.3.1.",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/99"
+            }
           }
         ],
         "num_rows": 24,
@@ -3128,7 +8152,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 0,
               "end_col_offset_idx": 1,
-              "text": "**Feature**",
+              "text": "Feature",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -3141,7 +8165,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 1,
               "end_col_offset_idx": 2,
-              "text": "**Action Needed**",
+              "text": "Action Needed",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -3154,7 +8178,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "**Comment/Links**",
+              "text": "Comment/Links",
               "column_header": true,
               "row_header": false,
               "row_section": false,
@@ -3195,7 +8219,7 @@
               "end_row_offset_idx": 2,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, [Clause 10](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "References should use forms such as “see 7.3.2” or “see Annex A”. See ISO/IEC Directives, Part 2, Clause 10.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3236,7 +8260,7 @@
               "end_row_offset_idx": 3,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, [Clause 22.3.3](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Prevents hanging paragraphs and ambiguous clause structures. See ISO/IEC Directives, Part 2, Clause 22.3.3.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3277,7 +8301,7 @@
               "end_row_offset_idx": 4,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, [Clause 22.3.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO numbering rules prohibit single-child subdivisions. See ISO/IEC Directives, Part 2, Clause 22.3.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3318,7 +8342,7 @@
               "end_row_offset_idx": 5,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Distinguishes identifiers from prose and reduces ambiguity. See [ISO/IEC Directives, Part 2, Clauses 9](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [24](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Distinguishes identifiers from prose and reduces ambiguity. See ISO/IEC Directives, Part 2, Clauses 9 and 24.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3359,7 +8383,7 @@
               "end_row_offset_idx": 6,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, [Clause 9.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Formal languages should be specified using recognized notation rather than examples alone. See ISO/IEC Directives, Part 2, Clause 9.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3400,7 +8424,7 @@
               "end_row_offset_idx": 7,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, [Clause 5.6](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Clause 29](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Improves implementability, validation, and conformance testing. See ISO/IEC Directives, Part 2, Clause 5.6 & Clause 29.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3441,7 +8465,7 @@
               "end_row_offset_idx": 8,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clause 9.1.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005)",
+              "text": "See ISO/IEC Directives, Part 2, Clause 9.1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3482,7 +8506,7 @@
               "end_row_offset_idx": 9,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, [Clause 10.3](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Documents must remain usable when printed. See ISO/IEC Directives, Part 2, Clause 10.3.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3523,7 +8547,7 @@
               "end_row_offset_idx": 10,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, [Clauses 10.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [15.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Orphan references are not permitted. See ISO/IEC Directives, Part 2, Clauses 10.1 and 15.1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3564,7 +8588,7 @@
               "end_row_offset_idx": 11,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, [Clause 1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "ISO publishing systems normalize typography and layout automatically. See ISO/IEC Directives, Part 2, Clause 1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3605,7 +8629,7 @@
               "end_row_offset_idx": 12,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, [Clause 25](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Examples must be clearly distinguished from requirements. See ISO/IEC Directives, Part 2, Clause 25.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3646,7 +8670,7 @@
               "end_row_offset_idx": 13,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Examples are informative only. See ISO/IEC Directives, Part 2, [Clause 25](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Examples are informative only. See ISO/IEC Directives, Part 2, Clause 25.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3687,7 +8711,7 @@
               "end_row_offset_idx": 14,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, [Clause 29](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Tables shall be structurally defined. See ISO/IEC Directives, Part 2, Clause 29.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3728,7 +8752,7 @@
               "end_row_offset_idx": 15,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, [Clause 24](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Standards define technical outcomes, not internal author workflows. See ISO/IEC Directives, Part 2, Clause 24.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3769,7 +8793,7 @@
               "end_row_offset_idx": 16,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, [Clause 28.6.4](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Text-based diagram source code is completely unsuitable for ISO publication systems. See ISO/IEC Directives, Part 2, Clause 28.6.4.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3810,7 +8834,7 @@
               "end_row_offset_idx": 17,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, [Clause 28.5.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "Figures shall be neutral, completely clear, legible, and publication-ready. See ISO/IEC Directives, Part 2, Clause 28.5.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3851,7 +8875,7 @@
               "end_row_offset_idx": 18,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clause 21](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "See ISO/IEC Directives, Part 2, Clause 21.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3892,7 +8916,7 @@
               "end_row_offset_idx": 19,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clause 28.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Clause 29.2](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "See ISO/IEC Directives, Part 2, Clause 28.2 & Clause 29.2.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3933,7 +8957,7 @@
               "end_row_offset_idx": 20,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clause 31](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "See ISO/IEC Directives, Part 2, Clause 31.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -3974,7 +8998,7 @@
               "end_row_offset_idx": 21,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clauses 9.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) and [9.4.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005).",
+              "text": "See ISO/IEC Directives, Part 2, Clauses 9.1 and 9.4.1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -4015,7 +9039,7 @@
               "end_row_offset_idx": 22,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, [Clause 9.4.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor005) & [Annex B](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor467).",
+              "text": "The symbol % is restricted entirely to tabular matrices and literal code blocks. See ISO/IEC Directives, Part 2, Clause 9.4.1 & Annex B.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -4056,7 +9080,7 @@
               "end_row_offset_idx": 23,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, [Clause 4.1.](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor040)",
+              "text": "Draft remnants are flagged as incomplete specification leaks by automated ingestion systems. See ISO/IEC Directives, Part 2, Clause 4.1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -4097,7 +9121,7 @@
               "end_row_offset_idx": 24,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "See ISO/IEC Directives, Part 2, [Clause 9.3.1](https://www.iso.org/sites/directives/current/part2/index.xhtml#_idTextAnchor117).",
+              "text": "See ISO/IEC Directives, Part 2, Clause 9.3.1.",
               "column_header": false,
               "row_header": false,
               "row_section": false,

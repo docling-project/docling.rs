@@ -358,8 +358,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6561-1](https://security-tracker.debian.org/tracker/DSA-6561-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6561-1](https://security-tracker.debian.org/tracker/DSA-6561-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6561-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6561-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6561-1"
     },
     {
       "self_ref": "#/texts/5",
@@ -395,8 +396,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6560-1](https://security-tracker.debian.org/tracker/DSA-6560-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6560-1](https://security-tracker.debian.org/tracker/DSA-6560-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6560-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6560-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6560-1"
     },
     {
       "self_ref": "#/texts/8",
@@ -432,8 +434,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6559-1](https://security-tracker.debian.org/tracker/DSA-6559-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6559-1](https://security-tracker.debian.org/tracker/DSA-6559-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6559-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6559-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6559-1"
     },
     {
       "self_ref": "#/texts/11",
@@ -469,8 +472,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6558-1](https://security-tracker.debian.org/tracker/DSA-6558-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6558-1](https://security-tracker.debian.org/tracker/DSA-6558-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6558-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6558-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6558-1"
     },
     {
       "self_ref": "#/texts/14",
@@ -506,8 +510,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6557-1](https://security-tracker.debian.org/tracker/DSA-6557-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6557-1](https://security-tracker.debian.org/tracker/DSA-6557-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6557-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6557-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6557-1"
     },
     {
       "self_ref": "#/texts/17",
@@ -543,8 +548,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6556-1](https://security-tracker.debian.org/tracker/DSA-6556-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6556-1](https://security-tracker.debian.org/tracker/DSA-6556-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6556-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6556-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6556-1"
     },
     {
       "self_ref": "#/texts/20",
@@ -580,8 +586,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6555-1](https://security-tracker.debian.org/tracker/DSA-6555-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6555-1](https://security-tracker.debian.org/tracker/DSA-6555-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6555-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6555-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6555-1"
     },
     {
       "self_ref": "#/texts/23",
@@ -617,8 +624,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6554-1](https://security-tracker.debian.org/tracker/DSA-6554-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6554-1](https://security-tracker.debian.org/tracker/DSA-6554-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6554-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6554-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6554-1"
     },
     {
       "self_ref": "#/texts/26",
@@ -654,8 +662,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6553-1](https://security-tracker.debian.org/tracker/DSA-6553-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6553-1](https://security-tracker.debian.org/tracker/DSA-6553-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6553-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6553-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6553-1"
     },
     {
       "self_ref": "#/texts/29",
@@ -691,8 +700,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6552-1](https://security-tracker.debian.org/tracker/DSA-6552-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6552-1](https://security-tracker.debian.org/tracker/DSA-6552-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6552-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6552-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6552-1"
     },
     {
       "self_ref": "#/texts/32",
@@ -728,8 +738,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6551-1](https://security-tracker.debian.org/tracker/DSA-6551-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6551-1](https://security-tracker.debian.org/tracker/DSA-6551-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6551-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6551-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6551-1"
     },
     {
       "self_ref": "#/texts/35",
@@ -765,8 +776,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6550-1](https://security-tracker.debian.org/tracker/DSA-6550-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6550-1](https://security-tracker.debian.org/tracker/DSA-6550-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6550-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6550-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6550-1"
     },
     {
       "self_ref": "#/texts/38",
@@ -802,8 +814,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6549-1](https://security-tracker.debian.org/tracker/DSA-6549-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6549-1](https://security-tracker.debian.org/tracker/DSA-6549-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6549-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6549-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6549-1"
     },
     {
       "self_ref": "#/texts/41",
@@ -839,8 +852,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6548-1](https://security-tracker.debian.org/tracker/DSA-6548-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6548-1](https://security-tracker.debian.org/tracker/DSA-6548-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6548-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6548-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6548-1"
     },
     {
       "self_ref": "#/texts/44",
@@ -876,8 +890,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6547-1](https://security-tracker.debian.org/tracker/DSA-6547-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6547-1](https://security-tracker.debian.org/tracker/DSA-6547-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6547-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6547-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6547-1"
     },
     {
       "self_ref": "#/texts/47",
@@ -913,8 +928,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6546-1](https://security-tracker.debian.org/tracker/DSA-6546-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6546-1](https://security-tracker.debian.org/tracker/DSA-6546-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6546-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6546-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6546-1"
     },
     {
       "self_ref": "#/texts/50",
@@ -950,8 +966,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6545-1](https://security-tracker.debian.org/tracker/DSA-6545-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6545-1](https://security-tracker.debian.org/tracker/DSA-6545-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6545-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6545-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6545-1"
     },
     {
       "self_ref": "#/texts/53",
@@ -987,8 +1004,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6544-1](https://security-tracker.debian.org/tracker/DSA-6544-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6544-1](https://security-tracker.debian.org/tracker/DSA-6544-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6544-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6544-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6544-1"
     },
     {
       "self_ref": "#/texts/56",
@@ -1024,8 +1042,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6543-1](https://security-tracker.debian.org/tracker/DSA-6543-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6543-1](https://security-tracker.debian.org/tracker/DSA-6543-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6543-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6543-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6543-1"
     },
     {
       "self_ref": "#/texts/59",
@@ -1061,8 +1080,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6542-1](https://security-tracker.debian.org/tracker/DSA-6542-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6542-1](https://security-tracker.debian.org/tracker/DSA-6542-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6542-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6542-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6542-1"
     },
     {
       "self_ref": "#/texts/62",
@@ -1098,8 +1118,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6541-1](https://security-tracker.debian.org/tracker/DSA-6541-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6541-1](https://security-tracker.debian.org/tracker/DSA-6541-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6541-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6541-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6541-1"
     },
     {
       "self_ref": "#/texts/65",
@@ -1135,8 +1156,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6534-2](https://security-tracker.debian.org/tracker/DSA-6534-2)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6534-2](https://security-tracker.debian.org/tracker/DSA-6534-2)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6534-2",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6534-2",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6534-2"
     },
     {
       "self_ref": "#/texts/68",
@@ -1172,8 +1194,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6540-1](https://security-tracker.debian.org/tracker/DSA-6540-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6540-1](https://security-tracker.debian.org/tracker/DSA-6540-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6540-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6540-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6540-1"
     },
     {
       "self_ref": "#/texts/71",
@@ -1209,8 +1232,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6539-1](https://security-tracker.debian.org/tracker/DSA-6539-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6539-1](https://security-tracker.debian.org/tracker/DSA-6539-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6539-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6539-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6539-1"
     },
     {
       "self_ref": "#/texts/74",
@@ -1246,8 +1270,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6538-1](https://security-tracker.debian.org/tracker/DSA-6538-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6538-1](https://security-tracker.debian.org/tracker/DSA-6538-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6538-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6538-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6538-1"
     },
     {
       "self_ref": "#/texts/77",
@@ -1283,8 +1308,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6537-1](https://security-tracker.debian.org/tracker/DSA-6537-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6537-1](https://security-tracker.debian.org/tracker/DSA-6537-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6537-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6537-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6537-1"
     },
     {
       "self_ref": "#/texts/80",
@@ -1320,8 +1346,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6536-1](https://security-tracker.debian.org/tracker/DSA-6536-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6536-1](https://security-tracker.debian.org/tracker/DSA-6536-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6536-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6536-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6536-1"
     },
     {
       "self_ref": "#/texts/83",
@@ -1357,8 +1384,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6535-1](https://security-tracker.debian.org/tracker/DSA-6535-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6535-1](https://security-tracker.debian.org/tracker/DSA-6535-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6535-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6535-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6535-1"
     },
     {
       "self_ref": "#/texts/86",
@@ -1394,8 +1422,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6534-1](https://security-tracker.debian.org/tracker/DSA-6534-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6534-1](https://security-tracker.debian.org/tracker/DSA-6534-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6534-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6534-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6534-1"
     },
     {
       "self_ref": "#/texts/89",
@@ -1431,8 +1460,9 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[https://security-tracker.debian.org/tracker/DSA-6533-1](https://security-tracker.debian.org/tracker/DSA-6533-1)",
-      "text": "[https://security-tracker.debian.org/tracker/DSA-6533-1](https://security-tracker.debian.org/tracker/DSA-6533-1)"
+      "orig": "https://security-tracker.debian.org/tracker/DSA-6533-1",
+      "text": "https://security-tracker.debian.org/tracker/DSA-6533-1",
+      "hyperlink": "https://security-tracker.debian.org/tracker/DSA-6533-1"
     }
   ],
   "pictures": [],
