@@ -3269,11 +3269,14 @@ impl DocumentConverter {
     /// Convert a single source document.
     ///
     /// The source converts as its declared format (the extension's). Only if
-    /// that fails is the content inspected: when it is evidently another
+    /// that fails to parse (#1432: not on a hit limit, an encrypted input,
+    /// an unsupported option, a timeout or a panic) is the content
+    /// inspected: when it is evidently another
     /// format — RTF, an OOXML / ODF / EPUB package, an OLE Word / Excel /
     /// PowerPoint / Outlook file, PDF or HTML saved under the wrong extension
     /// (#556) — the conversion is retried once as that format, and the result
-    /// reports the format it was converted as. A document that converts as
+    /// reports the format it was converted as, with a
+    /// [`ConversionResult::converted_as_content`] notice naming both. A document that converts as
     /// declared is never inspected; when the retry fails too, or nothing is
     /// recognised, the first attempt's error stands.
     pub fn convert(&self, source: SourceDocument) -> Result<ConversionResult, ConversionError> {
