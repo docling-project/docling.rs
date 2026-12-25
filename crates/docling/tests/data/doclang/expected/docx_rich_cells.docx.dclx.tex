@@ -17,11 +17,11 @@
 \subsection{Table with rich cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
 \hline
 Column A & Column B \\ \hline
-This is a list:  - A First - A Second - A Third & This is a formatted list:  - B \textbf{First} - B \textit{Second} - B Third \\ \hline
-First Paragraph  Second Paragraph  Third paragraph before a numbered list  1. Number one 2. Number two 3. Number three & This is simple text with  \textbf{bold}  ,  \sout{strikethrough}  and  \textit{italic}  formatting with x  2  and H  2  O \\ \hline
+This is a list:  \begin{itemize} \item A First \item A Second \item A Third \end{itemize} & This is a formatted list:  \begin{itemize} \item B \textbf{First} \item B \textit{Second} \item B Third \end{itemize} \\ \hline
+First Paragraph  Second Paragraph  Third paragraph before a numbered list  \begin{enumerate} \item Number one \item Number two \item Number three \end{enumerate} & This is simple text with  \textbf{bold}  ,  \sout{strikethrough}  and  \textit{italic}  formatting with x  2  and H  2  O \\ \hline
 This is a paragraph  This is another paragraph &  \\ \hline
 \end{tabular}
 \end{table}
@@ -35,7 +35,7 @@ Before table
 \hline
 Column A & Column B \\ \hline
 Simple cell upper left & Simple cell with  \textbf{bold}  and  \textit{italic}  text \\ \hline
-A B C Cell 1 Cell 2 Cell 3 & Rich cell A nested table  A B C Cell 1 Cell 2 Cell 3 \\ \hline
+\begin{tabular}{|l|l|l|} \hline A & B & C \\ \hline \textit{Cell 1} & Cell 2 & \textbf{Cell 3} \\ \hline \end{tabular} & Rich cell A nested table  \begin{tabular}{|l|l|l|} \hline A & B & C \\ \hline \sout{Cell 1} & \textit{\textbf{Cell 2}} & Cell 3 \\ \hline \end{tabular} \\ \hline
 \end{tabular}
 \end{table}
 
@@ -53,47 +53,49 @@ underline
 \begin{tabular}{|l|l|}
 \hline
 Column A & Column B \\ \hline
-Only text & <!-- image --> \\ \hline
-Text and picture  <!-- image --> &  \\ \hline
+Only text & % image
+ \\ \hline
+Text and picture  % image
+ &  \\ \hline
 \end{tabular}
 \end{table}
 
 \subsection{Lists with same numId in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
-- Cell 1 item 1 - Cell 1 item 2 \\ \hline
-- Cell 2 item 1 - Cell 2 item 2 \\ \hline
+\begin{itemize} \item Cell 1 item 1 \item Cell 1 item 2 \end{itemize} \\ \hline
+\begin{itemize} \item Cell 2 item 1 \item Cell 2 item 2 \end{itemize} \\ \hline
 \end{tabular}
 \end{table}
 
 \subsection{Lists with different numIds in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
-- Cell 1 item 1 - Cell 1 item 2 \\ \hline
-- Cell 2 item 1 - Cell 2 item 2 \\ \hline
+\begin{itemize} \item Cell 1 item 1 \item Cell 1 item 2 \end{itemize} \\ \hline
+\begin{itemize} \item Cell 2 item 1 \item Cell 2 item 2 \end{itemize} \\ \hline
 \end{tabular}
 \end{table}
 
 \subsection{Multiple columns with lists}
 
 \begin{table}[h]
-\begin{tabular}{|l|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
 \hline
-- R1C1 item 1 - R1C1 item 2 & - R1C2 item 1 - R1C2 item 2 \\ \hline
-- R2C1 item 1 - R2C1 item 2 & - R2C2 item 1 - R2C2 item 2 \\ \hline
+\begin{itemize} \item R1C1 item 1 \item R1C1 item 2 \end{itemize} & \begin{itemize} \item R1C2 item 1 \item R1C2 item 2 \end{itemize} \\ \hline
+\begin{itemize} \item R2C1 item 1 \item R2C1 item 2 \end{itemize} & \begin{itemize} \item R2C2 item 1 \item R2C2 item 2 \end{itemize} \\ \hline
 \end{tabular}
 \end{table}
 
 \subsection{Mixed content - list and regular text in different cells}
 
 \begin{table}[h]
-\begin{tabular}{|l|}
+\begin{tabular}{|p{\dimexpr\linewidth/1-2\tabcolsep\relax}|}
 \hline
-- List item 1 - List item 2 \\ \hline
+\begin{itemize} \item List item 1 \item List item 2 \end{itemize} \\ \hline
 Regular text in second cell \\ \hline
 \end{tabular}
 \end{table}

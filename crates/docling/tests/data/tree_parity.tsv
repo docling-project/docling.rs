@@ -1,15 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 12 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
-doclang/docx_checkboxes.docx.dclx	tex,chunks
-doclang/docx_rich_cells.docx.dclx	text,tex,typst,chunks
-doclang/equations.docx.dclx	md,strict,layers,text,tex,typst,chunks
-doclang/hyperlink_02.html.dclx	layers
-doclang/kvp_data_example.html.dclx	md,strict,layers,text,tex,typst,chunks,doclang
-doclang/powerpoint_sample.pptx.dclx	doclang
-doclang/unit_test_formatting.docx.dclx	layers
-doclang/xlsx_01.xlsx.dclx	doclang
-doclang/xlsx_comments.xlsx.dclx	doclang
+# 3 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 md/data_uri_images.md	md,strict,layers,text,tex,typst,chunks
 md/escaped_characters.md	md,strict,layers,text,tex,typst,chunks
 md/signature_stamp_01.md	md,strict,layers,text,tex,typst,chunks

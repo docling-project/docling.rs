@@ -374,6 +374,8 @@ struct Run<'a> {
     /// Written without Markdown escaping: the text of an HTML table cell,
     /// which docling keeps raw.
     escape: Escape,
+    /// A checkbox item's state — `Some(true)` when selected.
+    checkbox: Option<bool>,
 }
 
 /// What a run's text has escaped on its way into Markdown.
@@ -390,6 +392,11 @@ enum Escape {
 
 impl<'a> Run<'a> {
     fn of(item: &'a TreeItem, flavor: Flavor, escape: Escape) -> Option<Self> {
+        let checkbox = match &item.kind {
+            TreeKind::Text { label, .. } if label == "checkbox_selected" => Some(true),
+            TreeKind::Text { label, .. } if label == "checkbox_unselected" => Some(false),
+            _ => None,
+        };
         let (text, code, formula, formatting, hyperlink) = match &item.kind {
             TreeKind::Text {
                 label,
@@ -418,6 +425,7 @@ impl<'a> Run<'a> {
             formula,
             formatting: formatting.as_ref(),
             escape,
+            checkbox,
             href: hyperlink.as_deref().map(|read| match flavor {
                 Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => read,
                 Flavor::Markdown => item.href_source.as_deref().unwrap_or(read),
@@ -515,6 +523,12 @@ impl<'a> Run<'a> {
             self.markers(docling_core::code_span(self.text))
         } else if self.formula && !self.text.is_empty() {
             format!("${}$", self.text)
+        } else if let Some(checked) = self.checkbox {
+            // A checkbox among a line's runs (DocLang's `x <checkbox/> y`)
+            // is the task-list line docling-core writes for the item,
+            // marker and all: `x - [x] y`.
+            let mark = if checked { "[x]" } else { "[ ]" };
+            format!("- {mark} {}", self.formatted().trim())
         } else {
             self.formatted()
         }
@@ -1552,6 +1566,14 @@ impl<'a> Lowering<'a> {
             "checkbox_unselected" => self.nodes.push(Node::CheckboxItem {
                 checked: false,
                 text: run.formatted(),
+            }),
+            // A linked formula is the link around it, as docling-core's
+            // Markdown writes any linked item: `[$$E=mc^2$$](url)`.
+            "formula" if run.href.is_some() => self.nodes.push(Node::Paragraph {
+                text: docling_core::hyperlink::markdown_link(
+                    &format!("$${}$$", run.text),
+                    run.href.unwrap_or_default(),
+                ),
             }),
             "formula" => self.nodes.push(Node::Formula {
                 latex: run.text.to_string(),

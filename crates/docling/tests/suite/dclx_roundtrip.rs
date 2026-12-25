@@ -26,7 +26,13 @@ fn cdata_delimiter_text_round_trips() {
         text: "a]]>b & c <t>".into(),
     });
     let back = roundtrip(&doc);
-    assert_eq!(back.export_to_markdown(), doc.export_to_markdown());
+    // The text reads back verbatim; its Markdown escapes the HTML specials,
+    // as docling-core's does for the same item.
+    assert_eq!(back.export_to_text().trim_end(), "a]]>b & c <t>");
+    assert_eq!(
+        back.export_to_markdown().trim_end(),
+        "a]]&gt;b &amp; c &lt;t&gt;"
+    );
 }
 
 /// Cell text that merely looks like DocLang/OTSL markup — docling-core#695's

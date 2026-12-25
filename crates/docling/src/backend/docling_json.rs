@@ -208,6 +208,10 @@ fn run_text(item: &Value) -> String {
         // used to be dropped (#1426).
         Some("code") if !text.is_empty() => apply_markers(docling_core::code_span(text), item),
         Some("formula") if !text.is_empty() => format!("${text}$"),
+        // A checkbox among a line's runs (DocLang's `x <checkbox/> y`) is
+        // the task-list line docling-core writes for the item: `x - [x] y`.
+        Some("checkbox_selected") => format!("- [x] {}", formatted_text(item).trim()),
+        Some("checkbox_unselected") => format!("- [ ] {}", formatted_text(item).trim()),
         _ => formatted_text(item),
     }
 }
@@ -1140,6 +1144,14 @@ fn text_node(
             text,
         }),
         // A decoded formula renders as `$$…$$`, also unescaped.
+        // A linked formula is the link around it, as docling-core's Markdown
+        // writes any linked item: `[$$E=mc^2$$](url)`.
+        "formula" if item["hyperlink"].as_str().is_some() => doc.push(Node::Paragraph {
+            text: docling_core::hyperlink::markdown_link(
+                &format!("$${}$$", raw()),
+                item["hyperlink"].as_str().unwrap_or_default(),
+            ),
+        }),
         "formula" => doc.push(Node::Formula {
             latex: raw(),
             orig: item["orig"].as_str().unwrap_or("").to_string(),
