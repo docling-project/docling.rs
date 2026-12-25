@@ -2444,9 +2444,9 @@ impl Builder {
     fn add_node(&mut self, node: &Node, parent: &str) -> Option<String> {
         match node {
             Node::Heading { level: 1, text } => {
-                Some(self.add_text("title", text, parent, json!({})))
+                Some(self.add_marked_text("title", text, parent, json!({})))
             }
-            Node::Heading { level, text } => Some(self.add_text(
+            Node::Heading { level, text } => Some(self.add_marked_text(
                 "section_header",
                 text,
                 parent,
@@ -2510,7 +2510,7 @@ impl Builder {
                 let t = text.trim();
                 match t.strip_prefix("$$").and_then(|s| s.strip_suffix("$$")) {
                     Some(inner) if !inner.is_empty() => Some(self.add_formula(inner, parent)),
-                    _ => Some(self.add_text("text", text, parent, json!({}))),
+                    _ => Some(self.add_marked_text("text", text, parent, json!({}))),
                 }
             }
             Node::CheckboxItem { checked, text } => {
@@ -3033,6 +3033,105 @@ impl Builder {
         self_ref
     }
 
+    /// A node's text as the runs its Markdown markers spell, when a derived
+    /// tree is being written ([`Self::every_layer`]) and the text has any —
+    /// a flat backend's inline formatting is Markdown in its node text, and
+    /// docling's model has it as items: one text item per run with its
+    /// `formatting` and `hyperlink` (#1448).
+    fn markdown_runs(&self, text: &str) -> Option<Vec<crate::InlineRun>> {
+        if !self.every_layer || !text.contains(['*', '`', '[']) {
+            return None;
+        }
+        let runs = crate::doclang::markdown_text_runs(text);
+        runs.iter()
+            .any(|r| r.bold || r.italic || r.code || r.hyperlink.is_some())
+            .then_some(runs)
+    }
+
+    /// `formatting` / `hyperlink` of one run, in docling's field order;
+    /// `always` writes `formatting` for a plain run too, as a run of an
+    /// inline group carries it.
+    fn run_fields(run: &crate::InlineRun, always: bool) -> serde_json::Map<String, Value> {
+        let mut m = serde_json::Map::new();
+        if always || run.bold || run.italic || run.strike {
+            m.insert(
+                "formatting".into(),
+                formatting_json(&crate::tree::Formatting {
+                    bold: run.bold,
+                    italic: run.italic,
+                    underline: run.underline,
+                    strikethrough: run.strike,
+                    script: run.script,
+                }),
+            );
+        }
+        if let Some(url) = &run.hyperlink {
+            m.insert("hyperlink".into(), json!(url));
+        }
+        m
+    }
+
+    /// The runs of [`Self::markdown_runs`] as docling writes mixed
+    /// formatting: an `inline` group of one item per run under `parent` —
+    /// a `code` item for a code span, a `text` item otherwise.
+    fn add_run_group(&mut self, runs: &[crate::InlineRun], parent: &str) -> String {
+        let self_ref = format!("#/groups/{}", self.groups.len());
+        self.groups.push(Value::Null);
+        let children: Vec<Value> = runs
+            .iter()
+            .map(|run| {
+                let r = if run.code {
+                    self.add_code(&run.text, None, None, &self_ref)
+                } else {
+                    let fields = Value::Object(Self::run_fields(run, true));
+                    self.add_text("text", &run.text, &self_ref, fields)
+                };
+                ref_value(&r)
+            })
+            .collect();
+        self.groups[group_index(&self_ref)] = json!({
+            "self_ref": self_ref,
+            "parent": { "$ref": parent },
+            "children": children,
+            "content_layer": "body",
+            "name": "group",
+            "label": "inline",
+        });
+        self_ref
+    }
+
+    /// A text item of `label` over a node's Markdown text, as docling has
+    /// it: the item itself when the text is one run (its `formatting` and
+    /// `hyperlink` on the item), else — a paragraph — the inline group of
+    /// its runs, or — a heading, anything with a role of its own — the
+    /// item, empty, over that group.
+    fn add_marked_text(&mut self, label: &str, text: &str, parent: &str, extra: Value) -> String {
+        let Some(runs) = self.markdown_runs(text) else {
+            return self.add_text(label, text, parent, extra);
+        };
+        if let [run] = runs.as_slice() {
+            if run.code && label == "text" {
+                return self.add_code(&run.text, None, None, parent);
+            }
+            if !run.code {
+                let mut fields = Self::run_fields(run, false);
+                if let Value::Object(extra) = extra {
+                    fields.extend(extra);
+                }
+                return self.add_text(label, &run.text, parent, Value::Object(fields));
+            }
+        }
+        if label == "text" {
+            return self.add_run_group(&runs, parent);
+        }
+        let item = self.add_text(label, "", parent, extra);
+        let group = self.add_run_group(&runs, &item);
+        if let Some(obj) = self.item_mut(&item).and_then(Value::as_object_mut) {
+            obj.insert("children".into(), json!([{ "$ref": group }]));
+        }
+        item
+    }
+
     /// Move an already-emitted item onto a content layer. Notes are single
     /// text items today; a deeper notes subtree would need its children moved
     /// too, and no backend builds one.
@@ -3310,6 +3409,23 @@ impl Builder {
                 (raw.clone(), raw, *ordered, marker)
             }
         };
+        // A derived tree's item (#1448): its Markdown runs as docling has
+        // them — one run on the item itself, several in an inline group
+        // under an empty item.
+        let runs = match split {
+            None => self.markdown_runs(text),
+            Some(_) => None,
+        };
+        let lone = runs
+            .as_deref()
+            .and_then(|r| <&[_; 1]>::try_from(r).ok())
+            .map(|[run]| run)
+            .filter(|run| !run.code);
+        let (orig, raw) = match (&runs, lone) {
+            (_, Some(run)) => (unescape_text(&run.text), unescape_text(&run.text)),
+            (Some(_), None) => (String::new(), String::new()),
+            (None, _) => (orig, raw),
+        };
         let prov = self.take_prov(orig.chars().count());
         let mut item = json!({
             "self_ref": self_ref,
@@ -3321,6 +3437,9 @@ impl Builder {
             "orig": orig,
             "text": raw,
         });
+        if let Some(run) = lone {
+            merge(&mut item, Value::Object(Self::run_fields(run, false)));
+        }
         // A page pipeline's linked item (#1388): docling's `hyperlink`,
         // between `text` and `enumerated` as its field order has it. Only
         // there — another backend's `href` is DocLang's alone, its JSON
@@ -3331,6 +3450,12 @@ impl Builder {
         item["enumerated"] = json!(enumerated);
         item["marker"] = json!(marker);
         self.texts.push(Item::json(item));
+        if let (Some(runs), None) = (&runs, lone) {
+            let group = self.add_run_group(runs, &self_ref);
+            if let Some(obj) = self.item_mut(&self_ref).and_then(Value::as_object_mut) {
+                obj.insert("children".into(), json!([{ "$ref": group }]));
+            }
+        }
         self_ref
     }
 

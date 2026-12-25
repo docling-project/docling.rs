@@ -493,6 +493,47 @@ fn inline_runs(text: &str) -> Vec<Run> {
     runs
 }
 
+/// A flat node's text — its inline formatting written as Markdown markers —
+/// as the runs this writer reads it into ([`inline_runs`]), each with its
+/// formatting and link, the text between markers as it stands (spaces
+/// included, still in the stored escaping). What a tree derived from the
+/// nodes (#1448) writes as docling's text items, so that it says what this
+/// writer prints: `<bold>`, `<italic>`, `<code>`, `<href>`.
+pub(crate) fn markdown_text_runs(text: &str) -> Vec<InlineRun> {
+    fn push(out: &mut Vec<InlineRun>, run: Run, link: Option<&str>) {
+        let hyperlink = link.map(str::to_string);
+        let styled = |text: String, bold: bool, italic: bool, code: bool| InlineRun {
+            text,
+            bold,
+            italic,
+            code,
+            hyperlink: hyperlink.clone(),
+            ..InlineRun::default()
+        };
+        match run {
+            Run::Plain(t) => out.push(styled(t, false, false, false)),
+            Run::Bold(t) => out.push(styled(t, true, false, false)),
+            Run::Italic(t) => out.push(styled(t, false, true, false)),
+            Run::BoldItalic(t) => out.push(styled(t, true, true, false)),
+            Run::Code(t) => out.push(styled(t, false, false, true)),
+            // A link inside a link is text.
+            Run::Link { anchor, uri } if link.is_some() => {
+                out.push(styled(format!("[{anchor}]({uri})"), false, false, false));
+            }
+            Run::Link { anchor, uri } => {
+                for inner in inline_runs(&anchor) {
+                    push(out, inner, Some(&uri));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for run in inline_runs(text) {
+        push(&mut out, run, None);
+    }
+    out
+}
+
 /// Parse a docling-legacy Markdown string into structured [`InlineRun`]s for a
 /// [`Node::InlineGroup`]. Handles the marker set docling emits — `***`, `**`,
 /// `*`, `~~`, `` ` ``, `[t](u)` — recursively so nested markers combine
