@@ -8,7 +8,6 @@ these tests run without the native extension built (``maturin develop``).
 
 import hashlib
 import importlib.util
-import sys
 from pathlib import Path
 
 import pytest

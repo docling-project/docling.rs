@@ -180,11 +180,11 @@ def test_reexports_are_importable():
 
 def test_pipeline_options_via_format_options_convert():
     from docling_rs import (
+        AcceleratorOptions,
         DocumentConverter,
         InputFormat,
         PdfFormatOption,
         PdfPipelineOptions,
-        AcceleratorOptions,
     )
 
     opts = PdfPipelineOptions(
@@ -268,7 +268,7 @@ def test_convert_all_raises_on_error_false():
 
 
 def test_conversion_error_type():
-    from docling_rs import DocumentConverter, ConversionError
+    from docling_rs import ConversionError, DocumentConverter
 
     missing = REPO / "tests/data/html/sources/__nope__.html"
     with pytest.raises(ConversionError):
@@ -283,12 +283,12 @@ def test_accelerator_device_maps_to_ep_env(monkeypatch):
     import os
 
     from docling_rs import (
+        AcceleratorDevice,
+        AcceleratorOptions,
         DocumentConverter,
         InputFormat,
         PdfFormatOption,
         PdfPipelineOptions,
-        AcceleratorOptions,
-        AcceleratorDevice,
     )
 
     def convert_with(device):
