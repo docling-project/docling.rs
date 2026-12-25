@@ -39,8 +39,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**Sluwe Sjaantje sloeg de slome slager**",
-      "text": "**Sluwe Sjaantje sloeg de slome slager**"
+      "orig": "Sluwe Sjaantje sloeg de slome slager",
+      "text": "Sluwe Sjaantje sloeg de slome slager",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/1",

@@ -39,11 +39,17 @@ impl DeclarativeBackend for DoclingJsonBackend {
         if !crate::backend::text::is_docling_document(&root) {
             return crate::backend::text::convert_json_text(source);
         }
-        read_document(
-            root,
-            &source.name,
+        // The file as the tree it was written from, when the tree holds
+        // all of it (#1448); the flat walk otherwise.
+        let mut root = root;
+        prepare(
+            &mut root,
             source.path.as_deref().and_then(std::path::Path::parent),
-        )
+        )?;
+        match read_as_tree(&root, &source.name) {
+            Some(doc) => Ok(doc),
+            None => read_prepared(&root, &source.name, Vec::new()),
+        }
     }
 }
 
@@ -53,6 +59,7 @@ impl DeclarativeBackend for DoclingJsonBackend {
 /// JSON (the Box Note backend, #1033), so both read the same structure the
 /// way docling-core's serializers do. `base` resolves referenced images;
 /// `fallback_name` names a document whose JSON has no `name`.
+#[cfg(test)]
 pub(crate) fn read_document(
     root: Value,
     fallback_name: &str,
@@ -71,18 +78,30 @@ pub(crate) fn read_document_with_images(
     base: Option<&std::path::Path>,
     images: Vec<Option<PictureImage>>,
 ) -> Result<DoclingDocument, ConversionError> {
+    prepare(&mut root, base)?;
+    read_prepared(&root, fallback_name, images)
+}
+
+/// What a file's JSON goes through before anything reads its items: the
+/// load-time fixes docling-core applies, and the budget it enforces.
+fn prepare(root: &mut Value, base: Option<&std::path::Path>) -> Result<(), ConversionError> {
     // docling-core's `RefItem` reads a reference under either key
     // (`populate_by_name`): upstream fixtures written with `cref`
     // (`table_footnotes_496.json`) read like `$ref` ones (#1014).
-    normalize_crefs(&mut root);
-    check_table_budget(&root)?;
+    normalize_crefs(root);
+    check_table_budget(root)?;
     // A document saved before schema 1.11.0 has trimmed inline runs its
     // producer expected joined with `" "`; put that join back in the
     // runs, as docling-core does on load (#997), before the faithful join.
-    docling_core::inline::migrate_legacy_json(&mut root);
+    docling_core::inline::migrate_legacy_json(root);
     // Referenced images resolve against the JSON file's directory (#403).
-    inline_referenced_images(&mut root, base);
-    let root = root;
+    inline_referenced_images(root, base);
+    Ok(())
+}
+
+/// The file's name and `metadata` on a new document — what both readings
+/// of a JSON file start from.
+fn document_of(root: &Value, fallback_name: &str) -> DoclingDocument {
     let name = root["name"].as_str().unwrap_or(fallback_name).to_string();
     let mut doc = DoclingDocument::new(name);
     // Every layer read is written back ([`move_to_layer`]).
@@ -91,19 +110,76 @@ pub(crate) fn read_document_with_images(
     if root["metadata"].is_object() {
         doc.metadata = docling_core::DocumentMetadata::from_json(&root["metadata"]);
     }
+    doc
+}
+
+/// A docling JSON file as the document it was written from (#1448): its
+/// items read into an item tree ([`docling_core::tree_json`]), the nodes
+/// owed to a walk of that tree in the flavor that *is* this reader
+/// ([`TreeFlavor::Docling`](docling_core::tree::TreeFlavor::Docling)). The
+/// JSON export of the result is the file's items again, where the flat
+/// walk writes back only what the nodes hold. `None` when the tree has no
+/// place for something in the file — a key of a newer schema, an item
+/// kind we do not model — and the flat walk reads it as before.
+fn read_as_tree(root: &Value, fallback_name: &str) -> Option<DoclingDocument> {
+    let built = docling_core::tree_json::tree_from_json(root).ok()?;
+    // Pages without an item on them are still pages, and only the flat
+    // walk's markers say so to the exports that read the tree alone.
+    if built.tree.items.is_empty() {
+        return None;
+    }
+    // A walk that would detour through the tree's JSON gains nothing here.
+    if !super::tree_lower::reads(&built.tree, docling_core::tree::TreeFlavor::Docling) {
+        return None;
+    }
+    let mut doc = document_of(root, fallback_name);
+    for &(page_no, width, height) in &built.pages {
+        doc.push(Node::PageInfo {
+            page_no,
+            width,
+            height,
+        });
+    }
+    doc.tree = Some(built.tree);
+    super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Docling);
+    Some(doc)
+}
+
+/// Both readings of one file, for the test that holds the tree's lowering
+/// to the flat walk: `(as a tree, or why not; the flat walk)`.
+#[cfg(test)]
+pub(crate) fn read_both_ways(
+    mut root: Value,
+    name: &str,
+    base: Option<&std::path::Path>,
+) -> Result<(Result<DoclingDocument, String>, DoclingDocument), ConversionError> {
+    prepare(&mut root, base)?;
+    let tree = match docling_core::tree_json::tree_from_json(&root) {
+        Err(why) => Err(why),
+        Ok(_) => read_as_tree(&root, name).ok_or_else(|| "a tree the walk does not read".into()),
+    };
+    Ok((tree, read_prepared(&root, name, Vec::new())?))
+}
+
+fn read_prepared(
+    root: &Value,
+    fallback_name: &str,
+    images: Vec<Option<PictureImage>>,
+) -> Result<DoclingDocument, ConversionError> {
+    let mut doc = document_of(root, fallback_name);
     let mut guard = WalkGuard {
-        pages: page_sizes(&root),
-        claimed_footnotes: claimed_footnotes(&root),
+        pages: page_sizes(root),
+        claimed_footnotes: claimed_footnotes(root),
         images,
         ..WalkGuard::default()
     };
     if let Some(children) = root["body"]["children"].as_array() {
         for c in children {
-            walk(c, &root, 0, &mut doc, &mut guard);
+            walk(c, root, 0, &mut doc, &mut guard);
         }
     }
     // A transcript keeps its item tree (C9): see [`transcript_tree`].
-    doc.tree = transcript_tree(&root);
+    doc.tree = transcript_tree(root);
     // A page no body item sits on (a blank page, a furniture-only one)
     // is still a page of the document: its marker keeps it in the
     // exported `pages` map. Trailing markers render nothing — Markdown's

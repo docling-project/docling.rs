@@ -44,6 +44,7 @@ pub mod redact;
 mod revisions;
 mod serializer_stack;
 pub mod tree;
+pub mod tree_json;
 pub mod typst;
 mod vtt;
 

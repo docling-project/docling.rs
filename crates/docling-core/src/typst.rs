@@ -85,7 +85,10 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
         pic_index: 0,
         artifacts: Vec::new(),
     };
-    let body = render_nodes(&mut ctx, doc.nodes(), 0).join("\n\n");
+    // A run at a time (#1448): owed nodes are rendered as they are lowered.
+    let mut parts = Vec::new();
+    doc.for_each_node_run(&mut |run| parts.extend(render_nodes(&mut ctx, run, 0)));
+    let body = parts.join("\n\n");
     let body = if body.is_empty() {
         body
     } else {

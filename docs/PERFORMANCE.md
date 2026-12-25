@@ -952,6 +952,29 @@ The list is about five times the source's size in memory (33 MB for the
 text, the chunkers — costs what it did; removing the list for those too
 means writers that read the tree, which is the next step, not this one.
 
+**The writers read the nodes as they are lowered** (#1448, stage 1). The
+lowering hands its nodes over a few dozen at a time
+(`tree_lower::stream`), and Markdown, plain text, LaTeX, Typst and the
+chunkers take them a run at a time (`DoclingDocument::for_each_node_run`)
+with the state they already kept between nodes — so a document that owes
+its nodes is written without the list ever existing, and still owes them
+afterwards. The same files, CLI, debug build, peak RSS:
+
+| Input → export | the list built | read as lowered |
+| --- | --- | --- |
+| HTML → Markdown | 268 MB | 244 MB |
+| HTML → text | 267 MB | 238 MB |
+| HTML → LaTeX | 271 MB | 244 MB |
+| HTML → Typst | 268 MB | 244 MB |
+| Markdown → any of them | 240 MB | 240 MB |
+| either → chunks, → JSON | unchanged | unchanged |
+
+The Markdown input does not move because its peak is the parse (the
+events and the tree), not the export; the chunks' peak is the JSON they
+map their items onto. Time is unchanged throughout. The streamed Markdown
+(`convert_streaming`, the Node binding's stream) now goes out a chunk per
+run for a declarative document instead of in one piece.
+
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's
 per-stage wall-clock (`crates/docling-pdf/src/timing.rs`) into one table. On
