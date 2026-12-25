@@ -855,6 +855,13 @@ fn walk_inner(
             });
         } else {
             text_item(item, root, level, doc, g);
+            if item["label"].as_str() == Some("caption") && caption_is_claimed(item, root) {
+                // A claimed caption's runs were its floating item's
+                // caption text: not a line of their own.
+                if let Some(group) = caption_group(reference, root) {
+                    g.seen.insert(ref_kind(group).to_string());
+                }
+            }
         }
         move_to_layer(doc, start, layer);
         // docling nests a section's content under its heading (and a list
@@ -1956,10 +1963,29 @@ fn caption_of(item: &Value, root: &Value) -> Option<String> {
     let caps = item["captions"].as_array()?;
     let joined = caps
         .iter()
-        .map(|c| text_of(c, root))
+        .map(|c| match caption_group(c, root) {
+            // A caption in runs: an empty caption item over an inline
+            // group, which docling-core serializes as the caption's text.
+            Some(group) => text_of(group, root).trim().to_string(),
+            None => text_of(c, root),
+        })
         .collect::<Vec<_>>()
         .join(" ");
     (!joined.trim().is_empty()).then_some(joined)
+}
+
+/// The inline group a caption item without text of its own holds — its
+/// text, in runs (LaTeX's `\caption{Tab $t$ cap}`).
+fn caption_group<'a>(caption: &Value, root: &'a Value) -> Option<&'a Value> {
+    let item = resolve(caption, root)?;
+    if item["label"].as_str() != Some("caption") || !item["text"].as_str().unwrap_or("").is_empty()
+    {
+        return None;
+    }
+    item["children"].as_array()?.iter().find(|c| {
+        ref_kind(c).starts_with("#/groups/")
+            && resolve(c, root).is_some_and(|g| g["label"].as_str() == Some("inline"))
+    })
 }
 
 #[cfg(test)]

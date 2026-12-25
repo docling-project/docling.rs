@@ -43,14 +43,11 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::latex_walker::{Kind, Node as LNode, Walker};
-use super::markdown::escape_text;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
 use docling_core::tree::{ItemTree, ListMeta, TreeKind};
-use docling_core::{
-    ContentLayer, DoclingDocument, InlineRun, Node, PictureImage, Table, TableCell,
-};
+use docling_core::{ContentLayer, DoclingDocument, PictureImage, Table, TableCell};
 
 pub struct LatexBackend;
 
@@ -78,12 +75,13 @@ impl DeclarativeBackend for LatexBackend {
         };
         conv.run(&text);
         let mut doc = DoclingDocument::new(&source.name);
-        let (nodes, mut tree) = conv.doc.finish();
+        let mut tree = conv.doc.finish();
         // The walker keeps each run's own whitespace (docling's LaTeX
         // backend always did): the runs are schema 1.11.0's (#997).
         tree.inline_whitespace = true;
-        doc.nodes = nodes;
         doc.tree = Some(tree);
+        // The nodes are the tree's lowering (#1426).
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -861,8 +859,8 @@ impl Builder {
         }
     }
 
-    /// `_normalize_document_text`, then the flat node list in tree order.
-    fn finish(mut self) -> (Vec<Node>, ItemTree) {
+    /// `_normalize_document_text`: the finished tree.
+    fn finish(mut self) -> ItemTree {
         for item in &mut self.tree.items {
             if item.layer.is_some() {
                 continue;
@@ -882,363 +880,7 @@ impl Builder {
                 _ => {}
             }
         }
-        let claimed: HashSet<usize> = self
-            .tree
-            .items
-            .iter()
-            .flat_map(|item| match &item.kind {
-                TreeKind::Picture { captions, .. } | TreeKind::Table { captions, .. } => {
-                    captions.clone()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        let flat = Flat {
-            tree: &self.tree,
-            claimed,
-        };
-        let nodes = self
-            .tree
-            .body
-            .iter()
-            .flat_map(|&id| flat.nodes(id, false, 0))
-            .collect();
-        (nodes, self.tree)
-    }
-}
-
-/// The flat rendering of the finished tree, docling-core's Markdown
-/// serializer's view of it: an empty item holding one inline group is that
-/// group's parts joined by spaces (`$…$` around a formula), a picture or
-/// table prints its captions, a caption it claims is skipped where it sits.
-struct Flat<'t> {
-    tree: &'t ItemTree,
-    claimed: HashSet<usize>,
-}
-
-impl Flat<'_> {
-    /// The item's nodes: one, or — for a list nested in a list, which
-    /// docling-core's serializer indents under the item before it — its
-    /// items one level deeper, spliced into the enclosing list's run.
-    fn nodes(&self, id: usize, first_in_list: bool, list_level: u8) -> Vec<Node> {
-        let item = &self.tree.items[id];
-        if item.kind_label() == Some("list_item")
-            && item.layer != Some(ContentLayer::Furniture)
-            && !self.claimed.contains(&id)
-        {
-            return self.list_item_nodes(id, first_in_list, list_level.saturating_sub(1));
-        }
-        if let TreeKind::Group { label, .. } = &item.kind {
-            if label == "list" && list_level > 0 {
-                return item
-                    .children
-                    .iter()
-                    .flat_map(|&c| self.nodes(c, false, list_level + 1))
-                    .collect();
-            }
-        }
-        self.node(id, first_in_list, list_level.saturating_sub(1))
-            .into_iter()
-            .collect()
-    }
-
-    /// A list item as docling-core's list serializer prints it (docling#4518,
-    /// #1182): the item's line — its text, or the inline group a formula
-    /// starting it opened — numbered by its position among its group's items
-    /// when the list is enumerated; then its children: a text is a block of
-    /// the item (`Node::ListText` with `item_child`, which docling-core 2.109
-    /// writes after a blank line at the item's content column), a nested
-    /// list one level deeper, anything else after the list.
-    fn list_item_nodes(&self, id: usize, first_in_list: bool, level: u8) -> Vec<Node> {
-        let item = &self.tree.items[id];
-        let TreeKind::Text { text, list, .. } = &item.kind else {
-            return Vec::new();
-        };
-        let ordered = list.as_ref().is_some_and(|m| m.enumerated);
-        let number = item.parent.map_or(1, |p| {
-            self.tree.items[p]
-                .children
-                .iter()
-                .take_while(|&&c| c != id)
-                .filter(|&&c| self.tree.items[c].kind_label() == Some("list_item"))
-                .count() as u64
-                + 1
-        });
-        let is_inline = |c: usize| matches!(&self.tree.items[c].kind, TreeKind::Group { label, .. } if label == "inline");
-        let line = item
-            .children
-            .first()
-            .copied()
-            .filter(|&c| text.is_empty() && is_inline(c));
-        let md = match line {
-            Some(group) => self.render_inline(group).0,
-            None => escape_text(text),
-        };
-        let mut out = vec![Node::ListItem {
-            ordered,
-            number,
-            first_in_list,
-            text: md,
-            level,
-            marker: None,
-            location: None,
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        }];
-        for &c in &item.children {
-            if Some(c) == line || self.claimed.contains(&c) {
-                continue;
-            }
-            let child = &self.tree.items[c];
-            match &child.kind {
-                TreeKind::Group { label, .. } if label == "list" => {
-                    out.extend(self.nodes(c, false, level + 1));
-                }
-                TreeKind::Text { .. } | TreeKind::Group { .. } => {
-                    let text = self.item_md(c);
-                    if !text.is_empty() {
-                        out.push(Node::ListText {
-                            level,
-                            text,
-                            glue: false,
-                            item_child: true,
-                        });
-                    }
-                }
-                _ => out.extend(self.node(c, false, level)),
-            }
-        }
-        out
-    }
-
-    /// One item's node; `level` is a list item's nesting depth.
-    fn node(&self, id: usize, first_in_list: bool, level: u8) -> Option<Node> {
-        let item = &self.tree.items[id];
-        if item.layer == Some(ContentLayer::Furniture) {
-            let inner = match &item.kind {
-                TreeKind::Text { text, .. } => Node::Paragraph {
-                    text: escape_text(text),
-                },
-                _ => return None,
-            };
-            return Some(Node::Furniture {
-                layer: ContentLayer::Furniture,
-                inner: Box::new(inner),
-            });
-        }
-        match &item.kind {
-            TreeKind::Group { label, name } => {
-                if label == "inline" {
-                    return None;
-                }
-                let is_list = label == "list";
-                let mut first = is_list;
-                let mut children = Vec::new();
-                for &c in &item.children {
-                    let is_item = self.tree.items[c].kind_label() == Some("list_item");
-                    children.extend(self.nodes(c, first && is_item, u8::from(is_list)));
-                    if is_item {
-                        first = false;
-                    }
-                }
-                if children.is_empty() {
-                    return None;
-                }
-                Some(Node::Group {
-                    label: label.clone(),
-                    name: Some(name.clone()),
-                    layer: None,
-                    children,
-                })
-            }
-            TreeKind::Text {
-                label,
-                text,
-                level: heading,
-                ..
-            } => {
-                if self.claimed.contains(&id) {
-                    return None;
-                }
-                if label == "formula" {
-                    return Some(Node::Formula {
-                        latex: text.clone(),
-                        orig: text.clone(),
-                        location: None,
-                    });
-                }
-                let inline = self.inline_of(id);
-                let md = match &inline {
-                    Some((md, _)) => md.clone(),
-                    None => escape_text(text),
-                };
-                Some(match label.as_str() {
-                    "title" => Node::Heading { level: 1, text: md },
-                    "section_header" => Node::Heading {
-                        level: heading.unwrap_or(1).saturating_add(1),
-                        text: md,
-                    },
-                    "list_item" => Node::ListItem {
-                        ordered: false,
-                        number: 0,
-                        first_in_list,
-                        text: md,
-                        level,
-                        marker: None,
-                        location: None,
-                        split: None,
-                        dclx: None,
-                        href: None,
-                        layer: None,
-                    },
-                    _ => match inline {
-                        Some((md_text, runs)) => Node::InlineGroup {
-                            unwrapped: false,
-                            runs,
-                            md_text,
-                        },
-                        None => Node::Paragraph { text: md },
-                    },
-                })
-            }
-            TreeKind::Code { text, .. } => Some(Node::Code {
-                language: None,
-                text: text.clone(),
-                orig: None,
-                pretty: None,
-            }),
-            TreeKind::Table {
-                table,
-                rich_cells,
-                captions,
-                ..
-            } => {
-                let mut flat = table.clone();
-                if let Some(cells) = &mut flat.cells {
-                    for &(row, col, group) in rich_cells {
-                        let md = self.group_md(group);
-                        for c in cells.iter_mut() {
-                            if c.start_row == row && c.start_col == col {
-                                c.text = md.clone();
-                            }
-                        }
-                    }
-                }
-                flat.rows = table_grid(flat.cells.as_deref().unwrap_or(&[]), &flat.rows);
-                flat.structure = Some(span_structure(
-                    flat.cells.as_deref().unwrap_or(&[]),
-                    &flat.rows,
-                ));
-                flat.caption = self.captions_md(captions);
-                Some(Node::Table(flat))
-            }
-            TreeKind::Picture {
-                captions, image, ..
-            } => Some(Node::Picture {
-                caption: self.captions_md(captions),
-                caption_href: None,
-                image: image.clone(),
-                classification: None,
-                description: None,
-                caption_parent: Default::default(),
-                caption_location: None,
-            }),
-            _ => None,
-        }
-    }
-
-    /// An empty text item's one `inline` group child, rendered.
-    fn inline_of(&self, id: usize) -> Option<(String, Vec<InlineRun>)> {
-        let item = &self.tree.items[id];
-        let TreeKind::Text { text, .. } = &item.kind else {
-            return None;
-        };
-        if !text.is_empty() || item.children.len() != 1 {
-            return None;
-        }
-        let group = item.children[0];
-        match &self.tree.items[group].kind {
-            TreeKind::Group { label, .. } if label == "inline" => Some(self.render_inline(group)),
-            _ => None,
-        }
-    }
-
-    fn render_inline(&self, group: usize) -> (String, Vec<InlineRun>) {
-        let mut parts = Vec::new();
-        let mut runs = Vec::new();
-        for &c in &self.tree.items[group].children {
-            if let TreeKind::Text { label, text, .. } = &self.tree.items[c].kind {
-                if text.is_empty() {
-                    continue;
-                }
-                let formula = label == "formula";
-                parts.push(if formula {
-                    format!("${text}$")
-                } else {
-                    escape_text(text)
-                });
-                runs.push(InlineRun {
-                    text: text.clone(),
-                    formula,
-                    ..Default::default()
-                });
-            }
-        }
-        // The runs carry their own boundary whitespace (they always did in
-        // the walker); docling-core 2.106 concatenates them (#997):
-        // `states $h_t$,`, not `states  $h_t$ ,`.
-        (parts.concat(), runs)
-    }
-
-    /// An item's own Markdown text (an inline group's, or its escaped text).
-    fn item_md(&self, id: usize) -> String {
-        if let Some((md, _)) = self.inline_of(id) {
-            return md;
-        }
-        match &self.tree.items[id].kind {
-            TreeKind::Text { label, text, .. } if label == "formula" => format!("$${text}$$"),
-            TreeKind::Text { text, .. } => escape_text(text),
-            TreeKind::Group { label, .. } if label == "inline" => self.render_inline(id).0,
-            TreeKind::Group { .. } => self.group_md(id),
-            _ => String::new(),
-        }
-    }
-
-    /// A rich cell's group: its items' texts, space-joined.
-    fn group_md(&self, group: usize) -> String {
-        let parts: Vec<String> = self.tree.items[group]
-            .children
-            .iter()
-            .map(|&c| self.item_md(c))
-            .filter(|s| !s.is_empty())
-            .collect();
-        parts.join(" ")
-    }
-
-    /// `serialize_captions`: each caption's text and inline parts, the
-    /// captions space-joined.
-    fn captions_md(&self, captions: &[usize]) -> Option<String> {
-        let parts: Vec<String> = captions
-            .iter()
-            .map(|&c| self.item_md(c))
-            .filter(|s| !s.is_empty())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join(" "))
-    }
-}
-
-trait KindLabel {
-    fn kind_label(&self) -> Option<&str>;
-}
-
-impl KindLabel for docling_core::tree::TreeItem {
-    fn kind_label(&self) -> Option<&str> {
-        match &self.kind {
-            TreeKind::Text { label, .. } => Some(label),
-            _ => None,
-        }
+        self.tree
     }
 }
 
@@ -1264,31 +906,6 @@ fn table_grid(cells: &[TableCell], rows: &[Vec<String>]) -> Vec<Vec<String>> {
         }
     }
     grid
-}
-
-/// The DocLang overlay of a LaTeX table: no header row (the backend flags no
-/// `column_header` cell, so docling writes `<fcel/>` throughout) and the
-/// slots a span covers as `<lcel/>` / `<ucel/>`.
-fn span_structure(cells: &[TableCell], rows: &[Vec<String>]) -> docling_core::TableStructure {
-    let num_rows = rows.len();
-    let num_cols = rows.first().map_or(0, Vec::len);
-    let mut col_continuation = vec![vec![false; num_cols]; num_rows];
-    let mut row_continuation = vec![vec![false; num_cols]; num_rows];
-    for c in cells {
-        for r in c.start_row..(c.start_row + c.row_span).min(num_rows) {
-            for col in c.start_col..(c.start_col + c.col_span).min(num_cols) {
-                col_continuation[r][col] = col > c.start_col;
-                row_continuation[r][col] = r > c.start_row;
-            }
-        }
-    }
-    docling_core::TableStructure {
-        header_row: vec![false; num_rows],
-        col_continuation,
-        row_continuation,
-        row_header: Vec::new(),
-        col_header: Vec::new(),
-    }
 }
 
 /// `collapse_source_layout_whitespace`: every whitespace run holding a tab

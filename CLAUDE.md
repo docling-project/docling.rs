@@ -385,7 +385,8 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
   - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
-    USPTO, WebVTT, YouTube, calendar, RIS: the backend builds its tree and
+    USPTO, LaTeX, WebVTT, YouTube, calendar, RIS: the backend builds its
+    tree and
     nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
     (`doc.nodes` on entry holds only the `PageInfo` markers — the page
     list). The lowering is total (past 256 levels it writes the rest
@@ -405,8 +406,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `html.rs`) hold each to its flat walk.
   - **own nodes still** — XBRL (its runs' spacing as upstream's
     groundtruth prints it: a superscript glued to its word, no space
-    before a colon), the DocLang reader, LaTeX (it lowers its own tree,
-    in `latex.rs`).
+    before a colon), the DocLang reader.
   `backend/tree_parity.rs` holds the distance between the nodes a backend
   builds itself and the lowering — what switching it would change: every
   tree-bearing fixture's node-reading exports, rendered both ways, with
@@ -416,8 +416,9 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   records a move). `TREE_PARITY_ONLY=<part of format/file>` narrows a run,
   `TREE_PARITY_DUMP=<dir>` writes what differs, `TREE_PARITY_FLAVOR=…`
   lowers in another flavor. A fixture agreeing is not enough to switch
-  (LaTeX agrees on every fixture and fails five unit tests): run
-  the backend's unit and suite tests. `ItemTree::text_escape` holds a
+  (LaTeX agreed on every fixture and failed five unit tests — three
+  docling-core rules the walk had not learned): run the backend's unit
+  and suite tests. `ItemTree::text_escape` holds a
   backend's convention about its Markdown (a calendar's unescaped angle
   brackets, RIS's escaped stars) — the tree has the text as it is. A
   construct a tree builder learns to build must be one `tree_lower.rs`

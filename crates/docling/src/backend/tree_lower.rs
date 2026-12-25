@@ -865,6 +865,13 @@ impl<'a> Lowering<'a> {
                         self.push_continuations(id);
                     }
                 }
+                if self.claimed[id] {
+                    // A claimed caption's runs were its floating item's
+                    // caption text: not a line of their own.
+                    if let Some(group) = self.caption_group(id) {
+                        self.seen[group] = true;
+                    }
+                }
                 self.move_to_layer(start, layer);
                 if layer.is_some() && self.list_depth > 0 && self.item_blocks() {
                     // A hidden item inside a list (a comment under a list
@@ -1267,14 +1274,17 @@ impl<'a> Lowering<'a> {
     /// AsciiDoc document's nodes had them so; the reader walks an item's
     /// children as body content.
     fn item_blocks(&self) -> bool {
-        self.flavor == Flavor::Html
+        matches!(self.flavor, Flavor::Html | Flavor::Backend)
     }
 
     /// The children of a list item after its own line, the item at `level`.
     fn item_children(&mut self, rest: &[usize], level: u8) {
         for &s in rest {
+            // A footnote a list item holds is one more block of the item,
+            // as docling-core's list serializer prints any text child.
             let plain_text = matches!(&self.tree.items[s].kind,
-                TreeKind::Text { label, .. } if label == "text" || label == "paragraph");
+                TreeKind::Text { label, .. }
+                    if label == "text" || label == "paragraph" || label == "footnote");
             // A child on a layer of its own (a comment on the notes layer)
             // is not a block of the item: it stays on its layer.
             let own_layer = self.tree.items[s].layer.is_some();
@@ -1354,20 +1364,12 @@ impl<'a> Lowering<'a> {
     /// An inline group as docling's `InlineGroup` node: its Markdown line
     /// and the runs behind it, which carry what the line cannot (underline,
     /// sub/superscript) and give the chunker one item per run, as the JSON
-    /// has them. A single formula run alone is a formula item.
+    /// has them. A formula run is inline (`$…$`) however few runs the
+    /// group has, as docling-core's inline serializer writes it.
     fn inline_group_node(&self, group: usize, md_text: String) -> Node {
         let mut runs = Vec::new();
         self.inline_runs(group, 0, &mut runs);
         let runs: Vec<docling_core::InlineRun> = runs.iter().filter_map(Run::inline_run).collect();
-        if let [run] = runs.as_slice() {
-            if run.formula {
-                return Node::Formula {
-                    latex: run.text.clone(),
-                    orig: run.text.clone(),
-                    location: None,
-                };
-            }
-        }
         // The group's docling parent is a heading or a text: no enclosing
         // `<text>` in DocLang.
         let unwrapped = self.tree.items[group]
@@ -1944,9 +1946,7 @@ impl<'a> Lowering<'a> {
                 layer: item_layer,
             });
             first = false;
-            for &s in &sub[lead..] {
-                self.walk(s, level.saturating_add(1));
-            }
+            self.item_children(&sub[lead..], level);
         }
     }
 
@@ -1955,15 +1955,32 @@ impl<'a> Lowering<'a> {
         let joined = captions
             .iter()
             .filter(|&&c| !self.tree.items[c].deleted)
-            .map(|&c| match self.flavor {
-                // An HTML caption is plain text: its formatting and its
-                // link are not part of it (docling's `_emit_caption`).
-                Flavor::Html => self.plain_text(c),
-                _ => self.inline_text(c, 0),
+            .map(|&c| match self.caption_group(c) {
+                // A caption in runs (LaTeX's `\caption{Tab $t$ cap}`): an
+                // empty caption item over an inline group, which
+                // docling-core serializes as the caption's text.
+                Some(group) => self.inline_text(group, 0).trim().to_string(),
+                None => match self.flavor {
+                    // An HTML caption is plain text: its formatting and
+                    // its link are not part of it (docling's
+                    // `_emit_caption`).
+                    Flavor::Html => self.plain_text(c),
+                    _ => self.inline_text(c, 0),
+                },
             })
             .collect::<Vec<_>>()
             .join(" ");
         (!joined.trim().is_empty()).then_some(joined)
+    }
+
+    /// The inline group a caption item without text of its own holds —
+    /// its text, in runs.
+    fn caption_group(&self, caption: usize) -> Option<usize> {
+        let own = self.run(caption).is_some_and(|run| !run.text.is_empty());
+        if own || self.label(caption) != "caption" {
+            return None;
+        }
+        self.children(caption).find(|&c| self.is_inline_group(c))
     }
 
     /// An item's text without markup: its own, or its inline group's runs.
