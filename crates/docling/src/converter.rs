@@ -555,6 +555,16 @@ pub fn parse_page_ranges(s: &str) -> Result<Vec<(usize, usize)>, String> {
     Ok(ranges)
 }
 
+/// The message a panic carried (`panic!("…")`'s `&str` or formatted
+/// `String`), for [`ConversionError::Panic`] (#1433).
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a backend panicked (its message and backtrace are on stderr)".into())
+}
+
 /// A PDF/image ML pipeline kept loaded across conversions (#669) — what a
 /// long-lived caller (a server, an agent tool) lends its converters with
 /// [`DocumentConverter::warm_pipeline`] so the layout, TableFormer and OCR
@@ -3268,6 +3278,9 @@ impl DocumentConverter {
     /// reports the format it was converted as. A document that converts as
     /// declared is never inspected; when the retry fails too, or nothing is
     /// recognised, the first attempt's error stands.
+    ///
+    /// A backend that panics returns [`ConversionError::Panic`] with the
+    /// panic's message (#1433) instead of unwinding into the caller.
     pub fn convert(&self, source: SourceDocument) -> Result<ConversionResult, ConversionError> {
         self.convert_with_progress(source, 1, None)
     }
@@ -3286,7 +3299,19 @@ impl DocumentConverter {
     ) -> Result<ConversionResult, ConversionError> {
         let reporter = std::sync::Arc::new(self.reporter(document_index, &source.name, callback));
         reporter.document_started();
-        let result = self.convert_reporting(source, &reporter);
+        // A backend that panics on some input (#1433: #1421 and the UTF-8
+        // slice panics) is a failed conversion, not a dead caller thread:
+        // an embedder's mutexes stay unpoisoned, `document_completed` still
+        // reports the failure, and a batch or a server keeps going. The
+        // panic hook has already printed the message and backtrace to
+        // stderr; the error keeps the message. Panics stay bugs to fix.
+        // Nothing the conversion borrowed outlives it in a broken state: a
+        // lent warm pipeline discards itself on a poisoned lock, the
+        // converter's own does too.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.convert_reporting(source, &reporter)
+        }))
+        .unwrap_or_else(|payload| Err(ConversionError::Panic(panic_message(payload.as_ref()))));
         reporter.document_completed(match &result {
             Ok(result) => result.status,
             Err(_) => ConversionStatus::Failure,
@@ -4042,6 +4067,54 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(built(&warm), Some(full));
+    }
+
+    /// #1433: a backend that panics is a `ConversionError::Panic` carrying
+    /// its message, the `document_completed` event reports the failure, and
+    /// the converter keeps converting — the panic used to unwind through
+    /// `convert` into the caller's thread. (The panic hook's message on
+    /// stderr is this test's noise.)
+    #[test]
+    fn a_panicking_backend_is_a_conversion_error() {
+        struct Boom;
+        impl crate::backend::DeclarativeBackend for Boom {
+            fn convert(
+                &self,
+                _: &SourceDocument,
+            ) -> Result<docling_core::DoclingDocument, ConversionError> {
+                panic!("byte index 3 is not a char boundary");
+            }
+        }
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&events);
+        let converter = DocumentConverter::new()
+            .register_backend(
+                "boom",
+                crate::BackendMatcher::new().extensions(["boom"]),
+                std::sync::Arc::new(Boom),
+                0,
+            )
+            .progress_callback(std::sync::Arc::new(move |e: &crate::ProgressEvent| {
+                seen.lock().unwrap().push(e.to_json().to_string());
+            }));
+        let source = converter
+            .load_named_bytes("x.boom", b"x".to_vec(), None)
+            .unwrap();
+        match converter.convert(source) {
+            Err(ConversionError::Panic(msg)) => {
+                assert!(msg.contains("not a char boundary"), "{msg}")
+            }
+            other => panic!("expected ConversionError::Panic, got {other:?}"),
+        }
+        let last = events.lock().unwrap().last().cloned();
+        assert!(
+            last.as_deref()
+                .is_some_and(|e| e.contains("document_completed") && e.contains("failure")),
+            "{last:?}"
+        );
+        // The converter is fine afterwards.
+        let md = SourceDocument::from_bytes("a.md", InputFormat::Md, b"# ok\n".to_vec());
+        assert!(converter.convert(md).is_ok());
     }
 
     /// #1430: a converter keeps the pipeline its first PDF/image conversion

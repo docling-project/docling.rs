@@ -3539,6 +3539,15 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 
 ## 6. Extensions
 
+- **A panicking backend is an error, not a crash** (#1433) —
+  `DocumentConverter::convert` catches a panic at its boundary and returns
+  `ConversionError::Panic` with the message (the backtrace still goes to
+  stderr), the `document_completed` event reports `failure`, and the
+  caller's thread and mutexes survive. Python: the primed PDF pipeline's
+  lock is recovered after a panic (it used to raise `PanicException`, a
+  `BaseException`, on every later PDF call), and a worker panic raises
+  `ConversionError` with its message. docling itself is Python and raises;
+  this is the Rust equivalent of an ordinary exception.
 - **A TableFormer that fails to load is reported** (#1431) — the three
   ONNX sessions' load errors used to be discarded and the tables quietly
   took the geometric fallback, while the model inventory reported the
