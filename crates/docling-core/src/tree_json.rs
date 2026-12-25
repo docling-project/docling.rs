@@ -901,7 +901,14 @@ fn prov(p: &Value, what: &str) -> Res<TreeProv> {
         .and_then(Value::as_object)
         .filter(|b| b.len() == 5)
         .ok_or_else(bad)?;
-    let side = |k: &str| bbox.get(k).and_then(Value::as_f64).ok_or_else(bad);
+    // The writer rounds a box to two decimals: a finer one would come back
+    // changed.
+    let side = |k: &str| {
+        bbox.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| crate::json::round2(*v) == *v)
+            .ok_or_else(|| format!("{what}: a box finer than two decimals"))
+    };
     let bottom_left = match bbox.get("coord_origin").and_then(Value::as_str) {
         Some("BOTTOMLEFT") => true,
         Some("TOPLEFT") => false,
@@ -980,6 +987,8 @@ fn image_ref(image: &Value, what: &str) -> Res<PictureImage> {
     let size = |k: &str| {
         obj.get("size")
             .and_then(|s| s.get(k))
+            // Written as a float (`60.0`): an integer would come back as one.
+            .filter(|v| v.is_f64())
             .and_then(Value::as_f64)
             .filter(|v| v.fract() == 0.0 && *v >= 0.0)
             .ok_or_else(bad)
@@ -1117,31 +1126,70 @@ fn table_data<'v>(data: &'v Value, what: &str) -> Res<(Table, Vec<RichCell<'v>>)
             row_section: flag("row_section")?,
         });
     }
-    // The rows are the grid's texts; the writer derives the grid back from
-    // the cells, and the round trip holds it to this one.
+    // The writer derives the grid from the cells: each slot shows the last
+    // cell covering it (without its `ref`), a slot none covers docling's
+    // empty filler cell. A file whose grid is anything else — an older
+    // schema's, cells without their flags — is not one the tree writes.
+    let mut covering: Vec<Option<usize>> = vec![None; num_rows * num_cols];
+    for (n, c) in cells.iter().enumerate() {
+        for r in c.start_row..(c.start_row + c.row_span).min(num_rows) {
+            for k in c.start_col..(c.start_col + c.col_span).min(num_cols) {
+                covering[r * num_cols + k] = Some(n);
+            }
+        }
+    }
     let grid = obj
         .get("grid")
         .and_then(Value::as_array)
         .filter(|g| g.len() == num_rows)
         .ok_or_else(|| bad("grid"))?;
     let mut rows = Vec::with_capacity(num_rows);
-    for row in grid {
+    for (r, row) in grid.iter().enumerate() {
         let row = row
             .as_array()
             .filter(|r| r.len() == num_cols)
             .ok_or_else(|| bad("a grid row"))?;
-        rows.push(
-            row.iter()
-                .map(|slot| match slot {
-                    Value::Null => Ok(String::new()),
-                    slot => slot
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| bad("a grid slot")),
-                })
-                .collect::<Res<Vec<_>>>()?,
-        );
+        let mut texts = Vec::with_capacity(num_cols);
+        for (k, slot) in row.iter().enumerate() {
+            let slot = slot.as_object().ok_or_else(|| bad("a grid slot"))?;
+            let same = match covering[r * num_cols + k] {
+                Some(n) => {
+                    let cell = cells_json[n].as_object().ok_or_else(|| bad("a cell"))?;
+                    slot.len() + usize::from(cell.contains_key("ref")) == cell.len()
+                        && slot.iter().all(|(key, v)| cell.get(key) == Some(v))
+                }
+                None => {
+                    let filler = serde_json::json!({
+                        "row_span": 1,
+                        "col_span": 1,
+                        "start_row_offset_idx": r,
+                        "end_row_offset_idx": r + 1,
+                        "start_col_offset_idx": k,
+                        "end_col_offset_idx": k + 1,
+                        "text": "",
+                        "column_header": false,
+                        "row_header": false,
+                        "row_section": false,
+                        "fillable": false,
+                    });
+                    filler.as_object() == Some(slot)
+                }
+            };
+            if !same {
+                return Err(bad("a grid slot that is not its cell"));
+            }
+            texts.push(
+                slot.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+        rows.push(texts);
+    }
+    // No cells at all: the writer would make one per slot of `rows`.
+    if cells.is_empty() && num_rows * num_cols > 0 {
+        return Err(bad("a grid without cells"));
     }
     let table = Table {
         rows,

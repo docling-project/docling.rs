@@ -533,36 +533,19 @@ fn the_markdown_stream_is_the_markdown() {
     assert!(checked > 800, "only {checked} streams checked");
 }
 
-/// Every docling JSON this crate's suite expects (`expected/*.json`).
-fn expected_jsons() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let mut out = Vec::new();
-    for format in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        let dir = format.path().join("expected");
-        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = file.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && !path.to_string_lossy().ends_with(".pandoc.json")
-            {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// #1448: docling JSON read into an item tree
 /// ([`docling_core::tree_json::tree_from_json`]) is the tree it was written
 /// from — the JSON export of that tree is the JSON read, item for item, on
-/// every JSON the suite expects that the reader takes. `JSON_TREE_REPORT=1`
-/// prints what it does not take and why.
+/// every JSON file of the corpora the reader takes: this crate's expected
+/// files (all of them are taken) and upstream's groundtruth, whose files
+/// hold what no tree of ours writes and must be refused, not rewritten.
+/// `JSON_TREE_REPORT=1` prints what it does not take and why.
 #[test]
 fn json_read_into_a_tree_writes_back_the_json() {
     let report = std::env::var_os("JSON_TREE_REPORT").is_some();
     let (mut read, mut refused) = (0, std::collections::BTreeMap::<String, usize>::new());
     let mut failures = Vec::new();
-    for path in expected_jsons() {
+    for path in json_corpus() {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -572,7 +555,13 @@ fn json_read_into_a_tree_writes_back_the_json() {
         if json.get("texts").is_none() {
             continue;
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = path.to_string_lossy().replace('\\', "/");
+        let name = name
+            .split("/tests/data/")
+            .last()
+            .unwrap_or(&name)
+            .to_string();
+        let ours = name.contains("/expected/");
         let built = match docling_core::tree_json::tree_from_json(&json) {
             Ok(built) => built,
             Err(why) => {
@@ -582,6 +571,9 @@ fn json_read_into_a_tree_writes_back_the_json() {
                 *refused.entry(kind.to_string()).or_default() += 1;
                 if report {
                     println!("REFUSED {name}\t{why}");
+                }
+                if ours {
+                    failures.push(format!("{name}: an expected file is refused ({why})"));
                 }
                 continue;
             }
@@ -638,7 +630,189 @@ fn json_read_into_a_tree_writes_back_the_json() {
         println!("READ {read}, refused {}", refused.values().sum::<usize>());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(read > 300, "only {read} JSON files read into a tree");
+    assert!(read > 600, "only {read} JSON files read into a tree");
+}
+
+/// Every docling JSON file in the repository's corpora: upstream's
+/// groundtruth, this crate's expected files, the docling-JSON sources.
+fn json_corpus() -> Vec<PathBuf> {
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|e| e == "json")
+                && !path.to_string_lossy().ends_with(".pandoc.json")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    collect(&root.join("tests/data"), &mut out);
+    collect(&root.join("crates/docling/tests/data"), &mut out);
+    out.sort();
+    out
+}
+
+/// #1448: a docling JSON file read as a tree lowers to what the flat walk
+/// of the same file reads — every export that reads nodes comes out the
+/// same, on every JSON file of the corpora the tree takes. The two exports
+/// that read the tree are meant to differ and are not compared: DocLang is
+/// docling-core's serializer over the file's own items (on the 269 files
+/// where the two differ, 1 036 lines from docling-core's export against
+/// the flat walk's 21 175), and a chunk's `doc_items` name the file's own
+/// refs, every run of an inline group among them — its text and headings
+/// are the same. `JSON_TREE_REPORT=1` prints what is refused and what
+/// differs, `TREE_PARITY_ONLY` narrows, `TREE_PARITY_DUMP=<dir>` writes
+/// both sides (those two exports included).
+#[test]
+fn a_json_file_read_as_a_tree_lowers_to_the_flat_walk() {
+    let report = std::env::var_os("JSON_TREE_REPORT").is_some();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let dump = std::env::var_os("TREE_PARITY_DUMP").map(PathBuf::from);
+    let mut refused = std::collections::BTreeMap::<String, usize>::new();
+    let (mut same, mut differ) = (0, Vec::new());
+    for path in json_corpus() {
+        let key = path.to_string_lossy().replace('\\', "/");
+        let key = key.split("/tests/data/").last().unwrap_or(&key).to_string();
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if json.get("texts").is_none() || json.get("body").is_none() {
+            continue;
+        }
+        let Ok((tree, flat)) = super::docling_json::read_both_ways(json, "doc", path.parent())
+        else {
+            continue;
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(why) => {
+                let kind = why.split_once(": ").map_or(why.as_str(), |(_, k)| k);
+                *refused.entry(kind.to_string()).or_default() += 1;
+                if report {
+                    println!("REFUSED {key}\t{why}");
+                }
+                continue;
+            }
+        };
+        let (a, b) = (exports(&flat), exports(&tree));
+        let names: Vec<&str> = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| x.1 != y.1)
+            .map(|(x, _)| x.0)
+            .collect();
+        if let Some(dir) = dump.as_ref().filter(|_| !names.is_empty()) {
+            std::fs::create_dir_all(dir).unwrap();
+            let stem = key.replace('/', "__");
+            for ((name, x), (_, y)) in a.iter().zip(&b) {
+                if x != y {
+                    std::fs::write(dir.join(format!("{stem}.{name}.flat")), x).unwrap();
+                    std::fs::write(dir.join(format!("{stem}.{name}.tree")), y).unwrap();
+                }
+            }
+        }
+        let names: Vec<&str> = names
+            .into_iter()
+            .filter(|n| !matches!(*n, "doclang" | "chunks"))
+            .collect();
+        if names.is_empty() {
+            same += 1;
+            continue;
+        }
+        differ.push(format!("{key}\t{}", names.join(",")));
+    }
+    if report {
+        for line in &differ {
+            println!("DIFF {line}");
+        }
+        for (why, n) in &refused {
+            println!("REFUSES {n}\t{why}");
+        }
+    }
+    if report {
+        println!(
+            "JSON-TREE same {same}, differ {}, refused {}",
+            differ.len(),
+            refused.values().sum::<usize>()
+        );
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    assert!(same > 600, "only {same} JSON files read as a tree");
+}
+
+/// #1448, a measurement: the DocLang of every fixture without an item
+/// tree, written from its nodes and from the tree its JSON reads into,
+/// with that JSON beside them — `TREELESS_DUMP=<dir>`; docling-core's
+/// `export_to_doclang()` of the JSON is the reference both are held to.
+#[test]
+#[ignore = "a measurement, run by hand: --ignored --nocapture"]
+fn treeless_doclang_from_nodes_and_from_the_tree() {
+    let Some(dir) = std::env::var_os("TREELESS_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let (mut written, mut outside) = (0, 0);
+    for (key, path) in fixtures() {
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(source) = SourceDocument::from_file(&path) else {
+            continue;
+        };
+        if matches!(
+            source.format,
+            InputFormat::Pdf
+                | InputFormat::Image
+                | InputFormat::Audio
+                | InputFormat::Video
+                | InputFormat::MetsGbs
+                | InputFormat::Djvu
+        ) {
+            continue;
+        }
+        let Ok(result) = DocumentConverter::new()
+            .keep_picture_images(false)
+            .convert(source)
+        else {
+            continue;
+        };
+        let doc = result.document;
+        if doc.tree.is_some() {
+            continue;
+        }
+        let json = doc.export_to_json_value();
+        let Ok(built) = docling_core::tree_json::tree_from_json(&json) else {
+            continue;
+        };
+        let from_nodes = doc
+            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
+            .0;
+        let mut twin = doc.clone();
+        twin.tree = Some(built.tree);
+        let from_tree = twin
+            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
+            .0;
+        let stem = key.replace('/', "__");
+        std::fs::write(dir.join(format!("{stem}.json")), json.to_string()).unwrap();
+        std::fs::write(dir.join(format!("{stem}.nodes.dclg")), &from_nodes).unwrap();
+        std::fs::write(dir.join(format!("{stem}.tree.dclg")), &from_tree).unwrap();
+        written += 1;
+        if from_nodes == from_tree {
+            outside += 1;
+        }
+    }
+    println!("DOCLANG {written} written, {outside} the same from both");
 }
 
 /// #1448, a measurement: for every fixture **without** an item tree, the
