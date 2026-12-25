@@ -3,9 +3,9 @@
   "version": "1.12.0",
   "name": "word_tables",
   "origin": {
-    "mimetype": "text/plain",
-    "binary_hash": 8668063736381443915,
-    "filename": "word_tables"
+    "mimetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "binary_hash": 8379738677198259833,
+    "filename": "word_tables.docx"
   },
   "furniture": {
     "self_ref": "#/furniture",

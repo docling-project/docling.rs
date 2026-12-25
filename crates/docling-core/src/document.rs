@@ -241,6 +241,10 @@ pub struct DoclingDocument {
     /// name and media type. `None` unless the converter was asked to keep
     /// it.
     pub archive_source: Option<ArchiveSource>,
+    /// docling's `origin` of the document, when the input carried one — a
+    /// docling JSON file's own (#1454), written back by the JSON export in
+    /// place of the one it derives from the document's name.
+    pub origin: Option<DocumentOrigin>,
     /// The top-level tables — their text grids and cell boxes — as they
     /// were when [`Self::tables_mut`] was first asked for on a document with
     /// an item tree: what an edit made through it is told from, so the
@@ -305,6 +309,7 @@ impl PartialEq for DoclingDocument {
             page_images,
             notices,
             archive_source,
+            origin,
             table_edit_base,
         } = self;
         self.nodes() == other.nodes()
@@ -325,6 +330,7 @@ impl PartialEq for DoclingDocument {
             && *page_images == other.page_images
             && *notices == other.notices
             && *archive_source == other.archive_source
+            && *origin == other.origin
             && *table_edit_base == other.table_edit_base
     }
 }
@@ -1491,6 +1497,17 @@ impl MediaRef {
     }
 }
 
+/// docling's `DocumentOrigin`: where a document came from — its media type,
+/// docling's 64-bit hash of the source bytes, its file name, and the URI it
+/// was fetched from when there was one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentOrigin {
+    pub mimetype: String,
+    pub binary_hash: u64,
+    pub filename: String,
+    pub uri: Option<String>,
+}
+
 /// The original input a DocLang archive keeps ([`DoclingDocument::archive_source`]):
 /// its file name and media type (docling's `origin`), and its bytes —
 /// shared with a track's [`MediaRef::data`] when the input is itself the
@@ -1603,6 +1620,13 @@ pub struct Table {
     /// covered positions there); JSON serializes these cells verbatim when
     /// present, and the DocLang structure overlay is derived from them.
     pub cells: Option<Vec<TableCell>>,
+    /// The cells' boxes as a docling JSON file had them, parallel to
+    /// [`Self::cells`], when [`TableCell::bbox`]'s `f32` cannot hold them
+    /// (#1454: docling writes full-precision floats, and our own two-decimal
+    /// output is not `f32` either). The JSON export writes these; a box set
+    /// through [`Self::set_cell_bbox`] replaces its entry.
+    #[doc(hidden)]
+    pub exact_cell_boxes: Option<Vec<Option<[f64; 4]>>>,
     /// The table is a table of contents — docling's `document_index` label
     /// (#1091), which the PDF layout model gives a TOC region and docling
     /// keeps on the `TableItem`. Only the JSON export (and its read-back)
@@ -1896,12 +1920,22 @@ impl Table {
                 })
                 .collect()
         });
-        match cells.iter_mut().find(|c| {
+        let at = cells.iter().position(|c| {
             (c.start_row..c.start_row + c.row_span).contains(&row)
                 && (c.start_col..c.start_col + c.col_span).contains(&col)
-        }) {
-            Some(cell) => {
-                cell.bbox = Some(bbox);
+        });
+        match at {
+            Some(at) => {
+                cells[at].bbox = Some(bbox);
+                // The new box is the cell's box: the file's exact one no
+                // longer is.
+                if let Some(slot) = self
+                    .exact_cell_boxes
+                    .as_mut()
+                    .and_then(|exact| exact.get_mut(at))
+                {
+                    *slot = None;
+                }
                 true
             }
             None => {
@@ -2067,6 +2101,7 @@ impl DoclingDocument {
             page_images: std::collections::BTreeMap::new(),
             notices: Vec::new(),
             archive_source: None,
+            origin: None,
             table_edit_base: None,
         }
     }

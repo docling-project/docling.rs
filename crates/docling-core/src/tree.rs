@@ -326,6 +326,13 @@ pub struct TreeItem {
     /// and its trailing slash). The JSON writes docling's; the flat nodes
     /// lowered from the tree (#1426) keep the author's. No JSON field.
     pub href_source: Option<String>,
+    /// A picture's classifier predictions — docling's
+    /// `DocumentPictureClassifier` output, every class with its confidence.
+    /// Written as `meta.classification.predictions` (each `created_by` the
+    /// classifier) and mirrored by the legacy `classification` annotation,
+    /// as the enrichment pipeline leaves them. A chart's kind is
+    /// [`TreeKind::Picture`]'s `classification` instead.
+    pub classes: Vec<crate::PictureClass>,
 }
 
 /// A block of the source document (#903, #904): the original element an
@@ -672,6 +679,18 @@ pub struct ItemTree {
     /// How the lowering escapes a text item's text for Markdown: see
     /// [`TextEscape`].
     pub text_escape: TextEscape,
+    /// The items' provenance boxes are written to JSON as they are, not
+    /// rounded to the two decimals of our own output — a tree read from
+    /// docling JSON ([`crate::tree_json`]), whose boxes are docling's
+    /// full-precision floats: the file's digits come back (#1454). The page
+    /// clamp still rounds a box it had to move.
+    pub exact_boxes: bool,
+    /// The page sizes as a docling JSON file had them, `(page_no, [width,
+    /// height])` — the document keeps a page's size as `f32`, which cannot
+    /// tell `841.89` from the `f32` nearest to it, and docling writes
+    /// either. The JSON export writes these for the pages they name.
+    #[doc(hidden)]
+    pub exact_page_sizes: Vec<(usize, [f64; 2])>,
 }
 
 impl ItemTree {
@@ -784,6 +803,7 @@ impl ItemTree {
             block: None,
             language_hint: None,
             href_source: None,
+            classes: Vec::new(),
         });
         match parent {
             Some(p) => self.items[p].children.push(id),

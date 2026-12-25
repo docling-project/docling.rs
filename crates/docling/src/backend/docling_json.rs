@@ -110,6 +110,27 @@ fn document_of(root: &Value, fallback_name: &str) -> DoclingDocument {
     if root["metadata"].is_object() {
         doc.metadata = docling_core::DocumentMetadata::from_json(&root["metadata"]);
     }
+    // The file's own `origin` (#1454): a round trip keeps where the
+    // document came from. One of another shape is left to be derived, as
+    // before.
+    let origin = &root["origin"];
+    let known = origin.as_object().is_some_and(|o| {
+        o.keys()
+            .all(|k| matches!(k.as_str(), "mimetype" | "binary_hash" | "filename" | "uri"))
+    });
+    if let (true, Some(mimetype), Some(binary_hash), Some(filename)) = (
+        known,
+        origin["mimetype"].as_str(),
+        origin["binary_hash"].as_u64(),
+        origin["filename"].as_str(),
+    ) {
+        doc.origin = Some(docling_core::DocumentOrigin {
+            mimetype: mimetype.to_string(),
+            binary_hash,
+            filename: filename.to_string(),
+            uri: origin["uri"].as_str().map(str::to_string),
+        });
+    }
     doc
 }
 
@@ -141,6 +162,7 @@ fn read_as_tree(root: &Value, fallback_name: &str) -> Option<DoclingDocument> {
         });
     }
     doc.tree = Some(built.tree);
+    doc.page_images.extend(built.page_images);
     super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Docling);
     Some(doc)
 }
@@ -1780,6 +1802,7 @@ fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
             || structure.col_continuation.iter().flatten().any(|&b| b)
             || structure.row_continuation.iter().flatten().any(|&b| b);
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             rows,
             location: None,
             // Stated flags are kept even when every one is `false`: `None`

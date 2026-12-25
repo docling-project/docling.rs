@@ -2269,6 +2269,9 @@ impl<'a, 's> Lowering<'a, 's> {
             }))
             .collect::<Vec<_>>()
         });
+        // …or the classifier's own, each with its confidence.
+        let classified = &self.tree.items[id].classes;
+        let classes = classes.or_else(|| (!classified.is_empty()).then(|| classified.clone()));
         let description = description.clone().filter(|d| !d.text.trim().is_empty());
         // A chart picture — its data reaches the chunks as a [`Node::Chart`].
         // One with an image or a description stays a picture: a chart node
@@ -2531,6 +2534,7 @@ impl<'a, 's> Lowering<'a, 's> {
             _ => Self::stated(structure, declares_headers),
         };
         self.nodes.push(Node::Table(Table {
+            exact_cell_boxes: None,
             rows,
             location: None,
             structure,
@@ -2723,6 +2727,7 @@ impl<'a, 's> Lowering<'a, 's> {
             .any(|b| !b.is_empty())
             .then_some(blocks);
         self.nodes.push(Node::Table(Table {
+            exact_cell_boxes: None,
             rows,
             location: None,
             structure: Self::stated(structure, declares_headers),

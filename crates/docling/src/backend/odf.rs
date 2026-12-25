@@ -2547,6 +2547,7 @@ fn parse_table_as(table: XmlNode, styles: &Styles, styled_rich: bool) -> Option<
             .collect()
     });
     Some(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -2871,6 +2872,7 @@ pub(crate) fn emit_sheet_regions(
                 })
                 .collect();
             doc.push(Node::Table(Table {
+                exact_cell_boxes: None,
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,

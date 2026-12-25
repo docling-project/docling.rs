@@ -2118,6 +2118,7 @@ fn parse_table(tbl: XmlNode) -> Option<Table> {
         .map(|ri| first_row_header && ri == 0)
         .collect();
     Some(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows: grid,

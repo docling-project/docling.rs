@@ -850,6 +850,7 @@ impl<'a> Parser<'a> {
             row.resize(width, String::new());
         }
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,

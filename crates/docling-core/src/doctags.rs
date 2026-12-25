@@ -633,6 +633,7 @@ fn parse_otsl(toks: &[Tok], i: &mut usize, out: &mut Vec<Node>, budget: &mut Bud
             .collect(),
     };
     out.push(Node::Table(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,

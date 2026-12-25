@@ -331,6 +331,7 @@ fn render_page(
             });
         }
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,
@@ -668,6 +669,7 @@ mod tests {
                 Node::Paragraph { text: "App".into() },
                 Node::Paragraph { text: "DB".into() },
                 Node::Table(Table {
+                    exact_cell_boxes: None,
                     footnotes: Vec::new(),
                     footnotes_as_runs: false,
                     rows: vec![

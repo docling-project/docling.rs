@@ -587,6 +587,7 @@ fn json_read_into_a_tree_writes_back_the_json() {
             });
         }
         doc.tree = Some(built.tree);
+        doc.page_images.extend(built.page_images);
         let back = doc.export_to_json_value();
         for part in [
             "body",

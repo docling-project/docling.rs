@@ -2852,6 +2852,7 @@ mod tests {
         // the padded GitHub serializer (covered by the regression fixtures).
         doc.compact_tables = true;
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
@@ -2872,6 +2873,7 @@ mod tests {
     fn renders_padded_github_table_by_default() {
         let mut doc = DoclingDocument::new("t");
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
@@ -3000,6 +3002,7 @@ mod tests {
             pretty: None,
         });
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],

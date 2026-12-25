@@ -3069,6 +3069,7 @@ fn parse_table_cells(
         .map(|row| row.into_iter().map(Option::unwrap_or_default).collect())
         .collect();
     (!rows.is_empty()).then_some(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,

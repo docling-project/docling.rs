@@ -20,7 +20,10 @@ rust-version = "1.85"
 # across the whole build, so it also changes every other `serde_json::Map` in the
 # consumer's graph — a consumer that needs sorted maps disables the default
 # features (`default-features = false`) and takes the sorted JSON export.
-serde_json = { version = "1" }
+# `float_roundtrip`: a float is parsed to the nearest `f64`, always. The default
+# parser may be one unit in the last place off, which is enough for a docling
+# JSON file's own boxes and confidences not to come back as written (#1454).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 # `Serialize` for the export's typed items (`json::write_json` streams them
 # without building a `Value`).
 serde = { version = "1", features = ["derive"] }

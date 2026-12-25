@@ -87,6 +87,7 @@ impl DeclarativeBackend for CsvBackend {
                 row.resize(num_cols, String::new());
             }
             doc.push(Node::Table(Table {
+                exact_cell_boxes: None,
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,

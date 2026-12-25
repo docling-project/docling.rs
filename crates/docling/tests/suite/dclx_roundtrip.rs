@@ -42,6 +42,7 @@ fn cdata_delimiter_text_round_trips() {
 fn tag_shaped_cell_text_round_trips() {
     let mut doc = DoclingDocument::new("t");
     doc.push(Node::Table(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows: vec![

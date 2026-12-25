@@ -3,9 +3,9 @@
   "version": "1.12.0",
   "name": "example_01",
   "origin": {
-    "mimetype": "text/plain",
-    "binary_hash": 13558125423318470781,
-    "filename": "example_01"
+    "mimetype": "text/html",
+    "binary_hash": 3245959421868226348,
+    "filename": "example_01.html"
   },
   "furniture": {
     "self_ref": "#/furniture",
