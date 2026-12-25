@@ -533,6 +533,114 @@ fn the_markdown_stream_is_the_markdown() {
     assert!(checked > 800, "only {checked} streams checked");
 }
 
+/// Every docling JSON this crate's suite expects (`expected/*.json`).
+fn expected_jsons() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut out = Vec::new();
+    for format in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let dir = format.path().join("expected");
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|e| e == "json")
+                && !path.to_string_lossy().ends_with(".pandoc.json")
+            {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// #1448: docling JSON read into an item tree
+/// ([`docling_core::tree_json::tree_from_json`]) is the tree it was written
+/// from — the JSON export of that tree is the JSON read, item for item, on
+/// every JSON the suite expects that the reader takes. `JSON_TREE_REPORT=1`
+/// prints what it does not take and why.
+#[test]
+fn json_read_into_a_tree_writes_back_the_json() {
+    let report = std::env::var_os("JSON_TREE_REPORT").is_some();
+    let (mut read, mut refused) = (0, std::collections::BTreeMap::<String, usize>::new());
+    let mut failures = Vec::new();
+    for path in expected_jsons() {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if json.get("texts").is_none() {
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let built = match docling_core::tree_json::tree_from_json(&json) {
+            Ok(built) => built,
+            Err(why) => {
+                // The reason without the item it names: what kind of thing
+                // the tree has no place for.
+                let kind = why.split_once(": ").map_or(why.as_str(), |(_, k)| k);
+                *refused.entry(kind.to_string()).or_default() += 1;
+                if report {
+                    println!("REFUSED {name}\t{why}");
+                }
+                continue;
+            }
+        };
+        let mut doc = DoclingDocument::new(json["name"].as_str().unwrap_or_default());
+        for &(page_no, width, height) in &built.pages {
+            doc.push(docling_core::Node::PageInfo {
+                page_no,
+                width,
+                height,
+            });
+        }
+        doc.tree = Some(built.tree);
+        let back = doc.export_to_json_value();
+        for part in [
+            "body",
+            "furniture",
+            "groups",
+            "texts",
+            "pictures",
+            "tables",
+            "tracks",
+            "pages",
+        ] {
+            if back.get(part) != json.get(part) {
+                failures.push(format!("{name}: `{part}` comes back different"));
+                if report {
+                    let (a, b) = (json.get(part), back.get(part));
+                    let (a, b) = (
+                        serde_json::to_string(&a).unwrap_or_default(),
+                        serde_json::to_string(&b).unwrap_or_default(),
+                    );
+                    let at = a
+                        .bytes()
+                        .zip(b.bytes())
+                        .position(|(x, y)| x != y)
+                        .unwrap_or(a.len().min(b.len()));
+                    let from = at.saturating_sub(120);
+                    println!(
+                        "DIFFERS {name} {part}\n  read:    {}\n  written: {}",
+                        a.get(from..(at + 120).min(a.len())).unwrap_or_default(),
+                        b.get(from..(at + 120).min(b.len())).unwrap_or_default()
+                    );
+                }
+                break;
+            }
+        }
+        read += 1;
+    }
+    if report {
+        for (why, n) in &refused {
+            println!("REFUSES {n}\t{why}");
+        }
+        println!("READ {read}, refused {}", refused.values().sum::<usize>());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(read > 300, "only {read} JSON files read into a tree");
+}
+
 /// #1448, a measurement: for every fixture **without** an item tree, the
 /// exports of its nodes against the exports of the nodes its own JSON
 /// reads back to — what giving the backend a tree (its JSON's) and
@@ -544,6 +652,7 @@ fn treeless_fixtures_against_their_json() {
     let only = std::env::var("TREE_PARITY_ONLY").ok();
     let mut by_format: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     let mut lines = Vec::new();
+    let mut refused = 0;
     for (key, path) in fixtures() {
         if only.as_deref().is_some_and(|o| !key.contains(o)) {
             continue;
@@ -574,12 +683,31 @@ fn treeless_fixtures_against_their_json() {
         }
         let before = exports(&doc);
         let json = doc.export_to_json_value();
-        let Ok(read) = super::docling_json::read_document(json, &doc.name, None) else {
-            lines.push(format!("{key}\tUNREADABLE"));
-            continue;
+        // Through the tree the JSON reads into, lowered in the flavor asked
+        // for (`TREE_PARITY_FLAVOR`, the reader's own by default).
+        use docling_core::tree::TreeFlavor;
+        let flavor = match std::env::var("TREE_PARITY_FLAVOR").as_deref() {
+            Ok("office") => TreeFlavor::Office,
+            Ok("html") => TreeFlavor::Html,
+            Ok("backend") => TreeFlavor::Backend,
+            Ok("markdown") => TreeFlavor::Markdown,
+            _ => TreeFlavor::Docling,
+        };
+        let built = match docling_core::tree_json::tree_from_json(&json) {
+            Ok(built) => built,
+            Err(why) => {
+                lines.push(format!("{key}\tREFUSED {why}"));
+                by_format
+                    .entry(key.split('/').next().unwrap_or("").to_string())
+                    .or_default()
+                    .0 += 1;
+                refused += 1;
+                continue;
+            }
         };
         let mut back = doc.clone();
-        back.set_nodes(read.into_nodes());
+        back.set_nodes(super::lower::lowered(&built.tree, flavor, &built.pages));
+        back.derive_table_cells();
         let after = exports(&back);
         let differ: Vec<&str> = before
             .iter()
@@ -614,5 +742,5 @@ fn treeless_fixtures_against_their_json() {
     for (format, (n, d)) in &by_format {
         println!("FORMAT {format}: {d} of {n} differ");
     }
-    println!("TOTAL {differing} of {total} treeless fixtures differ");
+    println!("TOTAL {differing} of {total} treeless fixtures differ, {refused} have no tree");
 }

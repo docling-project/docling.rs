@@ -2276,13 +2276,23 @@ impl Builder {
                     // `PictureMeta` field order — and as the annotation the
                     // flat node writes (see `description_meta`).
                     if let Some(desc) = description {
-                        let mut d = description_meta(desc);
                         let mut merged = Map::new();
-                        merged.insert("description".into(), d["description"].take());
-                        if let Some(Value::Object(rest)) = meta {
-                            merged.extend(rest);
+                        if desc.is_docling_meta() {
+                            // docling's backend-written description: `text`
+                            // alone, and no annotation mirrors it
+                            // (docling#5015; see `picture_meta`).
+                            merged.insert("description".into(), json!({ "text": desc.text }));
+                            if let Some(Value::Object(rest)) = meta {
+                                merged.extend(rest);
+                            }
+                        } else {
+                            let mut d = description_meta(desc);
+                            merged.insert("description".into(), d["description"].take());
+                            if let Some(Value::Object(rest)) = meta {
+                                merged.extend(rest);
+                            }
+                            merged.insert("annotations".into(), d["annotations"].take());
                         }
-                        merged.insert("annotations".into(), d["annotations"].take());
                         meta = Some(Value::Object(merged));
                     }
                     // The source of a picture no engine rendered (a LaTeX
@@ -2378,6 +2388,16 @@ impl Builder {
                             provs.append(&mut one);
                         }
                     }
+                }
+            }
+            // An annotated table or picture: docling's `comments` back-refs
+            // follow `prov` (a text item wrote its own above).
+            if !item.comments.is_empty()
+                && !matches!(item.kind, TreeKind::Text { .. } | TreeKind::Code { .. })
+            {
+                let refs = item.comments.iter().map(|&c| ref_of(c)).collect();
+                if let Some(v) = self.item_mut(&self_ref) {
+                    insert_after(v, "prov", "comments", Value::Array(refs));
                 }
             }
             // A float's own footnotes (`FloatingItem.footnotes`).
