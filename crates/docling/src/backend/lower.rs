@@ -97,51 +97,6 @@ pub(crate) fn lower_tree(doc: &mut DoclingDocument, flavor: docling_core::tree::
     doc.nodes = lowered(tree, flavor, &pages);
 }
 
-/// Make a backend's nodes its tree's: `doc.nodes` — which the backend
-/// built beside the tree, in the same pass — are replaced by the tree's
-/// lowering in `flavor`, so every export says what the tree says. `false`,
-/// and the nodes as built, for a tree the walk does not read.
-///
-/// A backend that emits both from one pass over its model (PPTX, Keynote,
-/// Numbers) never walked its input twice, but still described the document
-/// twice; its own nodes stay as the fallback and as what `tree_parity.rs`
-/// holds the lowering to, until the emission is deleted.
-pub(crate) fn adopt(doc: &mut DoclingDocument, flavor: docling_core::tree::TreeFlavor) -> bool {
-    let Some(tree) = doc.tree.as_mut() else {
-        return false;
-    };
-    tree.flavor = flavor;
-    #[cfg(test)]
-    if KEEP_BUILT.with(std::cell::Cell::get) {
-        return false;
-    }
-    let pages = pages_of(&doc.nodes);
-    match super::tree_lower::nodes_paged(tree, flavor, &pages) {
-        Some(nodes) => {
-            doc.nodes = nodes;
-            true
-        }
-        None => false,
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Set while [`with_built_nodes`] runs: [`adopt`] leaves the nodes a
-    /// backend built.
-    static KEEP_BUILT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Run a conversion whose backends keep the nodes they built themselves
-/// ([`adopt`] steps aside) — the reference the lowering is compared with.
-#[cfg(test)]
-pub(crate) fn with_built_nodes<T>(convert: impl FnOnce() -> T) -> T {
-    KEEP_BUILT.with(|k| k.set(true));
-    let out = convert();
-    KEEP_BUILT.with(|k| k.set(false));
-    out
-}
-
 /// The pages a document's flat nodes mark ([`Node::PageInfo`]), in order:
 /// what the JSON export writes as the tree's `pages`, the tree holding
 /// items and not pages.

@@ -384,13 +384,15 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   reader's nodes plus what a JSON round trip does not hand back (a
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
-  - **tree only** — DOCX, ODF, Keynote, WebVTT, YouTube, calendar, RIS: the
-    backend
-    builds its tree and nothing else; the nodes are `lower::lowered` /
-    `lower::lower_tree`. The lowering is total (past 256 levels it writes
-    the rest flat), so there is no fallback and no second walk. The XML
-    readers in `docx.rs` (styles, numbering, run text, markers) are shared
-    by `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`.
+  - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
+    USPTO, WebVTT, YouTube, calendar, RIS: the backend builds its tree and
+    nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
+    (`doc.nodes` on entry holds only the `PageInfo` markers — the page
+    list). The lowering is total (past 256 levels it writes the rest
+    flat), so there is no fallback and no second walk. The XML readers in
+    `docx.rs` (styles, numbering, run text, markers) are shared by
+    `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. The generic XML
+    reader (`jats::convert_generic`) lowers a tree it does not attach.
   - **one walk, flat walk kept** — Markdown (default mode, no raw HTML),
     HTML. Markdown's flat events still serve `strict` and documents with
     raw HTML. HTML's walk (`html.rs`) renders a table cell's text for the
@@ -401,27 +403,19 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `<signature>` picture class. Tests named
     `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
     `html.rs`) hold each to its flat walk.
-  - **adopted, emission still there** — PPTX, Numbers, JATS, AsciiDoc,
-    USPTO: the backend emits nodes and tree in one pass, and
-    `lower::adopt` replaces the nodes with the tree's lowering; the
-    emitted nodes are the reference (`lower::with_built_nodes`). Deleting
-    the emission: drop the `Node` pushes (keep the `PageInfo` markers —
-    the page list), call `lower::lower_tree` — by hand, the two are
-    entangled (Numbers' tree table takes its `cell_blocks` from the
-    nodes' blocks).
   - **own nodes still** — XBRL (its runs' spacing as upstream's
     groundtruth prints it: a superscript glued to its word, no space
     before a colon), the DocLang reader, LaTeX (it lowers its own tree,
     in `latex.rs`).
   `backend/tree_parity.rs` holds the distance between the nodes a backend
-  builds itself and the lowering — what switching it would change, and for
-  an adopted backend what it did change: every tree-bearing fixture's
-  node-reading exports, rendered both ways, with the ones that differ
-  listed in `crates/docling/tests/data/tree_parity.tsv` — a ratchet both
+  builds itself and the lowering — what switching it would change: every
+  tree-bearing fixture's node-reading exports, rendered both ways, with
+  the ones that differ listed in
+  `crates/docling/tests/data/tree_parity.tsv` — a ratchet both
   ways (`DOCLING_RS_REGEN=1 cargo test -p docling --lib tree_parity`
   records a move). `TREE_PARITY_ONLY=<part of format/file>` narrows a run,
   `TREE_PARITY_DUMP=<dir>` writes what differs, `TREE_PARITY_FLAVOR=…`
-  lowers in another flavor. A fixture agreeing is not enough to adopt
+  lowers in another flavor. A fixture agreeing is not enough to switch
   (LaTeX agrees on every fixture and fails five unit tests): run
   the backend's unit and suite tests. `ItemTree::text_escape` holds a
   backend's convention about its Markdown (a calendar's unescaped angle

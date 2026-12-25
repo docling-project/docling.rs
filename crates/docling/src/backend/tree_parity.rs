@@ -11,22 +11,18 @@
 //! digits, markers or formatting, and no other format had even that.
 //!
 //! This compares what the exports actually print. Each tree-bearing fixture
-//! is converted once, with the nodes its backend builds itself
-//! ([`super::lower::with_built_nodes`]); the nodes are then replaced by the
-//! tree's lowering, and every node-reading export is rendered both ways. A
+//! is converted once; its nodes are then replaced by the tree's lowering,
+//! and every node-reading export is rendered both ways. A
 //! fixture whose exports all agree is one a backend could take from the
 //! tree alone; one that differs is listed in `tests/data/tree_parity.tsv`
 //! with the exports that differ. The list is a ratchet in both directions:
 //! a new difference fails (the two descriptions drifted), and so does one
 //! that went away (record the progress: `DOCLING_RS_REGEN=1`).
 //!
-//! For a backend that has not switched, a line is what switching it would
-//! change. For one whose nodes are the lowering already (`lower::adopt`:
-//! PPTX, Keynote, Numbers, JATS, AsciiDoc, RIS), it is what the switch did
-//! change — there the lowering is the conversion and the built nodes the
-//! reference. A backend that builds only its tree (DOCX, ODF, WebVTT,
-//! YouTube, calendar) or lowers it whichever way it is converted here
-//! (Markdown, HTML) does not appear.
+//! A line is a backend that still builds nodes of its own (XBRL, LaTeX,
+//! the DocLang reader, Markdown's and HTML's flat walks where they still
+//! run): what taking them from the tree would change. A backend that builds
+//! only its tree — its nodes are the lowering — does not appear.
 //!
 //! A difference is not always a bug of the built nodes: some are gaps of
 //! the lowering (a block inside an AsciiDoc list item, a LaTeX item's
@@ -121,15 +117,11 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
     // Without the pictures' bitmaps: every export below is in placeholder
     // mode, and the chunker and DocLang write the document's JSON on the way
     // — megabytes of base64 for a fixture with photographs in its cells.
-    // …and with the nodes each backend built itself: one that hands over
-    // its tree's lowering (`lower::adopt`) is compared as one that does not.
-    let mut doc = super::lower::with_built_nodes(|| {
-        DocumentConverter::new()
-            .keep_picture_images(false)
-            .convert(source)
-    })
-    .ok()?
-    .document;
+    let mut doc = DocumentConverter::new()
+        .keep_picture_images(false)
+        .convert(source)
+        .ok()?
+        .document;
     // `TREE_PARITY_FLAVOR=office|html|docling`: lower in a flavor other
     // than the tree's own, to see which one a backend's nodes are closest
     // to before switching it.
