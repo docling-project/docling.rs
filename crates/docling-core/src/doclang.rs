@@ -557,6 +557,7 @@ pub(crate) fn markdown_text_runs(text: &str) -> Vec<InlineRun> {
 /// formatting, and splits plain text on newlines (docling's `<br>` / text-node
 /// boundaries become separate runs). Underline and sub/superscript have no
 /// Markdown representation and therefore never appear via this path.
+#[doc(hidden)]
 pub fn inline_runs_from_markdown(text: &str) -> Vec<InlineRun> {
     let mut out = Vec::new();
     parse_md_runs(

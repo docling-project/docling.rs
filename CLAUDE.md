@@ -410,6 +410,17 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   that looks ahead across nodes in a new way needs that rule taught;
   `tree_parity.rs::an_export_from_owed_nodes_is_the_export_from_the_list`
   holds every writer to the list at one node a piece.
+  The **public model is the tree** (#1454): `DoclingDocument::item_tree()`
+  is the backend's tree or the tree of the document's own JSON export
+  (`tree_parity.rs` holds every model-free fixture to having one whose
+  JSON is the export). The node API (`Node`, `nodes()`, `push`,
+  `MarkdownStreamer`, …) is `#[doc(hidden)]` — internal, between the tree
+  walk and the Markdown-family writers — so a new public item must not
+  mention `Node` in its signature or its docs (`cargo doc --no-deps -p
+  docling-core -p docling -p docling-pdf`, then grep the pages). A plugin
+  backend builds an `ItemTree` (`add_title`, `add_paragraph`, …) and sets
+  `doc.tree`; `convert` lowers it (`lower::lower_tree`, `Backend` flavor)
+  when the backend left no nodes.
   A document **without** a tree gets one for DocLang (#1448):
   `DoclingDocument::derived_tree` reads the nodes into the tree docling
   would have (`json.rs`'s derive mode, `Builder::every_layer`: all layers,

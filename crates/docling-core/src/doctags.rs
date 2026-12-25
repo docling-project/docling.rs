@@ -9,7 +9,7 @@
 //! recursive-descent walk: every recognized structure maps onto the document
 //! model (headings, paragraphs, lists, OTSL tables *with* span structure,
 //! pictures, page furniture, code, formulas), `<loc_*>` runs become layout
-//! provenance ([`Node::Located`] / per-node locations — DocTags' 0–500 grid
+//! provenance (per-item locations — DocTags' 0–500 grid
 //! is carried as-is, matching the 0–511 DocLang convention closely enough
 //! for provenance), and anything unrecognized degrades to text or is skipped
 //! — never an error. Garbage in, best-effort document out: VLM output is
@@ -22,7 +22,7 @@
 //!   title, sections start at `##` — matches docling's Markdown export);
 //! - an in-`<otsl>` `<caption>` becomes a paragraph *before* the table
 //!   (docling's reading order);
-//! - `<page_header>`/`<page_footer>` become [`Node::PageFurniture`], which
+//! - `<page_header>`/`<page_footer>` become page furniture, which
 //!   the Markdown/JSON exports omit like every other furniture.
 
 use crate::document::{DoclingDocument, FieldItem, Node, Table, TableStructure};
@@ -42,7 +42,7 @@ pub fn try_parse(markup: &str) -> Result<DoclingDocument, crate::limits::LimitEx
 
 /// Parse multiple per-page fragments into one document, mirroring Python
 /// docling-core's `DocTagsDocument.from_doctags_and_image_pairs` +
-/// `DoclingDocument.load_from_doctags` (sans images). A [`Node::PageBreak`]
+/// `DoclingDocument.load_from_doctags` (sans images). A page break
 /// separates pages in the model; Markdown/JSON exports omit it.
 pub fn parse_pages<'a>(pages: impl IntoIterator<Item = &'a str>) -> DoclingDocument {
     // A table past the cell budget is left out (a quiet diagnostic): the

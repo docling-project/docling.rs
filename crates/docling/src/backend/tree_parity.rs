@@ -750,6 +750,85 @@ fn a_json_file_read_as_a_tree_lowers_to_the_flat_walk() {
     assert!(same > 600, "only {same} JSON files read as a tree");
 }
 
+/// #1454: every document has an item tree
+/// ([`DoclingDocument::item_tree`]), and the tree's JSON is the document's —
+/// the backend's own tree, or, for a backend without one, the tree its
+/// export reads into. On every fixture that converts without the models;
+/// `JSON_TREE_REPORT=1` prints the ones that have none and why.
+#[test]
+fn every_document_has_an_item_tree_whose_json_is_its_json() {
+    use rayon::prelude::*;
+    let report = std::env::var_os("JSON_TREE_REPORT").is_some();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut fixtures = fixtures();
+    if let Some(only) = &only {
+        fixtures.retain(|(key, _)| key.contains(only.as_str()));
+    }
+    let outcomes: Vec<Option<Result<(), String>>> = fixtures
+        .par_iter()
+        .map(|(key, path)| {
+            let source = SourceDocument::from_file(path).ok()?;
+            if matches!(
+                source.format,
+                InputFormat::Pdf
+                    | InputFormat::Image
+                    | InputFormat::Audio
+                    | InputFormat::Video
+                    | InputFormat::MetsGbs
+                    | InputFormat::Djvu
+            ) {
+                return None;
+            }
+            // Without the bitmaps: `json_read_into_a_tree_writes_back_the_json`
+            // holds a picture's image through the tree on the corpus files.
+            let doc = DocumentConverter::new()
+                .keep_picture_images(false)
+                .convert(source)
+                .ok()?
+                .document;
+            let json = doc.export_to_json_value();
+            let Some(tree) = doc.item_tree() else {
+                let why = docling_core::tree_json::tree_from_json(&json)
+                    .err()
+                    .unwrap_or_default();
+                return Some(Err(format!("{key}: no item tree ({why})")));
+            };
+            let mut twin = doc.clone();
+            twin.tree = Some(tree.into_owned());
+            Some(if twin.export_to_json_value() == json {
+                Ok(())
+            } else {
+                Err(format!("{key}: the tree's JSON is not the document's"))
+            })
+        })
+        .collect();
+    let seen = outcomes.iter().flatten().count();
+    let failures: Vec<&String> = outcomes
+        .iter()
+        .flatten()
+        .filter_map(|o| o.as_ref().err())
+        .collect();
+    if report {
+        for f in &failures {
+            println!("NO-TREE {f}");
+        }
+        println!("ITEM-TREE {seen} documents, {} without", failures.len());
+    }
+    if only.is_some() {
+        return;
+    }
+    assert!(seen > 400, "only {seen} fixtures converted");
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
 /// Where the DocLang ratchet is recorded.
 const DOCLANG_BASELINE: &str = "tests/data/doclang_parity.tsv";
 

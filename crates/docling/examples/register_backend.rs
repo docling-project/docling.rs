@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use docling::backend::DeclarativeBackend;
 use docling::{BackendMatcher, ConversionError, DocumentConverter, SourceDocument};
-use docling_core::{DoclingDocument, Node};
+use docling_core::tree::ItemTree;
+use docling_core::DoclingDocument;
 
 /// The `.rtf2` reader.
 struct Rtf2Backend;
@@ -23,39 +24,31 @@ struct Rtf2Backend;
 impl DeclarativeBackend for Rtf2Backend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let text = source.text()?;
-        let mut doc = DoclingDocument::new(&source.name);
-        let mut first_item = true;
+        // The document is its item tree: docling's items, added in reading
+        // order. `None` as the parent is the document body.
+        let mut tree = ItemTree::default();
+        // The list the current run of `\li` lines belongs to.
+        let mut list = None;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
-            let rest = rest.trim().to_string();
+            let rest = rest.trim();
+            if tag == "\\li" {
+                let group = *list.get_or_insert_with(|| tree.add_list(None));
+                tree.add_list_item(group, rest, None);
+                continue;
+            }
+            list = None;
             match tag {
-                "{\\rtf2}" => continue,
-                "\\h1" => doc.push(Node::Heading {
-                    level: 1,
-                    text: rest,
-                }),
-                "\\h2" => doc.push(Node::Heading {
-                    level: 2,
-                    text: rest,
-                }),
-                "\\li" => {
-                    doc.push(Node::ListItem {
-                        ordered: false,
-                        number: 0,
-                        first_in_list: first_item,
-                        text: rest,
-                        level: 0,
-                        marker: None,
-                        location: None,
-                        split: None,
-                        dclx: None,
-                        href: None,
-                        layer: None,
-                    });
-                    first_item = false;
-                    continue;
+                "{\\rtf2}" => {}
+                "\\h1" => {
+                    tree.add_title(None, rest);
                 }
-                "\\p" => doc.push(Node::Paragraph { text: rest }),
+                "\\h2" => {
+                    tree.add_heading(None, 1, rest);
+                }
+                "\\p" => {
+                    tree.add_paragraph(None, rest);
+                }
                 other => {
                     return Err(ConversionError::Parse(format!(
                         "{}: unknown rtf2 tag {other:?}",
@@ -63,8 +56,9 @@ impl DeclarativeBackend for Rtf2Backend {
                     )))
                 }
             }
-            first_item = true;
         }
+        let mut doc = DoclingDocument::new(&source.name);
+        doc.tree = Some(tree);
         Ok(doc)
     }
 }

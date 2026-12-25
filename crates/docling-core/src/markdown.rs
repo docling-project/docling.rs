@@ -402,6 +402,7 @@ fn apply_links_chunk(chunk: &str, queue: &mut Vec<(String, String)>) -> String {
 /// Each [`push`](Self::push) must contain whole blocks in reading order: a caller
 /// must not split a run of list items across two pushes (the run would render as
 /// two separate lists). Finalized PDF page batches already satisfy this.
+#[doc(hidden)]
 pub struct MarkdownStreamer {
     strict: bool,
     images: ImageMode,

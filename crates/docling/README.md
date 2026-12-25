@@ -40,6 +40,36 @@ println!("{}", result.document.export_to_markdown()); // Markdown
 println!("{}", result.document.export_to_json());     // docling DoclingDocument JSON
 ```
 
+### The document model
+
+A converted document is docling's **item tree**: texts, groups, tables,
+pictures and tracks in creation order, each with its parent, children,
+content layer, provenance and payload — the structure `export_to_json()`
+writes. `result.document.item_tree()` hands it back for every format
+(#1454): a backend's own tree where it builds one (HTML, DOCX, Markdown, …),
+and for the others (the PDF pipeline, the sheets, the legacy formats) the
+tree of the document's own JSON export, so the two always agree.
+
+```rust
+use docling_core::tree::TreeKind;
+
+let tree = result.document.item_tree().expect("an item tree");
+for &id in &tree.body {
+    match &tree.items[id].kind {
+        TreeKind::Text { label, text, .. } => println!("{label}: {text}"),
+        TreeKind::Table { table, .. } => println!("table, {} rows", table.rows.len()),
+        TreeKind::Group { label, .. } => println!("group {label}, {} children", tree.items[id].children.len()),
+        _ => {}
+    }
+}
+```
+
+The tree is borrowed in the first case and built on each call in the second
+(a JSON export and a read of it) — keep it if you walk it more than once.
+Tables are also reachable for repair through `tables()` / `tables_mut()`.
+The flat stream the Markdown writers read underneath is an implementation
+detail and is not part of the documented API.
+
 A failed conversion is a `ConversionError`; when the document is encrypted,
 `err.encryption()` returns the typed reason (#636) — `NeedPassword` and
 `WrongPassword` are worth prompting for a password (`needs_password()`),
@@ -204,7 +234,7 @@ tables, a split table repeating its header row in every piece. Also in the [Node
 
 ## Image extraction
 
-Backends that have the image populate `Node::Picture { image }`: the
+Backends that have the image keep it on the picture item (`TreeKind::Picture { image, .. }`): the
 PDF/image pipeline crops figure regions, DOCX / PPTX / MHTML pull embedded
 blobs, Windows metafiles (EMF / WMF) in the office formats are rendered to
 PNG in-process (#536). That rendering is the `metafile` Cargo feature — in
@@ -297,7 +327,7 @@ The API is in every build (#1429). Without the `pdf` feature —
 `default-features = false`, the declarative-only configuration — there is no
 page pipeline to stream, so each input converts whole and comes through the
 same iterator (one chunk and the tail); what the build keeps is the uniform
-interface, and `MarkdownStreamer` for a caller that pushes nodes itself. On a
+interface. On a
 target without threads (`wasm32-unknown-unknown`) the conversion runs on the
 caller's thread at the first read.
 
@@ -584,6 +614,11 @@ let converter = DocumentConverter::new().register_backend(
 let source = converter.load_file("notes.rtf2")?;   // InputFormat::Plugin
 let result = converter.convert(source)?;
 ```
+
+A backend builds the document as its item tree — `ItemTree::add_title`,
+`add_heading`, `add_paragraph`, `add_list` / `add_list_item`, `add_code`,
+`add_table`, or `add` for any other item — and sets `doc.tree`; the converter
+takes Markdown, text, LaTeX and the chunks from a walk of that tree.
 
 Registered backends come before the built-in dispatch, so a backend can take
 over a format (`.ipynb` keeps `InputFormat::Ipynb`). `load_file` /

@@ -91,10 +91,12 @@ pub use docling_core::pandoc;
 pub use docling_core::typst;
 pub use docling_core::{
     ConfidenceReport, ContentLayer, ContentLayers, DocItemLabel, DoclingDocument,
-    HtmlExportOptions, ImageMode, MarkdownExportOptions, MarkdownStreamer, Node, PictureImage,
-    QualityGrade, Table,
+    HtmlExportOptions, ImageMode, MarkdownExportOptions, PictureImage, QualityGrade, Table,
 };
+// The writers' internal stream (#1454): not part of the documented API.
 pub use docling_core::{DocumentMetadata, GpsPosition, MetadataOutput, OcrStatus, PdfRepair};
+#[doc(hidden)]
+pub use docling_core::{MarkdownStreamer, Node};
 pub use docling_core::{Revision, RevisionKind, TrackChanges};
 
 // The reusable PDF/image pipeline (models loaded once, reused across documents),

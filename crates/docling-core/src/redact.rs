@@ -1202,6 +1202,7 @@ impl<'a> Redactor<'a> {
     }
 
     /// Redact every string of `nodes`, recursively.
+    #[doc(hidden)]
     pub fn redact_nodes(&mut self, nodes: &mut [Node]) {
         for node in nodes.iter_mut() {
             self.redact_node(node);

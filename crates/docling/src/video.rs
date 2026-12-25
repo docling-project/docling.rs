@@ -97,6 +97,7 @@ impl Default for FrameOptions {
 /// ffmpeg binary) never blocks the transcript, while a video with *no audio
 /// track* (screen capture, muted clip) still converts to its frames alone.
 /// Only "both sides empty" propagates the ASR error.
+#[doc(hidden)]
 pub fn convert_video(
     bytes: &[u8],
     name: &str,

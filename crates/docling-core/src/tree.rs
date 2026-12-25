@@ -189,8 +189,7 @@ pub enum TreeKind {
 /// docling's `ProvenanceItem` for a tree item, written verbatim: the
 /// backend's own geometry in the page's units — a PPTX shape's EMU box,
 /// whose `pages` entry is the slide size in EMU — rather than the 0–511
-/// DocLang grid the flat [`Node::Located`](crate::Node::Located) carries
-/// (which cannot round-trip those integers).
+/// DocLang grid, which cannot round-trip those integers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeProv {
     /// 1-based page (slide) number.
@@ -791,6 +790,122 @@ impl ItemTree {
             None => self.body.push(id),
         }
         id
+    }
+
+    /// A text item of `label` (docling's `DocItemLabel` value: `text`,
+    /// `caption`, `footnote`, `page_header`, …) holding `text` as it reads —
+    /// no markup, no escaping. docling's `add_text`.
+    pub fn add_text(
+        &mut self,
+        parent: Option<usize>,
+        label: &str,
+        text: impl Into<String>,
+    ) -> usize {
+        self.add(parent, None, Self::plain(label, text.into(), None, None))
+    }
+
+    /// A paragraph: docling's `add_text(label=TEXT, …)`.
+    pub fn add_paragraph(&mut self, parent: Option<usize>, text: impl Into<String>) -> usize {
+        self.add_text(parent, "text", text)
+    }
+
+    /// The document's title — docling's `add_title`. Markdown writes it as
+    /// `# …`.
+    pub fn add_title(&mut self, parent: Option<usize>, text: impl Into<String>) -> usize {
+        self.add_text(parent, "title", text)
+    }
+
+    /// A section heading — docling's `add_heading(text, level)`: `level` 1
+    /// is the first level under the title (Markdown's `## …`).
+    pub fn add_heading(
+        &mut self,
+        parent: Option<usize>,
+        level: u8,
+        text: impl Into<String>,
+    ) -> usize {
+        let kind = Self::plain("section_header", text.into(), Some(level.max(1)), None);
+        self.add(parent, None, kind)
+    }
+
+    /// A list — docling's `add_list_group`; its items are
+    /// [`add_list_item`](Self::add_list_item)s under it, a nested list a
+    /// list under one of those items.
+    pub fn add_list(&mut self, parent: Option<usize>) -> usize {
+        self.add(
+            parent,
+            None,
+            TreeKind::Group {
+                label: "list".into(),
+                name: "list".into(),
+            },
+        )
+    }
+
+    /// An item of `list` — docling's `add_list_item`. `marker` is the
+    /// item's own marker when it is numbered (`"1."`, `"a)"`), `None` for a
+    /// bullet.
+    pub fn add_list_item(
+        &mut self,
+        list: usize,
+        text: impl Into<String>,
+        marker: Option<&str>,
+    ) -> usize {
+        let meta = ListMeta {
+            enumerated: marker.is_some(),
+            marker: marker.unwrap_or_default().to_string(),
+        };
+        let kind = Self::plain("list_item", text.into(), None, Some(meta));
+        self.add(Some(list), None, kind)
+    }
+
+    /// A code block — docling's `add_code`; `language` is a name docling
+    /// knows (`Python`, `rust`, …), matched without regard to case.
+    pub fn add_code(
+        &mut self,
+        parent: Option<usize>,
+        text: impl Into<String>,
+        language: Option<&str>,
+    ) -> usize {
+        self.add(
+            parent,
+            None,
+            TreeKind::Code {
+                text: text.into(),
+                orig: None,
+                language: language.map(str::to_string),
+                formatting: None,
+                hyperlink: None,
+                captions: Vec::new(),
+            },
+        )
+    }
+
+    /// A table — docling's `add_table`. `table.rows` is the grid, cell by
+    /// cell, as plain text; `table.cells`, when set, the cells with their
+    /// spans and header flags.
+    pub fn add_table(&mut self, parent: Option<usize>, table: crate::Table) -> usize {
+        self.add(
+            parent,
+            None,
+            TreeKind::Table {
+                table,
+                rich_cells: Vec::new(),
+                captions: Vec::new(),
+                footnotes: Vec::new(),
+            },
+        )
+    }
+
+    fn plain(label: &str, text: String, level: Option<u8>, list: Option<ListMeta>) -> TreeKind {
+        TreeKind::Text {
+            label: label.to_string(),
+            text,
+            orig: None,
+            formatting: None,
+            hyperlink: None,
+            level,
+            list,
+        }
     }
 
     /// [`add`](Self::add) with the item's provenance — docling's

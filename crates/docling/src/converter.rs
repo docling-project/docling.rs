@@ -1271,13 +1271,17 @@ impl DocumentConverter {
     /// use std::sync::Arc;
     /// use docling::{BackendMatcher, ConversionError, DocumentConverter, SourceDocument};
     /// use docling::backend::DeclarativeBackend;
-    /// use docling_core::{DoclingDocument, Node};
+    /// use docling_core::tree::ItemTree;
+    /// use docling_core::DoclingDocument;
     ///
     /// struct Shout;
     /// impl DeclarativeBackend for Shout {
     ///     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+    ///         // The document is its item tree; `None` is the body.
+    ///         let mut tree = ItemTree::default();
+    ///         tree.add_paragraph(None, source.text()?.to_uppercase());
     ///         let mut doc = DoclingDocument::new(&source.name);
-    ///         doc.push(Node::Paragraph { text: source.text()?.to_uppercase() });
+    ///         doc.tree = Some(tree);
     ///         Ok(doc)
     ///     }
     /// }
@@ -3393,7 +3397,22 @@ impl DocumentConverter {
         let registered = self.backend_for(source);
         let mut document = if let Some(registered) = registered {
             // A registered backend (#680) ahead of every built-in format.
-            registered.backend().convert(source)?
+            let mut document = registered.backend().convert(source)?;
+            // One that built the item tree and nothing else (#1454, the
+            // documented way): its nodes are owed to a walk of the tree,
+            // as a built-in tree backend's are.
+            let no_nodes = !document.nodes_deferred()
+                && document
+                    .nodes()
+                    .iter()
+                    .all(|n| matches!(n, docling_core::Node::PageInfo { .. }));
+            if document.tree.is_some() && no_nodes {
+                crate::backend::lower::lower_tree(
+                    &mut document,
+                    docling_core::tree::TreeFlavor::Backend,
+                );
+            }
+            document
         } else {
             match source.format {
                 // A legacy APS (Automated Patent System) plain-text patent (`PATN`
