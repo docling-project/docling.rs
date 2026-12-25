@@ -899,6 +899,60 @@ fn paged_json_doclang_from_nodes_and_from_the_tree() {
     println!("PAGED {paged} files with provenance, {covered} covered by the tree serializer");
 }
 
+/// #1454, a measurement with the models: every PDF of the corpus converted
+/// once, its DocLang written by the nodes' writer (what a PDF exported
+/// before) and as it is exported now (the tree of its JSON, serialized by
+/// docling-core's port). `PDF_DOCLANG_DUMP=<dir>` writes `<name>.nodes.dclg`
+/// and `<name>.dclg`; score both against docling's archive, or against
+/// docling-core's export of docling's groundtruth JSON. Run the test binary
+/// from the repo root, where `.models/` and the docling-parse shim resolve.
+#[test]
+#[ignore = "a measurement with the models, run by hand"]
+#[cfg(feature = "pdf")]
+fn pdf_doclang_from_nodes_and_as_exported() {
+    let Some(dir) = std::env::var_os("PDF_DOCLANG_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/pdf/sources");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(sources)
+        .expect("the PDF corpus")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "pdf"))
+        .collect();
+    files.sort();
+    let converter = crate::DocumentConverter::new();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if only.as_deref().is_some_and(|o| !name.contains(o)) {
+            continue;
+        }
+        let Ok(result) = converter.convert(crate::SourceDocument::from_file(&path).unwrap()) else {
+            println!("PDF {name}: not converted");
+            continue;
+        };
+        let doc = result.document;
+        let nodes = doc.doclang_from_nodes();
+        let exported = doc
+            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
+            .0;
+        println!(
+            "PDF {name}: {} lines from the nodes, {} exported{}",
+            nodes.lines().count(),
+            exported.lines().count(),
+            if doc.derived_tree().is_some() {
+                ""
+            } else {
+                " (no tree: the nodes' writer)"
+            }
+        );
+        std::fs::write(dir.join(format!("{name}.nodes.dclg")), nodes).unwrap();
+        std::fs::write(dir.join(format!("{name}.dclg")), exported).unwrap();
+    }
+}
+
 /// Where the DocLang ratchet is recorded.
 const DOCLANG_BASELINE: &str = "tests/data/doclang_parity.tsv";
 

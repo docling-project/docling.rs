@@ -545,6 +545,33 @@ page footer sits before the break here and after it in docling's archive
 (2203.01017v2, +7 lines) the difference is the furniture's reading-order
 place, not the break.
 
+**The tree's serializer (#1454).** A PDF's DocLang is no longer written from
+the flat nodes: the document's JSON export is read as an item tree and
+serialized by docling-core's `DocLangDocSerializer`, ported
+(`doclang_tree.rs`) — so it is docling-core's `export_to_doclang()` of our
+JSON, byte for byte (held on docling's own groundtruth JSON, § DocLang in
+`MIGRATION.md`). Both writers on one conversion of every corpus PDF
+(`pdf_doclang_from_nodes_and_as_exported`, scored by
+`scripts/conformance/pdf_doclang_score.py`, ±2, docling-parse renderer):
+
+| reference | PDFs | nodes' writer | tree serializer |
+|---|---|---|---|
+| the committed archives (docling 2.112, DocLang 0.7) | 16 | 33,839 lines, 69 % | 27,681 lines, **72 %** |
+| docling-core 2.110's export of docling's groundtruth JSON | 18 | 11,046 lines, 79 % | 2,291 lines, **89 %** |
+
+`dclx_conformance.sh pdf` (the archives, the CLI's `document.xml` with its
+picture files) reads **71 %**. The second row is the one that says how far
+the *pipeline* is from docling's: there the writer is the same on both sides,
+and what remains is layout, TableFormer and reading order (`2203.01017v2`
+95 %, `2206.01062` 98 %, `2305.03393v1` 96 %, `redp5110_sampled` 96 %,
+`multi_page` 100 %; lowest `table_misidentified_as_form` 73 %,
+`code_and_formula` 87 %). The archives are older than the serializer: they
+have no text inside a `<picture>`, which docling-core now writes with its
+locations, so `skipped_1page` and `skipped_2pages` — a page that is one
+picture full of text — score *lower* against them (71 → 56 %, 65 → 52 %)
+for writing what docling writes today. Regenerating `groundtruth_dclx` for
+the PDFs belongs to the next upstream sync.
+
 ### What the geometry tolerance is, and why it is honest
 
 Every laid-out block in a DocLang archive carries four `<location>` provenance

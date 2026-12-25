@@ -2751,7 +2751,8 @@ impl DoclingDocument {
     /// The DocLang the flat nodes' own writer gives, pictures as
     /// placeholders — what a document without a tree exported before its
     /// DocLang came from [`Self::derived_tree`], and still what a paged one
-    /// (a PDF) exports. For `tree_parity.rs`, which holds the two together.
+    /// with something the tree's serializer declines exports. For
+    /// `tree_parity.rs`, which holds the two together.
     #[doc(hidden)]
     pub fn doclang_from_nodes(&self) -> String {
         let xml = crate::doclang::render(self.nodes(), crate::doclang::Pictures::Placeholder).0;

@@ -1299,6 +1299,7 @@ converted once more as that format with a warning.
   - a classified picture's `<label>`, a table of contents as `<index>`.
   - Measured on every corpus JSON file whose items carry provenance and on our own PDF output, read as a tree and held to docling-core's `export_to_doclang()` of the same file: byte for byte on all 171 docling-core loads, where the nodes' writer was on 102 of 169 and 13 390 lines off. The largest part of that distance is something docling-core added and the nodes' writer never had: a picture's contained text, with its locations, inside the `<picture>`.
   - Two PPTX fixtures move with it (`list_link.dclg`, `hidden_table_picture.dclg`): a linked list item is a `<text>` element and a picture's alt text its `<description>`, as docling-core writes both.
+  - A deck's or a sheet's picture **alt text** (#676, ours: docling drops it) is in its DocLang now, as the `<description>` docling-core writes for the `meta.description` our JSON holds — as a DOCX picture's always was, its DocLang coming from its tree. It is one line more than docling's archive on the three corpus files with alt text (`powerpoint_with_image.pptx`, `xlsx_08_one_cell_anchor.xlsx`, `xlsx_emf.xlsx`); the sheets' picture and table locations, which the nodes' writer got wrong on six files, are docling's (`.dclx` non-PDF: 124 byte-exact of 159, 121 before).
   - Still written by the nodes' writer: a document whose track holds its recording; a legacy deck or sheet with page breaks or located items but no declared page (the JSON has no place for either); a document with a form field region, or with a picture or a list item over several boxes (docling-core raises on the last two).
 - #1454: **docling's own JSON comes back as written.** docling writes a box, a page size and a classifier confidence as full-precision floats (`"l": 133.768`, `"width": 595.2760009765625`); the tree reader used to refuse such a file (our export rounds a box to two decimals and holds a cell box as `f32`), which sent most real docling PDF output to the flat walk. A tree read from JSON now keeps the file's numbers:
   - an item's `prov` boxes are written as read (`ItemTree::exact_boxes`) — the page clamp, docling-core's `_clamp_provenance_bboxes_to_pages`, still applies, and rounds only a box it had to move; a file whose box lies outside its page is refused, since it would come back moved;
@@ -1977,6 +1978,13 @@ moved one fixture, `odf_table_with_title_01.ods` (8 → 10 differing lines):
 its tables now carry the `<location>` live docling 2.159.2 writes for them,
 where the committed archive, generated before, has other values and the port
 had none. The archives themselves predate docling 2.157 – 2.159.
+Re-measured for #1454 (same archives, same 159 fixtures): **124 byte-exact,
+96% mean**. With the paged documents serialized by the tree's serializer the
+sheets' picture and table `<location>`s are docling's (`xlsx_01`, `_03`,
+`_04`, `_09`, `_10`, `pptx_chart` now exact; "the flat nodes carry none"
+above is over), and three files gain the one-line alt-text `<description>`
+the DOCX and ODF ones already had (`powerpoint_with_image.pptx`,
+`xlsx_08_one_cell_anchor.xlsx`, `xlsx_emf.xlsx`).
 
 HTML rich table cells (#328) carry their block content — lists, ordered lists,
 nested tables, headings, `<pre>` runs — as `Table::cell_blocks`, so the
