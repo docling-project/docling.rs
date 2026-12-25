@@ -18,6 +18,15 @@
 #                      (the post's "run cargo update as part of a scheduled CI
 #                      job"), and opens a PR with the diff.
 #
+# Each PR-opening job is split in two (#1438). The first half runs with a
+# read-only token and no stored credentials: it is the half that executes the
+# updated dependencies' build scripts and proc macros (`cargo check`, `cargo
+# test`). The second half (`*-pr`) holds the admin PAT and runs none of that
+# code — it only takes the two lockfiles over as an artifact, commits and
+# pushes. Dropping the credentials inside one job would not be enough: code
+# that ran earlier in the job can leave a git hook or a `git` on PATH behind
+# for the push step to run.
+#
 # CI on either PR (fmt/clippy, test --locked, msrv) is the merge gate — a
 # dependency that breaks the build or raises the MSRV floor shows up red on
 # the PR instead of as a release-day surprise.
@@ -113,16 +122,16 @@ jobs:
     # green, skipped or cancelled audit from ever opening a PR.
     if: ${{ always() && needs.audit.result == 'failure' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # push the deps/audit-fix branch
-      pull-requests: write # open/refresh the fix PR
+    outputs:
+      changed: ${{ steps.fix.outputs.changed }}
+      fixed: ${{ steps.fix.outputs.fixed }}
+      remaining: ${{ steps.fix.outputs.remaining }}
     steps:
+      # Read-only and without stored credentials: this job runs the bumped
+      # dependencies' code. `audit-fix-pr` does the push.
       - uses: actions/checkout@v7
         with:
-          # Same reasoning as in `cargo-update`: a branch pushed with the
-          # default GITHUB_TOKEN doesn't trigger workflows, so the fix PR would
-          # sit there with no CI verdict.
-          token: ${{ secrets.RELEASE_PAT || github.token }}
+          persist-credentials: false
 
       - name: Install Rust (stable)
         run: |
@@ -210,12 +219,55 @@ jobs:
           cargo check --workspace --all-targets
           (cd crates/docling-py && cargo check)
 
-      - name: Open / refresh the fix PR
+      - name: Stage the lockfiles for the PR job
         if: steps.fix.outputs.changed == 'true'
+        run: |
+          mkdir -p /tmp/handoff/root /tmp/handoff/py
+          cp Cargo.lock /tmp/handoff/root/Cargo.lock
+          cp crates/docling-py/Cargo.lock /tmp/handoff/py/Cargo.lock
+          cp /tmp/fix.log /tmp/diffstat.txt /tmp/handoff/
+
+      - uses: actions/upload-artifact@v7
+        if: steps.fix.outputs.changed == 'true'
+        with:
+          name: audit-fix-lockfiles
+          path: /tmp/handoff
+          retention-days: 1
+
+  # The half of `audit-fix` that holds the PAT: it runs no dependency code,
+  # only git and gh over the two lockfiles `audit-fix` produced.
+  audit-fix-pr:
+    needs: audit-fix
+    # `always()` again: `audit` up the chain failed, which would skip this job.
+    if: ${{ always() && needs.audit-fix.result == 'success' && needs.audit-fix.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the deps/audit-fix branch
+      pull-requests: write # open/refresh the fix PR
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Same reasoning as in `cargo-update-pr`: a branch pushed with the
+          # default GITHUB_TOKEN doesn't trigger workflows, so the fix PR would
+          # sit there with no CI verdict.
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: audit-fix-lockfiles
+          path: /tmp/handoff
+
+      - name: Take the fixed lockfiles over
+        run: |
+          cp /tmp/handoff/root/Cargo.lock Cargo.lock
+          cp /tmp/handoff/py/Cargo.lock crates/docling-py/Cargo.lock
+          cp /tmp/handoff/fix.log /tmp/handoff/diffstat.txt /tmp/
+
+      - name: Open / refresh the fix PR
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
-          FIXED: ${{ steps.fix.outputs.fixed }}
-          REMAINING: ${{ steps.fix.outputs.remaining }}
+          FIXED: ${{ needs.audit-fix.outputs.fixed }}
+          REMAINING: ${{ needs.audit-fix.outputs.remaining }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -282,16 +334,14 @@ jobs:
 
   cargo-update:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # push the deps/cargo-update branch
-      pull-requests: write # open/refresh the update PR
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
     steps:
+      # Read-only and without stored credentials: this job runs the updated
+      # dependencies' code. `cargo-update-pr` does the push.
       - uses: actions/checkout@v7
         with:
-          # Push with the admin PAT when it's configured: branches pushed with
-          # the default GITHUB_TOKEN don't trigger workflows, so the update PR
-          # would sit there with no CI verdict.
-          token: ${{ secrets.RELEASE_PAT || github.token }}
+          persist-credentials: false
 
       - name: Install Rust (stable)
         run: |
@@ -328,8 +378,51 @@ jobs:
         if: steps.update.outputs.changed == 'true'
         run: cargo test --workspace --locked
 
-      - name: Open / refresh the update PR
+      - name: Stage the lockfiles for the PR job
         if: steps.update.outputs.changed == 'true'
+        run: |
+          mkdir -p /tmp/handoff/root /tmp/handoff/py
+          cp Cargo.lock /tmp/handoff/root/Cargo.lock
+          cp crates/docling-py/Cargo.lock /tmp/handoff/py/Cargo.lock
+          cp /tmp/update.log /tmp/handoff/
+
+      - uses: actions/upload-artifact@v7
+        if: steps.update.outputs.changed == 'true'
+        with:
+          name: cargo-update-lockfiles
+          path: /tmp/handoff
+          retention-days: 1
+
+  # The half of `cargo-update` that holds the PAT: it runs no dependency
+  # code, only git and gh over the two lockfiles `cargo-update` produced and
+  # tested.
+  cargo-update-pr:
+    needs: cargo-update
+    if: ${{ needs.cargo-update.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the deps/cargo-update branch
+      pull-requests: write # open/refresh the update PR
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Push with the admin PAT when it's configured: branches pushed with
+          # the default GITHUB_TOKEN don't trigger workflows, so the update PR
+          # would sit there with no CI verdict.
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cargo-update-lockfiles
+          path: /tmp/handoff
+
+      - name: Take the updated lockfiles over
+        run: |
+          cp /tmp/handoff/root/Cargo.lock Cargo.lock
+          cp /tmp/handoff/py/Cargo.lock crates/docling-py/Cargo.lock
+          cp /tmp/handoff/update.log /tmp/
+
+      - name: Open / refresh the update PR
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
         run: |
