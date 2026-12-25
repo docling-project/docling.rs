@@ -711,6 +711,16 @@ mod filing_tests {
         assert!(inline
             .export_to_markdown()
             .contains("Item 1A. Risk Factors"));
+        // The fact graph is in the tree and in the nodes once each: the
+        // nodes are owed to the tree, and are not given the graph again.
+        for doc in [&inline, &instance] {
+            let graphs = doc
+                .nodes()
+                .iter()
+                .filter(|n| matches!(n, docling_core::Node::KeyValueGraph { .. }))
+                .count();
+            assert_eq!(graphs, 1);
+        }
         assert!(!instance
             .export_to_markdown()
             .contains("Item 1A. Risk Factors"));

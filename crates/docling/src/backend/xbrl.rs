@@ -190,17 +190,18 @@ fn inline_report(
     let html = super::html::decode_html_bytes(&source.bytes);
     let mut doc = super::html::convert_html(&source.name, &html, &NoFetch);
     if let Some((cells, links)) = graph {
-        if let Some(tree) = doc.tree.as_mut() {
-            tree.add(
-                None,
-                None,
-                TreeKind::KeyValueGraph {
-                    cells: cells.clone(),
-                    links: links.clone(),
-                },
-            );
+        match doc.tree.as_mut() {
+            // The page's nodes are owed to its tree (#1426): the graph
+            // joins the tree, and the lowering reads it there. Pushing the
+            // node as well would lower the page first and print the graph
+            // twice.
+            Some(tree) => {
+                tree.add(None, None, TreeKind::KeyValueGraph { cells, links });
+            }
+            // A page too deep for the DOM walk has no tree: its nodes are
+            // all there is.
+            None => doc.push(Node::KeyValueGraph { cells, links }),
         }
-        doc.push(Node::KeyValueGraph { cells, links });
     }
     doc
 }
