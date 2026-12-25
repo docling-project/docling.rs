@@ -298,12 +298,42 @@ impl TableFormer {
     ///
     /// See [`resolved_paths`] for the encoder/decoder/bbox file selection.
     pub fn load_with(intra: usize) -> Option<Self> {
+        Self::try_load_with(intra).ok()
+    }
+
+    /// [`load_with`](Self::load_with) that says why there is no TableFormer
+    /// (#1431): its graphs are not installed — the supported geometric
+    /// configuration, noted once — or they are and would not load (a
+    /// truncated download, a missing external-data file, an execution
+    /// provider error, an encoder/decoder pair from different exports).
+    /// A load failure is printed once per process with the errors and kept
+    /// for [`last_load_error`], which the model inventory reports.
+    pub fn try_load_with(intra: usize) -> Result<Self, Unavailable> {
         // (resolution shared with the model inventory — see resolved_paths)
         let (enc, dec, bbx) = resolved_paths();
+        Self::try_load_from(&enc, &dec, &bbx, intra)
+    }
+
+    /// [`try_load_with`](Self::try_load_with) on the named graph files.
+    fn try_load_from(enc: &str, dec: &str, bbx: &str, intra: usize) -> Result<Self, Unavailable> {
+        let loaded = Self::load_sessions(enc, dec, bbx, intra);
+        let mut last = LOAD_ERROR.lock().unwrap_or_else(|p| p.into_inner());
+        match &loaded {
+            Ok(_) => *last = None,
+            Err(Unavailable::LoadFailed(reason)) => {
+                warn_load_failed_once(reason);
+                *last = Some(reason.clone());
+            }
+            Err(Unavailable::Missing) => {}
+        }
+        loaded
+    }
+
+    fn load_sessions(enc: &str, dec: &str, bbx: &str, intra: usize) -> Result<Self, Unavailable> {
         if crate::timing::enabled() {
             eprintln!("docling-pdf: tableformer decoder: {dec}");
         }
-        if [&enc, &dec, &bbx]
+        if [enc, dec, bbx]
             .iter()
             .any(|p| !std::path::Path::new(p).exists())
         {
@@ -313,8 +343,8 @@ impl TableFormer {
             // fires every process (not per-worker) so a CWD-relative default that
             // silently misses its files (a very easy mistake for anything not run
             // from the repo root, e.g. an embedding app) is at least visible once.
-            warn_missing_once(&enc, &dec, &bbx);
-            return None;
+            warn_missing_once(enc, dec, bbx);
+            return Err(Unavailable::Missing);
         }
         // The decoder's KV-cache grows by one entry every autoregressive step, so
         // its input shapes differ on every `run()` call. ONNX Runtime's memory
@@ -376,9 +406,9 @@ impl TableFormer {
                 .map_err(|e| format!("tableformer load {path}: {e}"))
         };
         match (
-            build(&enc, true, intra, false),
-            build(&dec, false, 1, decoder_on_host),
-            build(&bbx, false, intra, false),
+            build(enc, true, intra, false),
+            build(dec, false, 1, decoder_on_host),
+            build(bbx, false, intra, false),
         ) {
             (Ok(encoder), Ok(decoder), Ok(bbox)) => {
                 let has = |n: &str| decoder.inputs().iter().any(|i| i.name() == n);
@@ -392,13 +422,12 @@ impl TableFormer {
                     DecoderStyle::Legacy
                 };
                 if style.hoisted() && !encoder.outputs().iter().any(|o| o.name() == "cross_kt_0") {
-                    eprintln!(
-                        "docling-pdf: tableformer decoder needs per-layer cross tensors \
-                         (cross_kt_*) the encoder doesn't emit — re-download or re-export \
-                         the model set (scripts/install/export_tableformer.py); \
-                         falling back to geometric tables"
-                    );
-                    return None;
+                    return Err(Unavailable::LoadFailed(
+                        "the decoder needs per-layer cross tensors (cross_kt_*) the encoder \
+                         doesn't emit — re-download or re-export the model set \
+                         (scripts/install/export_tableformer.py)"
+                            .into(),
+                    ));
                 }
                 // Dynamic batch axis on `tag` ⇒ the export batches decode
                 // steps across tables (ort reports a symbolic dim as -1).
@@ -424,7 +453,7 @@ impl TableFormer {
                 if crate::timing::enabled() && iobinding {
                     eprintln!("docling-pdf: tableformer decoder keeps its caches on the device");
                 }
-                Some(Self {
+                Ok(Self {
                     encoder,
                     decoder,
                     bbox,
@@ -434,7 +463,15 @@ impl TableFormer {
                     decoder_on_host,
                 })
             }
-            _ => None,
+            // Every session's error, not the first: a missing external-data
+            // file and a provider error can come together.
+            (encoder, decoder, bbox) => Err(Unavailable::LoadFailed(
+                [encoder.err(), decoder.err(), bbox.err()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )),
         }
     }
 
@@ -1253,6 +1290,42 @@ impl TableFormer {
     }
 }
 
+/// Why [`TableFormer::try_load_with`] returned no model (#1431).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unavailable {
+    /// A graph file is not there — the geometric fallback is the intended
+    /// configuration then (noted once, not an error).
+    Missing,
+    /// The files are there and did not load; the sessions' errors.
+    LoadFailed(String),
+}
+
+/// The last TableFormer load failure of this process, cleared by a load
+/// that succeeds (#1431).
+static LOAD_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Why TableFormer's graphs failed to load the last time this process tried
+/// (#1431) — `None` before any attempt, after a successful one, or when the
+/// files are simply missing. [`crate::model_inventory`] reports it, so a
+/// corrupt model no longer reads as present.
+pub fn last_load_error() -> Option<String> {
+    LOAD_ERROR.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Print once per process that TableFormer's graphs exist but did not load
+/// (#1431) — they used to be dropped without a word, the tables quietly
+/// taking the geometric fallback.
+fn warn_load_failed_once(reason: &str) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "docling.rs: warning: TableFormer models were found but failed to load ({reason}); \
+             tables will use geometric reconstruction instead of ML table-structure \
+             recognition. Re-download them with scripts/install/download_dependencies.sh."
+        );
+    });
+}
+
 /// Note once per process that TableFormer's ONNX graphs weren't found, so tables
 /// fall back to geometric reconstruction. The default paths are relative
 /// (`.models/tableformer/*.onnx`), which only resolves when the process's current
@@ -1295,6 +1368,45 @@ mod encoder_candidate_tests {
         let default = encoder_candidates(false);
         assert!(default[0].ends_with("/encoder_fp16.onnx"));
         assert!(default[1].ends_with("/encoder.onnx"));
+    }
+}
+
+/// #1431: graphs that exist but are not ONNX fail with every session's
+/// error, kept for the model inventory; missing graphs are `Missing`, not
+/// an error.
+#[cfg(test)]
+mod load_failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_corrupt_model_reports_why_it_did_not_load() {
+        let dir = std::env::temp_dir().join(format!("tf-corrupt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| {
+            let p = dir.join(n);
+            std::fs::write(&p, b"not an onnx graph, a truncated download").unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let (enc, dec, bbx) = (
+            path("encoder.onnx"),
+            path("decoder.onnx"),
+            path("bbox.onnx"),
+        );
+        let err = match TableFormer::try_load_from(&enc, &dec, &bbx, 1) {
+            Err(Unavailable::LoadFailed(reason)) => reason,
+            Err(other) => panic!("expected a load failure, got {other:?}"),
+            Ok(_) => panic!("garbage loaded as a model"),
+        };
+        for p in [&enc, &dec, &bbx] {
+            assert!(err.contains(p.as_str()), "{p} named in {err}");
+        }
+        assert_eq!(last_load_error().as_deref(), Some(err.as_str()));
+        let missing = dir.join("absent.onnx").to_string_lossy().into_owned();
+        assert!(matches!(
+            TableFormer::try_load_from(&missing, &dec, &bbx, 1),
+            Err(Unavailable::Missing)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

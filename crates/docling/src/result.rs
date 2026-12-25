@@ -69,15 +69,22 @@ impl ErrorItem {
 
     /// What a reader ran into and read around (#912:
     /// [`docling_core::Notice`]) — a limit it hit, named with its effective
-    /// value — as the `document_backend` component's error.
+    /// value — as the `document_backend` component's error; a model that
+    /// was installed and failed to load (#1431) as the `model` component's.
     pub fn notice(notice: &docling_core::Notice) -> Self {
-        let (module, page_no) = match notice.kind {
-            docling_core::NoticeKind::DepthLimit { variable, .. } => (variable, None),
+        let (component, module, page_no) = match notice.kind {
+            docling_core::NoticeKind::DepthLimit { variable, .. } => {
+                ("document_backend", variable, None)
+            }
             // docling's backend error for a page it could not parse.
-            docling_core::NoticeKind::PageSkipped { page_no } => ("page", Some(page_no)),
+            docling_core::NoticeKind::PageSkipped { page_no } => {
+                ("document_backend", "page", Some(page_no))
+            }
+            // docling's component for a model stage (#1431).
+            docling_core::NoticeKind::ModelUnavailable { stage } => ("model", stage, None),
         };
         ErrorItem {
-            component_type: "document_backend".into(),
+            component_type: component.into(),
             module_name: module.into(),
             error_message: notice.message.clone(),
             page_no,
@@ -152,5 +159,23 @@ impl ConversionResult {
     /// [`fail_on_empty_pages`](crate::DocumentConverter::fail_on_empty_pages).
     pub fn empty_pages(&self) -> Vec<usize> {
         crate::empty_pages(&self.pages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1431: a model that failed to load is the `model` component's error,
+    /// named by its stage — the result's `partial_success` on every surface.
+    #[test]
+    fn a_failed_model_is_the_model_components_error() {
+        let notice =
+            docling_core::Notice::model_unavailable("table_structure", "TableFormer failed");
+        let item = ErrorItem::notice(&notice);
+        assert_eq!(item.component_type, "model");
+        assert_eq!(item.module_name, "table_structure");
+        assert_eq!(item.error_message, "TableFormer failed");
+        assert_eq!(item.page_no, None);
     }
 }

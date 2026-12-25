@@ -293,6 +293,12 @@ pub enum NoticeKind {
     /// or hOCR size is over the image cap); the other pages convert. The
     /// page keeps its number, so the pages after it keep theirs.
     PageSkipped { page_no: usize },
+    /// A model the conversion needed is installed but would not load, and
+    /// the stage `stage` took its fallback (#1431: `table_structure` — a
+    /// TableFormer that failed to load, the tables reconstructed
+    /// geometrically). A model that is simply not installed is the
+    /// supported degraded configuration and raises no notice.
+    ModelUnavailable { stage: &'static str },
 }
 
 impl Notice {
@@ -301,6 +307,15 @@ impl Notice {
         Notice {
             kind: NoticeKind::PageSkipped { page_no },
             message: format!("Page {page_no} failed to parse: {}", reason.into()),
+        }
+    }
+
+    /// A [`NoticeKind::ModelUnavailable`] notice: `stage`'s model failed to
+    /// load, `message` says what the document lacks and why.
+    pub fn model_unavailable(stage: &'static str, message: impl Into<String>) -> Self {
+        Notice {
+            kind: NoticeKind::ModelUnavailable { stage },
+            message: message.into(),
         }
     }
 

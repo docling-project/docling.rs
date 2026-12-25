@@ -933,6 +933,8 @@ async fn config(State(state): State<Arc<AppState>>) -> Response {
             "path": m.path,
             "found": m.found,
             "bytes": m.bytes,
+            // Found but not loadable (#1431): the last load's error.
+            "load_error": m.load_error,
         })).collect::<Vec<_>>(),
         "tesseract_languages": tesseract_languages,
     }))
@@ -3778,6 +3780,10 @@ fn convert_document_inner(
                                 .message()
                                 .map(docling::ErrorItem::timeout)
                                 .into_iter()
+                                // What the pipeline ran into (#1431: a
+                                // TableFormer that failed to load), as
+                                // `convert` reports it.
+                                .chain(c.document.notices.iter().map(docling::ErrorItem::notice))
                                 .collect(),
                             document: c.document,
                             redaction: None,
@@ -3789,8 +3795,12 @@ fn convert_document_inner(
                 _ => pipeline
                     .convert_image(&source.bytes, &source.name)
                     .map(|document| Converted {
+                        errors: document
+                            .notices
+                            .iter()
+                            .map(docling::ErrorItem::notice)
+                            .collect(),
                         document,
-                        errors: Vec::new(),
                         redaction: None,
                         pdf_repairs: None,
                         ocr_status: None,
