@@ -231,3 +231,38 @@ fn nameless_and_misnamed_files_convert_by_content() {
         InputFormat::Md
     );
 }
+
+/// #556 / #1432: a `.pdf` that is really HTML converts as its content, and
+/// the result says so — a `ConvertedAsContent` notice, the status left at
+/// `Success` (the document is whole) — instead of the library printing the
+/// line on stderr.
+#[test]
+fn a_mislabelled_file_converts_as_its_content_with_a_notice() {
+    let html = b"<!DOCTYPE html><html><body><h1>Quarterly</h1><p>Revenue rose.</p></body></html>";
+    let source = SourceDocument::from_bytes("report.pdf", InputFormat::Pdf, html.to_vec());
+    let result = DocumentConverter::new().convert(source).unwrap();
+    assert_eq!(result.format, InputFormat::Html);
+    assert_eq!(result.status, docling::ConversionStatus::Success);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let notice = result.converted_as_content().expect("a notice");
+    assert_eq!(
+        notice.kind,
+        docling_core::NoticeKind::ConvertedAsContent {
+            declared: "pdf",
+            detected: "html"
+        }
+    );
+    assert_eq!(
+        notice.message,
+        "report.pdf: not a valid pdf file; converted as html (its content)"
+    );
+    assert!(result
+        .document
+        .export_to_markdown()
+        .contains("Revenue rose."));
+
+    // A file that is what it says carries no such notice.
+    let source = SourceDocument::from_bytes("report.html", InputFormat::Html, html.to_vec());
+    let result = DocumentConverter::new().convert(source).unwrap();
+    assert!(result.converted_as_content().is_none());
+}

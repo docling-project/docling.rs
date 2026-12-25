@@ -116,7 +116,7 @@ impl PictureReader {
             }),
             Ok(None) => None,
             Err(e) => {
-                eprintln!("warning: picture OCR failed: {e}");
+                docling_core::warning!("warning: picture OCR failed: {e}");
                 None
             }
         }
@@ -1085,7 +1085,7 @@ impl DocumentConverter {
             }
             return Ok(doc);
         }
-        eprintln!(
+        docling_core::warning!(
             "docling: warning: DjVu '{}' has no text layer and OCR is unavailable/disabled; \
              the document is empty",
             source.name
@@ -1106,7 +1106,7 @@ impl DocumentConverter {
         }
         let parsed = docling_pdf::OcrLang::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_lang {raw:?} names no language the OCR models read ({}); using \
                  the default",
                 docling_pdf::OcrLang::ACCEPTED
@@ -1122,7 +1122,7 @@ impl DocumentConverter {
         let raw = self.ocr_engine.as_deref()?;
         let parsed = docling_pdf::OcrEngine::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_engine {raw:?} is not {}; using the default",
                 docling_pdf::OcrEngine::ACCEPTED
             );
@@ -1142,7 +1142,7 @@ impl DocumentConverter {
         match docling_pdf::tesseract_lang_arg(raw) {
             Ok(arg) => Some(arg),
             Err(e) => {
-                eprintln!("docling: {e}; using Tesseract's default language");
+                docling_core::warning!("docling: {e}; using Tesseract's default language");
                 None
             }
         }
@@ -1155,7 +1155,7 @@ impl DocumentConverter {
         let raw = self.ocr_mode.as_deref()?;
         let parsed = docling_pdf::OcrMode::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_mode {raw:?} is not \
                  default|full_page|layout_regions|pdf_aware_layout_regions; using the default"
             );
@@ -1171,7 +1171,7 @@ impl DocumentConverter {
         match docling_pdf::WordGap::parse(raw) {
             Ok(gap) => Some(gap),
             Err(e) => {
-                eprintln!("docling: {e}; using the default");
+                docling_core::warning!("docling: {e}; using the default");
                 None
             }
         }
@@ -1183,7 +1183,9 @@ impl DocumentConverter {
     fn ocr_scale_choice(&self) -> Option<f32> {
         let s = self.ocr_scale?;
         if !(s.is_finite() && s > 0.0) {
-            eprintln!("docling: ocr_scale {s} is not a positive number; using the default");
+            docling_core::warning!(
+                "docling: ocr_scale {s} is not a positive number; using the default"
+            );
             return None;
         }
         Some(s)
@@ -1195,7 +1197,9 @@ impl DocumentConverter {
     fn picture_ocr_scale_choice(&self) -> Option<f32> {
         let s = self.picture_ocr_scale?;
         if !(s.is_finite() && s > 0.0) {
-            eprintln!("docling: picture_ocr_scale {s} is not a positive number; using the default");
+            docling_core::warning!(
+                "docling: picture_ocr_scale {s} is not a positive number; using the default"
+            );
             return None;
         }
         Some(s)
@@ -2219,12 +2223,14 @@ impl DocumentConverter {
                         }
                         Ok(None) => {}
                         Err(crate::vlm::RequestError::Rejected(e)) => {
-                            eprintln!("warning: picture description: {e}; the picture keeps none");
+                            docling_core::warning!(
+                                "warning: picture description: {e}; the picture keeps none"
+                            );
                         }
                         Err(crate::vlm::RequestError::Unavailable(e)) => {
                             if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
                                 let left = jobs.len().saturating_sub(i);
-                                eprintln!(
+                                docling_core::warning!(
                                     "warning: picture description: {e}; {left} picture(s) keep no \
                                      description"
                                 );
@@ -2301,7 +2307,7 @@ impl DocumentConverter {
         static WARNED: std::sync::Once = std::sync::Once::new();
         if self.no_ocr || self.text_layer_only == TextLayerOnly::On {
             WARNED.call_once(|| {
-                eprintln!(
+                docling_core::warning!(
                     "warning: picture OCR requested, but OCR is disabled (no_ocr / \
                      text_layer_only); pictures keep no text"
                 );
@@ -2323,7 +2329,9 @@ impl DocumentConverter {
             Ok(p) => p,
             Err(e) => {
                 WARNED.call_once(|| {
-                    eprintln!("warning: picture OCR unavailable ({e}); pictures keep no text");
+                    docling_core::warning!(
+                        "warning: picture OCR unavailable ({e}); pictures keep no text"
+                    );
                 });
                 return None;
             }
@@ -2346,7 +2354,7 @@ impl DocumentConverter {
     fn picture_reader(&self) -> Option<PictureReader> {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
-            eprintln!(
+            docling_core::warning!(
                 "warning: picture OCR requested, but this build has no OCR engine (rebuild \
                  with the `pdf` feature); pictures keep no text"
             );
@@ -3325,6 +3333,13 @@ impl DocumentConverter {
             Ok(result) => return Ok(result),
             Err(err) => err,
         };
+        // Only a failure that can mean "this is not that format" is worth a
+        // second parse (#1432): a hit limit, a wrong password or an option
+        // the input does not support says nothing about the format, and
+        // retrying it would parse a hostile or oversized file twice.
+        if !retries_as_content(&err) {
+            return Err(err);
+        }
         let Some(format) = crate::sniff::detect(&source.bytes).filter(|f| {
             *f != source.format
                 && self
@@ -3339,21 +3354,25 @@ impl DocumentConverter {
         // The retry's error replaces the first one only when it says the
         // file is encrypted (#624) — an encrypted `.ppt` named `.pptx` is
         // better reported as encrypted than as a bad ZIP.
-        let result = self.convert_marked(&retry, reporter).map_err(|e| {
+        let mut result = self.convert_marked(&retry, reporter).map_err(|e| {
             if crate::backend::offcrypto::is_encryption_error(&e) {
                 e
             } else {
                 err
             }
         })?;
-        // Converted, but not as the name said: worth a line, since the
-        // mislabelled file is otherwise invisible.
-        eprintln!(
-            "docling: warning: {}: not a valid {} file; converted as {} (its content)",
-            retry.name,
-            declared.as_str(),
-            format.as_str()
-        );
+        // Converted, but not as the name said: the mislabelled file is
+        // otherwise invisible. Said on the result (#1432) — the CLI prints
+        // it, an embedder reads it — not on this library's stderr; the
+        // document is whole, so the status stays as the conversion left it.
+        result
+            .document
+            .notices
+            .push(docling_core::Notice::converted_as_content(
+                &retry.name,
+                declared.as_str(),
+                format.as_str(),
+            ));
         Ok(result)
     }
 
@@ -3960,6 +3979,26 @@ impl DocumentConverter {
     }
 }
 
+/// Whether a failed conversion may be retried as the format the bytes name
+/// (#556, #1432): only a parse-class failure — the reader refused the bytes,
+/// an I/O error included, since the source is already in memory and a read
+/// of it fails on truncated or foreign data — or a declared format this
+/// build has no backend for. Not a hit safety
+/// limit, an encrypted input or wrong password (the reader got past the
+/// format to the crypto), a PDF without a text layer (it *was* a PDF), an
+/// unsupported option, a fetch, a timeout or a panic.
+fn retries_as_content(err: &ConversionError) -> bool {
+    match err {
+        ConversionError::Parse(_)
+        | ConversionError::Io(_)
+        | ConversionError::UnsupportedFormat(_) => true,
+        ConversionError::WithSource { .. } => {
+            err.limit().is_none() && err.encryption().is_none() && err.no_text_layer().is_none()
+        }
+        _ => false,
+    }
+}
+
 /// A picture an enrichment pass may still describe: one without a
 /// description, or with only the alt text its file carried (#676) — the
 /// model's or the reader's answer replaces that fallback.
@@ -4008,6 +4047,53 @@ fn structured_in_json(format: InputFormat) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1432: the content-sniffing retry runs for a reader that refused the
+    /// bytes, never for a failure past the format — a hit limit, an
+    /// encrypted input or wrong password, an unsupported option, a panic.
+    #[test]
+    fn only_a_format_failure_is_retried_as_the_content() {
+        assert!(retries_as_content(&ConversionError::Parse(
+            "not a zip".into()
+        )));
+        assert!(retries_as_content(&ConversionError::Io(
+            std::io::Error::from(std::io::ErrorKind::UnexpectedEof)
+        )));
+        assert!(retries_as_content(&ConversionError::UnsupportedFormat(
+            InputFormat::Pdf
+        )));
+        assert!(retries_as_content(&ConversionError::with_source(
+            "xlsx",
+            std::io::Error::other("bad zip")
+        )));
+
+        let limit = docling_core::limits::TableCellBudget::new()
+            .table("table", usize::MAX / 4, 4)
+            .expect_err("over the cap");
+        assert!(!retries_as_content(&ConversionError::with_source(
+            "docling-json",
+            limit
+        )));
+        for e in [
+            docling_core::EncryptionError::WrongPassword,
+            docling_core::EncryptionError::NeedPassword,
+        ] {
+            assert!(!retries_as_content(&ConversionError::encrypted("docx", e)));
+        }
+        assert!(!retries_as_content(&ConversionError::no_text_layer_error(
+            crate::NoTextLayer::new()
+        )));
+        assert!(!retries_as_content(&ConversionError::UnsupportedOption(
+            "track_changes=all".into()
+        )));
+        assert!(!retries_as_content(&ConversionError::Panic("boom".into())));
+        assert!(!retries_as_content(&ConversionError::Fetch(
+            "refused".into()
+        )));
+        assert!(!retries_as_content(&ConversionError::Timeout(
+            "spent".into()
+        )));
+    }
 
     /// The warm slot records the switches it was built with and rebuilds
     /// on a change (#669).

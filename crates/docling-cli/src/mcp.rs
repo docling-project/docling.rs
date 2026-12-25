@@ -893,6 +893,11 @@ fn convert_document(
     }
     match converter.convert(source.clone()) {
         Ok(result) => {
+            // A mislabelled input converted as its content (#1432: on the
+            // result now, no longer on the library's stderr).
+            if let Some(notice) = result.converted_as_content() {
+                eprintln!("{}: {}", state.command, notice.message);
+            }
             warn_partial(state, source, &result.errors);
             warn_empty_pages(state, source, &result);
             Ok(result.document)
