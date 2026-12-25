@@ -70,6 +70,14 @@ Tables are also reachable for repair through `tables()` / `tables_mut()`.
 The flat stream the Markdown writers read underneath is an implementation
 detail and is not part of the documented API.
 
+A converter keeps the ML models its first PDF/image conversion loaded
+(#1430, like docling's pipeline cache): reuse one `DocumentConverter` (or
+its clones, which share them) across documents and the layout, TableFormer
+and OCR sessions load once; they are freed with the converter.
+`.reuse_pipeline(false)` loads them per call instead, and
+`.warm_pipeline(&WarmPipeline)` lends several converters one set —
+streamed conversions included.
+
 A failed conversion is a `ConversionError`; when the document is encrypted,
 `err.encryption()` returns the typed reason (#636) — `NeedPassword` and
 `WrongPassword` are worth prompting for a password (`needs_password()`),

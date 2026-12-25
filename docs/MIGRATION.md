@@ -3550,6 +3550,19 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 
 ## 6. Extensions
 
+- **Models kept loaded per converter** (#1430) — docling's
+  `DocumentConverter` caches its pipeline; ours does too: the first
+  PDF/image conversion on a `DocumentConverter` loads the layout,
+  TableFormer and OCR sessions, its clones share them and they are dropped
+  with it (`reuse_pipeline(false)` restores the per-call load; a lent
+  `WarmPipeline` still takes precedence). A conversion that finds the
+  converter's pipeline busy on another thread loads one for itself rather
+  than queue. `convert_streaming` runs its PDFs on the same lease (it used
+  to build a fresh pipeline per stream, ignoring an attached
+  `WarmPipeline`); the Python `DocumentConverter` gets the cache for images
+  and archives without `initialize_pipeline`; the C ABI has a handle,
+  `docling_pipeline_new` / `docling_convert_on_pipeline` /
+  `docling_pipeline_free`, for Kotlin / C# / Go / Swift embedders.
 - **Layout-free OCR recognition** (#939) — `docling_pdf::OcrModel` (with
   `RecognizedLine`) is public: `recognize_det_boxes(&img, &boxes)` reads the
   lines `ocr_det::DetModel::detect` found, `recognize_crops(&crops)` reads

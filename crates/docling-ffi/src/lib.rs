@@ -29,6 +29,11 @@
 //! exists — always pair the pointer with the length when the requested
 //! format can be binary.
 //!
+//! A caller converting many PDFs or images keeps the ML models loaded with a
+//! [`DoclingPipeline`] handle (#1430): `docling_pipeline_new`, then
+//! `docling_convert_on_pipeline` per document, `docling_pipeline_free` at
+//! the end; `docling_convert` loads them per call.
+//!
 //! Thread-safety: every call is reentrant; results are independent
 //! allocations owned by the caller until `docling_result_free`. Panics never
 //! unwind across the FFI boundary — they surface as an error result.
@@ -127,11 +132,24 @@ impl ProgressBridge {
     }
 }
 
+/// A PDF/image ML pipeline kept loaded across conversions (#1430) —
+/// [`docling::WarmPipeline`] behind an opaque pointer. Created with
+/// [`docling_pipeline_new`], used by [`docling_convert_on_pipeline`],
+/// released with [`docling_pipeline_free`]. The models load on the first
+/// PDF/image conversion and stay until the handle is freed; each call's
+/// options are still its own (`options_json`), and a change of model set
+/// (`no_ocr`, `do_table_structure`, the enrichments, …) reloads them.
+/// Conversions on one handle from several threads take turns.
+pub struct DoclingPipeline {
+    warm: docling::WarmPipeline,
+}
+
 fn convert_impl(
     bytes: &[u8],
     filename: &str,
     options_json: &str,
     progress: Option<ProgressBridge>,
+    warm: Option<&docling::WarmPipeline>,
 ) -> Result<Vec<u8>, String> {
     let options = parse_options(options_json)?;
 
@@ -144,7 +162,11 @@ fn convert_impl(
     // and the same defaults as every other surface.
     let mut converter = options
         .convert
-        .apply(DocumentConverter::new())
+        .apply(match warm {
+            Some(warm) => DocumentConverter::new().warm_pipeline(warm),
+            // One call, one converter: nothing outlives it to reuse.
+            None => DocumentConverter::new().reuse_pipeline(false),
+        })
         .map_err(|e| e.to_string())?;
     if let Some(bridge) = progress {
         converter = converter.progress_callback(std::sync::Arc::new(move |e| bridge.call(e)));
@@ -268,6 +290,82 @@ pub unsafe extern "C" fn docling_convert_with_progress(
     callback: DoclingProgressCallback,
     user_data: *mut c_void,
 ) -> *mut DoclingResult {
+    convert_entry(
+        None,
+        bytes,
+        len,
+        filename,
+        options_json,
+        callback,
+        user_data,
+    )
+}
+
+/// A new, empty [`DoclingPipeline`] (#1430); nothing loads until its first
+/// PDF/image conversion. Never NULL; release it with
+/// [`docling_pipeline_free`].
+#[no_mangle]
+pub extern "C" fn docling_pipeline_new() -> *mut DoclingPipeline {
+    Box::into_raw(Box::new(DoclingPipeline {
+        warm: docling::WarmPipeline::new(),
+    }))
+}
+
+/// Release a pipeline and the models it holds. NULL is a no-op; freeing the
+/// same pointer twice, or while a conversion on it is running, is undefined
+/// behavior.
+///
+/// # Safety
+///
+/// `pipeline` must be NULL or a pointer returned by [`docling_pipeline_new`]
+/// that has not already been freed, with no conversion running on it.
+#[no_mangle]
+pub unsafe extern "C" fn docling_pipeline_free(pipeline: *mut DoclingPipeline) {
+    if !pipeline.is_null() {
+        drop(Box::from_raw(pipeline));
+    }
+}
+
+/// [`docling_convert_with_progress`] on `pipeline`'s loaded models (#1430):
+/// a PDF or image after the first reuses the layout, TableFormer and OCR
+/// sessions instead of loading them again. `pipeline` NULL is
+/// [`docling_convert_with_progress`]; `callback` may be NULL.
+///
+/// # Safety
+///
+/// As [`docling_convert_with_progress`]; `pipeline` must be NULL or a live
+/// pointer from [`docling_pipeline_new`] that is not freed during the call.
+#[no_mangle]
+pub unsafe extern "C" fn docling_convert_on_pipeline(
+    pipeline: *const DoclingPipeline,
+    bytes: *const u8,
+    len: usize,
+    filename: *const c_char,
+    options_json: *const c_char,
+    callback: DoclingProgressCallback,
+    user_data: *mut c_void,
+) -> *mut DoclingResult {
+    convert_entry(
+        pipeline.as_ref().map(|p| &p.warm),
+        bytes,
+        len,
+        filename,
+        options_json,
+        callback,
+        user_data,
+    )
+}
+
+/// The checks and the panic guard every conversion entry point shares.
+unsafe fn convert_entry(
+    warm: Option<&docling::WarmPipeline>,
+    bytes: *const u8,
+    len: usize,
+    filename: *const c_char,
+    options_json: *const c_char,
+    callback: DoclingProgressCallback,
+    user_data: *mut c_void,
+) -> *mut DoclingResult {
     let progress = callback.map(|callback| ProgressBridge {
         callback,
         user_data,
@@ -292,7 +390,7 @@ pub unsafe extern "C" fn docling_convert_with_progress(
                 None => return err_result("options_json must be valid UTF-8".into()),
             }
         };
-        match convert_impl(data, filename, options, progress) {
+        match convert_impl(data, filename, options, progress, warm) {
             Ok(mut output) => {
                 // Trailing NUL so textual outputs read as C strings; not
                 // counted by docling_result_output_len.
@@ -516,6 +614,70 @@ mod tests {
             assert_eq!(docling_result_output_len(std::ptr::null()), 0);
             assert!(docling_result_error(std::ptr::null()).is_null());
             docling_result_free(std::ptr::null_mut());
+        }
+    }
+
+    /// #1430: conversions on a pipeline handle share its models — the
+    /// handle is loaded after the first PDF and still converts the next;
+    /// NULL pipeline and NULL free are the plain call and a no-op.
+    #[test]
+    fn a_pipeline_handle_converts_and_frees() {
+        let pdf = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/pdf/sources/base14_fonts.pdf"),
+        )
+        .unwrap();
+        let md = b"# Title\n";
+        let name = CString::new("note.md").unwrap();
+        let p = docling_pipeline_new();
+        assert!(!p.is_null());
+        unsafe {
+            for _ in 0..2 {
+                let r = docling_convert_on_pipeline(
+                    p,
+                    md.as_ptr(),
+                    md.len(),
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    None,
+                    std::ptr::null_mut(),
+                );
+                assert!(output_string(r).contains("# Title"));
+                docling_result_free(r);
+            }
+            // Text-layer only: the pipeline's lease without the models.
+            let doc = CString::new("doc.pdf").unwrap();
+            let opts = CString::new(r#"{"text_layer_only":true}"#).unwrap();
+            for _ in 0..2 {
+                let r = docling_convert_on_pipeline(
+                    p,
+                    pdf.as_ptr(),
+                    pdf.len(),
+                    doc.as_ptr(),
+                    opts.as_ptr(),
+                    None,
+                    std::ptr::null_mut(),
+                );
+                assert!(!output_string(r).is_empty());
+                docling_result_free(r);
+                assert!(
+                    format!("{:?}", (*p).warm).contains("Some("),
+                    "the PDF loaded the handle's pipeline"
+                );
+            }
+            let r = docling_convert_on_pipeline(
+                std::ptr::null(),
+                md.as_ptr(),
+                md.len(),
+                name.as_ptr(),
+                std::ptr::null(),
+                None,
+                std::ptr::null_mut(),
+            );
+            assert!(output_string(r).contains("# Title"));
+            docling_result_free(r);
+            docling_pipeline_free(p);
+            docling_pipeline_free(std::ptr::null_mut());
         }
     }
 
