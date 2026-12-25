@@ -344,38 +344,34 @@ model tier on CPU; its `standard` tier (a 1.2 B vision-language model through ll
 
 Every declarative format is compared against the live library — Markdown
 byte for byte, JSON structurally (every key and value but `origin`/`version`
-and re-encoded image bytes). Latest sweep, docling **2.156.0** with
-docling-core 2.109.0 (2026-12-06), over its mirrored test corpus
+and re-encoded image bytes). Latest sweep, docling **2.159.2** with
+docling-core 2.110.0 (2026-12-25), over the test corpus mirrored from 2.156
 (`scripts/conformance/full_conformance.py`; ✅ all = every file matches):
 
 | Format | Files | Markdown | JSON | Format | Files | Markdown | JSON |
 |---|---|---|---|---|---|---|---|
-| DOCX | 40 | 38 ² | 38 ² | iWork Pages | 3 | ✅ all | ✅ all |
+| DOCX | 40 | 36 ² | 37 ² | iWork Pages | 3 | ✅ all | ✅ all |
 | HTML | 32 | 31 ³ | ✅ all | iWork Keynote | 5 | ✅ all | ✅ all ⁷ |
-| PPTX | 8 | ✅ all | ✅ all | EBCDIC | 3 | ✅ all | ✅ all |
-| XLSX | 17 | ✅ all | ✅ all | JATS | 7 | 5 ⁴ | ✅ all |
-| ODF | 7 | ✅ all | ✅ all | DocLang | 15 | 14 ⁶ | 13 ⁶ |
+| PPTX | 8 | 6 ⁹ | 2 ⁹ | EBCDIC | 3 | ✅ all | ✅ all |
+| XLSX | 17 | 16 ² | 16 ² | JATS | 7 | 5 ⁴ | 6 ⁹ |
+| ODF | 7 | ✅ all | ✅ all | DocLang | 15 | ✅ all | ✅ all |
 | CSV | 9 | ✅ all | ✅ all | AsciiDoc | 5 | ✅ all | ✅ all |
-| Markdown | 11 | 10 ⁵ | ✅ all | USPTO | 9 | ✅ all | ✅ all |
+| Markdown | 11 | ✅ all | ✅ all | USPTO | 9 | ✅ all | ✅ all |
 | DeepSeek-OCR Markdown | 3 | ✅ all | n/a | EPUB | 1 | ✅ all | ✅ all |
-| WebVTT | 4 | ✅ all | ✅ all | LaTeX | 8 | ✅ all | 7 ¹ |
-| Email (`.eml`) | 2 | ✅ all | ✅ all | XBRL | 3 | 1 ⁸ | 0 ⁸ |
+| WebVTT | 4 | ✅ all | ✅ all | LaTeX | 8 | 2 ⁹ | 2 ⁹ |
+| Email (`.eml`) | 2 | ✅ all | ✅ all | XBRL | 3 | 2 ⁸ | 0 ⁸ |
 
-¹ Deliberate: in `1706.03762` a `\multirow` / `\multicolumn` cell's `row_span` / `col_span` agree with its offsets, where upstream leaves them at 1 (docling#4817's LaTeX rewrite is ported in full, PDF figures rendered at 144 dpi like upstream's).
-
-² Deliberate: `equations.docx` leaves out Word's hidden n-ary limits and writes `m:nor` runs as `\text{…}`; `docx_symbol_font_glyphs` maps five Wingdings lines to their Unicode glyphs.
+² Deliberate: `equations.docx` leaves out Word's hidden n-ary limits and writes `m:nor` runs as `\text{…}`; `docx_symbol_font_glyphs` maps five Wingdings lines to their Unicode glyphs. The rest (`drawingml`, `textbox`, `xlsx_emf`): in this run the live library returned no picture for DrawingML / EMF drawings, which are drawn here; against 2.156, where it drew them, DOCX was 38 / 38 and XLSX all.
 
 ³ Deliberate, whitespace only: a table inside a list item stays a table after the item, not at the item's content column.
 
 ⁴ Whitespace only: the blank lines upstream prints for a table's empty note items.
 
-⁵ Deliberate: a code span keeps its literal `& < >`, which upstream's detour through its HTML backend turns into entities.
-
-⁶ Markdown, whitespace only: an inline formula in `equations` keeps one space at each side where upstream's has two. JSON, ahead of the release: a rich header cell keeps its `column_header` flag (docling-core#1116, after 2.109.0) in two files.
-
 ⁷ Against upstream's committed groundtruth; the live library writes the float32 boxes widened (`708.9999694824219` for `709.0`) in four of the five.
 
-⁸ Open: the inline report's page tables (a space at each `ix:` fact boundary inside a cell) and one table of `grve_10q_htm` in the Markdown; a trailing boundary space in text-block runs in the JSON.
+⁸ Both instances are Markdown exact and their JSON is identical to upstream's committed groundtruth; the live library's fact graph has since gained `dimension` cells (not ported), and the inline report differs in 4 Markdown lines.
+
+⁹ Upstream moved in 2.157 – 2.159 and the port has not followed yet: PPTX body text is labelled `text` with an explicit `formatting`, and a linked or bold run is an inline group; the six LaTeX arXiv projects read differently (footnotes, `~`, floats); one JATS file's group parents. Against 2.156 these were PPTX all, LaTeX all / 7, JATS JSON all.
 
 The residuals, with the exact files: [`docs/MIGRATION.md`](./docs/MIGRATION.md).
 The PDF/image pipeline is pinned by a deterministic snapshot baseline and
