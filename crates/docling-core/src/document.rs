@@ -352,6 +352,12 @@ pub enum NoticeKind {
         /// The format it converted as.
         detected: &'static str,
     },
+    /// A model the conversion needed is installed but would not load, and
+    /// the stage `stage` took its fallback (#1431: `table_structure` — a
+    /// TableFormer that failed to load, the tables reconstructed
+    /// geometrically). A model that is simply not installed is the
+    /// supported degraded configuration and raises no notice.
+    ModelUnavailable { stage: &'static str },
 }
 
 impl Notice {
@@ -374,6 +380,15 @@ impl Notice {
             message: format!(
                 "{name}: not a valid {declared} file; converted as {detected} (its content)"
             ),
+        }
+    }
+
+    /// A [`NoticeKind::ModelUnavailable`] notice: `stage`'s model failed to
+    /// load, `message` says what the document lacks and why.
+    pub fn model_unavailable(stage: &'static str, message: impl Into<String>) -> Self {
+        Notice {
+            kind: NoticeKind::ModelUnavailable { stage },
+            message: message.into(),
         }
     }
 

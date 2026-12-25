@@ -3213,6 +3213,14 @@ fn batch_convert_one(
         ocr_status = p.take_ocr_status();
         match converted {
             Ok(mut document) => {
+                // What the pipeline ran into (#1431: a TableFormer that
+                // failed to load) makes the file partial, as under `convert`.
+                partial.extend(
+                    document
+                        .notices
+                        .iter()
+                        .map(|n| docling::ErrorItem::notice(n).describe()),
+                );
                 // The picture enrichment `convert` runs (#896): without it
                 // `--no-picture-images` reached a batch's PDFs only through
                 // the single-file path.

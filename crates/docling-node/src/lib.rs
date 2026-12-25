@@ -2237,6 +2237,9 @@ fn run_pipeline(
             return Err(convert_err(e));
         }
     };
+    // What the pipeline ran into (#1431: a TableFormer that failed to
+    // load), as `convert` reports it.
+    errors.extend(doc.notices.iter().map(docling::ErrorItem::notice));
     // The picture enrichment `convert` runs (#896): `keepPictureImages:
     // false` and the picture description reached every other format but
     // never the warm pipeline's PDFs and images.

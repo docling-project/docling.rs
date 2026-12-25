@@ -600,6 +600,12 @@ pub struct ModelEntry {
     /// from an fp32 graph, or a stale model from a re-published one, at a
     /// glance without hashing gigabytes per request.
     pub bytes: u64,
+    /// Why the stage's model failed to load the last time this process
+    /// tried (#1431; the TableFormer graphs so far) — a file can be found
+    /// and still be unusable: truncated, its external data missing, refused
+    /// by the execution provider. `None` before any load, after a
+    /// successful one, and for the stages that do not record it.
+    pub load_error: Option<String>,
 }
 
 /// Resolve the whole runtime model set **without loading anything** — the
@@ -619,6 +625,10 @@ pub fn model_inventory() -> Vec<ModelEntry> {
             found: meta.is_some(),
             bytes: meta.map(|m| m.len()).unwrap_or(0),
             path,
+            load_error: stage
+                .starts_with("tableformer.")
+                .then(tableformer::last_load_error)
+                .flatten(),
         }
     }
     let (enc, dec, bbx) = tableformer::resolved_paths();
@@ -1095,21 +1105,36 @@ const MAX_DEFERRED_PAGES: usize = 2;
 enum TfSlot {
     /// Not attempted yet (no table seen so far).
     Unloaded,
-    /// Load attempted, graphs absent — geometric fallback (warned once).
+    /// Load attempted, graphs absent — geometric fallback (warned once) —
+    /// or `geometric_tables` asked for that fallback.
     Missing,
+    /// Load attempted, graphs present but not loadable (#1431) — the
+    /// geometric fallback too, warned once with `reason`, and reported on
+    /// the documents whose tables took it: `unserved` is set by a table
+    /// region that found the slot so, and cleared by
+    /// [`Pipeline::take_table_structure_error`].
+    Failed {
+        reason: String,
+        unserved: bool,
+    },
     Ready(tableformer::TableFormer),
 }
 
 #[cfg(feature = "ml")]
 impl TfSlot {
-    /// Load TableFormer on the first call: `Ready`, or `Missing` when its
+    /// Load TableFormer on the first call: `Ready`, `Missing` when its
     /// graphs are absent (the geometric fallback — degradation, not an
-    /// error). Later calls are no-ops either way.
+    /// error), `Failed` when they would not load. Later calls are no-ops
+    /// either way.
     fn load(&mut self) {
         if matches!(self, TfSlot::Unloaded) {
-            *self = match tableformer::TableFormer::load_with(tf_intra()) {
-                Some(tf) => TfSlot::Ready(tf),
-                None => TfSlot::Missing,
+            *self = match tableformer::TableFormer::try_load_with(tf_intra()) {
+                Ok(tf) => TfSlot::Ready(tf),
+                Err(tableformer::Unavailable::Missing) => TfSlot::Missing,
+                Err(tableformer::Unavailable::LoadFailed(reason)) => TfSlot::Failed {
+                    reason,
+                    unserved: false,
+                },
             };
         }
     }
@@ -2151,6 +2176,11 @@ impl Worker {
             "TableFormer reached an unrendered page bitmap"
         );
         guard.load();
+        // This page's tables go without the model that is there but broken
+        // (#1431): the document says so.
+        if let TfSlot::Failed { unserved, .. } = guard {
+            *unserved = true;
+        }
         if let TfSlot::Ready(tf) = guard {
             // One 1024-px frame per page, shared by all of its tables, and one
             // call for all of them: with the dynamic-batch decoder their
@@ -3478,6 +3508,44 @@ impl Pipeline {
             })
     }
 
+    /// Why the tables of the conversions since the last call went without
+    /// TableFormer although its graphs are installed (#1431), and clear it:
+    /// `Some(load error)` when a table region met a model that failed to
+    /// load, `None` otherwise — no table, a loaded model, or no model
+    /// installed (the supported geometric configuration, noted once on
+    /// stderr). [`convert_outcome`](Self::convert_outcome) and
+    /// [`convert_image`](Self::convert_image) already record it on the
+    /// document as a [`docling_core::Notice`] (and clear what an earlier
+    /// conversion left first); the streaming walk, which builds no
+    /// document, does not report it.
+    pub fn take_table_structure_error(&mut self) -> Option<String> {
+        #[cfg(feature = "ml")]
+        {
+            let mut slot = self.tables.lock().unwrap_or_else(|p| p.into_inner());
+            if let TfSlot::Failed { reason, unserved } = &mut *slot {
+                if std::mem::take(unserved) {
+                    return Some(reason.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// The document's [`NoticeKind::ModelUnavailable`] notice when its
+    /// tables went without a TableFormer that failed to load (#1431).
+    ///
+    /// [`NoticeKind::ModelUnavailable`]: docling_core::NoticeKind::ModelUnavailable
+    fn note_table_structure_error(&mut self, doc: &mut DoclingDocument) {
+        if let Some(reason) = self.take_table_structure_error() {
+            doc.notices.push(docling_core::Notice::model_unavailable(
+                "table_structure",
+                format!(
+                    "TableFormer failed to load; tables use geometric reconstruction: {reason}"
+                ),
+            ));
+        }
+    }
+
     /// Tesseract's languages (#460): the `-l` argument, tessdata stems joined
     /// with `+` — build it from an `ocr_lang` value with
     /// [`tesseract_lang_arg`], which also maps BCP-47 tags and the PP-OCR
@@ -4125,6 +4193,9 @@ impl Pipeline {
         password: Option<&str>,
         name: &str,
     ) -> Result<Converted, PdfError> {
+        // What an earlier conversion that failed half-way (or a stream)
+        // left on the shared TableFormer slot is not this document's.
+        let _ = self.take_table_structure_error();
         let deadline = self.deadline();
         let pages = pdfium_backend::page_count(bytes, password)?;
         let range = self.resolve_range(pages)?;
@@ -4142,6 +4213,8 @@ impl Pipeline {
         // A cancelled walk stopped like a timed-out one; nobody waits for
         // its pages, so it fails instead of reporting a partial document.
         Self::check_cancelled(&deadline)?;
+        let mut document = document;
+        self.note_table_structure_error(&mut document);
         Ok(Converted {
             document,
             completion: self.completion(timed_out, done, selected),
@@ -4544,6 +4617,10 @@ impl Pipeline {
         F: FnMut(Vec<Node>, Vec<(String, String)>) -> Result<(), PdfError>,
     {
         let _ = name; // page nodes carry no name; the caller owns the document name.
+                      // A stream has no document to carry the TableFormer notice (#1431):
+                      // the warning printed once is all it gets, and nothing is left for
+                      // the next conversion to misreport.
+        let _ = self.take_table_structure_error();
         let deadline = self.deadline();
         let pages = pdfium_backend::page_count(bytes, password)?;
         let range = self.resolve_range(pages)?;
@@ -4946,6 +5023,7 @@ impl Pipeline {
         mut pages: Vec<(usize, PdfPage)>,
         name: &str,
     ) -> Result<DoclingDocument, PdfError> {
+        let _ = self.take_table_structure_error(); // see `convert_outcome`
         let mut doc = DoclingDocument::new(name);
         let mut confs = std::collections::BTreeMap::new();
         let mut ocr_cells_by_page = std::collections::BTreeMap::new();
@@ -4982,6 +5060,7 @@ impl Pipeline {
             ocr_cells_by_page,
             &TextLayer::Read,
         ));
+        self.note_table_structure_error(&mut doc);
         Ok(doc)
     }
 }
@@ -5652,6 +5731,43 @@ mod tables_off_gate {
         let (mut page, regions) = axle_page();
         let prepared = worker(None).prepare_page(0, &mut page, regions).unwrap();
         assert!(prepared.kept_tables.is_empty());
+    }
+
+    /// #1431: a table region that meets a TableFormer which failed to load
+    /// marks the slot; the pipeline hands the reason out once and records
+    /// it on the document as a notice. A missing model marks nothing.
+    #[test]
+    fn a_failed_tableformer_is_reported_on_the_document() {
+        let (page, regions) = axle_page();
+        let failed = TfSlot::Failed {
+            reason: "tableformer load encoder.onnx: truncated".into(),
+            unserved: false,
+        };
+        let tables = Arc::new(Mutex::new(failed));
+        let rows = Worker::predict_tables(&mut tables.lock().unwrap(), &page, &regions);
+        assert!(rows.iter().all(Option::is_none), "the geometric fallback");
+        assert!(matches!(
+            &*tables.lock().unwrap(),
+            TfSlot::Failed { unserved: true, .. }
+        ));
+        let mut p = super::Pipeline::new().unwrap();
+        p.tables = tables;
+        let mut doc = docling_core::DoclingDocument::new("t");
+        p.note_table_structure_error(&mut doc);
+        assert_eq!(doc.notices.len(), 1);
+        assert_eq!(
+            doc.notices[0].kind,
+            docling_core::NoticeKind::ModelUnavailable {
+                stage: "table_structure"
+            }
+        );
+        assert!(doc.notices[0].message.contains("truncated"));
+        assert_eq!(p.take_table_structure_error(), None, "taken once");
+        // Not installed: the supported geometric configuration, no notice.
+        let missing = Arc::new(Mutex::new(TfSlot::Missing));
+        Worker::predict_tables(&mut missing.lock().unwrap(), &page, &regions);
+        p.tables = missing;
+        assert_eq!(p.take_table_structure_error(), None);
     }
 
     #[test]

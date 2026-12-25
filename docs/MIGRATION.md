@@ -3547,6 +3547,19 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 
 ## 6. Extensions
 
+- **A TableFormer that fails to load is reported** (#1431) — the three
+  ONNX sessions' load errors used to be discarded and the tables quietly
+  took the geometric fallback, while the model inventory reported the
+  files as found. Now the errors are printed once per process, each
+  document whose tables went without the model carries a
+  `NoticeKind::ModelUnavailable { stage: "table_structure" }` notice —
+  the result's `model` / `table_structure` error item and
+  `partial_success`, on the library, CLI (batch too), serve, Python and
+  Node paths — and `model_inventory()` (serve's `/v1/config`) shows the
+  last load error as `load_error`. Missing models are unchanged: the
+  supported geometric configuration, noted once, no error item. docling
+  itself fails at pipeline initialization on a corrupt model; we keep
+  converting and say so.
 - **Models kept loaded per converter** (#1430) — docling's
   `DocumentConverter` caches its pipeline; ours does too: the first
   PDF/image conversion on a `DocumentConverter` loads the layout,
