@@ -10,8 +10,18 @@
 //! Streaming is Markdown-only: JSON serializes docling-core's reference-based tree
 //! and needs every node present, so there is nothing to emit incrementally.
 //!
+//! The chunk API is in every build (#1429): [`MarkdownStream`], [`spawn`] and
+//! the buffered producer need nothing of the PDF stack, so a
+//! `default-features = false` consumer — the declarative-only configuration,
+//! the one that compiles to wasm — streams DOCX / HTML / Markdown through the
+//! same interface. Only the page-by-page PDF producer (`pdf.rs`) is behind
+//! the `pdf` feature; without it a PDF takes the buffered producer like any
+//! other format (the `pdf-text` text layer, or the build's "no PDF support"
+//! error as the stream's one item).
+//!
 //! [`crate::DocumentConverter::convert_streaming`]: crate::DocumentConverter
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::thread::JoinHandle;
 
@@ -19,13 +29,35 @@ use docling_core::{ImageMode, MarkdownExportOptions, MarkdownStreamer};
 
 use crate::converter::DocumentConverter;
 use crate::error::ConversionError;
+#[cfg(feature = "pdf")]
 use crate::format::InputFormat;
 use crate::source::SourceDocument;
+
+#[cfg(feature = "pdf")]
+mod pdf;
+#[cfg(feature = "pdf")]
+pub(crate) use pdf::StreamSettings;
 
 /// Bounded chunk buffer: the producer blocks once this many chunks are unread, so
 /// a slow consumer throttles the conversion (and, for PDF, the whole page
 /// pipeline) instead of letting Markdown pile up in memory.
 const CHANNEL_DEPTH: usize = 8;
+
+/// Whether the conversion gets a worker thread. `wasm32-unknown-unknown` has
+/// none — `std::thread::spawn` compiles there and fails at run time — so on a
+/// wasm target without atomics the stream converts on the consumer's own
+/// thread, at its first read.
+const WORKER_THREAD: bool = cfg!(not(all(
+    target_family = "wasm",
+    not(target_feature = "atomics")
+)));
+
+/// One item of the stream: a Markdown chunk, or the error that ends it.
+type Item = Result<String, ConversionError>;
+
+/// A conversion that reports its items through `emit`; `emit` answers
+/// `false` once the consumer is gone and the rest need not be produced.
+type Job = Box<dyn FnOnce(&mut dyn FnMut(Item) -> bool) + Send>;
 
 /// An iterator over a document's Markdown, yielded in document order as
 /// conversion progresses. Each item is a chunk to write as-is; concatenating
@@ -34,12 +66,28 @@ const CHANNEL_DEPTH: usize = 8;
 /// A conversion error surfaces as a single `Err` item, after which the iterator
 /// ends. Dropping the stream early cancels the background conversion.
 pub struct MarkdownStream {
-    /// `None` only transiently inside `Drop`, to disconnect before joining.
-    rx: Option<Receiver<Result<String, ConversionError>>>,
-    handle: Option<JoinHandle<()>>,
+    feed: Feed,
     /// The per-page report (#1405), written by the producer once the
     /// conversion finished.
     pages: PageSlot,
+}
+
+/// Where the stream's items come from.
+enum Feed {
+    /// A worker thread behind the bounded channel.
+    Worker {
+        /// `None` only transiently inside `Drop`, to disconnect before
+        /// joining, and once the stream has ended.
+        rx: Option<Receiver<Item>>,
+        handle: Option<JoinHandle<()>>,
+    },
+    /// A target without threads (see [`WORKER_THREAD`]): the conversion runs
+    /// on the first read and its items wait here. Nothing is saved by
+    /// running it lazily but the cost of a stream that is dropped unread.
+    Inline {
+        job: Option<Job>,
+        ready: VecDeque<Item>,
+    },
 }
 
 /// Where the producer leaves the stream's page report.
@@ -65,6 +113,24 @@ impl MarkdownStream {
     pub fn empty_pages(&self) -> Vec<usize> {
         crate::empty_pages(&self.pages())
     }
+
+    /// The stream over `job`, on a worker thread when `threaded`.
+    fn start(job: Job, pages: PageSlot, threaded: bool) -> Self {
+        let feed = if threaded {
+            let (tx, rx) = sync_channel::<Item>(CHANNEL_DEPTH);
+            let handle = std::thread::spawn(move || job(&mut |item| tx.send(item).is_ok()));
+            Feed::Worker {
+                rx: Some(rx),
+                handle: Some(handle),
+            }
+        } else {
+            Feed::Inline {
+                job: Some(job),
+                ready: VecDeque::new(),
+            }
+        };
+        MarkdownStream { feed, pages }
+    }
 }
 
 fn store_pages(slot: &PageSlot, pages: Vec<crate::PageReport>) {
@@ -75,29 +141,41 @@ fn store_pages(slot: &PageSlot, pages: Vec<crate::PageReport>) {
 }
 
 impl Iterator for MarkdownStream {
-    type Item = Result<String, ConversionError>;
+    type Item = Item;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.rx.as_ref()?.recv() {
-            Ok(item) => Some(item),
-            // Producer finished and dropped its sender: join it and end.
-            //
-            // A producer that *panicked* also drops its sender, and reading
-            // that as a clean end of stream is how a backend bug turned into a
-            // silent empty document (#396: a 200 with no body where the panic
-            // should have been a 500). Report it as this stream's last item
-            // instead; the panic message and backtrace have already gone to
-            // stderr from the worker's own unwind.
-            Err(_) => {
-                let panicked = self.handle.take().is_some_and(|h| h.join().is_err());
-                // Nothing more to read either way — a further `next()` ends.
-                self.rx = None;
-                panicked.then(|| {
-                    Err(ConversionError::Panic(
-                        "the conversion worker panicked (its message and backtrace are on stderr)"
-                            .into(),
-                    ))
-                })
+        match &mut self.feed {
+            Feed::Worker { rx, handle } => match rx.as_ref()?.recv() {
+                Ok(item) => Some(item),
+                // Producer finished and dropped its sender: join it and end.
+                //
+                // A producer that *panicked* also drops its sender, and reading
+                // that as a clean end of stream is how a backend bug turned into a
+                // silent empty document (#396: a 200 with no body where the panic
+                // should have been a 500). Report it as this stream's last item
+                // instead; the panic message and backtrace have already gone to
+                // stderr from the worker's own unwind.
+                Err(_) => {
+                    let panicked = handle.take().is_some_and(|h| h.join().is_err());
+                    // Nothing more to read either way — a further `next()` ends.
+                    *rx = None;
+                    panicked.then(|| {
+                        Err(ConversionError::Panic(
+                            "the conversion worker panicked (its message and backtrace are on stderr)"
+                                .into(),
+                        ))
+                    })
+                }
+            },
+            // A panic here unwinds through the caller, as `convert` would.
+            Feed::Inline { job, ready } => {
+                if let Some(job) = job.take() {
+                    job(&mut |item| {
+                        ready.push_back(item);
+                        true
+                    });
+                }
+                ready.pop_front()
             }
         }
     }
@@ -107,71 +185,17 @@ impl Drop for MarkdownStream {
     fn drop(&mut self) {
         // Disconnect first so a producer blocked on a full channel sees its send
         // fail and unwinds, then wait for it so no detached thread keeps working.
-        self.rx = None;
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Feed::Worker { rx, handle } = &mut self.feed {
+            *rx = None;
+            if let Some(h) = handle.take() {
+                let _ = h.join();
+            }
         }
     }
 }
 
-/// The producer-side settings a stream needs off its converter, snapshotted by
-/// [`DocumentConverter::stream_settings`].
-pub(crate) struct StreamSettings {
-    pub strict: bool,
-    pub no_table_former: bool,
-    pub geometric_tables: bool,
-    pub keep_table_regions: bool,
-    pub no_text_panels: bool,
-    pub text_layer_only: crate::TextLayerOnly,
-    pub no_ocr: bool,
-    pub password: Option<String>,
-    pub force_full_page_ocr: bool,
-    /// [`DocumentConverter::force_ocr_pages`] (#1410).
-    pub force_ocr_pages: Vec<(usize, usize)>,
-    pub replace_broken_text_layer: bool,
-    /// Read the text inside a text-layer PDF page's pictures (#1219); see
-    /// `docling_pdf::Pipeline::picture_ocr`.
-    pub picture_ocr: bool,
-    pub enrich: docling_pdf::EnrichmentOptions,
-    pub page_range: Option<(usize, usize)>,
-    pub ocr_lang: Option<docling_pdf::OcrLang>,
-    pub ocr_engine: Option<docling_pdf::OcrEngine>,
-    pub tesseract_lang: Option<String>,
-    pub ocr_mode: Option<docling_pdf::OcrMode>,
-    pub ocr_scale: Option<f32>,
-    pub word_gap: Option<docling_pdf::WordGap>,
-    pub keep_typography: Option<bool>,
-    /// [`DocumentConverter::ocr_textline_orientation`] (#666); `None` keeps
-    /// the pipeline's environment default.
-    pub ocr_textline_orientation: Option<bool>,
-    /// Picture-crop scale (#520); page images have no place in a stream.
-    pub images_scale: Option<f32>,
-    /// [`DocumentConverter::use_embedded_picture_images`] (#1007).
-    pub embedded_pictures: bool,
-    /// [`DocumentConverter::keep_picture_images`] (#645): off, each page
-    /// batch loses its pictures' bytes before it is serialized (#896), as
-    /// the buffered path's document does.
-    pub keep_picture_images: bool,
-    /// [`DocumentConverter::page_break_placeholder`] for the streamer — the
-    /// PDF path never builds a `DoclingDocument` to carry it.
-    pub page_break_placeholder: Option<String>,
-    /// [`DocumentConverter::compact_tables`] for the streamer, for the same
-    /// reason: the buffered PDF path sets it on the document it builds, the
-    /// streaming path has no document.
-    pub compact_tables: bool,
-    /// [`DoclingDocument::picture_alt_text`] for the stream (#676).
-    pub picture_alt_text: bool,
-    /// Where the metadata goes (#679): read up front on the streaming
-    /// path, written as front matter ahead of the first chunk.
-    pub metadata_output: docling_core::MetadataOutput,
-    /// [`DocumentConverter::document_timeout`] (#497).
-    pub document_timeout: Option<std::time::Duration>,
-    /// The PII pass (#621), applied to each page batch before it is
-    /// serialized, so the stream matches the buffered redacted Markdown.
-    pub redact: Option<docling_core::RedactionOptions>,
-}
-
-/// Spawn the background conversion and return the chunk iterator.
+/// Start the conversion — in the background where the target has threads —
+/// and return the chunk iterator.
 ///
 /// [`ImageMode::Referenced`] is memory-bounded (issue #80): each page's image
 /// files are written under `options.artifacts_dir` as that page's chunk is
@@ -181,49 +205,54 @@ pub(crate) fn spawn(
     source: SourceDocument,
     options: MarkdownExportOptions,
 ) -> MarkdownStream {
-    let (tx, rx) = sync_channel::<Result<String, ConversionError>>(CHANNEL_DEPTH);
     let pages = PageSlot::default();
     let slot = pages.clone();
-    let handle = std::thread::spawn(move || match source.format {
-        // PDF is the format with internal page-level parallelism, so it gets the
-        // true streaming path: emit each page's Markdown in order as it completes.
-        // Exception: the heading-hierarchy stage (#302) rewrites levels across
-        // the *whole* assembled document (and the script-position stage,
-        // #1005, runs after it on the assembled items), so those conversions run buffered
-        // (one chunk) — streamed output stays byte-identical to buffered.
-        // A `.pdf` without the PDF header is something else saved under that
-        // name: the buffered path converts it, retrying as its content's
-        // format (#556). The header check reads the first KiB the PDF parser
-        // reads anyway.
-        // A registered backend (#680) claiming the source takes it buffered.
-        InputFormat::Pdf
-            if !converter.heading_hierarchy_enabled()
-                && !converter.script_positions_enabled()
-                && !converter.claims(&source)
-                && crate::sniff::looks_like_pdf(&source.bytes) =>
-        {
-            // The stream's progress events (#783): the converter's
-            // callbacks, as document 1, bracketing the page walk below.
-            let reporter = std::sync::Arc::new(converter.reporter(1, &source.name, None));
-            run_pdf(
-                converter.stream_settings(),
-                &source,
-                &options,
-                &tx,
-                &reporter,
-                &slot,
-            )
-        }
-        // Every other backend builds the whole `DoclingDocument` synchronously, so
-        // there is no latency to stream away; serialize it through the same chunk
-        // API for a uniform interface (one chunk plus the trailing newline).
-        _ => run_buffered(converter, source, &options, &tx, &slot),
-    });
-    MarkdownStream {
-        rx: Some(rx),
-        handle: Some(handle),
-        pages,
+    let job: Job = Box::new(move |emit| produce(converter, source, &options, emit, &slot));
+    MarkdownStream::start(job, pages, WORKER_THREAD)
+}
+
+/// Convert `source` and report its Markdown through `emit`.
+fn produce(
+    converter: DocumentConverter,
+    source: SourceDocument,
+    options: &MarkdownExportOptions,
+    emit: &mut dyn FnMut(Item) -> bool,
+    slot: &PageSlot,
+) {
+    // PDF is the format with internal page-level parallelism, so it gets the
+    // true streaming path: emit each page's Markdown in order as it completes.
+    // Exception: the heading-hierarchy stage (#302) rewrites levels across
+    // the *whole* assembled document (and the script-position stage,
+    // #1005, runs after it on the assembled items), so those conversions run buffered
+    // (one chunk) — streamed output stays byte-identical to buffered.
+    // A `.pdf` without the PDF header is something else saved under that
+    // name: the buffered path converts it, retrying as its content's
+    // format (#556). The header check reads the first KiB the PDF parser
+    // reads anyway.
+    // A registered backend (#680) claiming the source takes it buffered.
+    #[cfg(feature = "pdf")]
+    if source.format == InputFormat::Pdf
+        && !converter.heading_hierarchy_enabled()
+        && !converter.script_positions_enabled()
+        && !converter.claims(&source)
+        && crate::sniff::looks_like_pdf(&source.bytes)
+    {
+        // The stream's progress events (#783): the converter's
+        // callbacks, as document 1, bracketing the page walk below.
+        let reporter = std::sync::Arc::new(converter.reporter(1, &source.name, None));
+        return pdf::run_pdf(
+            converter.stream_settings(),
+            &source,
+            options,
+            emit,
+            &reporter,
+            slot,
+        );
     }
+    // Every other backend builds the whole `DoclingDocument` synchronously, so
+    // there is no latency to stream away; serialize it through the same chunk
+    // API for a uniform interface (one chunk plus the trailing newline).
+    run_buffered(converter, source, options, emit, slot)
 }
 
 /// The streamer for `options` (#599's layers, picture traversal, escaping,
@@ -269,212 +298,53 @@ fn write_artifacts(artifacts: Vec<(String, Vec<u8>)>) -> Result<(), ConversionEr
     Ok(())
 }
 
-fn run_pdf(
-    settings: StreamSettings,
-    source: &SourceDocument,
-    options: &MarkdownExportOptions,
-    tx: &std::sync::mpsc::SyncSender<Result<String, ConversionError>>,
-    reporter: &std::sync::Arc<crate::progress::ProgressReporter>,
-    pages: &PageSlot,
-) {
-    reporter.document_started();
-    // Each page's text, counted batch by batch as it is emitted (#1405).
-    let mut page_text = crate::pages::PageTextCounter::default();
-    // The PII pass (#621) on the streaming path: one `Redactor` across the
-    // page batches, so pseudonym numbering follows document order exactly
-    // as the buffered pass numbers it. `BoxOut` needs the OCR pipeline,
-    // which is busy converting here — the images are dropped instead.
-    let redact_opts = settings.redact.clone().map(|mut o| {
-        if o.images == docling_core::ImageRedaction::BoxOut {
-            crate::redact::warn_box_out_unavailable("the streaming path drops them");
-            o.images = docling_core::ImageRedaction::Drop;
-        }
-        o
-    });
-    let detector = match redact_opts.as_ref().map(crate::redact::detector) {
-        Some(Ok(d)) => Some(d),
-        Some(Err(e)) => {
-            let _ = tx.send(Err(e));
-            return;
-        }
-        None => None,
-    };
-    let mut redactor = match (redact_opts.as_ref(), detector.as_ref()) {
-        (Some(o), Some(d)) => Some(docling_core::redact::Redactor::new(o, d)),
-        _ => None,
-    };
-    // The file's metadata (#679) when an export shows it: redacted with the
-    // rest, written as front matter ahead of the first page.
-    let mut metadata = settings
-        .metadata_output
-        .in_json()
-        .then(|| crate::metadata::read(source, settings.password.as_deref()));
-    if let (Some(m), Some(r)) = (metadata.as_mut(), redactor.as_mut()) {
-        r.redact_metadata(m);
-    }
-    // Tables use the padded GitHub serializer unless the converter asked for
-    // compact ones — the same knob the buffered PDF path carries on its
-    // document (`--compact-tables` used to reach only `--no-stream`).
-    let mut streamer = streamer(
-        settings.strict,
-        settings.compact_tables,
-        settings.picture_alt_text,
-        settings.page_break_placeholder.clone(),
-        metadata
-            .as_ref()
-            .filter(|_| settings.metadata_output.front_matter()),
-        options,
-    );
-    let mut pipeline = match docling_pdf::Pipeline::new().map(|p| {
-        let p = match settings.ocr_textline_orientation {
-            Some(enable) => p.ocr_textline_orientation(enable),
-            None => p,
-        };
-        p.no_table_former(settings.no_table_former)
-            .geometric_tables(settings.geometric_tables)
-            .keep_table_regions(settings.keep_table_regions)
-            .no_text_panels(settings.no_text_panels)
-            // docling-pdf's pre-2.0 names (see `DocumentConverter::ml_pipeline`).
-            .no_ocr(settings.text_layer_only == crate::TextLayerOnly::On)
-            .text_layer_auto(settings.text_layer_only == crate::TextLayerOnly::Auto)
-            .skip_ocr(settings.no_ocr)
-            .force_full_page_ocr(settings.force_full_page_ocr)
-            .force_ocr_pages(settings.force_ocr_pages.clone())
-            .replace_broken_text_layer(settings.replace_broken_text_layer)
-            .picture_ocr(settings.picture_ocr)
-            .ocr_lang(settings.ocr_lang)
-            .ocr_engine(settings.ocr_engine)
-            .tesseract_lang(settings.tesseract_lang.clone())
-            .ocr_mode(settings.ocr_mode)
-            .ocr_scale(settings.ocr_scale)
-            .word_gap(settings.word_gap)
-            .keep_typography(settings.keep_typography)
-            .images_scale(settings.images_scale)
-            .use_embedded_picture_images(settings.embedded_pictures)
-            .enrichments(settings.enrich)
-            .pages(settings.page_range)
-            .document_timeout(settings.document_timeout)
-    }) {
-        Ok(p) => p,
-        Err(e) => {
-            reporter.document_completed(crate::ConversionStatus::Failure);
-            let _ = tx.send(Err(ConversionError::Parse(e.to_string())));
-            return;
-        }
-    };
-    pipeline.set_progress(reporter.page_hook());
-
-    let result = pipeline.convert_streaming_outcome(
-        &source.bytes,
-        settings.password.as_deref(),
-        &source.name,
-        |mut nodes, mut links| {
-            if let Some(r) = redactor.as_mut() {
-                r.redact_nodes(&mut nodes);
-                r.redact_links(&mut links);
-            }
-            if !settings.keep_picture_images {
-                crate::converter::strip_picture_images_in(&mut nodes);
-            }
-            page_text.push(&nodes);
-            let chunk = streamer.push(&nodes, &links);
-            // Referenced mode: this push's images hit the disk as its Markdown is
-            // emitted, keeping ~one page batch of image bytes resident. A write
-            // failure aborts the pipeline and surfaces through the outer error arm.
-            if let Err(e) = write_artifacts(streamer.take_artifacts()) {
-                return Err(docling_pdf::PdfError::Pdfium(e.to_string()));
-            }
-            if !chunk.is_empty() && tx.send(Ok(chunk)).is_err() {
-                // Consumer dropped the stream: abort the pipeline.
-                return Err(docling_pdf::PdfError::Pdfium(
-                    "markdown stream consumer dropped".into(),
-                ));
-            }
-            Ok(())
-        },
-    );
-
-    match result {
-        Ok(completion) => {
-            // Before the tail goes out, so a consumer that has read the
-            // last chunk finds the report in place.
-            store_pages(pages, page_text.finish(None));
-            let tail = streamer.finish();
-            if !tail.is_empty() {
-                let _ = tx.send(Ok(tail));
-            }
-            // The pages the budget left out are failed pages (#783).
-            if let docling_pdf::Completion::TimedOut { pages_selected, .. } = &completion {
-                reporter.fail_pages_cut_off(
-                    settings.page_range.map_or(1, |(first, _)| first),
-                    *pages_selected,
-                );
-            }
-            // A spent document budget (#497) is the stream's last item, after
-            // every chunk of the partial document: the consumer has the pages
-            // that fit and learns the document was cut — docling's
-            // PARTIAL_SUCCESS, which a chunk stream has no status field for.
-            if let Some(message) = completion.message() {
-                reporter.document_completed(crate::ConversionStatus::PartialSuccess);
-                let _ = tx.send(Err(ConversionError::Timeout(message)));
-            } else {
-                reporter.document_completed(crate::ConversionStatus::Success);
-            }
-        }
-        // A consumer-drop abort and a real parse error both end here; the send below
-        // is a no-op if the consumer is already gone, so only genuine errors surface.
-        // The `PdfError` stays on the chain (same text: it names `pdf:` itself), so
-        // an encrypted PDF is typed on the streaming path too (#636).
-        Err(e) => {
-            reporter.document_completed(crate::ConversionStatus::Failure);
-            let _ = tx.send(Err(ConversionError::with_source("pdf", e)));
-        }
-    }
-}
-
 fn run_buffered(
     converter: DocumentConverter,
     source: SourceDocument,
     options: &MarkdownExportOptions,
-    tx: &std::sync::mpsc::SyncSender<Result<String, ConversionError>>,
+    emit: &mut dyn FnMut(Item) -> bool,
     pages: &PageSlot,
 ) {
-    let settings = converter.stream_settings();
+    let (strict, picture_alt_text) = converter.stream_markdown_style();
     let doc = match converter.convert(source) {
         Ok(result) => {
             store_pages(pages, result.pages);
             result.document
         }
         Err(e) => {
-            let _ = tx.send(Err(e));
+            emit(Err(e));
             return;
         }
     };
     let mut streamer = streamer(
-        settings.strict,
+        strict,
         doc.compact_tables,
-        settings.picture_alt_text,
+        picture_alt_text,
         doc.page_break_placeholder.clone(),
         doc.metadata_output.front_matter().then_some(&doc.metadata),
         options,
     );
     let chunk = streamer.push(doc.nodes(), &doc.links);
     if let Err(e) = write_artifacts(streamer.take_artifacts()) {
-        let _ = tx.send(Err(e));
+        emit(Err(e));
         return;
     }
-    if !chunk.is_empty() && tx.send(Ok(chunk)).is_err() {
+    if !chunk.is_empty() && !emit(Ok(chunk)) {
         return;
     }
     let tail = streamer.finish();
     if !tail.is_empty() {
-        let _ = tx.send(Ok(tail));
+        emit(Ok(tail));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stream_of(job: Job, threaded: bool) -> MarkdownStream {
+        MarkdownStream::start(job, PageSlot::default(), threaded)
+    }
 
     /// #395/#396: a producer that panics drops its sender exactly like one that
     /// finished, so reading the closed channel as a clean end of stream turned a
@@ -483,16 +353,13 @@ mod tests {
     /// message still goes to stderr — that is the noise this test prints.
     #[test]
     fn a_panicking_producer_ends_the_stream_with_an_error() {
-        let (tx, rx) = sync_channel::<Result<String, ConversionError>>(CHANNEL_DEPTH);
-        let handle = std::thread::spawn(move || {
-            tx.send(Ok("a chunk".into())).unwrap();
-            panic!("a backend bug");
-        });
-        let mut stream = MarkdownStream {
-            rx: Some(rx),
-            handle: Some(handle),
-            pages: PageSlot::default(),
-        };
+        let mut stream = stream_of(
+            Box::new(|emit| {
+                assert!(emit(Ok("a chunk".into())));
+                panic!("a backend bug");
+            }),
+            true,
+        );
         assert_eq!(stream.next().unwrap().unwrap(), "a chunk");
         let err = stream
             .next()
@@ -508,16 +375,101 @@ mod tests {
     /// The ordinary end of a stream stays a plain `None`.
     #[test]
     fn a_finished_producer_just_ends() {
-        let (tx, rx) = sync_channel::<Result<String, ConversionError>>(CHANNEL_DEPTH);
-        let handle = std::thread::spawn(move || {
-            tx.send(Ok("only chunk".into())).unwrap();
-        });
-        let mut stream = MarkdownStream {
-            rx: Some(rx),
-            handle: Some(handle),
-            pages: PageSlot::default(),
-        };
+        let mut stream = stream_of(
+            Box::new(|emit| {
+                emit(Ok("only chunk".into()));
+            }),
+            true,
+        );
         assert_eq!(stream.next().unwrap().unwrap(), "only chunk");
         assert!(stream.next().is_none());
+    }
+
+    /// A consumer that drops the stream stops the worker: its next send is
+    /// refused, and `Drop` has joined it by the time it returns.
+    #[test]
+    fn dropping_the_stream_stops_the_worker() {
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stopped.clone();
+        let mut stream = stream_of(
+            Box::new(move |emit| {
+                while emit(Ok("chunk".into())) {}
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }),
+            true,
+        );
+        assert_eq!(stream.next().unwrap().unwrap(), "chunk");
+        drop(stream);
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// The thread-less feed (#1429, wasm32): nothing runs until the first
+    /// read, then every item comes out in order — more of them than the
+    /// worker's channel holds, since nothing is there to block on.
+    #[test]
+    fn without_a_worker_the_conversion_runs_on_the_first_read() {
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        let count = CHANNEL_DEPTH * 3;
+        let mut stream = stream_of(
+            Box::new(move |emit| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                for i in 0..count {
+                    assert!(emit(Ok(i.to_string())));
+                }
+                emit(Err(ConversionError::Streaming("the end".into())));
+            }),
+            false,
+        );
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        for i in 0..count {
+            assert_eq!(stream.next().unwrap().unwrap(), i.to_string());
+        }
+        assert!(stream.next().unwrap().is_err());
+        assert!(stream.next().is_none());
+        assert!(stream.next().is_none());
+    }
+
+    /// Both feeds produce the buffered Markdown, byte for byte, for a
+    /// declarative input — the build without `pdf` has this path alone.
+    #[test]
+    fn a_declarative_stream_matches_the_buffered_markdown() {
+        let source = || {
+            SourceDocument::from_bytes(
+                "a.md",
+                crate::InputFormat::Md,
+                b"# Title\n\nSome *text*.\n".to_vec(),
+            )
+        };
+        let converter = DocumentConverter::new();
+        let buffered = converter
+            .convert(source())
+            .unwrap()
+            .document
+            .export_to_markdown();
+        for threaded in [true, false] {
+            let (converter, source) = (converter.clone(), source());
+            let pages = PageSlot::default();
+            let slot = pages.clone();
+            let job: Job = Box::new(move |emit| {
+                produce(
+                    converter,
+                    source,
+                    &MarkdownExportOptions::default(),
+                    emit,
+                    &slot,
+                )
+            });
+            let streamed: String = MarkdownStream::start(job, pages, threaded)
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(streamed, buffered, "threaded: {threaded}");
+        }
+        let streamed: String = converter
+            .convert_streaming(source())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(streamed, buffered);
     }
 }

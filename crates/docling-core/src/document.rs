@@ -181,14 +181,44 @@ pub struct DoclingDocument {
     /// name and media type. `None` unless the converter was asked to keep
     /// it.
     pub archive_source: Option<ArchiveSource>,
-    /// The text grids of the top-level tables as they were when
-    /// [`Self::tables_mut`] was first asked for on a document with an item
-    /// tree — what an edit made through it is told from, so the exports that
-    /// read the tree (JSON, HTML, Pandoc, DocLang, the chunk references)
-    /// show it too (#1426). `None` until then, and always for a document
-    /// without a tree. Not content: no export writes it.
+    /// The top-level tables — their text grids and cell boxes — as they
+    /// were when [`Self::tables_mut`] was first asked for on a document with
+    /// an item tree: what an edit made through it is told from, so the
+    /// exports that read the tree (JSON, HTML, Pandoc, DocLang, the chunk
+    /// references) show it too (#1426, #1427). `None` until then, and always
+    /// for a document without a tree. Not content: no export writes it.
     #[doc(hidden)]
-    pub table_edit_base: Option<Vec<Vec<Vec<String>>>>,
+    pub table_edit_base: Option<Vec<TableEditBase>>,
+}
+
+/// One table as [`DoclingDocument::tables_mut`] first handed it out: see
+/// [`DoclingDocument::table_edit_base`].
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableEditBase {
+    /// [`Table::rows`].
+    pub rows: Vec<Vec<String>>,
+    /// The boxes of the first-class cells that had one, by anchor.
+    pub boxes: Vec<((usize, usize), [f32; 4])>,
+}
+
+impl TableEditBase {
+    fn of(table: &Table) -> Self {
+        Self {
+            rows: table.rows.clone(),
+            boxes: cell_boxes(table),
+        }
+    }
+}
+
+/// The boxes of a table's first-class cells, by anchor position.
+fn cell_boxes(table: &Table) -> Vec<((usize, usize), [f32; 4])> {
+    table
+        .cells
+        .iter()
+        .flatten()
+        .filter_map(|c| Some(((c.start_row, c.start_col), c.bbox?)))
+        .collect()
 }
 
 impl PartialEq for DoclingDocument {
@@ -1991,11 +2021,12 @@ impl DoclingDocument {
     /// whose text changes here is written into that copy when one of them
     /// runs ([`Self::tree_with_table_edits`]), so the edit is not Markdown's
     /// alone (#1426 — it used to be, silently). What carries over is the
-    /// cell text; an edited rich cell (one holding a list, several
-    /// paragraphs, a picture) becomes the plain cell of that text.
+    /// cell text and a cell's box ([`Table::set_cell_bbox`], #1427); an
+    /// edited rich cell (one holding a list, several paragraphs, a picture)
+    /// becomes the plain cell of that text.
     pub fn tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
         if self.tree.is_some() && self.table_edit_base.is_none() {
-            self.table_edit_base = Some(self.tables().map(|t| t.rows.clone()).collect());
+            self.table_edit_base = Some(self.tables().map(TableEditBase::of).collect());
         }
         self.node_tables_mut()
     }
@@ -2016,8 +2047,9 @@ impl DoclingDocument {
     }
 
     /// The item tree as the tree-reading exports should see it: the
-    /// backend's, with the cell texts edited through [`Self::tables_mut`]
-    /// written into its tables. Borrowed when nothing was edited.
+    /// backend's, with the cell texts and boxes edited through
+    /// [`Self::tables_mut`] written into its tables. Borrowed when nothing
+    /// was edited.
     ///
     /// A flat table is paired with the tree's by position: the top-level
     /// tables in reading order against the tree's body tables in document
@@ -2035,7 +2067,8 @@ impl DoclingDocument {
         let targets = tree.body_tables();
         let mut next = 0;
         let mut edited: Option<crate::tree::ItemTree> = None;
-        for (table, before) in self.tables().zip(base) {
+        for (table, base) in self.tables().zip(base) {
+            let before = &base.rows;
             // The next tree table of this shape; the ones passed over are
             // tables the flat stream nests or leaves out.
             let partner = (next..targets.len()).find(|&i| match &tree.items[targets[i]].kind {
@@ -2044,6 +2077,16 @@ impl DoclingDocument {
             });
             let Some(found) = partner else { continue };
             next = found + 1;
+            // A box set on a cell (`Table::set_cell_bbox`, #1427): the JSON,
+            // which reads the tree, is where a cell's geometry is written.
+            let boxes = cell_boxes(table);
+            if boxes != base.boxes {
+                for &((r, c), bbox) in boxes.iter().filter(|b| !base.boxes.contains(b)) {
+                    edited
+                        .get_or_insert_with(|| tree.clone())
+                        .set_table_cell_bbox(targets[found], r, c, bbox);
+                }
+            }
             if table.rows == *before {
                 continue;
             }

@@ -1603,7 +1603,7 @@ mod tests {
     /// A `\wmetafile8` picture renders to PNG at its `\picwgoal`/`\pichgoal`
     /// size; the `{\nonshppict}` WMF fallback of a `\shppict` PNG does not
     /// add a second picture.
-    #[cfg(feature = "pdf")]
+    #[cfg(feature = "metafile")]
     #[test]
     fn renders_metafile_pictures_once() {
         let wmf = crate::backend::metafile::tests::wmf(

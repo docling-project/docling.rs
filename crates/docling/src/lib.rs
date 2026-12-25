@@ -44,7 +44,6 @@ mod slide_media;
 mod sniff;
 mod source;
 mod source_assets;
-#[cfg(feature = "pdf")]
 mod stream;
 #[cfg(feature = "vlm")]
 pub mod vlm;
@@ -82,7 +81,6 @@ pub use progress::{
 pub use result::{ConversionResult, ConversionStatus, ErrorItem};
 pub use source::SourceDocument;
 pub use source_assets::{AssetPathError, SourceAssets};
-#[cfg(feature = "pdf")]
 pub use stream::MarkdownStream;
 
 // Re-export the core model so callers only need the one crate, and so

@@ -24,9 +24,11 @@
 //!
 //! [resvg]: https://docs.rs/resvg
 
-// Without the `pdf` feature (wasm) there is no rasterizer: `render` returns
-// `None` up front and the interpreter is unused.
-#![cfg_attr(not(feature = "pdf"), allow(dead_code))]
+// Without the `metafile` feature (the wasm build) there is no rasterizer:
+// `render` returns `None` up front and the interpreter is unused. The feature
+// is its own (#1429) — `pdf` implies it — so a declarative build can keep
+// these pictures without the ML stack.
+#![cfg_attr(not(feature = "metafile"), allow(dead_code))]
 
 use std::fmt::Write as _;
 
@@ -38,9 +40,9 @@ const MAX_SIDE: f64 = 2048.0;
 /// Render an EMF or WMF to a PNG [`PictureImage`]. `size_hint` is the
 /// picture's size in pixels when the metafile cannot say (a Word 97 WMF
 /// BLIP drops the placeable header). `None` when `data` is not a metafile,
-/// draws nothing, or the build has no rasterizer (no `pdf` feature).
+/// draws nothing, or the build has no rasterizer (no `metafile` feature).
 pub(crate) fn render(data: &[u8], size_hint: Option<(f64, f64)>) -> Option<PictureImage> {
-    if cfg!(not(feature = "pdf")) {
+    if cfg!(not(feature = "metafile")) {
         return None;
     }
     let svg = to_svg(data, size_hint)?;
@@ -80,7 +82,7 @@ pub(crate) fn to_svg(data: &[u8], size_hint: Option<(f64, f64)>) -> Option<Svg> 
     }
 }
 
-#[cfg(feature = "pdf")]
+#[cfg(feature = "metafile")]
 fn rasterize(svg: &Svg) -> Option<PictureImage> {
     use resvg::{tiny_skia, usvg};
     use std::sync::{Arc, OnceLock};
@@ -122,7 +124,7 @@ fn rasterize(svg: &Svg) -> Option<PictureImage> {
     })
 }
 
-#[cfg(not(feature = "pdf"))]
+#[cfg(not(feature = "metafile"))]
 fn rasterize(_svg: &Svg) -> Option<PictureImage> {
     None
 }
@@ -1798,7 +1800,7 @@ pub(crate) mod tests {
         assert_eq!(img.to_rgba8().get_pixel(1, 0).0, [0, 0xff, 0, 0xff]);
     }
 
-    #[cfg(feature = "pdf")]
+    #[cfg(feature = "metafile")]
     #[test]
     fn metafiles_rasterize_to_png() {
         let img = render(&emf_sample(), None).expect("png");

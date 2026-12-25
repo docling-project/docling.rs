@@ -244,7 +244,7 @@ mod tests {
 
     /// A Word 97 WMF BLIP (no placeable header, sized by `ptSize`) behind
     /// two UIDs, deflated and stored.
-    #[cfg(feature = "pdf")]
+    #[cfg(feature = "metafile")]
     #[test]
     fn decode_blip_renders_metafiles() {
         use std::io::Write as _;

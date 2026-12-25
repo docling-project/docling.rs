@@ -207,7 +207,10 @@ tables, a split table repeating its header row in every piece. Also in the [Node
 Backends that have the image populate `Node::Picture { image }`: the
 PDF/image pipeline crops figure regions, DOCX / PPTX / MHTML pull embedded
 blobs, Windows metafiles (EMF / WMF) in the office formats are rendered to
-PNG in-process (#536). `ImageMode` — docling's `image_mode` — picks how
+PNG in-process (#536). That rendering is the `metafile` Cargo feature — in
+the default build through `pdf`, and on its own for a build without the ML
+stack (`default-features = false, features = ["metafile"]`, #1429); without
+it a metafile picture stays a placeholder. `ImageMode` — docling's `image_mode` — picks how
 pictures render:
 
 ```rust
@@ -289,6 +292,14 @@ to `export_to_markdown()`. Every image mode streams
 image files under `artifacts_dir` as that page is emitted and drops the
 bytes. Streaming is Markdown-only — JSON needs every node up front. The CLI
 streams by default (`--no-stream` buffers; `--to json` always does).
+
+The API is in every build (#1429). Without the `pdf` feature —
+`default-features = false`, the declarative-only configuration — there is no
+page pipeline to stream, so each input converts whole and comes through the
+same iterator (one chunk and the tail); what the build keeps is the uniform
+interface, and `MarkdownStreamer` for a caller that pushes nodes itself. On a
+target without threads (`wasm32-unknown-unknown`) the conversion runs on the
+caller's thread at the first read.
 
 ## Progress events
 

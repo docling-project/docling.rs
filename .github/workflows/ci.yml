@@ -397,6 +397,14 @@ jobs:
       - name: Check docling (pdf-text) on wasm32
         run: cargo check -p docling --no-default-features --features pdf-text --target wasm32-unknown-unknown --locked
 
+      # #1429: the streaming API and the EMF / WMF rasterizer are not part of
+      # the `pdf` feature — a declarative build has both, and no ONNX Runtime.
+      - name: Streaming and metafile pictures without `pdf` (#1429)
+        run: |
+          cargo check -p docling --no-default-features --features metafile --target wasm32-unknown-unknown --locked
+          cargo test -p docling --no-default-features --features metafile --lib --locked -- stream:: metafile::
+          ! cargo tree -p docling --no-default-features --features metafile --locked -i ort 2>/dev/null
+
       - name: docling-pdf `render` stays ort-free (#917)
         run: |
           cargo check -p docling-pdf --no-default-features --features render --locked

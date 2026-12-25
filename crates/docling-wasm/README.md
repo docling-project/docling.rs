@@ -21,6 +21,12 @@ images work normally. Native builds are untouched: the feature slices behind
 this (`pdf` / `asr` / `fetch-images`) all stay in the `docling` default set,
 so a plain `cargo build` is unchanged.
 
+EMF / WMF pictures of the office formats stay placeholders: their renderer
+is `docling`'s `metafile` feature (resvg), separate from `pdf` since #1429 and
+left out of this module for its size — a build of your own can add it
+(it compiles for wasm32; text in a metafile needs fonts, which a browser
+module has none of).
+
 **Size: ~11 MB raw, ~3.4 MB gzipped** (measured at 0.49.x — the module now
 also carries the browser ML pipeline's pre/post-processing: layout decode, OCR
 prep, TableFormer core; `--release` with the workspace's `lto = "thin"`, no

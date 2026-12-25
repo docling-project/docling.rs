@@ -740,6 +740,22 @@ impl ItemTree {
         }
     }
 
+    /// Set the box of the table cell covering a grid position
+    /// ([`Table::set_cell_bbox`]). A tree's table usually has no first-class
+    /// cells — the JSON reads its spans and header roles off the structure
+    /// overlay — and `set_cell_bbox` on such a table would make every
+    /// position a 1×1 body cell: the cells are derived from the overlay
+    /// first ([`Table::derive_cells`]), so the box is all that changes.
+    pub fn set_table_cell_bbox(&mut self, table: usize, row: usize, col: usize, bbox: [f32; 4]) {
+        let TreeKind::Table { table: t, .. } = &mut self.items[table].kind else {
+            return;
+        };
+        if t.cells.as_ref().is_none_or(Vec::is_empty) {
+            t.cells = Some(t.derive_cells());
+        }
+        t.set_cell_bbox(row, col, bbox);
+    }
+
     /// Append an item under `parent` (`None` = body) on `layer`, registering
     /// it as its parent's last child — docling's `add_*` calls do exactly that.
     pub fn add(

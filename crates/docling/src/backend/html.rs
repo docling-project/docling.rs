@@ -592,7 +592,20 @@ fn is_block(name: &str) -> bool {
 const MAX_DOM_DEPTH: usize = 2000;
 
 fn max_dom_depth() -> usize {
+    #[cfg(test)]
+    if let Some(depth) = TEST_DOM_DEPTH.get() {
+        return depth;
+    }
     docling_core::env::parse("DOCLING_RS_MAX_HTML_DEPTH").unwrap_or(MAX_DOM_DEPTH)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own depth cap, for its thread alone. Setting
+    /// `DOCLING_RS_MAX_HTML_DEPTH` instead lowered the cap for every test
+    /// of the process while it was set: a deeper page converted on another
+    /// test thread in that window lost its tree.
+    static TEST_DOM_DEPTH: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Elements that never take an end tag (HTML void elements) or whose end tag
@@ -4515,8 +4528,9 @@ mod tests {
     fn deeply_nested_html_does_not_overflow_the_stack() {
         // ~50k nested <div> would blow the recursive walker's stack (an
         // uncatchable abort). The depth guard must fall back to flattened text
-        // instead of recursing. Uses the env override to keep the test cheap.
-        std::env::set_var("DOCLING_RS_MAX_HTML_DEPTH", "200");
+        // instead of recursing. A low cap keeps the test cheap — this thread's
+        // own, not the environment variable every other test would read too.
+        TEST_DOM_DEPTH.set(Some(200));
         let depth = 4_000;
         let html = format!(
             "<html><body>{}<p>deep text</p>{}</body></html>",
@@ -4524,7 +4538,7 @@ mod tests {
             "</div>".repeat(depth),
         );
         let doc = convert(&html); // must return, not abort
-        std::env::remove_var("DOCLING_RS_MAX_HTML_DEPTH");
+        TEST_DOM_DEPTH.set(None);
         assert!(
             doc.export_to_markdown().contains("deep text"),
             "flattened fallback should preserve the text content"
