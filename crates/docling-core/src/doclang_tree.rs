@@ -55,10 +55,34 @@ pub(crate) type Export = (String, Vec<(String, Vec<u8>)>);
 /// `image_mode`; `Referenced` is `save_as_doclang_archive`'s run: every body
 /// picture with an image gets `<src uri="assets/image_….png"/>`). `None`
 /// when the tree holds something the port does not cover (module docs).
-pub(crate) fn export(tree: &ItemTree, pictures: Pictures) -> Option<Export> {
+pub(crate) fn export(
+    tree: &ItemTree,
+    pages: &[(usize, f64, f64)],
+    pictures: Pictures,
+) -> Option<Export> {
+    let declared: HashMap<usize, (f64, f64)> = pages.iter().map(|&(n, w, h)| (n, (w, h))).collect();
     let outside = tree.items.iter().filter(|it| !it.deleted).find_map(|it| {
-        if it.prov.is_some() {
-            Some("provenance".to_string())
+        // A located item needs its page's size (docling-core raises on an
+        // undeclared page), and an item over several boxes is a thread,
+        // which the port does not write yet.
+        if it
+            .prov
+            .iter()
+            .chain(&it.more_prov)
+            .any(|p| !declared.contains_key(&p.page_no))
+        {
+            Some("provenance on an undeclared page".to_string())
+        } else if !it.more_prov.is_empty()
+            && !matches!(&it.kind, TreeKind::Text { .. } | TreeKind::Code { .. })
+        {
+            // A table or picture over several boxes is threaded by
+            // fragments of its grid: not ported yet. (docling-core raises
+            // on a list item over several boxes; so do we decline.)
+            Some("a float over several boxes".to_string())
+        } else if !it.more_prov.is_empty()
+            && matches!(&it.kind, TreeKind::Text { label, .. } if label == "list_item")
+        {
+            Some("a list item over several boxes".to_string())
         } else {
             unsupported(&it.kind)
         }
@@ -77,8 +101,25 @@ pub(crate) fn export(tree: &ItemTree, pictures: Pictures) -> Option<Export> {
     tree.wrap_misplaced_list_items();
     let tree = &tree;
     let mut ser = Ser::new(tree, pictures);
-    let parts = ser.get_parts(None, false);
-    let body = parts.join(DELIM);
+    ser.pages = declared;
+    // A list whose items sit on more than one page is threaded page by
+    // page: not ported yet.
+    if (0..tree.items.len()).any(|id| ser.is_list_group(id) && ser.spans_pages(id)) {
+        crate::debug_log!("doclang: a list over several pages, serializing the nodes");
+        return None;
+    }
+    // `serialize_doc`: the parts regrouped page-major when a thread broke
+    // inside one, joined, and each page-break marker made one
+    // `<page_break/>` per declared page.
+    let parts = ser.walk(None, false);
+    let parts = ser.order_fragmented_parts_by_page(parts);
+    let body = parts
+        .iter()
+        .map(|p| p.text.as_str())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(DELIM);
+    let body = ser.align_page_breaks(&body);
     let xml = format!("<doclang version=\"{VERSION}\">{body}</doclang>");
     Some((
         crate::doclang_xml::finish(&xml),
@@ -152,6 +193,104 @@ struct Ser<'t> {
     /// The `<track>`s written so far, implicit ones included — the
     /// position that names a track's recordings in the archive.
     tracks: usize,
+    /// `doc.pages`: each declared page's `(width, height)`.
+    pages: HashMap<usize, (f64, f64)>,
+    /// The page breaks written, by the number `_iterate_items` gives one
+    /// (`#/pb/N`) — numbered from 0 in *every* walk, and the visited set is
+    /// one for the document, so a nested walk's break takes the number of
+    /// an outer one, and the other is then skipped. docling-core's
+    /// behaviour, kept as it is.
+    breaks_seen: std::collections::HashSet<usize>,
+    /// `_suppressed_page_breaks`: a page transition a thread already wrote.
+    suppressed: std::collections::HashSet<(usize, usize)>,
+    /// `_thread_id_by_ref`: the thread id of each item written in
+    /// fragments.
+    threads: HashMap<usize, usize>,
+}
+
+/// One box of an item written as a thread: its slice of the text, its
+/// provenance, the thread it belongs to, and whether it is the first.
+struct Fragment {
+    text: String,
+    prov: crate::tree::TreeProv,
+    thread: usize,
+    first: bool,
+}
+
+/// One part of a walk: its text, whether it is a document-level page break
+/// (`_PageBreakSerResult`, with the page it opens), and the page of the
+/// first located item it was serialized from.
+struct Part {
+    text: String,
+    doc_break: Option<usize>,
+    page: Option<usize>,
+}
+
+/// What `_iterate_items` yields with `add_page_breaks`: an item, or the
+/// break in front of one on a later page.
+enum Step {
+    Item(usize),
+    Break { n: usize, prev: usize, next: usize },
+}
+
+/// `_create_page_break_markup`: the placeholder `serialize_doc` replaces.
+fn break_marker(prev: usize, next: usize) -> String {
+    format!("#_#_DOCLING_DOC_PAGE_BREAK_{prev}_{next}_#_#")
+}
+
+/// `_get_page_breaks`: every placeholder in `text` — `(the marker, prev,
+/// next)`.
+fn break_markers(text: &str) -> Vec<(String, usize, usize)> {
+    const OPEN: &str = "#_#_DOCLING_DOC_PAGE_BREAK_";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        let tail = &rest[at + OPEN.len()..];
+        let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+        let a = digits(tail);
+        let parsed = (|| {
+            let after = tail.get(a..)?.strip_prefix('_')?;
+            let b = digits(after);
+            let _ = after.get(b..)?.strip_prefix("_#_#")?;
+            let (prev, next) = (tail.get(..a)?.parse().ok()?, after.get(..b)?.parse().ok()?);
+            Some((a + 1 + b + 4, prev, next))
+        })();
+        match parsed {
+            Some((len, prev, next)) if a > 0 => {
+                let end = at + OPEN.len() + len;
+                out.push((rest[at..end].to_string(), prev, next));
+                rest = &rest[end..];
+            }
+            _ => rest = &rest[at + OPEN.len()..],
+        }
+    }
+    out
+}
+
+/// Python's `round` — to the nearest integer, a half to the even one.
+fn py_round(x: f64) -> i64 {
+    let floor = x.floor();
+    let diff = x - floor;
+    let down = floor as i64;
+    if diff > 0.5 || (diff == 0.5 && down % 2 != 0) {
+        down + 1
+    } else {
+        down
+    }
+}
+
+/// `_create_location_tokens_for_bbox`: the four `<location>` tokens of a
+/// top-left box on a page, on DocLang's 512 grid.
+fn location_tokens([l, t, r, b]: [f64; 4], (page_w, page_h): (f64, f64)) -> String {
+    const RES: i64 = 512;
+    // `_quantize_to_resolution`: clamped to `[0, RES)`.
+    let q = |v: f64| py_round(RES as f64 * v).clamp(0, RES - 1);
+    let (x0, x1) = (l.min(r) / page_w, l.max(r) / page_w);
+    let (y0, y1) = (t.min(b) / page_h, t.max(b) / page_h);
+    [q(x0), q(y0), q(x1), q(y1)]
+        .iter()
+        .map(|v| format!("<location value=\"{v}\"/>"))
+        .collect()
 }
 
 impl<'t> Ser<'t> {
@@ -218,7 +357,235 @@ impl<'t> Ser<'t> {
             assets: matches!(pictures, Pictures::Referenced { collect: true }).then(Vec::new),
             digests,
             tracks: 0,
+            pages: HashMap::new(),
+            breaks_seen: Default::default(),
+            suppressed: Default::default(),
+            threads: HashMap::new(),
         }
+    }
+
+    /// A provenance box as docling's top-left box on its page
+    /// (`to_top_left_origin`), with the page's size.
+    fn top_left(&self, prov: &crate::tree::TreeProv) -> Option<([f64; 4], (f64, f64))> {
+        let &(w, h) = self.pages.get(&prov.page_no)?;
+        let [l, t, r, b] = prov.bbox;
+        Some(if prov.bottom_left {
+            ([l, h - t, r, h - b], (w, h))
+        } else {
+            ([l, t, r, b], (w, h))
+        })
+    }
+
+    /// `_create_location_tokens_for_item` for one provenance entry.
+    fn location(&self, prov: &crate::tree::TreeProv) -> String {
+        self.top_left(prov)
+            .map(|(bbox, page)| location_tokens(bbox, page))
+            .unwrap_or_default()
+    }
+
+    /// The item's own location tokens — empty for an item without
+    /// provenance.
+    fn own_location(&self, id: usize) -> String {
+        self.tree.items[id]
+            .prov
+            .as_ref()
+            .map(|p| self.location(p))
+            .unwrap_or_default()
+    }
+
+    /// The page of the first located item in `id`'s walk (itself first).
+    fn first_page(&self, id: usize) -> Option<usize> {
+        let mut order = Vec::new();
+        pre_order(self.tree, id, &mut order);
+        order
+            .into_iter()
+            .find_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no))
+    }
+
+    /// Whether the located items under `id` sit on more than one page.
+    fn spans_pages(&self, id: usize) -> bool {
+        let mut order = Vec::new();
+        pre_order(self.tree, id, &mut order);
+        let mut pages = order
+            .into_iter()
+            .filter_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no));
+        match pages.next() {
+            Some(first) => pages.any(|p| p != first),
+            None => false,
+        }
+    }
+
+    /// `_iterate_items(add_page_breaks=True)` over `order`: each item, with
+    /// a break in front of the first one on a later page. A list or inline
+    /// group announces the break of its first located item ahead of
+    /// itself, under the number the item's own break will take.
+    fn steps(&self, order: Vec<usize>) -> Vec<Step> {
+        let tree = self.tree;
+        let mut out = Vec::with_capacity(order.len());
+        let mut prev: Option<usize> = None;
+        let mut n = 0;
+        let mut looked: std::collections::HashSet<usize> = Default::default();
+        for id in order {
+            let item = &tree.items[id];
+            let ahead = self.is_list_group(id) || self.is_inline_group(id);
+            if ahead && looked.insert(id) {
+                // The first located item of the group's own walk; the groups
+                // met on the way have had their look.
+                let mut sub = Vec::new();
+                pre_order(tree, id, &mut sub);
+                let mut first = None;
+                for i in sub {
+                    if self.is_list_group(i) || self.is_inline_group(i) {
+                        looked.insert(i);
+                    } else if let Some(p) = &tree.items[i].prov {
+                        first = Some(p.page_no);
+                        break;
+                    }
+                }
+                if let (Some(page), Some(before)) = (first, prev) {
+                    if page > before {
+                        out.push(Step::Break {
+                            n,
+                            prev: before,
+                            next: page,
+                        });
+                    }
+                }
+            } else if let (false, Some(p)) =
+                (matches!(item.kind, TreeKind::Group { .. }), &item.prov)
+            {
+                let page = p.page_no;
+                if prev.is_none_or(|before| page > before) {
+                    if let Some(before) = prev {
+                        out.push(Step::Break {
+                            n,
+                            prev: before,
+                            next: page,
+                        });
+                        n += 1;
+                    }
+                    prev = Some(page);
+                }
+            }
+            out.push(Step::Item(id));
+        }
+        out
+    }
+
+    /// `_order_fragmented_parts_by_page`: when a part broke across pages
+    /// inside itself (a thread), the parts are regrouped page-major — each
+    /// fragment with its page — and the pages joined by breaks.
+    fn order_fragmented_parts_by_page(&self, parts: Vec<Part>) -> Vec<Part> {
+        let internal = parts
+            .iter()
+            .any(|p| p.doc_break.is_none() && !break_markers(&p.text).is_empty());
+        if !internal {
+            return parts;
+        }
+        let mut by_page: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+        let mut pending: Vec<String> = Vec::new();
+        let mut current: Option<usize> = None;
+        let mut put = |page: usize, text: String, pending: &mut Vec<String>| {
+            let bucket = by_page.entry(page).or_default();
+            bucket.append(pending);
+            bucket.push(text);
+        };
+        for part in parts {
+            if let Some(next) = part.doc_break {
+                current = Some(next);
+                continue;
+            }
+            let breaks = break_markers(&part.text);
+            if let Some(&(_, first_prev, _)) = breaks.first() {
+                let mut remainder = part.text.as_str();
+                let mut page = first_prev;
+                for (marker, _, next) in &breaks {
+                    let Some((fragment, rest)) = remainder.split_once(marker.as_str()) else {
+                        continue;
+                    };
+                    if !fragment.is_empty() {
+                        put(page, fragment.to_string(), &mut pending);
+                    }
+                    remainder = rest;
+                    page = *next;
+                }
+                if !remainder.is_empty() {
+                    put(page, remainder.to_string(), &mut pending);
+                }
+                current = Some(page);
+                continue;
+            }
+            match part.page.or(current) {
+                None => pending.push(part.text),
+                Some(page) => {
+                    put(page, part.text, &mut pending);
+                    current = Some(page);
+                }
+            }
+        }
+        let plain = |text: String| Part {
+            text,
+            doc_break: None,
+            page: None,
+        };
+        if !pending.is_empty() {
+            match current {
+                None => return pending.into_iter().map(plain).collect(),
+                Some(page) => by_page.entry(page).or_default().append(&mut pending),
+            }
+        }
+        let mut out = Vec::new();
+        let mut before: Option<usize> = None;
+        for (page, texts) in by_page {
+            if let Some(prev) = before {
+                out.push(plain(break_marker(prev, page)));
+            }
+            out.extend(texts.into_iter().map(plain));
+            before = Some(page);
+        }
+        out
+    }
+
+    /// `_align_page_breaks`: each marker becomes one `<page_break/>` per
+    /// declared page it crosses (at least one), and the declared pages
+    /// before the first and after the last page written get theirs.
+    fn align_page_breaks(&self, text: &str) -> String {
+        const SEP: &str = "<page_break/>";
+        let mut declared: Vec<usize> = self.pages.keys().copied().collect();
+        declared.sort_unstable();
+        // `bisect_right` / `bisect_left` over the declared pages.
+        let right = |page: usize| declared.partition_point(|&p| p <= page);
+        let left = |page: usize| declared.partition_point(|&p| p < page);
+        let breaks = break_markers(text);
+        let mut text = text.to_string();
+        for (marker, prev, next) in &breaks {
+            let skipped = right(*next).saturating_sub(right(*prev)).max(1);
+            text = text.replace(marker.as_str(), &SEP.repeat(skipped));
+        }
+        if declared.is_empty() {
+            return text;
+        }
+        let (first, last) = match breaks.first() {
+            Some(&(_, prev, _)) => (prev, breaks.iter().map(|b| b.2).max().unwrap_or(prev)),
+            None => {
+                // `_first_content_page`: the first located item's page.
+                let mut order = Vec::new();
+                for &b in &self.tree.body {
+                    pre_order(self.tree, b, &mut order);
+                }
+                let page = order
+                    .into_iter()
+                    .filter(|&i| !matches!(self.tree.items[i].kind, TreeKind::Group { .. }))
+                    .find_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no))
+                    .unwrap_or(declared[0]);
+                (page, page)
+            }
+        };
+        format!(
+            "{}{text}{}",
+            SEP.repeat(left(first)),
+            SEP.repeat(declared.len() - right(last))
+        )
     }
 
     /// `DocSerializer.get_parts`: the walk below `root` (the body when
@@ -226,6 +593,14 @@ impl<'t> Ser<'t> {
     /// item's serializer consumed (an inline group, a list's items, a rich
     /// cell) is visited by then and skipped.
     fn get_parts(&mut self, root: Option<usize>, inline: bool) -> Vec<String> {
+        self.walk(root, inline)
+            .into_iter()
+            .map(|p| p.text)
+            .collect()
+    }
+
+    /// [`Self::get_parts`] with what `serialize_doc` reads off each part.
+    fn walk(&mut self, root: Option<usize>, inline: bool) -> Vec<Part> {
         let mut order = Vec::new();
         match root {
             Some(r) => pre_order(self.tree, r, &mut order),
@@ -237,14 +612,33 @@ impl<'t> Ser<'t> {
         }
         let skip_satellites = root.is_none_or(|r| !self.in_caption[r] && !self.caption[r]);
         let mut parts = Vec::new();
-        for id in order {
+        for step in self.steps(order) {
+            let id = match step {
+                Step::Item(id) => id,
+                Step::Break { n, prev, next } => {
+                    // `#/pb/N` is visited like any item, and a transition a
+                    // thread wrote is not written again.
+                    if self.breaks_seen.insert(n) && !self.suppressed.remove(&(prev, next)) {
+                        parts.push(Part {
+                            text: break_marker(prev, next),
+                            doc_break: Some(next),
+                            page: None,
+                        });
+                    }
+                    continue;
+                }
+            };
             if self.visited[id] || (skip_satellites && self.in_caption[id]) {
                 continue;
             }
             self.visited[id] = true;
-            let part = self.serialize(id, inline);
-            if !part.is_empty() {
-                parts.push(part);
+            let text = self.serialize(id, inline);
+            if !text.is_empty() {
+                parts.push(Part {
+                    text,
+                    doc_break: None,
+                    page: self.first_page(id),
+                });
             }
         }
         parts
@@ -463,6 +857,38 @@ impl<'t> Ser<'t> {
                 head.push_str(&layer_token(layer));
             }
         }
+        // The group's location: its list item's own boxes, else one box
+        // around its located runs (on the page of the last of them).
+        match item.parent.filter(|&p| self.is_list_item(p)) {
+            Some(p) if tree.items[p].prov.is_some() => {
+                let host = &tree.items[p];
+                for prov in host.prov.iter().chain(&host.more_prov) {
+                    head.push_str(&self.location(prov));
+                }
+            }
+            _ => {
+                let mut order = Vec::new();
+                pre_order(tree, id, &mut order);
+                let mut around: Option<[f64; 4]> = None;
+                let mut page = None;
+                for i in order {
+                    let it = &tree.items[i];
+                    for prov in it.prov.iter().chain(&it.more_prov) {
+                        let Some(([l, t, r, b], size)) = self.top_left(prov) else {
+                            continue;
+                        };
+                        around = Some(match around {
+                            None => [l, t, r, b],
+                            Some([x0, y0, x1, y1]) => [x0.min(l), y0.min(t), x1.max(r), y1.max(b)],
+                        });
+                        page = Some(size);
+                    }
+                }
+                if let (Some(bbox), Some(size)) = (around, page) {
+                    head.push_str(&location_tokens(bbox, size));
+                }
+            }
+        }
         if item.parent.is_some_and(|p| self.is_inline_group(p)) {
             should_wrap = !head.is_empty();
         }
@@ -487,10 +913,36 @@ impl<'t> Ser<'t> {
         caption: &str,
         inline: bool,
     ) -> String {
+        // An inline run is located through its host.
+        let location = if inline {
+            String::new()
+        } else {
+            self.own_location(id)
+        };
+        self.head_with(id, label, None, href, &location, caption, inline)
+    }
+
+    /// [`Self::head`] with the thread and the location tokens the caller
+    /// decided on: label, thread, href, layer, location, then the caption —
+    /// the element head's order.
+    #[allow(clippy::too_many_arguments)]
+    fn head_with(
+        &self,
+        id: usize,
+        label: Option<&str>,
+        thread: Option<usize>,
+        href: Option<&str>,
+        location: &str,
+        caption: &str,
+        inline: bool,
+    ) -> String {
         let item = &self.tree.items[id];
         let mut s = String::new();
         if let Some(l) = label {
             s.push_str(&format!("<label value=\"{}\"/>", escape_attr(l)));
+        }
+        if let Some(n) = thread {
+            s.push_str(&format!("<thread thread_id=\"{n}\"/>"));
         }
         if let Some(uri) = href {
             s.push_str(&href_token(uri));
@@ -500,6 +952,7 @@ impl<'t> Ser<'t> {
                 s.push_str(&layer_token(layer));
             }
         }
+        s.push_str(location);
         s.push_str(caption);
         s
     }
@@ -538,24 +991,139 @@ impl<'t> Ser<'t> {
     }
 
     /// `_serialize_floating_satellites`: a float with footnotes is wrapped
-    /// with them in a `<group>` so they re-attach on reading. Without
-    /// provenance a footnote's place is undetermined, which upstream puts
-    /// after the host.
+    /// with them in a `<group>` so they re-attach on reading — each before
+    /// or after the host by layout (`_satellite_placement`), in reading
+    /// order (page, top, left) on either side; a footnote whose place
+    /// cannot be told (no provenance) goes after the host.
     fn with_footnotes(&mut self, id: usize, host: String) -> String {
         let notes = footnotes_of(&self.tree.items[id]);
         if notes.is_empty() {
             return host;
         }
-        let notes = self.satellites(&notes, "footnote");
-        if notes.is_empty() {
-            host
-        } else {
-            wrap(&format!("{host}{notes}"), "group")
+        type Key = (usize, f64, f64);
+        let mut before: Vec<(Key, String)> = Vec::new();
+        let mut after: Vec<(Key, String)> = Vec::new();
+        let mut unplaced = String::new();
+        for note in notes {
+            let text = self.satellites(&[note], "footnote");
+            if text.is_empty() {
+                continue;
+            }
+            match self.satellite_placement(note, id) {
+                Some((true, key)) => after.push((key, text)),
+                Some((false, key)) => before.push((key, text)),
+                None => unplaced.push_str(&text),
+            }
         }
+        let by_key = |a: &(Key, String), b: &(Key, String)| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        before.sort_by(by_key);
+        after.sort_by(by_key);
+        if before.is_empty() && after.is_empty() && unplaced.is_empty() {
+            return host;
+        }
+        let join = |side: Vec<(Key, String)>| side.into_iter().map(|s| s.1).collect::<String>();
+        wrap(
+            &format!("{}{host}{}{unplaced}", join(before), join(after)),
+            "group",
+        )
+    }
+
+    /// `_satellite_placement`: whether the footnote `sat` goes after its
+    /// `host` — on a later page, below it, to its right when beside it, or
+    /// with its centre lower when over it — and its reading-order key.
+    /// `None` when either has no place.
+    fn satellite_placement(&self, sat: usize, host: usize) -> Option<(bool, (usize, f64, f64))> {
+        let tree = self.tree;
+        // `_first_leaf_prov`: the satellite's own box, else its first
+        // located descendant's.
+        let mut order = Vec::new();
+        pre_order(tree, sat, &mut order);
+        let sat_prov = order
+            .into_iter()
+            .find_map(|i| tree.items[i].prov.as_ref())?;
+        let host_item = &tree.items[host];
+        let host_provs: Vec<&crate::tree::TreeProv> =
+            host_item.prov.iter().chain(&host_item.more_prov).collect();
+        if host_provs.is_empty() {
+            return None;
+        }
+        let ([sl, st, sr, sb], _) = self.top_left(sat_prov)?;
+        let key = (sat_prov.page_no, st, sl);
+        let pages = host_provs.iter().map(|p| p.page_no);
+        if sat_prov.page_no < pages.clone().min()? {
+            return Some((false, key));
+        }
+        if sat_prov.page_no > pages.max()? {
+            return Some((true, key));
+        }
+        let host_prov = host_provs.iter().find(|p| p.page_no == sat_prov.page_no)?;
+        let ([hl, ht, hr, hb], _) = self.top_left(host_prov)?;
+        // Clearly above or below the host, then beside it, then over it.
+        Some(if sb <= ht {
+            (false, key)
+        } else if st >= hb {
+            (true, key)
+        } else if sr <= hl {
+            (false, key)
+        } else if sl >= hr {
+            (true, key)
+        } else {
+            ((st + sb) / 2.0 > (ht + hb) / 2.0, key)
+        })
     }
 
     /// `DocLangTextSerializer._serialize_single_item`.
     fn text(&mut self, id: usize, inline: bool) -> String {
+        let item = &self.tree.items[id];
+        if item.more_prov.is_empty() {
+            return self.text_item(id, inline, None);
+        }
+        // `DocLangTextSerializer.serialize`: an item over several boxes is
+        // one element per box — the slice of its `orig` the box's charspan
+        // names — linked by a thread id, with a page break between two
+        // boxes on different pages (which the document walk then does not
+        // write again).
+        let thread = self.thread_id(id);
+        let orig: Vec<char> = match &item.kind {
+            TreeKind::Text { text, orig, .. } | TreeKind::Code { text, orig, .. } => {
+                orig.as_deref().unwrap_or(text).chars().collect()
+            }
+            _ => Vec::new(),
+        };
+        let provs: Vec<crate::tree::TreeProv> =
+            item.prov.iter().chain(&item.more_prov).cloned().collect();
+        let mut out = String::new();
+        for (n, prov) in provs.iter().enumerate() {
+            let [from, to] = prov.charspan;
+            let (from, to) = (from.min(orig.len()), to.min(orig.len()));
+            let piece: String = orig[from.min(to)..to].iter().collect();
+            if n > 0 && provs[n - 1].page_no != prov.page_no {
+                let (prev, next) = (provs[n - 1].page_no, prov.page_no);
+                self.suppressed.insert((prev, next));
+                out.push_str(&break_marker(prev, next));
+            }
+            let fragment = Fragment {
+                text: piece,
+                prov: prov.clone(),
+                thread,
+                first: n == 0,
+            };
+            out.push_str(&self.text_item(id, inline, Some(&fragment)));
+        }
+        out
+    }
+
+    /// `allocate_thread_id`: a document-wide positive number per threaded
+    /// item, in the order they are first written.
+    fn thread_id(&mut self, id: usize) -> usize {
+        let next = self.threads.len() + 1;
+        *self.threads.entry(id).or_insert(next)
+    }
+
+    /// `_serialize_single_item`; `fragment` makes it one box of a thread.
+    fn text_item(&mut self, id: usize, inline: bool, fragment: Option<&Fragment>) -> String {
         let tree = self.tree;
         let item = &tree.items[id];
         let (label, text, formatting) = match &item.kind {
@@ -570,6 +1138,8 @@ impl<'t> Ser<'t> {
             } => ("code", text.as_str(), *formatting),
             _ => unreachable!("text() on a non-text item"),
         };
+        // A fragment carries its own slice of the text.
+        let text = fragment.map_or(text, |f| f.text.as_str());
         let is_list_item = label == "list_item";
         let open: Option<String> = match (&item.kind, label) {
             (TreeKind::Code { .. }, _) => Some("<code>".into()),
@@ -586,9 +1156,16 @@ impl<'t> Ser<'t> {
             // `_determine_list_item_wrapper` without provenance: a text item
             // is bare (virtual text) unless it has a link or its segment
             // holds more.
-            (_, "list_item") => (!text.is_empty()
-                && (self.hyperlink(id).is_some() || self.has_segment_siblings(id)))
+            (_, "list_item") if !text.is_empty() => (self.hyperlink(id).is_some()
+                || self.has_segment_siblings(id))
             .then(|| "<text>".into()),
+            // An empty located item over children: runs locate themselves
+            // through it (the inline serializer), anything else is a group.
+            (_, "list_item") => {
+                let first = item.children.first().copied();
+                (item.prov.is_some() && first.is_some_and(|c| !self.is_inline_group(c)))
+                    .then(|| "<group>".into())
+            }
             (_, "checkbox_selected" | "checkbox_unselected") => {
                 let in_text = item.parent.is_some_and(|p| {
                     matches!(&tree.items[p].kind,
@@ -612,8 +1189,9 @@ impl<'t> Ser<'t> {
             _ => None,
         };
         // A code item is a floating item: its captions ride in its head.
+        // …the first fragment's, when the item is a thread.
         let caption = match &item.kind {
-            TreeKind::Code { .. } => self.captions(id),
+            TreeKind::Code { .. } if fragment.is_none_or(|f| f.first) => self.captions(id),
             _ => String::new(),
         };
         // An href applies to all content of its element: a linked run needs
@@ -637,7 +1215,26 @@ impl<'t> Ser<'t> {
         } else {
             href
         };
-        let mut res = self.head(id, code_label, head_href, &caption, inline);
+        // `_should_skip_location_for_list_item`: an empty located list item
+        // whose first child is an inline group leaves the location to it
+        // (and, in that branch, the caption out).
+        let skip_location =
+            is_list_item && text.is_empty() && item.prov.is_some() && first_group.is_some();
+        let thread = fragment.map(|f| f.thread);
+        let mut res = if skip_location {
+            self.head_with(id, code_label, thread, head_href, "", "", false)
+        } else {
+            // An inline run is located through its host; a fragment by its
+            // own box.
+            let location = match fragment {
+                _ if inline => String::new(),
+                Some(f) => self.location(&f.prov),
+                None => self.own_location(id),
+            };
+            self.head_with(
+                id, code_label, thread, head_href, &location, &caption, inline,
+            )
+        };
 
         let children = &item.children;
         let checkbox = match label {
@@ -752,7 +1349,14 @@ impl<'t> Ser<'t> {
         let caption = self.captions(id);
         let otsl = self.otsl(table, &rich);
         let head = self.head(id, None, self.hyperlink(id), &caption, false);
-        wrap(&format!("{head}{otsl}"), "table")
+        // A table of contents (docling's `document_index` label) is an
+        // `<index>`.
+        let tag = if table.document_index {
+            "index"
+        } else {
+            "table"
+        };
+        wrap(&format!("{head}{otsl}"), tag)
     }
 
     /// `_emit_otsl` without cell locations: the grid's OTSL tokens, a rich
@@ -847,7 +1451,18 @@ impl<'t> Ser<'t> {
         }
         // The classification is the head's `<label>` (AUTO label mode: not
         // when `undefined`); a description follows the captions.
-        let (label, mut caption) = (picture_label(&tree.items[id].kind), caption);
+        // …or the classifier's main prediction (`get_main_prediction`: the
+        // most confident, the first of equals).
+        let main = tree.items[id]
+            .classes
+            .iter()
+            .fold(None::<&crate::PictureClass>, |best, c| match best {
+                Some(b) if b.confidence >= c.confidence => Some(b),
+                _ => Some(c),
+            })
+            .map(|c| c.class_name.as_str())
+            .filter(|c| *c != "undefined");
+        let (label, mut caption) = (picture_label(&tree.items[id].kind).or(main), caption);
         if let TreeKind::Picture {
             description: Some(d),
             ..
@@ -1245,7 +1860,7 @@ mod tests {
         }
         t.add(None, None, text("footnote", "A note."));
         t.add(None, None, text("text", "Zhang* and Liu*"));
-        let (xml, _) = export(&t, Pictures::Placeholder).expect("covered tree");
+        let (xml, _) = export(&t, &[], Pictures::Placeholder).expect("covered tree");
         assert_eq!(
             xml,
             "<doclang version=\"0.10\">\n  <list>\n    <ldiv/>\n    <![CDATA[\"C\" cell]]>\n    \
@@ -1265,7 +1880,7 @@ mod tests {
             bottom_left: false,
             charspan: [0, 1],
         });
-        assert!(export(&t, Pictures::Placeholder).is_none());
+        assert!(export(&t, &[], Pictures::Placeholder).is_none());
     }
 
     #[test]

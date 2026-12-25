@@ -2699,13 +2699,53 @@ impl DoclingDocument {
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let (xml, assets) = self
             .tree_with_table_edits()
-            .and_then(|t| crate::doclang_tree::export(&t, pictures))
+            .and_then(|t| crate::doclang_tree::export(&t, &self.declared_pages(), pictures))
             .or_else(|| {
                 self.derived_tree()
-                    .and_then(|t| crate::doclang_tree::export(&t, pictures))
+                    .and_then(|t| crate::doclang_tree::export(&t, &self.declared_pages(), pictures))
             })
             .unwrap_or_else(|| crate::doclang::render(self.nodes(), pictures));
         (crate::fallback::strip_owned(xml), assets)
+    }
+
+    /// The document's pages as its JSON declares them (`pages[n].size`):
+    /// the file's own sizes for a tree read from docling JSON, else the
+    /// page markers' rounded to the two decimals of our output — what
+    /// docling-core computes an item's location against.
+    fn declared_pages(&self) -> Vec<(usize, f64, f64)> {
+        let r2 = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
+        let exact = self.tree.as_ref().map(|t| t.exact_page_sizes.as_slice());
+        self.page_marker_nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::PageInfo {
+                    page_no,
+                    width,
+                    height,
+                } => Some(
+                    exact
+                        .and_then(|sizes| sizes.iter().find(|s| s.0 == *page_no))
+                        .map_or((*page_no, r2(*width), r2(*height)), |s| {
+                            (s.0, s.1[0], s.1[1])
+                        }),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The DocLang the tree's serializer gives (pictures as placeholders),
+    /// when it covers the document's own tree — for `tree_parity.rs`'s
+    /// measurement against docling-core on paged documents.
+    #[doc(hidden)]
+    pub fn doclang_from_tree(&self) -> Option<String> {
+        let tree = self.tree_with_table_edits()?;
+        let (xml, _) = crate::doclang_tree::export(
+            &tree,
+            &self.declared_pages(),
+            crate::doclang::Pictures::Placeholder,
+        )?;
+        Some(crate::fallback::strip_owned(xml))
     }
 
     /// The DocLang the flat nodes' own writer gives, pictures as

@@ -830,6 +830,75 @@ fn every_document_has_an_item_tree_whose_json_is_its_json() {
     );
 }
 
+/// #1454, a measurement: the DocLang of every corpus JSON file whose items
+/// carry provenance (docling's own PDF output, ours), read as a tree —
+/// `PAGED_DUMP=<dir>` writes `<stem>.nodes.dclg` (the nodes' writer) and,
+/// where the tree's serializer covers the file, `<stem>.tree.dclg`;
+/// docling-core's `export_to_doclang()` of the same file is the reference.
+/// `PAGED_EXTRA=<dir>` adds a directory of JSON files (our own PDF output).
+#[test]
+#[ignore = "a measurement, run by hand: --ignored --nocapture"]
+fn paged_json_doclang_from_nodes_and_from_the_tree() {
+    let Some(dir) = std::env::var_os("PAGED_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut files = json_corpus();
+    if let Some(extra) = std::env::var_os("PAGED_EXTRA") {
+        for entry in std::fs::read_dir(extra).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                files.push(entry.path());
+            }
+        }
+    }
+    let (mut paged, mut covered) = (0, 0);
+    for path in files {
+        let key = path.to_string_lossy().replace('\\', "/");
+        let key = key.split("/tests/data/").last().unwrap_or(&key).to_string();
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let has_prov = ["texts", "tables", "pictures"].iter().any(|bucket| {
+            json[bucket].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|i| i["prov"].as_array().is_some_and(|p| !p.is_empty()))
+            })
+        });
+        if !has_prov || json.get("body").is_none() {
+            continue;
+        }
+        let Ok((Ok(tree), _flat)) = super::docling_json::read_both_ways(json, "doc", path.parent())
+        else {
+            continue;
+        };
+        paged += 1;
+        let stem = key.replace('/', "__");
+        std::fs::write(
+            dir.join(format!("{stem}.src")),
+            path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{stem}.nodes.dclg")),
+            tree.doclang_from_nodes(),
+        )
+        .unwrap();
+        if let Some(xml) = tree.doclang_from_tree() {
+            covered += 1;
+            std::fs::write(dir.join(format!("{stem}.tree.dclg")), xml).unwrap();
+        }
+    }
+    println!("PAGED {paged} files with provenance, {covered} covered by the tree serializer");
+}
+
 /// Where the DocLang ratchet is recorded.
 const DOCLANG_BASELINE: &str = "tests/data/doclang_parity.tsv";
 
