@@ -173,20 +173,22 @@
 </head>
 <body>
 <div class='page'>
-<p>*italic*</p>
-<p>**bold**</p>
-<p>underline</p>
-<p>[hyperlink](https://github.com/DS4SD/docling)</p>
-<p>[***italic and bold hyperlink***](https://github.com/DS4SD/docling)</p>
-<p>Normal *italic* **bold** underline and [hyperlink](https://github.com/DS4SD/docling) on the same line</p>
+<p><em>italic</em></p>
+<p><strong>bold</strong></p>
+<p><u>underline</u></p>
+<p><a href="https://github.com/DS4SD/docling">hyperlink</a></p>
+<p><a href="https://github.com/DS4SD/docling"><em><strong>italic and bold hyperlink</strong></em></a></p>
+<span class='inline-group'>Normal <em>italic</em> <strong>bold</strong> <u>underline</u> and <a href="https://github.com/DS4SD/docling">hyperlink</a> on the same line</span>
 <ul>
-<li style="list-style-type: '- ';">*Italic bullet 1*</li>
-<li style="list-style-type: '- ';">**Bold bullet 2**</li>
+<li style="list-style-type: '- ';"><em>Italic bullet 1</em></li>
+<li style="list-style-type: '- ';"><strong>Bold bullet 2</strong></li>
 <li style="list-style-type: '- ';">Underline bullet 3</li>
 <li style="list-style-type: '- ';">
-Some *italic* **bold** underline
+<span class='inline-group'>Some <em>italic</em> <strong>bold</strong> underline</span>
 <ul>
-<li style="list-style-type: '- ';">Nested *italic* **bold**</li>
+<li style="list-style-type: '- ';">
+<span class='inline-group'>Nested <em>italic</em> <strong>bold</strong></span>
+</li>
 </ul>
 </li>
 </ul>

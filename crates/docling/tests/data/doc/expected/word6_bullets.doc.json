@@ -24,10 +24,10 @@
         "$ref": "#/tables/1"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/3"
       },
       {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/4"
       }
     ],
     "content_layer": "body",
@@ -38,12 +38,37 @@
     {
       "self_ref": "#/groups/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tables/0"
       },
       "children": [
         {
           "$ref": "#/texts/0"
-        },
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_1_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/2"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_2_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [
         {
           "$ref": "#/texts/1"
         },
@@ -51,18 +76,38 @@
           "$ref": "#/texts/2"
         }
       ],
-      "content_layer": "furniture",
-      "name": "page header",
-      "label": "section"
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
     },
     {
-      "self_ref": "#/groups/1",
+      "self_ref": "#/groups/3",
       "parent": {
         "$ref": "#/body"
       },
       "children": [
         {
           "$ref": "#/texts/3"
+        },
+        {
+          "$ref": "#/texts/4"
+        },
+        {
+          "$ref": "#/texts/5"
+        }
+      ],
+      "content_layer": "furniture",
+      "name": "page header",
+      "label": "section"
+    },
+    {
+      "self_ref": "#/groups/4",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/6"
         }
       ],
       "content_layer": "furniture",
@@ -77,6 +122,63 @@
         "$ref": "#/groups/0"
       },
       "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Alp",
+      "text": "Alp",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/1",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Bravo",
+      "text": "Bravo",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/2",
+      "parent": {
+        "$ref": "#/groups/2"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " ",
+      "text": " ",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/groups/3"
+      },
+      "children": [],
       "content_layer": "furniture",
       "label": "text",
       "prov": [],
@@ -84,9 +186,9 @@
       "text": "Foxtrot"
     },
     {
-      "self_ref": "#/texts/1",
+      "self_ref": "#/texts/4",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/3"
       },
       "children": [],
       "content_layer": "furniture",
@@ -96,9 +198,9 @@
       "text": "Golf Hotel Alpha B"
     },
     {
-      "self_ref": "#/texts/2",
+      "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/3"
       },
       "children": [],
       "content_layer": "furniture",
@@ -108,9 +210,9 @@
       "text": "Charlie Del"
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/6",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/4"
       },
       "children": [],
       "content_layer": "furniture",
@@ -127,7 +229,14 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/0"
+        },
+        {
+          "$ref": "#/groups/1"
+        }
+      ],
       "content_layer": "body",
       "label": "table",
       "prov": [],
@@ -195,11 +304,14 @@
             "end_row_offset_idx": 2,
             "start_col_offset_idx": 1,
             "end_col_offset_idx": 2,
-            "text": "**Alp**",
+            "text": "Alp",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/0"
+            }
           },
           {
             "row_span": 1,
@@ -208,11 +320,14 @@
             "end_row_offset_idx": 2,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "**Bravo** ",
+            "text": "Bravo ",
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/1"
+            }
           },
           {
             "row_span": 1,
@@ -294,7 +409,7 @@
               "end_row_offset_idx": 2,
               "start_col_offset_idx": 1,
               "end_col_offset_idx": 2,
-              "text": "**Alp**",
+              "text": "Alp",
               "column_header": false,
               "row_header": false,
               "row_section": false,
@@ -307,7 +422,7 @@
               "end_row_offset_idx": 2,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "**Bravo** ",
+              "text": "Bravo ",
               "column_header": false,
               "row_header": false,
               "row_section": false,

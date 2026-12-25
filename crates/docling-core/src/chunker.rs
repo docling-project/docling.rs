@@ -160,7 +160,7 @@ impl HierarchicalChunker {
         tables: TableFormat,
         sink: &mut dyn FnMut(DocChunk) -> bool,
     ) {
-        let mut mapper = RefMapper::new(&doc.export_to_json_value(), doc.tree.is_none());
+        let mut mapper = RefMapper::new(&doc.export_to_json_value(), own_refs(doc));
         Self::walk_nodes(doc, tables, &mut |c| sink(mapper.remap(c)));
     }
 
@@ -244,6 +244,14 @@ struct RefMapper {
     /// Ref → position in `order`, when the walk's refs are the export's
     /// numbering (no item tree) and are tried first.
     own: Option<std::collections::HashMap<String, usize>>,
+}
+
+/// Whether the chunkers' walk numbers the items as the JSON export does: a
+/// document without an item tree, written item for node. Not one exported in
+/// docling's structure ([`DoclingDocument::item_structure`], #1448), whose
+/// runs are items of their own — there the search places each chunk.
+fn own_refs(doc: &DoclingDocument) -> bool {
+    doc.tree.is_none() && !doc.item_structure
 }
 
 impl RefMapper {
@@ -2220,7 +2228,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
     pub fn chunk_with(&self, doc: &DoclingDocument, sink: &mut dyn FnMut(DocChunk) -> bool) {
         // The refs are mapped onto the JSON export last, on the chunks as
         // emitted: the splitting re-serializes the walk's items (#1041).
-        let mut mapper = RefMapper::new(&doc.export_to_json_value(), doc.tree.is_none());
+        let mut mapper = RefMapper::new(&doc.export_to_json_value(), own_refs(doc));
         let sink = &mut |c: DocChunk| sink(mapper.remap(c));
         let mut merger = PeerMerger::default();
         let mut alive = true;

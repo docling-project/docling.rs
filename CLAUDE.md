@@ -407,8 +407,12 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   Markdown runs as items, rich cells) and `doclang_tree.rs` serializes it —
   docling-core's `export_to_doclang()` of that JSON to the byte. Paged
   documents (PDF, boxed sheet items, page breaks) and tracks holding media
-  keep the nodes' writer (`doclang.rs`). The *exported* JSON of those
-  formats is still the flat one; `tests/data/doclang_parity.tsv` is the
+  keep the nodes' writer (`doclang.rs`). The *exported* JSON is that
+  structure too for the flat formats docling has no backend for
+  (`DoclingDocument::item_structure`, set per format by
+  `converter.rs::structured_in_json`: `.doc`, RTF, feeds, HWP, …) and the
+  flat one for CSV / XLSX / the page pipeline, where it is held to
+  docling's; `tests/data/doclang_parity.tsv` is the
   ratchet between the two DocLang writers (`DOCLING_RS_REGEN=1`,
   `TREELESS_DUMP=<dir>` to look; hold a change to docling-core's export of
   the dumped JSON *and* to the nodes' words and markup — the first alone

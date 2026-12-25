@@ -214,8 +214,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "3",
-      "text": "3",
+      "orig": "3\t",
+      "text": "3\t",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -233,8 +233,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "\tCorporate Insolvency - Proxies",
-      "text": "\tCorporate Insolvency - Proxies",
+      "orig": "Corporate Insolvency - Proxies",
+      "text": "Corporate Insolvency - Proxies",
       "formatting": {
         "bold": true,
         "italic": false,

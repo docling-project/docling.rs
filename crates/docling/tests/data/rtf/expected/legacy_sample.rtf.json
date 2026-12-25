@@ -45,8 +45,15 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "**RTF support fixture**",
-      "text": "**RTF support fixture**"
+      "orig": "RTF support fixture",
+      "text": "RTF support fixture",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
     },
     {
       "self_ref": "#/texts/1",

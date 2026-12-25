@@ -304,7 +304,7 @@ pub(crate) fn to_json_with_notes(doc: &DoclingDocument) -> (Value, Vec<TableData
 }
 
 fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
-    build_parts_with(doc, note_keys, false)
+    build_parts_with(doc, note_keys, doc.item_structure)
 }
 
 fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -> Parts {

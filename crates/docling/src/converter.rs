@@ -3860,6 +3860,12 @@ impl DocumentConverter {
         // The PII pass (#621) runs on the finished model, before anything
         // reads it — after the backend, before the export-side settings.
         let redaction = self.redact(&mut document)?;
+        // A flat document of a format docling has no backend for: its JSON
+        // is written in docling's structure (#1448), see
+        // [`docling_core::DoclingDocument::item_structure`].
+        if document.tree.is_none() && structured_in_json(source.format) {
+            document.item_structure = true;
+        }
         self.finish_document(&mut document);
         // Read off the input bytes, not the converted model (#934): the
         // reader's repairs leave no trace in what it loaded.
@@ -3921,6 +3927,31 @@ fn has_content(doc: &docling_core::DoclingDocument) -> bool {
             docling_core::Node::PageInfo { .. } | docling_core::Node::PageBreak
         )
     })
+}
+
+/// The formats whose flat documents are exported in docling's item
+/// structure ([`docling_core::DoclingDocument::item_structure`], #1448):
+/// no item tree, node text that is Markdown by construction, and no docling
+/// backend whose JSON the flat export was tuned to — CSV, XLSX and the
+/// page pipeline keep theirs, where a literal `*` is text.
+fn structured_in_json(format: InputFormat) -> bool {
+    matches!(
+        format,
+        InputFormat::Doc
+            | InputFormat::Ppt
+            | InputFormat::Rtf
+            | InputFormat::Abiword
+            | InputFormat::WordPerfect
+            | InputFormat::Works
+            | InputFormat::StarOffice5
+            | InputFormat::T602
+            | InputFormat::PalmDoc
+            | InputFormat::Hwp
+            | InputFormat::MacWp
+            | InputFormat::Lwp
+            | InputFormat::Pages
+            | InputFormat::Feed
+    )
 }
 
 #[cfg(test)]

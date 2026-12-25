@@ -150,6 +150,19 @@ pub struct DoclingDocument {
     /// without an item tree whose runs are the source's own (the legacy
     /// `.doc` reader), where docling reads the document's `.docx` save.
     pub inline_run_items: bool,
+    /// The JSON export writes this flat document the way docling
+    /// structures the same content (#1448), not as a list of Markdown
+    /// strings: every layer (page furniture on its own), a paragraph's,
+    /// heading's, list item's and caption's inline formatting as items — a
+    /// lone run's `formatting` / `hyperlink` on the item, mixed runs an
+    /// `inline` group — and a formatted cell, or one holding blocks, as a
+    /// `RichTableCell`. What [`Self::derived_tree`] always reads; set by the
+    /// converter for the formats without an item tree whose node text is
+    /// Markdown by construction and that docling has no backend for (RTF,
+    /// `.doc`, feeds, …), so their JSON — and the HTML and Pandoc exports
+    /// written from it — say `formatting: {bold: true}` where they said
+    /// `"text": "**bold**"`.
+    pub item_structure: bool,
     /// The JSON export writes `invisible` and `background`
     /// [`Node::Furniture`] nodes as items on that layer instead of leaving
     /// them out. Set for a document read from docling JSON.
@@ -237,6 +250,7 @@ impl PartialEq for DoclingDocument {
             picture_alt_text,
             pandoc_citations,
             inline_run_items,
+            item_structure,
             layer_items,
             metadata,
             metadata_output,
@@ -256,6 +270,7 @@ impl PartialEq for DoclingDocument {
             && *picture_alt_text == other.picture_alt_text
             && *pandoc_citations == other.pandoc_citations
             && *inline_run_items == other.inline_run_items
+            && *item_structure == other.item_structure
             && *layer_items == other.layer_items
             && *metadata == other.metadata
             && *metadata_output == other.metadata_output
@@ -1980,6 +1995,7 @@ impl DoclingDocument {
             picture_alt_text: false,
             pandoc_citations: false,
             inline_run_items: false,
+            item_structure: false,
             layer_items: false,
             metadata: Default::default(),
             metadata_output: Default::default(),
