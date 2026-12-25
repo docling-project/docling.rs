@@ -973,7 +973,7 @@ fn plain_page(title: &str, wikitext: &str) -> DoclingDocument {
             false,
         )
     };
-    doc.nodes.push(Node::Paragraph {
+    doc.nodes_mut().push(Node::Paragraph {
         text: crate::backend::markdown::escape_text(wikitext),
     });
     if let Some(tree) = doc.tree.as_mut() {
@@ -1003,7 +1003,7 @@ fn filter_formatting(doc: &mut DoclingDocument, bold: bool, italic: bool) {
     // The wiki's own bold never reaches here (the renderer dropped it), so
     // that wrapper is the inference.
     if !bold {
-        for node in &mut doc.nodes {
+        for node in doc.nodes_mut() {
             if let Node::ListItem { text, .. } = node {
                 if let Some(inner) = text.strip_prefix("**").and_then(|t| t.strip_suffix("**")) {
                     if !inner.is_empty() && !inner.contains("**") {
@@ -1036,8 +1036,8 @@ fn filter_formatting(doc: &mut DoclingDocument, bold: bool, italic: bool) {
 fn concatenate(parts: Vec<DoclingDocument>) -> DoclingDocument {
     let mut parts = parts.into_iter();
     let mut doc = parts.next().expect("at least one page");
-    for part in parts {
-        doc.nodes.extend(part.nodes);
+    for mut part in parts {
+        doc.nodes_mut().extend(part.take_nodes());
         doc.links.extend(part.links);
         doc.notices.extend(part.notices);
         match (doc.tree.as_mut(), part.tree) {

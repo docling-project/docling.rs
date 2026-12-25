@@ -85,7 +85,7 @@ fn pictures(shapes: &str) -> Vec<(u32, u32)> {
     let source = SourceDocument::from_bytes("deck.pptx", InputFormat::Pptx, deck(shapes));
     let document = DocumentConverter::new().convert(source).unwrap().document;
     let mut found = Vec::new();
-    collect(&document.nodes, &mut found);
+    collect(document.nodes(), &mut found);
     found
 }
 

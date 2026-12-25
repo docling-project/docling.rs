@@ -41,7 +41,7 @@ fn alt_texts(doc: &docling_core::DoclingDocument) -> Vec<String> {
             }
         }
     }
-    walk(&doc.nodes, &mut out);
+    walk(doc.nodes(), &mut out);
     out
 }
 

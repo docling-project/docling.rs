@@ -263,7 +263,7 @@ pub fn is_text_layer_empty(doc: &DoclingDocument) -> bool {
             _ => false,
         }
     }
-    !doc.nodes.iter().any(is_paragraph)
+    !doc.nodes().iter().any(is_paragraph)
 }
 
 /// Rasterize the selected pages to PNG for the image/OCR pipeline (the fallback
@@ -406,7 +406,7 @@ mod tests {
         assert!(md.contains("RGB Image CMYK Image CMYK Graphic"), "{md:?}");
         assert!(md.contains("Black RGB Gray RGB Neutral CIELAB"), "{md:?}");
         assert_eq!(
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .filter(|n| matches!(n, Node::PageBreak))
                 .count(),
@@ -417,7 +417,7 @@ mod tests {
         // Provenance: every page opens with its marker (5100×6600 px at 600
         // dpi = US Letter in points) and every paragraph sits in a zone box.
         let markers: Vec<(usize, f32, f32)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::PageInfo {
@@ -433,11 +433,11 @@ mod tests {
             vec![(1, 612.0, 792.0), (2, 612.0, 792.0), (3, 612.0, 792.0)]
         );
         assert!(matches!(
-            doc.nodes.first(),
+            doc.nodes().first(),
             Some(Node::PageInfo { page_no: 1, .. })
         ));
         let mut located = 0;
-        for n in &doc.nodes {
+        for n in doc.nodes() {
             match n {
                 Node::Located { location, inner } => {
                     assert!(matches!(inner.as_ref(), Node::Paragraph { .. }));
@@ -454,10 +454,10 @@ mod tests {
         // Page 2 alone: no page break, not page 1's specimen table, and the
         // marker keeps the real page number for a windowed conversion.
         let p2 = convert_text_layer(&src, Some((2, 2))).expect("converts");
-        assert!(!p2.nodes.iter().any(|n| matches!(n, Node::PageBreak)));
+        assert!(!p2.nodes().iter().any(|n| matches!(n, Node::PageBreak)));
         assert!(!p2.export_to_markdown().contains("RGB Image CMYK Image"));
         assert!(matches!(
-            p2.nodes.first(),
+            p2.nodes().first(),
             Some(Node::PageInfo { page_no: 2, .. })
         ));
 

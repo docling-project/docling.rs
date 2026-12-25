@@ -138,7 +138,7 @@ const INDENT: usize = 2;
 /// Serialize `doc` to a complete LaTeX document. No trailing newline — the
 /// upstream CLI writes the serializer's text verbatim into `<stem>.tex`.
 pub fn to_latex(doc: &DoclingDocument) -> String {
-    let parts = render_nodes(&doc.nodes, 1, false);
+    let parts = render_nodes(doc.nodes(), 1, false);
     let mut body = parts.join("\n\n");
 
     // Hoist the first `\title{…}` into the preamble, drop every such
@@ -598,9 +598,12 @@ fn render_one(node: &Node, list_level: usize, inline: bool, parts: &mut Vec<Stri
         // the `- [x]` marker is Markdown-only.
         Node::CheckboxItem { text, .. } => push(parts, inline_md(text)),
         Node::Code { text, .. } => {
-            let raw = unescape_text(text);
+            // A code node's text is the code as it is — never Markdown —
+            // so nothing is unescaped: `&amp;` in a listing is those five
+            // characters (it was decoded to `&`).
+            let raw = text.as_str();
             if inline {
-                push(parts, code_inline(&raw));
+                push(parts, code_inline(raw));
             } else {
                 push(
                     parts,
@@ -1286,7 +1289,7 @@ mod tests {
         // The PDF pipeline bakes a covered footnote's link as `[text](url)`
         // inside a located paragraph.
         let mut doc = DoclingDocument::new("t");
-        doc.nodes.push(Node::Located {
+        doc.nodes_mut().push(Node::Located {
             location: [0, 0, 10, 10],
             inner: Box::new(Node::Paragraph {
                 text: "[www.magenta.at/faq](https://www.magenta.at/faq)".into(),

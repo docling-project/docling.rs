@@ -135,7 +135,7 @@ pub fn page_reports(doc: &DoclingDocument, format: InputFormat) -> Vec<PageRepor
         return Vec::new();
     }
     let mut counter = PageTextCounter::default();
-    counter.push(&doc.nodes);
+    counter.push(doc.nodes());
     counter.finish(doc.confidence.as_ref())
 }
 
@@ -211,7 +211,7 @@ impl PageTextCounter {
             return;
         }
         let mut doc = DoclingDocument::new("");
-        doc.nodes = segment.to_vec();
+        doc.set_nodes(segment.to_vec());
         let options = MarkdownExportOptions {
             traverse_pictures: true,
             ..MarkdownExportOptions::plain_text()
@@ -287,7 +287,13 @@ mod tests {
     #[test]
     fn a_page_without_text_is_reported_empty() {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![page(1), para("Hello world"), page(2), page(3), para("Bye")];
+        doc.set_nodes(vec![
+            page(1),
+            para("Hello world"),
+            page(2),
+            page(3),
+            para("Bye"),
+        ]);
         let reports = page_reports(&doc, InputFormat::Pdf);
         let chars: Vec<(usize, usize)> = reports.iter().map(|r| (r.page_no, r.chars)).collect();
         assert_eq!(chars, vec![(1, 10), (2, 0), (3, 3)]);
@@ -298,7 +304,14 @@ mod tests {
     #[test]
     fn routes_come_from_the_confidence_scores() {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![page(4), para("a"), page(5), para("b"), page(6), page(7)];
+        doc.set_nodes(vec![
+            page(4),
+            para("a"),
+            page(5),
+            para("b"),
+            page(6),
+            page(7),
+        ]);
         let score = |parse: Option<f64>, ocr: Option<f64>| PageConfidence {
             parse_score: parse,
             ocr_score: ocr,
@@ -332,7 +345,7 @@ mod tests {
     #[test]
     fn a_page_forced_to_ocr_is_not_mixed() {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![page(1), para("a"), page(2), para("b"), page(3)];
+        doc.set_nodes(vec![page(1), para("a"), page(2), para("b"), page(3)]);
         let score = |ocr: Option<f64>| PageConfidence {
             parse_score: Some(1.0),
             ocr_score: ocr,
@@ -356,7 +369,7 @@ mod tests {
     #[test]
     fn a_continuation_counts_on_its_own_page() {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![
+        doc.set_nodes(vec![
             page(1),
             para("first half second half"),
             Node::ProvContinuation {
@@ -367,7 +380,7 @@ mod tests {
                 exact: None,
             },
             page(2),
-        ];
+        ]);
         let reports = page_reports(&doc, InputFormat::Pdf);
         assert_eq!(empty_pages(&reports), Vec::<usize>::new());
         assert_eq!(reports[1].chars, 11);
@@ -386,7 +399,7 @@ mod tests {
     #[test]
     fn only_paged_scan_formats_are_reported() {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![page(1)];
+        doc.set_nodes(vec![page(1)]);
         assert!(page_reports(&doc, InputFormat::Pptx).is_empty());
         assert_eq!(page_reports(&doc, InputFormat::Image).len(), 1);
     }

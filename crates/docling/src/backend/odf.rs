@@ -319,10 +319,11 @@ pub(crate) fn convert_odf(
                 diagrams,
             ));
         }
-        // The JSON serializes docling's item tree, built by a call-for-call
-        // port of upstream's walk ([`super::odf_tree`]) over the same
-        // container the flat walk reads; the flat nodes stay the source for
-        // Markdown / DocLang / LaTeX.
+        // One walk (#1426): docling's item tree, built by a call-for-call
+        // port of upstream's walk ([`super::odf_tree`]), which the JSON,
+        // HTML, Pandoc and DocLang exports serialize — and the flat nodes
+        // lowered from it. The flat walks below read the same container;
+        // they run for a tree the lowering does not read.
         let mut built: Option<super::odf_tree::Built> = None;
         let mut wrapped = false;
         for office in body.children().filter(XmlNode::is_element) {
@@ -331,25 +332,21 @@ pub(crate) fn convert_odf(
                     let comments = annotations(office);
                     styles.comment_slots = comment_slots(&comments);
                     let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                    walk_text(office, &styles, &mut doc);
-                    push_master_page_furniture(&furniture, &styles, &mut doc);
-                    push_note_furniture(office, &mut doc);
-                    push_comment_sections(&comments, &mut doc);
-                    built = Some(super::odf_tree::build_text(
-                        office, &styles, &comments, &furniture,
-                    ));
+                    let tree = super::odf_tree::build_text(office, &styles, &comments, &furniture);
+                    built = Some(tree);
                 }
                 "spreadsheet" => {
-                    walk_spreadsheet(office, &styles, &mut doc);
-                    built = Some(super::odf_tree::build_spreadsheet(office, &styles));
+                    let comments = annotations(office);
+                    let tree = super::odf_tree::build_spreadsheet(office, &styles, &comments);
+                    built = Some(tree);
                 }
                 // A drawing (`.odg`, #1390) holds the same `<draw:page>`s as a
                 // presentation, without the presentation-only elements
                 // (placeholder classes, notes, transitions): its pages read
                 // as slides. docling has no OpenDocument drawing reader.
                 "presentation" | "drawing" => {
-                    walk_presentation(office, &styles, &mut doc);
-                    built = Some(super::odf_tree::build_presentation(office, &styles));
+                    let tree = super::odf_tree::build_presentation(office, &styles);
+                    built = Some(tree);
                 }
                 _ => continue,
             }
@@ -362,28 +359,25 @@ pub(crate) fn convert_odf(
             // document's, `office:class="drawing"`, too).
             let class = attr(content_dom.root_element(), "class");
             if class == Some("presentation") || body.children().any(|c| c.has_tag_name("page")) {
-                walk_presentation(body, &styles, &mut doc);
-                built = Some(super::odf_tree::build_presentation(body, &styles));
+                let tree = super::odf_tree::build_presentation(body, &styles);
+                built = Some(tree);
             } else if class == Some("spreadsheet") {
-                walk_spreadsheet(body, &styles, &mut doc);
-                built = Some(super::odf_tree::build_spreadsheet(body, &styles));
+                let comments = annotations(body);
+                let tree = super::odf_tree::build_spreadsheet(body, &styles, &comments);
+                built = Some(tree);
             } else {
                 let comments = annotations(body);
                 styles.comment_slots = comment_slots(&comments);
                 let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                walk_text(body, &styles, &mut doc);
-                push_master_page_furniture(&furniture, &styles, &mut doc);
-                push_note_furniture(body, &mut doc);
-                push_comment_sections(&comments, &mut doc);
-                built = Some(super::odf_tree::build_text(
-                    body, &styles, &comments, &furniture,
-                ));
+                let tree = super::odf_tree::build_text(body, &styles, &comments, &furniture);
+                built = Some(tree);
             }
         }
         if let Some(built) = built {
             // A spreadsheet's sheets are pages of the JSON, sized like
-            // docling's `_find_page_size`; the markers feed the export's
-            // `pages` map and nothing else (DocLang and Markdown ignore them).
+            // docling's `_find_page_size`: the markers are the page list —
+            // what the export's `pages` map and the lowering read — and the
+            // nodes are owed to the tree.
             for (page_no, width, height) in built.pages {
                 doc.push(Node::PageInfo {
                     page_no,
@@ -392,6 +386,7 @@ pub(crate) fn convert_odf(
                 });
             }
             doc.tree = Some(built.tree);
+            super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Office);
         }
         Ok(doc)
     }
@@ -1121,18 +1116,6 @@ fn collect_runs_linked(
     }
 }
 
-/// The body text of every `<text:note>` below `body`, in document order —
-/// docling's `_add_footnotes` (docling#4375, ODT only): the note body's
-/// `text_content` (its descendant text concatenated), stripped; blank notes
-/// are skipped. Each becomes a furniture-layer `footnote` item, the layer
-/// headers/footers use: available to callers, out of the reading order.
-pub(super) fn note_texts(body: XmlNode) -> Vec<String> {
-    note_bodies(body)
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect()
-}
-
 /// [`note_texts`] with each note's `<text:note>` element — the call site a
 /// citing paragraph's Pandoc `Note` goes to (#538).
 pub(super) fn note_bodies(body: XmlNode) -> Vec<(roxmltree::NodeId, String)> {
@@ -1247,39 +1230,6 @@ pub(super) fn master_page_parts<'a, 'i>(
         }
     }
     out
-}
-
-/// The page headers and footers as furniture after the body (#830): each
-/// part's blocks — paragraphs, tables, lists — walked like body blocks and
-/// wrapped on the furniture layer, the DOCX backend's flat shape (DocLang
-/// stamps each with its `<layer>`; Markdown and LaTeX leave them out).
-fn push_master_page_furniture(parts: &[MasterPart], styles: &Styles, doc: &mut DoclingDocument) {
-    for part in parts {
-        let mut sub = DoclingDocument::new("");
-        walk_blocks(
-            part.el.children().filter(XmlNode::is_element),
-            styles,
-            &mut sub,
-        );
-        for n in sub.nodes {
-            doc.nodes.push(Node::Furniture {
-                layer: docling_core::ContentLayer::Furniture,
-                inner: Box::new(n),
-            });
-        }
-    }
-}
-
-/// Footnote/endnote bodies as furniture paragraphs after the body walk.
-fn push_note_furniture(body: XmlNode, doc: &mut DoclingDocument) {
-    for text in note_texts(body) {
-        doc.nodes.push(Node::Furniture {
-            layer: docling_core::ContentLayer::Furniture,
-            inner: Box::new(Node::Paragraph {
-                text: super::markdown::escape_html(&super::markdown::escape_underscores(&text)),
-            }),
-        });
-    }
 }
 
 // ---------------------------------------------------------------- comments
@@ -1422,23 +1372,6 @@ fn comment_slots(annotations: &[Annotation]) -> HashMap<roxmltree::NodeId, usize
         .collect()
 }
 
-/// The comments after the body as notes-layer sections (#829): one per
-/// comment, in thread order, named by thread as the item tree names its
-/// groups — the DOCX backend's flat shape (DocLang writes each as a
-/// `<layer value="notes"/>` text; Markdown and LaTeX leave them out).
-fn push_comment_sections(annotations: &[Annotation], doc: &mut DoclingDocument) {
-    for (t, thread) in comment_threads(annotations).iter().enumerate() {
-        for &i in thread {
-            doc.nodes.push(Node::CommentSection {
-                name: format!("comment-{}", t + 1),
-                text: annotations[i].text.clone(),
-                refs_note_text: false,
-                grouped: true,
-            });
-        }
-    }
-}
-
 /// The flat comment slots of the comments the paragraph-like elements in
 /// `els` hold directly (an annotation in a nested list item, text box or
 /// note belongs to the paragraph there).
@@ -1472,7 +1405,7 @@ fn wrap_last_commented(doc: &mut DoclingDocument, slots: Vec<usize>) {
     if slots.is_empty() {
         return;
     }
-    if let Some(last) = doc.nodes.last_mut() {
+    if let Some(last) = doc.nodes_mut().last_mut() {
         let inner = std::mem::replace(last, Node::PageBreak);
         *last = Node::Commented {
             comments: slots,
@@ -1673,48 +1606,6 @@ pub(super) fn with_frame_display(
     })
 }
 
-/// docling#4752: a frame's `draw:plugin` video or audio is a track — the
-/// first picture the frame wrote since `from` (its preview) becomes the
-/// track's cover, a frame without one a coverless track (the item tree's
-/// `add_media_track` reads the same frame).
-fn slide_media_track(frame: XmlNode, doc: &mut DoclingDocument, from: usize) {
-    let Some(plugin) = frame.children().find(|c| c.has_tag_name("plugin")) else {
-        return;
-    };
-    let location = attr(plugin, "href").unwrap_or("").trim_start_matches("./");
-    if location.is_empty() {
-        return;
-    }
-    let Some(kind) = crate::backend::media::media_kind(attr(plugin, "mime-type"), location) else {
-        return;
-    };
-    if crate::backend::media::media_ref(kind, location).is_none() {
-        return;
-    }
-    let preview = (from..doc.nodes.len()).find(|&i| matches!(doc.nodes[i], Node::Picture { .. }));
-    match preview {
-        Some(i) => {
-            let Node::Picture { image, .. } = &doc.nodes[i] else {
-                return;
-            };
-            doc.nodes[i] = Node::TrackItem {
-                caption: None,
-                cover: image.clone(),
-                audio: None,
-                video: None,
-                children: Vec::new(),
-            };
-        }
-        None => doc.push(Node::TrackItem {
-            caption: None,
-            cover: None,
-            audio: None,
-            video: None,
-            children: Vec::new(),
-        }),
-    }
-}
-
 /// The picture node for a `<draw:image>`, or `None` when docling emits no
 /// `PictureItem` for it (docling#4015, 2.120.3):
 ///
@@ -1772,10 +1663,6 @@ fn odf_picture(styles: &Styles, img: XmlNode) -> Option<Node> {
 }
 
 // ---------------------------------------------------------------- text doc
-
-fn walk_text(text: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
-    walk_blocks(text.children().filter(XmlNode::is_element), styles, doc);
-}
 
 /// Walk a run of sibling blocks, threading list-continuation state. Numbering
 /// continues across consecutive `<text:list>` siblings when the next list opens
@@ -1874,7 +1761,7 @@ fn handle_block(
     // docling#5497: a hidden paragraph or heading (its style's
     // `text:display="none"`) is kept, like a hidden section, on the
     // invisible layer — its pictures and text boxes with it.
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     handle_shown_block(el, styles, doc, list_level, counters);
     if hides_text(styles, el) {
         hide_nodes_from(doc, start);
@@ -1961,7 +1848,7 @@ fn handle_shown_block(
             // section's own consecutive lists (`_add_odf_children`) and
             // handles nested sections. A hidden section's blocks go to the
             // invisible layer (#753).
-            let start = doc.nodes.len();
+            let start = doc.nodes().len();
             walk_blocks(el.children().filter(XmlNode::is_element), styles, doc);
             if section_is_hidden(el) {
                 hide_nodes_from(doc, start);
@@ -2718,7 +2605,7 @@ fn cell_blocks_of(tc: XmlNode, styles: &Styles, styled_rich: bool) -> Vec<Node> 
     }
     let mut sub = DoclingDocument::new("");
     walk_blocks(tc.children().filter(XmlNode::is_element), styles, &mut sub);
-    sub.nodes
+    sub.into_nodes()
 }
 
 /// Whether a cell must render as rich block content — docling's
@@ -2899,30 +2786,13 @@ fn rich_cell_markdown(tc: XmlNode, styles: &Styles) -> String {
 
 // ---------------------------------------------------------------- spreadsheet
 
-fn walk_spreadsheet(sheet: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
-    // One repeat budget for the workbook's sheets, in order (#1172).
-    let mut remaining = max_repeated_cells();
-    for table in sheet.children().filter(|c| c.has_tag_name("table")) {
-        let start = doc.nodes.len();
-        let repeats = fit_sheet_repeats(table, &mut remaining);
-        add_ods_sheet(table, styles, doc, &repeats);
-        // #1382: the sheet's drawings, after its tables.
-        emit_drawings(|| OdfDrawings::find(table, true), styles, doc);
-        // A hidden sheet (`table:display="false"`) is kept on the invisible
-        // layer, as the JSON tree has it (#753).
-        if attr(table, "display") == Some("false") {
-            hide_nodes_from(doc, start);
-        }
-    }
-}
-
 /// Move the body nodes pushed since `start` to the invisible layer: a list
 /// item through its own layer (so a list stays one list), any other body
 /// node wrapped in [`Node::Furniture`]; nodes already on another layer
 /// (footnote bodies) keep it. A hidden section, slide or sheet is kept,
 /// out of the default exports (#753).
 fn hide_nodes_from(doc: &mut DoclingDocument, start: usize) {
-    for node in &mut doc.nodes[start..] {
+    for node in &mut doc.nodes_mut()[start..] {
         match node {
             Node::Furniture { .. } => {}
             Node::ListItem { layer, .. } => {
@@ -2937,103 +2807,6 @@ fn hide_nodes_from(doc: &mut DoclingDocument, start: usize) {
                     inner: Box::new(inner),
                 };
             }
-        }
-    }
-}
-
-/// Split an ODS sheet into its disconnected data regions and emit each as a
-/// separate table — a port of docling's `_convert_sheet_table` /
-/// `_find_data_tables_in_sheet` (strict `gap_tolerance = 0` flood fill, singleton
-/// cells kept as 1×1 tables). Numeric columns right-align via the shared table
-/// serializer.
-fn add_ods_sheet(table: XmlNode, styles: &Styles, doc: &mut DoclingDocument, repeats: &Repeats) {
-    // Build a sparse content grid: (row, col) → cell text, expanding
-    // `number-{rows,columns}-repeated` by the copies the workbook's repeat
-    // budget keeps (`repeats`, #1172); empty repeats only advance the index.
-    let mut cells: HashMap<(usize, usize), String> = HashMap::new();
-    // docling#4992: the rows holding a value, and the blank merged ranges
-    // (inclusive row/column bounds) — see below.
-    let mut rows_with_values: HashSet<usize> = HashSet::new();
-    let mut blank_spans: Vec<(usize, usize, usize, usize)> = Vec::new();
-    let mut row_idx = 0usize;
-    for row in table.children().filter(|c| c.has_tag_name("table-row")) {
-        let rrep = repeats.get(row, "number-rows-repeated");
-        let mut row_cells: Vec<(usize, String)> = Vec::new();
-        let mut col_idx = 0usize;
-        let mut row_has_content = false;
-        let mut row_has_value = false;
-        for cell in row
-            .children()
-            .filter(|c| c.has_tag_name("table-cell") || c.has_tag_name("covered-table-cell"))
-        {
-            let crep = repeats.get(cell, "number-columns-repeated");
-            let covered = cell.has_tag_name("covered-table-cell");
-            // A cell holding a picture is a rich cell: its blocks, picture
-            // included, as in the JSON tree (#758); so is one with a styled
-            // or linked run (docling#4809), which keeps its Markdown markers.
-            let text = if cell_has_image(cell) || has_styled_run(cell, styles) {
-                rich_cell_markdown(cell, styles)
-            } else {
-                ods_cell_text(cell)
-            };
-            if !text.is_empty() {
-                row_has_value = true;
-            } else if !covered {
-                let rows = repeat(cell, "number-rows-spanned");
-                let cols = repeat(cell, "number-columns-spanned");
-                if rows > 1 || cols > 1 {
-                    for r in 0..rrep {
-                        for c in 0..crep {
-                            let (top, left) = (row_idx + r, col_idx + c * cols);
-                            blank_spans.push((top, top + rows - 1, left, left + cols - 1));
-                        }
-                    }
-                }
-            }
-            if !text.is_empty() || covered {
-                row_has_content = true;
-                for c in 0..crep {
-                    row_cells.push((col_idx + c, text.clone()));
-                }
-            }
-            col_idx += crep;
-        }
-        if row_has_content {
-            for r in 0..rrep {
-                for (c, text) in &row_cells {
-                    cells.insert((row_idx + r, *c), text.clone());
-                }
-            }
-        }
-        if row_has_value {
-            rows_with_values.extend(row_idx..row_idx + rrep);
-        }
-        row_idx += rrep;
-    }
-    // A covered cell continues its merge and counts as content — but a blank
-    // merged range none of whose rows holds a value is a separator row: it
-    // does not join the tables above and below it (docling#4992). Only the
-    // positions the grid holds are visited, so an oversized declared span
-    // stays cheap.
-    for (top, bottom, left, right) in blank_spans {
-        if rows_with_values.iter().any(|r| (top..=bottom).contains(r)) {
-            continue;
-        }
-        cells.retain(|&(r, c), text| {
-            !(text.is_empty() && (top..=bottom).contains(&r) && (left..=right).contains(&c))
-        });
-    }
-    emit_sheet_regions(&cells, doc);
-    // `_find_images_in_sheet`: the pictures anchored to the sheet itself, in
-    // `<table:shapes>`, after its tables (#758, docling#4678).
-    for img in table
-        .children()
-        .filter(|n| n.has_tag_name("shapes"))
-        .flat_map(|shapes| shapes.descendants())
-        .filter(|n| n.has_tag_name("image"))
-    {
-        if let Some(node) = odf_picture(styles, img) {
-            doc.push(node);
         }
     }
 }
@@ -3247,21 +3020,6 @@ pub(super) fn fit_repeats(table: XmlNode, remaining: &mut usize) -> (Repeats, u6
     (Repeats(plan), removed)
 }
 
-/// [`fit_repeats`] for one sheet, warning as docling does when it removed
-/// cells.
-pub(super) fn fit_sheet_repeats(table: XmlNode, remaining: &mut usize) -> Repeats {
-    let (plan, removed) = fit_repeats(table, remaining);
-    if removed > 0 {
-        eprintln!(
-            "docling: sheet {:?} repeats more cells than the limit of {} repeated cells \
-             (DOCLING_RS_ODS_MAX_REPEATED_CELLS); {removed} repeated cells were not converted",
-            attr(table, "name").unwrap_or(""),
-            max_repeated_cells()
-        );
-    }
-    plan
-}
-
 pub(super) fn repeat(node: XmlNode, name: &str) -> usize {
     attr(node, name)
         .and_then(|v| v.parse().ok())
@@ -3392,36 +3150,6 @@ fn ods_cell_display_text(cell: XmlNode) -> String {
 
 // ---------------------------------------------------------------- presentation
 
-/// Port of docling's `OdpDocumentBackend`: each `<draw:page>` gets its slide
-/// name as a title when no element on it is a visible title (a frame with
-/// `presentation:class="title"`, or a `draw:custom-shape` carrying the slide's
-/// first text); speaker notes (`<presentation:notes>`) go to the notes
-/// layer (#862) and animations are dropped; a title element's paragraphs
-/// become the slide title.
-fn walk_presentation(pres: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
-    for (idx, page) in pres
-        .children()
-        .filter(|c| c.has_tag_name("page"))
-        .enumerate()
-    {
-        let name = attr(page, "name")
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("slide-{}", idx + 1));
-        let start = doc.nodes.len();
-        if !slide_has_visible_title(page) {
-            doc.push(Node::Heading {
-                level: 1,
-                text: name,
-            });
-        }
-        walk_slide(page, styles, doc);
-        if slide_is_hidden(page, styles) {
-            hide_nodes_from(doc, start);
-        }
-    }
-}
-
 /// docling's `_odf_image_can_be_bitmap`: an explicit `draw:mime-type` decides
 /// (raster `image/*` only); otherwise the href's suffix — vector/preview
 /// formats (`.svm`, `.svg`, `.emf`, `.wmf`, `.pdf`) never yield a picture.
@@ -3507,197 +3235,6 @@ pub(super) fn slide_has_visible_title(page: XmlNode) -> bool {
         }
     }
     false
-}
-
-fn walk_slide(page: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
-    let mut seen_text = false;
-    for el in page.children().filter(XmlNode::is_element) {
-        let tag = el.tag_name().name();
-        // Speaker notes go to the notes layer (#862, docling#4869): the
-        // body walk of the notes' text boxes, each node wrapped on that
-        // layer — exports leave it out by default. Animation trees never
-        // reach the document.
-        if tag == "notes" {
-            walk_slide_notes(el, styles, doc);
-            continue;
-        }
-        if tag == "par" {
-            continue;
-        }
-        let has_text = element_has_text(el);
-        let is_title = is_slide_title_element(el, !seen_text);
-        if has_text {
-            seen_text = true;
-        }
-        // #1382: a drawing's picture before its shapes' texts.
-        emit_drawings(
-            || OdfDrawings::starting_at(el).into_iter().collect(),
-            styles,
-            doc,
-        );
-        walk_slide_element(el, styles, doc, is_title);
-    }
-}
-
-/// `_walk_slide_element`: a frame, a text box — or a `draw:g` group, whose
-/// shapes, frames and nested groups are walked like the slide's own
-/// children, never as a title (docling#4747, #1170; a group used to be read
-/// as a text box, its shapes lost).
-fn walk_slide_element(el: XmlNode, styles: &Styles, doc: &mut DoclingDocument, is_title: bool) {
-    match el.tag_name().name() {
-        "g" => {
-            for child in el.children().filter(XmlNode::is_element) {
-                walk_slide_element(child, styles, doc, false);
-            }
-        }
-        "frame" => walk_slide_frame(el, styles, doc, is_title),
-        _ => walk_textbox_children(
-            el.children().filter(XmlNode::is_element),
-            styles,
-            doc,
-            is_title,
-        ),
-    }
-}
-
-/// `_walk_slide_notes` for the flat nodes: the notes page's text boxes —
-/// not its thumbnail or field placeholders — walked like a slide's, each
-/// resulting node on the notes layer.
-fn walk_slide_notes(notes: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
-    let mut sub = DoclingDocument::new("");
-    for el in notes.children().filter(XmlNode::is_element) {
-        if attr(el, "class").is_some_and(|c| super::odf_tree::NOTES_PAGE_FIELD_CLASSES.contains(&c))
-        {
-            continue;
-        }
-        if el.has_tag_name("frame") {
-            for tb in el.descendants().filter(|n| n.has_tag_name("text-box")) {
-                walk_textbox_children(
-                    tb.children().filter(XmlNode::is_element),
-                    styles,
-                    &mut sub,
-                    false,
-                );
-            }
-        } else {
-            walk_textbox_children(
-                el.children().filter(XmlNode::is_element),
-                styles,
-                &mut sub,
-                false,
-            );
-        }
-    }
-    for node in sub.nodes {
-        doc.push(Node::Furniture {
-            layer: docling_core::ContentLayer::Notes,
-            inner: Box::new(node),
-        });
-    }
-}
-
-/// docling's `_walk_slide_frame` order: embedded charts, tables, images (the
-/// chart's `ObjectReplacements/` preview is skipped once the chart itself is
-/// emitted), then text boxes.
-fn walk_slide_frame(frame: XmlNode, styles: &Styles, doc: &mut DoclingDocument, is_title: bool) {
-    let pictures_from = doc.nodes.len();
-    let mut chart_count = 0usize;
-    if let Some(obj) = frame.children().find(|c| c.has_tag_name("object")) {
-        let name = attr(obj, "href").unwrap_or("").trim_start_matches("./");
-        let info = styles
-            .charts
-            .get(name)
-            .cloned()
-            .or_else(|| inline_chart(obj, styles));
-        if let Some(info) = info {
-            doc.push(Node::Chart {
-                kind: info.kind,
-                table: info.table,
-                caption: info.title,
-                location: None,
-            });
-            chart_count += 1;
-        } else if let Some(latex) = object_formula(obj, styles) {
-            // A LibreOffice Math object placed on the slide (#1386).
-            push_formulas(doc, vec![latex]);
-        }
-    }
-    // An inline chart's data table lives under the `<draw:object>` (flat ODF)
-    // — already rendered as the chart above, so skip it here.
-    for tbl in frame
-        .descendants()
-        .filter(|n| n.has_tag_name("table") && !n.ancestors().any(|a| a.has_tag_name("object")))
-    {
-        if let Some(t) = parse_table(tbl, styles) {
-            doc.push(Node::Table(t));
-        }
-    }
-    for img in frame.descendants().filter(|n| n.has_tag_name("image")) {
-        let href = attr(img, "href").unwrap_or("");
-        // The chart's preview bitmap — an `ObjectReplacements/` part, or (flat
-        // ODF) an hrefless sibling holding inline `<office:binary-data>` —
-        // never doubles as a picture once the chart itself is emitted.
-        if chart_count > 0
-            && (href.is_empty()
-                || href
-                    .trim_start_matches("./")
-                    .starts_with("ObjectReplacements/"))
-        {
-            continue;
-        }
-        if let Some(node) = odf_picture(styles, img) {
-            doc.push(node);
-        }
-    }
-    slide_media_track(frame, doc, pictures_from);
-    for tb in frame.descendants().filter(|n| n.has_tag_name("text-box")) {
-        walk_textbox_children(
-            tb.children().filter(XmlNode::is_element),
-            styles,
-            doc,
-            is_title,
-        );
-    }
-}
-
-/// docling's `_walk_textbox_children`: headings keep their outline level, a
-/// title element's paragraphs become the slide TITLE (a `#` heading), other
-/// paragraphs plain text, and sibling lists continue their numbering.
-fn walk_textbox_children<'a, 'i: 'a>(
-    els: impl Iterator<Item = XmlNode<'a, 'i>>,
-    styles: &Styles,
-    doc: &mut DoclingDocument,
-    is_title: bool,
-) {
-    let mut prev_state: Option<ListCont> = None;
-    for el in els {
-        match el.tag_name().name() {
-            "h" => {
-                prev_state = None;
-                handle_block(el, styles, doc, 0, &mut Vec::new());
-            }
-            "p" => {
-                prev_state = None;
-                let mut runs = Vec::new();
-                collect_runs(el, styles, Fmt::default(), &mut runs);
-                let text = runs_to_text(runs.clone());
-                if text.is_empty() {
-                    continue;
-                }
-                if let Some(formulas) = standalone_formulas(&runs) {
-                    push_formulas(doc, formulas);
-                } else if is_title {
-                    doc.push(Node::Heading { level: 1, text });
-                } else {
-                    doc.push(inline_paragraph_node(text, runs_to_inline(runs), false));
-                }
-            }
-            n if is_list_tag(n) => {
-                prev_state = add_odf_list(el, styles, doc, 0, 1, false, prev_state.take());
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Attribute by local name (ODF attributes are namespaced, e.g. `text:style-name`).
@@ -3828,7 +3365,7 @@ mod tests {
         emit_sheet_regions(&cells, &mut doc);
         assert!(t.elapsed().as_secs() < 5);
         let tables = doc
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| matches!(n, Node::Table(_)))
             .count();
@@ -3902,6 +3439,128 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    /// A 2×2 PNG.
+    fn tiny_png() -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([200, 30, 30]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encodes");
+        out.into_inner()
+    }
+
+    /// The Markdown of a flat-XML document of `format` holding `body`
+    /// (`<office:text>…`, `<office:spreadsheet>…`).
+    fn markdown_of(format: crate::InputFormat, body: &str) -> String {
+        let xml = format!(
+            r#"<office:document xmlns:office="urn:o" xmlns:text="x" xmlns:table="t"
+              xmlns:draw="d" xmlns:xlink="l" xmlns:dc="dc" xmlns:style="s"
+              xmlns:presentation="p"><office:body>{body}</office:body></office:document>"#
+        );
+        let source = crate::SourceDocument::from_bytes("t", format, xml.into_bytes());
+        convert_odf(&source, &ImagePolicy::default(), None, None)
+            .expect("converts")
+            .export_to_markdown()
+            .trim()
+            .to_string()
+    }
+
+    /// What the flat walk's tests called: a text body's tree, lowered to
+    /// nodes — the one walk there is.
+    fn walk_text(text: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
+        let comments = annotations(text);
+        let built = crate::backend::odf_tree::build_text(text, styles, &comments, &[]);
+        doc.tree = Some(built.tree);
+        crate::backend::lower::lower_tree(doc, docling_core::tree::TreeFlavor::Office);
+    }
+
+    /// #1426: what the conversion says where the flat walk, which built the
+    /// nodes until then, said something else — the tree's reading, which is
+    /// docling's — and two things the tree itself read wrong.
+    #[test]
+    fn what_the_tree_says_where_the_flat_walk_differed() {
+        use crate::InputFormat::{Ods, Odt};
+        let cell = |t: &str| {
+            format!(
+                r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#
+            )
+        };
+        let sheet = |rows: &str| {
+            format!(
+                r#"<office:spreadsheet><table:table table:name="S">{rows}</table:table></office:spreadsheet>"#
+            )
+        };
+        // A merged cell's text stands in every position it covers, as in
+        // docling's Markdown of a spreadsheet; the flat walk left the
+        // covered positions empty.
+        let merged = sheet(&format!(
+            r#"<table:table-row><table:table-cell table:number-columns-spanned="2"
+               office:value-type="string"><text:p>Head</text:p></table:table-cell>
+               <table:covered-table-cell/></table:table-row>
+               <table:table-row>{}{}</table:table-row>"#,
+            cell("a"),
+            cell("b")
+        ));
+        let one = markdown_of(Ods, &merged);
+        assert!(one.starts_with("| Head   | Head   |"), "{one}");
+        // A cell's text is trimmed, as docling's `_clean_odf_text_lines`
+        // has it; the flat walk kept the trailing space.
+        let one = markdown_of(
+            Ods,
+            &sheet(&format!(
+                "<table:table-row>{}{}</table:table-row>",
+                cell("first "),
+                cell("second")
+            )),
+        );
+        assert!(one.starts_with("| first   | second   |"), "{one}");
+        // A list item's line breaks are kept (docling's `\n` in the item's
+        // text, a hard break in Markdown); the flat walk made them spaces.
+        let breaks = r#"<office:text><text:list><text:list-item><text:p>Symptoms:<text:line-break/>Fever<text:line-break/>Cough</text:p></text:list-item></text:list></office:text>"#;
+        let one = markdown_of(Odt, breaks);
+        assert_eq!(one, "- Symptoms:  \nFever  \nCough");
+
+        // The tree, fixed (both deliberate divergences from upstream's
+        // spreadsheet backend, see `odf_tree::build_spreadsheet`).
+        let json = |body: &str| -> serde_json::Value {
+            let xml = format!(
+                r#"<office:document xmlns:office="urn:o" xmlns:text="x" xmlns:table="t"
+                  xmlns:dc="dc"><office:body>{body}</office:body></office:document>"#
+            );
+            let source = crate::SourceDocument::from_bytes("t", Ods, xml.into_bytes());
+            let doc = OdfBackend.convert(&source).expect("converts");
+            serde_json::from_str(&doc.export_to_json()).expect("json")
+        };
+        // A cell's comment is not the cell's text: a comment thread.
+        let v = json(&sheet(
+            r#"<table:table-row><table:table-cell office:value-type="string">
+               <office:annotation><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:05</dc:date>
+               <text:p>Why?</text:p></office:annotation><text:p>Python</text:p>
+               </table:table-cell></table:table-row>"#,
+        ));
+        assert_eq!(v["tables"][0]["data"]["table_cells"][0]["text"], "Python");
+        let comment = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["label"] == "comment_section")
+            .expect("the comment's thread");
+        assert_eq!(comment["content_layer"], "notes");
+        assert_eq!(
+            v["texts"][0]["text"],
+            "[author: Ann, time: 2026-01-02T03:04:05]: Why?"
+        );
+        // A merged range nobody wrote in is not a table of empty cells.
+        let v = json(&sheet(&format!(
+            r#"<table:table-row><table:table-cell/><table:table-cell/>
+               <table:table-cell table:number-columns-spanned="3"/>
+               <table:covered-table-cell table:number-columns-repeated="2"/></table:table-row>
+               <table:table-row>{}</table:table-row>"#,
+            cell("data")
+        )));
+        assert_eq!(v["tables"].as_array().map(Vec::len), Some(1));
+        assert_eq!(v["tables"][0]["data"]["table_cells"][0]["text"], "data");
     }
 
     fn odt_markdown(body: &str) -> String {
@@ -4005,10 +3664,11 @@ mod tests {
         // An http(s) reference is a fetch — off by default, so no picture.
         assert_eq!(odt_markdown(&frame("https://example.com/x.png")), "");
         // An embedded part is a picture, as before.
+        let png = tiny_png();
         let source = crate::SourceDocument::from_bytes(
             "t.odt",
             crate::InputFormat::Odt,
-            odt_bytes(&frame("Pictures/1.png"), &[("Pictures/1.png", b"\x89PNG")]),
+            odt_bytes(&frame("Pictures/1.png"), &[("Pictures/1.png", &png)]),
         );
         let md = OdfBackend.convert(&source).unwrap().export_to_markdown();
         assert_eq!(md.trim(), "<!-- image -->");
@@ -4163,7 +3823,7 @@ mod tests {
             doc.export_to_markdown(),
             "Intro.\n\nContents\n\nChapter One\t1\n\n## Chapter One\n\n| Cell   |\n|--------|\n\nOutro.\n"
         );
-        assert!(doc.nodes.iter().any(|n| matches!(
+        assert!(doc.nodes().iter().any(|n| matches!(
             n,
             Node::Furniture {
                 layer: docling_core::ContentLayer::Invisible,
@@ -4251,108 +3911,6 @@ mod tests {
         );
     }
 
-    /// #829 (docling#4436): a comment's author, date, initials and text
-    /// stay out of the annotated heading, paragraph and list item; each
-    /// becomes a notes-layer `comment_section` with docling's note text,
-    /// a reply joining its parent's thread, and the annotated node carries
-    /// the back-references.
-    #[test]
-    fn annotations_are_notes_not_body_text() {
-        let xml = r#"<root xmlns:text="x" xmlns:office="o" xmlns:dc="d" xmlns:loext="l">
-            <text:h text:outline-level="1">Budget<office:annotation office:name="c1"><dc:creator>Alpha</dc:creator><dc:date>2026-01-15T10:00:00</dc:date><loext:sender-initials>RA</loext:sender-initials><text:p>Rename</text:p></office:annotation></text:h>
-            <text:p>Total is <office:annotation office:name="c2"><dc:creator>Alpha</dc:creator><text:p>Verify</text:p><text:p>twice</text:p></office:annotation>500 EUR.<office:annotation-end office:name="c2"/></text:p>
-            <text:p>Reply first: <office:annotation loext:parent-name="c1"><dc:creator>Bravo</dc:creator><dc:date>2026-01-16T09:00:00</dc:date><text:p>Agreed</text:p></office:annotation>text.</text:p>
-            <text:list><text:list-item><text:p>Item<office:annotation><text:p>Bare</text:p></office:annotation></text:p></text:list-item></text:list></root>"#;
-        let dom = Document::parse(xml).unwrap();
-        let comments = annotations(dom.root_element());
-        assert_eq!(
-            comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
-            [
-                "[author: Alpha (RA), time: 2026-01-15T10:00:00]: Rename",
-                "[author: Alpha]: Verify\ntwice",
-                "[author: Bravo, time: 2026-01-16T09:00:00]: Agreed",
-                "Bare",
-            ]
-        );
-        assert_eq!(comment_threads(&comments), [vec![0, 2], vec![1], vec![3]]);
-        let mut styles = parse_styles(&dom, None);
-        styles.comment_slots = comment_slots(&comments);
-        let mut doc = DoclingDocument::new("s");
-        walk_text(dom.root_element(), &styles, &mut doc);
-        push_comment_sections(&comments, &mut doc);
-        assert_eq!(
-            doc.export_to_markdown(),
-            "## Budget\n\nTotal is 500 EUR.\n\nReply first: text.\n\n- Item\n"
-        );
-        let wrapped: Vec<Vec<usize>> = doc
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Node::Commented { comments, .. } => Some(comments.clone()),
-                _ => None,
-            })
-            .collect();
-        // Slots are positions in thread order: c1 0, its reply 1, c2 2, Bare 3.
-        assert_eq!(wrapped, [vec![0], vec![2], vec![1], vec![3]]);
-        let sections: Vec<(String, String)> = doc
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Node::CommentSection { name, text, .. } => Some((name.clone(), text.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sections.len(), 4);
-        assert_eq!(sections[0].0, "comment-1");
-        assert_eq!(sections[1].0, "comment-1");
-        assert_eq!(sections[2].0, "comment-2");
-        assert_eq!(sections[3].0, "comment-3");
-        assert!(sections[1].1.ends_with("Agreed"));
-    }
-
-    /// #830: the master pages' headers and footers are furniture after the
-    /// body — their paragraphs and tables walked as blocks, headers before
-    /// footers — out of the Markdown; a hidden variant and an empty one
-    /// are not.
-    #[test]
-    fn master_page_headers_and_footers_are_furniture() {
-        let xml = r#"<office:document xmlns:office="o" xmlns:text="x" xmlns:style="s" xmlns:table="t">
-            <office:master-styles>
-              <style:master-page style:name="Standard">
-                <style:header><text:p>Head <text:page-number>1</text:page-number></text:p>
-                  <table:table><table:table-row><table:table-cell><text:p>Version</text:p></table:table-cell></table:table-row></table:table>
-                </style:header>
-                <style:header-left style:display="false"><text:p>Unused</text:p></style:header-left>
-                <style:footer><text:p>Foot</text:p></style:footer>
-              </style:master-page>
-              <style:master-page style:name="Endnote"><style:header/><style:footer><text:p> </text:p></style:footer></style:master-page>
-            </office:master-styles>
-            <office:body><office:text><text:p>Body.</text:p></office:text></office:body></office:document>"#;
-        let dom = Document::parse(xml).unwrap();
-        let parts = master_page_parts(&dom, None);
-        assert_eq!(
-            parts.iter().map(|p| p.footer).collect::<Vec<_>>(),
-            [false, true]
-        );
-        let styles = parse_styles(&dom, None);
-        let mut doc = DoclingDocument::new("s");
-        push_master_page_furniture(&parts, &styles, &mut doc);
-        let furniture: Vec<String> = doc
-            .nodes
-            .iter()
-            .map(|n| match n {
-                Node::Furniture { inner, .. } => match &**inner {
-                    Node::Paragraph { text } => text.clone(),
-                    Node::Table(t) => format!("table {}", t.rows[0].join("|")),
-                    other => format!("{other:?}"),
-                },
-                other => format!("body {other:?}"),
-            })
-            .collect();
-        assert_eq!(furniture, ["Head 1", "table Version", "Foot"]);
-        assert_eq!(doc.export_to_markdown(), "");
-    }
-
     /// #831: a `<draw:text-box>`'s paragraphs, list and table are blocks
     /// after the anchoring paragraph, not its text; a paragraph that only
     /// anchors a box still yields the box; a box inside a box walks with
@@ -4421,97 +3979,6 @@ mod tests {
         assert_eq!(odf_marker(2, None), "2.");
     }
 
-    #[test]
-    fn ods_sheet_splits_into_regions() {
-        // A title cell (isolated by an empty row) and a 2×2 data block become two
-        // separate tables (strict gap-tolerance flood fill).
-        let xml = r#"<root xmlns:table="t" xmlns:text="x">
-          <table:table>
-            <table:table-row><table:table-cell/>
-              <table:table-cell><text:p>Title</text:p></table:table-cell></table:table-row>
-            <table:table-row><table:table-cell/></table:table-row>
-            <table:table-row><table:table-cell/>
-              <table:table-cell><text:p>H1</text:p></table:table-cell>
-              <table:table-cell><text:p>H2</text:p></table:table-cell></table:table-row>
-            <table:table-row><table:table-cell/>
-              <table:table-cell><text:p>1</text:p></table:table-cell>
-              <table:table-cell><text:p>2</text:p></table:table-cell></table:table-row>
-          </table:table></root>"#;
-        let dom = Document::parse(xml).unwrap();
-        let table = dom.descendants().find(|n| n.has_tag_name("table")).unwrap();
-        let mut doc = DoclingDocument::new("t");
-        add_ods_sheet(
-            table,
-            &parse_styles(&dom, None),
-            &mut doc,
-            &Repeats::default(),
-        );
-        let tables: Vec<&Table> = doc
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Node::Table(t) => Some(t),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(tables.len(), 2, "title singleton + data region");
-        assert_eq!(tables[0].rows, vec![vec!["Title".to_string()]]);
-        assert_eq!(tables[1].rows.len(), 2, "header + one data row");
-        assert_eq!(tables[1].rows[0], vec!["H1".to_string(), "H2".to_string()]);
-    }
-
-    /// docling#5485 (#1172, `test_ods_repeated_content_is_limited`): a cell
-    /// `A` repeated 10,000,000 times — along a row or down a column — then
-    /// `end`, with a repeat budget of 100: one table of 101 `A`s and `end`
-    /// beside them. Each repeat was capped at 1024 copies and the index still
-    /// advanced by ten million, so `end` became a table of its own; a
-    /// trailing empty repeat costs nothing.
-    #[test]
-    fn repeated_content_is_limited() {
-        for rows in [true, false] {
-            let a = r#"<table:table-cell><text:p>A</text:p></table:table-cell>"#;
-            let end = r#"<table:table-cell><text:p>end</text:p></table:table-cell>"#;
-            let pad = r#"<table:table-cell table:number-columns-repeated="1000000000"/>"#;
-            let body = if rows {
-                format!(
-                    r#"<table:table-row table:number-rows-repeated="10000000">{a}{pad}</table:table-row><table:table-row>{end}</table:table-row><table:table-row table:number-rows-repeated="1048000"><table:table-cell/></table:table-row>"#
-                )
-            } else {
-                format!(
-                    r#"<table:table-row><table:table-cell table:number-columns-repeated="10000000"><text:p>A</text:p></table:table-cell>{end}{pad}</table:table-row>"#
-                )
-            };
-            let xml = format!(
-                r#"<root xmlns:table="t" xmlns:text="x"><table:table>{body}</table:table></root>"#
-            );
-            let dom = Document::parse(&xml).unwrap();
-            let table = dom.descendants().find(|n| n.has_tag_name("table")).unwrap();
-            let mut remaining = 100;
-            let (repeats, removed) = fit_repeats(table, &mut remaining);
-            assert_eq!(removed, 10_000_000 - 101, "rows: {rows}");
-            let mut doc = DoclingDocument::new("t");
-            add_ods_sheet(table, &parse_styles(&dom, None), &mut doc, &repeats);
-            let tables: Vec<&Table> = doc
-                .nodes
-                .iter()
-                .filter_map(|n| match n {
-                    Node::Table(t) => Some(t),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(tables.len(), 1, "rows: {rows}");
-            let cells: Vec<&str> = tables[0]
-                .rows
-                .iter()
-                .flatten()
-                .map(String::as_str)
-                .collect();
-            let mut want = vec!["A"; 101];
-            want.push("end");
-            assert_eq!(cells, want, "rows: {rows}");
-        }
-    }
-
     /// An ODT table's trailing empty cell repeated 10^9 times sized a dense
     /// 24 GB grid (#1172); it is dropped, as the spreadsheet's are.
     #[test]
@@ -4520,55 +3987,6 @@ mod tests {
             r#"<table:table xmlns:table="t" xmlns:text="x"><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell table:number-columns-repeated="1000000000"/></table:table-row><table:table-row><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table>"#,
         );
         assert_eq!(t.rows, [["A"], ["B"]]);
-    }
-
-    /// docling#4992: a blank merged row spanning the sheet only separates
-    /// the tables above and below it; a value in its row makes it part of
-    /// one table again.
-    #[test]
-    fn blank_merged_separator_row_splits_tables() {
-        let shapes = |note: &str| {
-            let cell = |t: &str| {
-                if t.is_empty() {
-                    "<table:table-cell/>".to_string()
-                } else {
-                    format!("<table:table-cell><text:p>{t}</text:p></table:table-cell>")
-                }
-            };
-            let row = |cells: &[&str]| {
-                format!(
-                    "<table:table-row>{}</table:table-row>",
-                    cells.iter().map(|t| cell(t)).collect::<String>()
-                )
-            };
-            let xml = format!(
-                r#"<root xmlns:table="t" xmlns:text="x"><table:table>{}{}{}<table:table-row><table:table-cell table:number-columns-spanned="3"/><table:covered-table-cell/><table:covered-table-cell/>{}</table:table-row>{}{}</table:table></root>"#,
-                row(&["", "2025", "2026"]),
-                row(&["GDP", "1.5", "2"]),
-                row(&["CPI", "3.1", "2.9"]),
-                cell(note),
-                row(&["", "Q1", "Q2"]),
-                row(&["Profits", "384", "276.9"]),
-            );
-            let dom = Document::parse(&xml).unwrap();
-            let table = dom.descendants().find(|n| n.has_tag_name("table")).unwrap();
-            let mut doc = DoclingDocument::new("t");
-            add_ods_sheet(
-                table,
-                &parse_styles(&dom, None),
-                &mut doc,
-                &Repeats::default(),
-            );
-            doc.nodes
-                .iter()
-                .filter_map(|n| match n {
-                    Node::Table(t) => Some((t.rows.len(), t.rows[0].len())),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(shapes(""), [(3, 3), (2, 3)]);
-        assert_eq!(shapes("note"), [(6, 4)]);
     }
 
     #[test]
@@ -4600,7 +4018,7 @@ mod tests {
         let mut doc = DoclingDocument::new("t");
         walk_text(body, &styles, &mut doc);
         let items: Vec<(u64, u8, &str)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::ListItem {
@@ -4617,7 +4035,8 @@ mod tests {
             vec![
                 (1, 0, "one"),
                 (2, 0, "two"),
-                (0, 1, "bullet"),
+                // A bullet's number is its position in its own list.
+                (1, 1, "bullet"),
                 (3, 0, "three"),
             ]
         );
@@ -4843,113 +4262,6 @@ mod tests {
                 ("text", " grows."),
                 ("formula", "\\frac{a}{b}"),
             ]
-        );
-    }
-
-    /// #1386: a formula object placed on a slide is a formula.
-    #[test]
-    fn slide_math_object_is_a_formula() {
-        let xml = r#"<root xmlns:draw="d"><draw:frame><draw:object><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>π</mi><mi>r</mi></math></draw:object></draw:frame></root>"#;
-        let dom = Document::parse(xml).unwrap();
-        let styles = parse_styles(&dom, None);
-        let mut doc = DoclingDocument::new("s");
-        let frame = dom.descendants().find(|n| n.has_tag_name("frame")).unwrap();
-        walk_slide_frame(frame, &styles, &mut doc, false);
-        assert!(
-            matches!(&doc.nodes[..], [Node::Formula { latex, .. }] if latex == "\\pi r"),
-            "{:?}",
-            doc.nodes
-        );
-    }
-
-    /// Flat ODF embeds chart objects inline: the `<draw:object>` wraps a whole
-    /// chart document whose data table renders as the chart's grid — and the
-    /// hrefless SVM preview image next to it stays out.
-    #[test]
-    fn flat_inline_chart_object_renders_as_chart() {
-        let xml = r#"<root xmlns:draw="d" xmlns:chart="c" xmlns:table="t" xmlns:text="x" xmlns:office="o">
-          <draw:frame><draw:object>
-            <office:document>
-              <chart:chart chart:class="chart:bar">
-                <table:table>
-                  <table:table-row>
-                    <table:table-cell office:value-type="string"><text:p>Row 1</text:p></table:table-cell>
-                    <table:table-cell office:value-type="float"><text:p>9.1</text:p></table:table-cell>
-                  </table:table-row>
-                </table:table>
-              </chart:chart>
-            </office:document>
-          </draw:object>
-          <draw:image><office:binary-data>VkNMTVRGAQAx</office:binary-data></draw:image>
-          </draw:frame></root>"#;
-        let dom = Document::parse(xml).unwrap();
-        let styles = parse_styles(&dom, None);
-        let mut doc = DoclingDocument::new("c");
-        let frame = dom.descendants().find(|n| n.has_tag_name("frame")).unwrap();
-        walk_slide_frame(frame, &styles, &mut doc, false);
-        let charts: Vec<_> = doc
-            .nodes
-            .iter()
-            .filter(|n| matches!(n, Node::Chart { .. }))
-            .collect();
-        assert_eq!(charts.len(), 1, "inline object renders as one chart");
-        assert!(
-            matches!(charts[0], Node::Chart { kind, .. } if kind == "bar_chart"),
-            "chart:class maps"
-        );
-        assert!(
-            !doc.nodes.iter().any(|n| matches!(n, Node::Picture { .. })),
-            "SVM preview is not a picture"
-        );
-        assert!(
-            !doc.nodes.iter().any(|n| matches!(n, Node::Table(_))),
-            "the chart's data table is not doubled as a standalone table"
-        );
-    }
-
-    /// docling#4463 / #4529: an embedded chart's own `chart:title` is its
-    /// caption — the first one that is not blank, never a `dc:title` — and a
-    /// chart without one gets none.
-    #[test]
-    fn a_charts_own_title_is_its_caption() {
-        let chart = |title: &str| {
-            format!(
-                r#"<root xmlns:draw="d" xmlns:chart="c" xmlns:table="t" xmlns:text="x" xmlns:office="o" xmlns:dc="m">
-              <draw:frame><draw:object><office:document>
-                <office:meta><dc:title>File title</dc:title></office:meta>
-                <chart:chart chart:class="chart:line">{title}
-                  <table:table><table:table-row>
-                    <table:table-cell office:value-type="string"><text:p>Q1</text:p></table:table-cell>
-                    <table:table-cell office:value-type="float"><text:p>10</text:p></table:table-cell>
-                  </table:table-row></table:table>
-                </chart:chart>
-              </office:document></draw:object></draw:frame></root>"#
-            )
-        };
-        let caption = |title: &str| {
-            let xml = chart(title);
-            let dom = Document::parse(&xml).unwrap();
-            let styles = parse_styles(&dom, None);
-            let mut doc = DoclingDocument::new("c");
-            let frame = dom.descendants().find(|n| n.has_tag_name("frame")).unwrap();
-            walk_slide_frame(frame, &styles, &mut doc, false);
-            match doc.nodes.as_slice() {
-                [Node::Chart { caption, .. }] => caption.clone(),
-                other => panic!("{other:?}"),
-            }
-        };
-        assert_eq!(
-            caption("<chart:title><text:p> Sales per quarter </text:p></chart:title>"),
-            Some("Sales per quarter".to_string())
-        );
-        assert_eq!(
-            caption("<chart:title><text:p> </text:p></chart:title><chart:title><text:p>Second</text:p></chart:title>"),
-            Some("Second".to_string())
-        );
-        assert_eq!(
-            caption(""),
-            None,
-            "no title, no caption: not the file's dc:title"
         );
     }
 

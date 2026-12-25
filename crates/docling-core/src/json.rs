@@ -308,7 +308,8 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
         Some(tree) => {
             // The page map still comes from the flat stream's markers (a
             // PPTX slide's EMU size): the tree holds items, not pages.
-            for n in &doc.nodes {
+            // Read without lowering nodes still owed to the tree (#1426).
+            for n in doc.page_marker_nodes() {
                 if let Node::PageInfo {
                     page_no,
                     width,
@@ -323,7 +324,10 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
             // docling-core's `validate_misplaced_list_items` runs on every
             // document it serializes; apply it the same way (keeping the
             // items' children, which docling-core drops — #586).
-            let mut tree = tree.clone();
+            // …with the cell texts edited through `tables_mut` (#1426).
+            let mut tree = doc
+                .tree_with_table_edits()
+                .map_or_else(|| tree.clone(), std::borrow::Cow::into_owned);
             // Schema 1.11.0's inline runs own their whitespace (#997); a
             // backend still building trimmed runs gets the old join back in
             // the runs, as docling-core migrates a pre-1.11 document on load.
@@ -333,7 +337,7 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
             tree.wrap_misplaced_list_items();
             b.write_tree(&tree).into_iter().map(Child::json).collect()
         }
-        None => b.walk_into(&doc.nodes, "#/body"),
+        None => b.walk_into(doc.nodes(), "#/body"),
     };
     b.link_comments();
     b.link_script_runs();
@@ -868,6 +872,79 @@ pub(crate) struct GridPos<'a> {
 /// [`TableData`] of a backend-built tree's table (raw cell text).
 pub(crate) fn raw_table_data(t: &Table) -> TableData {
     table_data_with(t, true)
+}
+
+/// One position of a tree table's grid, as the JSON export writes it
+/// ([`tree_table_grid`]).
+#[doc(hidden)]
+pub struct TreeGridCell {
+    /// The covering cell's anchor: `(row, col)` itself unless a span reaches
+    /// here from the left or from above. `None` where the JSON grid holds
+    /// `null` — a position of a table without first-class cells that no
+    /// cell was derived for.
+    pub anchor: Option<(usize, usize)>,
+    /// docling's empty filler: no cell covers the position.
+    pub filler: bool,
+    pub text: String,
+    pub column_header: bool,
+    pub row_header: bool,
+}
+
+/// A tree table as docling's `TableData` describes it ([`tree_table_grid`]).
+#[doc(hidden)]
+pub struct TreeGrid {
+    /// Row-major: each cell at every position it covers.
+    pub rows: Vec<Vec<TreeGridCell>>,
+    /// The anchors of `table_cells` — the cells a `RichTableCell`'s `ref`
+    /// can sit on.
+    pub anchors: Vec<(usize, usize)>,
+}
+
+/// The grid docling's `TableData` holds for a tree's table — each cell at
+/// every position it covers, an empty filler where none does — without the
+/// JSON around it: what a backend lowering its tree to the flat nodes
+/// (#1426) reads a table from.
+#[doc(hidden)]
+pub fn tree_table_grid(t: &Table) -> TreeGrid {
+    grid_of(raw_table_data(t))
+}
+
+/// [`tree_table_grid`] for a chart picture's data table, whose cell text is
+/// Markdown-flavoured (`meta.tabular_chart.chart_data`: escapes undone,
+/// hard-break markers stripped).
+#[doc(hidden)]
+pub fn chart_table_grid(t: &Table) -> TreeGrid {
+    grid_of(table_data(t))
+}
+
+fn grid_of(data: TableData) -> TreeGrid {
+    let (rows, cols) = data.dims();
+    let rows = (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let slot = data.grid[r * cols + c];
+                    let pos = data.at(r, c);
+                    TreeGridCell {
+                        anchor: (!matches!(slot, GridSlot::Null))
+                            .then_some((pos.start_row, pos.start_col)),
+                        filler: matches!(slot, GridSlot::Filler),
+                        text: pos.text.to_string(),
+                        column_header: pos.column_header,
+                        row_header: pos.row_header,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    TreeGrid {
+        rows,
+        anchors: data
+            .cells
+            .iter()
+            .map(|c| (c.start_row, c.start_col))
+            .collect(),
+    }
 }
 
 impl TableData {
@@ -3781,6 +3858,13 @@ fn ref_value(r: impl Into<String>) -> Value {
     object([("$ref", Value::String(r.into()))])
 }
 
+/// A flat table cell's text as the JSON writes it — the Markdown escaping
+/// and hard breaks of [`crate::Table::rows`] taken off — which is how an
+/// item tree's table keeps its cells in the first place.
+pub(crate) fn plain_cell_text(s: &str) -> String {
+    unescape_text(&crate::markdown::strip_hard_breaks(s))
+}
+
 /// Reverse [`crate`]'s Markdown text escaping (HTML entities + `\_`).
 fn unescape_text(s: &str) -> String {
     s.replace("&lt;", "<")
@@ -4477,9 +4561,13 @@ mod tests {
     /// item inside it carries the layer too.
     #[test]
     fn a_layered_group_stamps_its_whole_subtree() {
-        let doc = DoclingDocument {
-            name: "s".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "s".into(),
+
+                ..DoclingDocument::new("s")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Group {
                     label: "sheet".into(),
                     name: Some("Sheet1".into()),
@@ -4496,8 +4584,8 @@ mod tests {
                         text: "hidden".into(),
                     }],
                 },
-            ],
-            ..DoclingDocument::new("s")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["groups"][0]["label"], "sheet");
@@ -5320,9 +5408,13 @@ mod tests {
     /// item's ref to each target.
     #[test]
     fn a_comment_section_can_be_referenced_by_its_note_text() {
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Commented {
                     comments: vec![0],
                     inner: Box::new(Node::Paragraph {
@@ -5335,8 +5427,8 @@ mod tests {
                     refs_note_text: true,
                     grouped: true,
                 },
-            ],
-            ..DoclingDocument::new("c")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["groups"][0]["name"], "comment-Sheet1-A1");
@@ -5353,10 +5445,14 @@ mod tests {
             refs_note_text: true,
             grouped: true,
         };
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![note("[author: A]: first"), note("[author: B]: reply")],
-            ..DoclingDocument::new("c")
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![note("[author: A]: first"), note("[author: B]: reply")]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["body"]["children"].as_array().unwrap().len(), 1);
@@ -5369,9 +5465,13 @@ mod tests {
     #[test]
     #[cfg(feature = "preserve-order")] // field-order assertions (#970)
     fn comment_sections_link_back_to_their_items() {
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Commented {
                     comments: vec![0],
                     inner: Box::new(Node::Paragraph {
@@ -5387,8 +5487,8 @@ mod tests {
                     refs_note_text: false,
                     grouped: true,
                 },
-            ],
-            ..DoclingDocument::new("c")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         // The group is the comment section; its only child is the notes text.

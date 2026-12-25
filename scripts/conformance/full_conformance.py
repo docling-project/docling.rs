@@ -28,9 +28,11 @@ as upstream's own test passes it, and the inline report under `xbrl/ixbrl/`
 is scored with the instance's taxonomy.
 
 Prints a per-format summary (files upstream converts, Markdown exact,
-Markdown exact after whitespace normalization, JSON identical, upstream
+Markdown exact after whitespace normalization, JSON conforming, upstream
 errors) and every file that is not exact on both, then writes the raw rows to
-`target/full_conformance.json`. Formats upstream cannot convert without the ML
+`target/full_conformance.json`. A JSON conforms when it is docling's (`ok`)
+or holds docling's whole with docling.rs's additions beside it (`ok+`, the
+intersection compared: see `covers`). Formats upstream cannot convert without the ML
 pipeline (PDF, images, audio) or that are docling.rs extensions (`.numbers`,
 `.key`, `.msg`, RTF, …) are skipped; a file upstream itself fails on counts as
 an error, not a miss.
@@ -204,6 +206,33 @@ def drop_documented(doc):
     return doc
 
 
+def covers(ours, want) -> bool:
+    """Whether everything docling's JSON says is in docling.rs's — which may
+    say more: an item docling does not make (a cell comment's thread), a
+    field it leaves empty. The comparison of the *intersection*: a dict
+    covers one whose every key it has, covered; a list covers one that is
+    a subsequence of it, element by element; an empty string or `null` of
+    docling's is covered by anything; any other scalar must be equal.
+    (An addition in the middle of an item bucket renumbers the `$ref`s
+    after it and does not pass — additions go last.)"""
+    if isinstance(want, dict):
+        return isinstance(ours, dict) and all(k in ours and covers(ours[k], v) for k, v in want.items())
+    if isinstance(want, list):
+        if not isinstance(ours, list):
+            return False
+        i = 0
+        for w in want:
+            while i < len(ours) and not covers(ours[i], w):
+                i += 1
+            if i == len(ours):
+                return False
+            i += 1
+        return True
+    if want is None or want == "":
+        return True
+    return ours == want
+
+
 def image_presence(doc):
     for pic in doc.get("pictures", []):
         if pic.get("image") is not None:
@@ -271,8 +300,10 @@ def main() -> None:
                 want = image_presence(strip(ref_json))
                 ours.pop("name", None)
                 want.pop("name", None)
-                json_state = "ok" if ours == want else "DIFF"
-                json_ok += json_state == "ok"
+                # Identical, or docling's JSON whole inside ours with our
+                # additions beside it (`ok+`): both conform.
+                json_state = "ok" if ours == want else "ok+" if covers(ours, want) else "DIFF"
+                json_ok += json_state != "DIFF"
             rows.append((fmt, name, f"md={strict}/{loose}", f"json={json_state}"))
         summary.append((fmt, n, md_exact, md_norm, json_ok, errors))
 

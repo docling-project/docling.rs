@@ -43,7 +43,7 @@
       },
       "children": [],
       "content_layer": "body",
-      "label": "text",
+      "label": "caption",
       "prov": [],
       "orig": "**Table 1:** [Multi-run caption text](https://example.org/caption)",
       "text": "**Table 1:** [Multi-run caption text](https://example.org/caption)"
@@ -85,7 +85,11 @@
       "content_layer": "body",
       "label": "table",
       "prov": [],
-      "captions": [],
+      "captions": [
+        {
+          "$ref": "#/texts/0"
+        }
+      ],
       "references": [],
       "footnotes": [],
       "data": {

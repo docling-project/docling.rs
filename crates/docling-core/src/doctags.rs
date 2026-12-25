@@ -72,12 +72,12 @@ fn parse_pages_inner<'a>(
     let mut budget = Budget::default();
     for page in pages {
         if !first {
-            doc.nodes.push(Node::PageBreak);
+            doc.push(Node::PageBreak);
         }
         first = false;
         let toks = lex(page);
         let mut i = 0;
-        parse_blocks(&toks, &mut i, &mut doc.nodes, 0, &mut budget);
+        parse_blocks(&toks, &mut i, doc.nodes_mut(), 0, &mut budget);
     }
     (doc, budget.exceeded)
 }
@@ -826,7 +826,7 @@ mod tests {
         assert!(!md.contains("Running Title"), "md: {md:?}");
         // Geometry survives as provenance on the table.
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),
@@ -882,7 +882,7 @@ mod tests {
         assert!(md.contains("- [x] Done item"), "md: {md:?}");
         assert!(md.contains("- [ ] Todo item"), "md: {md:?}");
         let items = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::FieldRegion { items } => Some(items),
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn pages_join_with_page_breaks() {
         let doc = parse_pages(["<text>One.</text>", "<text>Two.</text>"]);
-        assert!(matches!(doc.nodes[1], Node::PageBreak));
+        assert!(matches!(doc.nodes()[1], Node::PageBreak));
         let md = doc.export_to_markdown();
         assert!(md.contains("One.") && md.contains("Two."));
     }

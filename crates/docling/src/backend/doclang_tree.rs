@@ -897,7 +897,9 @@ impl Builder<'_> {
             "track" => self.track(el, parent),
             "text" | "caption" | "footnote" | "page_header" | "page_footer" | "code"
             | "formula" | "ldiv" | "bold" | "italic" | "underline" | "strikethrough"
-            | "subscript" | "superscript" | "content" => self.text_like(el, parent),
+            | "subscript" | "superscript" | "content" | "handwriting" | "rtl" => {
+                self.text_like(el, parent)
+            }
             "page_break" => {
                 self.page_no += 1;
                 self.pages = self.pages.max(self.page_no);
@@ -1116,6 +1118,9 @@ impl Builder<'_> {
                 }
                 if let Some((cb, _)) = checkbox {
                     label = checkbox_label(cb);
+                } else if name == "handwriting" {
+                    // A handwritten run of a line is an item of its own.
+                    label = "handwritten_text";
                 } else if name == "text"
                     && element_children
                         .iter()

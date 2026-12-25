@@ -1418,7 +1418,7 @@ impl<'a> Redactor<'a> {
 
     /// The whole document: nodes, tree, links, page renders.
     pub fn redact_document(&mut self, doc: &mut DoclingDocument) {
-        self.redact_nodes(&mut doc.nodes);
+        self.redact_nodes(doc.nodes_mut());
         if let Some(tree) = doc.tree.as_mut() {
             self.redact_tree(tree);
         }
@@ -1878,19 +1878,19 @@ mod tests {
         };
         let d = detector(&opts);
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![
+        doc.set_nodes(vec![
             track(1234.5, 1240.8, "Shakespeare on scenery by Oscar Wilde."),
             track(
                 1240.8,
                 1251.25,
                 "Call me on 555-010-0199 or 555-010-0199 again.",
             ),
-        ];
+        ]);
         let report = doc.redact(&opts, &d);
         assert_eq!(report.counts.get("PHONE"), Some(&2));
         assert_eq!(report.total, 2);
         let texts: Vec<(String, String)> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Track { cue, inner, .. } => match inner.as_ref() {
@@ -2055,9 +2055,9 @@ mod tests {
         }
         assert_eq!(doc.name, "file.docx", "the file name is not touched");
         assert!(doc.page_images.is_empty());
-        assert!(matches!(&doc.nodes[3], Node::Picture { image: None, .. }));
+        assert!(matches!(&doc.nodes()[3], Node::Picture { image: None, .. }));
         // The LaTeX stays: it is a rendering, not extracted text.
-        assert!(matches!(&doc.nodes[4], Node::Formula { latex, .. } if latex == "x@y.com"));
+        assert!(matches!(&doc.nodes()[4], Node::Formula { latex, .. } if latex == "x@y.com"));
 
         // `Keep` leaves the images.
         let mut doc2 = DoclingDocument::new("t");

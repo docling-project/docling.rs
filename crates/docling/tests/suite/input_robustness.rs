@@ -222,14 +222,19 @@ fn a_link_target_with_no_scheme_before_its_colon_converts() {
             "Markdown, {target:?}"
         );
 
+        // An HTML link prints the item tree's `hyperlink` — docling's
+        // reading of the target, a path through `pathlib.Path`, which drops
+        // a trailing slash (`:/` is `:`), as Python docling's Markdown has
+        // it (#1426: the nodes are lowered from the tree).
         let html = convert(
             "link.html",
             InputFormat::Html,
             format!(r#"<p>See <a href="{target}">label</a>.</p>"#).as_bytes(),
         )
         .export_to_markdown();
+        let read = target.strip_suffix('/').unwrap_or(target);
         assert!(
-            html.contains(&format!("[label]({target})")),
+            html.contains(&format!("[label]({read})")),
             "HTML, {target:?}: {html}"
         );
 

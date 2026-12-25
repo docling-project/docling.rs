@@ -456,7 +456,7 @@ fn in_memory_source_names_its_local_location() {
         }
         .convert(&src)
         .unwrap();
-        doc.nodes.iter().find_map(|n| match n {
+        doc.nodes().iter().find_map(|n| match n {
             docling_core::Node::Picture { image, .. } => Some(image.is_some()),
             _ => None,
         })

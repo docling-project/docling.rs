@@ -500,7 +500,7 @@ mod tests {
     fn handles_quoted_comma() {
         // The quoted field keeps its embedded comma instead of splitting.
         let doc = convert(b"a,b\n1,\"Lozano, Dr\"\n");
-        let Node::Table(table) = &doc.nodes[0] else {
+        let Node::Table(table) = &doc.nodes()[0] else {
             panic!("expected a table");
         };
         assert_eq!(
@@ -550,7 +550,7 @@ mod tests {
             ),
         ] {
             let doc = convert(csv.as_bytes());
-            let Node::Table(t) = &doc.nodes[0] else {
+            let Node::Table(t) = &doc.nodes()[0] else {
                 panic!("no table for {csv:?}");
             };
             let cells: Vec<&str> = t.rows.iter().flatten().map(String::as_str).collect();
@@ -566,18 +566,18 @@ mod tests {
     #[test]
     fn excel_sep_line_edges() {
         let doc = convert(b"sep=;\n\"a;b\";c\n1;2\n");
-        let Node::Table(t) = &doc.nodes[0] else {
+        let Node::Table(t) = &doc.nodes()[0] else {
             panic!()
         };
         assert_eq!(t.rows[0], ["a;b", "c"]);
         let doc = convert(b"sep=;;\nx;y\n");
-        let Node::Table(t) = &doc.nodes[0] else {
+        let Node::Table(t) = &doc.nodes()[0] else {
             panic!()
         };
         assert_eq!(t.rows[0], ["sep=", "", ""]);
         let rows = |csv: &str| -> Vec<Vec<String>> {
             let doc = convert(csv.as_bytes());
-            let Node::Table(t) = &doc.nodes[0] else {
+            let Node::Table(t) = &doc.nodes()[0] else {
                 panic!("{csv:?}")
             };
             t.rows.clone()
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn sniffs_semicolon_delimiter() {
         let doc = convert(b"a;b;c\n1;2;3\n");
-        let Node::Table(table) = &doc.nodes[0] else {
+        let Node::Table(table) = &doc.nodes()[0] else {
             panic!("expected a table");
         };
         assert_eq!(table.rows[0], vec!["a", "b", "c"]);

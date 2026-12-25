@@ -19,7 +19,7 @@ fn convert(source: SourceDocument) -> docling::ConversionResult {
 }
 
 fn headings(doc: &docling_core::DoclingDocument) -> Vec<(u8, String)> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Heading { level, text } => Some((*level, text.clone())),

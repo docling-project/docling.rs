@@ -485,7 +485,7 @@ pub fn convert_text_layer_pages_opts(
             assemble::assemble_text_layer_page(&page, regions, &table_rows, &enrich_out, None);
         assemble::float_running_head(&mut nodes, &page.cells);
         assemble::stamp_page_no(&mut nodes, i + 1);
-        doc.nodes.extend(nodes);
+        doc.nodes_mut().extend(nodes);
         doc.links.extend(links);
     }
     // A vestigial layer (a few typed-in form fields over scanned pages) is not
@@ -502,10 +502,10 @@ pub fn convert_text_layer_pages_opts(
             )));
         }
     }
-    assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::Lines);
+    assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::Lines);
     // Grown a page at a time, the node vector can be up to half spare
     // capacity — hundreds of MB on a long document, held for its lifetime.
-    doc.nodes.shrink_to_fit();
+    doc.nodes_mut().shrink_to_fit();
     Ok(doc)
 }
 
@@ -4206,7 +4206,7 @@ impl Pipeline {
                 if let Some(img) = page_image_under(images, n, &page) {
                     doc.page_images.insert(n + 1, img);
                 }
-                doc.nodes.extend(nodes);
+                doc.nodes_mut().extend(nodes);
                 doc.links.extend(links);
                 confs.insert(n + 1, conf);
                 done += 1;
@@ -4220,9 +4220,9 @@ impl Pipeline {
                 Ok(())
             },
         )?;
-        assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::Lines);
-        self.apply_heading_hierarchy(&mut doc.nodes, Some(bytes));
-        self.apply_script_positions(&mut doc.nodes, bytes);
+        assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::Lines);
+        self.apply_heading_hierarchy(doc.nodes_mut(), Some(bytes));
+        self.apply_script_positions(doc.nodes_mut(), bytes);
         doc.confidence = Some(docling_core::ConfidenceReport::from_pages(confs));
         Ok((doc, done, timed_out))
     }
@@ -4264,7 +4264,7 @@ impl Pipeline {
                 if let Some(img) = page_image {
                     doc.page_images.insert(n + 1, img);
                 }
-                doc.nodes.extend(nodes);
+                doc.nodes_mut().extend(nodes);
                 doc.links.extend(links);
                 confs.insert(n + 1, conf);
                 ocr_cells_by_page.insert(n + 1, ocr_cells);
@@ -4279,9 +4279,9 @@ impl Pipeline {
                 Ok(())
             },
         )?;
-        assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::AcrossPages);
-        self.apply_heading_hierarchy(&mut doc.nodes, Some(bytes));
-        self.apply_script_positions(&mut doc.nodes, bytes);
+        assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::AcrossPages);
+        self.apply_heading_hierarchy(doc.nodes_mut(), Some(bytes));
+        self.apply_script_positions(doc.nodes_mut(), bytes);
         doc.confidence = Some(confidence_report(confs, ocr_cells_by_page, &layer));
         Ok((doc, done, timed_out))
     }
@@ -4490,14 +4490,14 @@ impl Pipeline {
             if let Some(img) = page_image {
                 doc.page_images.insert(idx + 1, img);
             }
-            doc.nodes.extend(nodes);
+            doc.nodes_mut().extend(nodes);
             doc.links.extend(links);
             confs.insert(idx + 1, conf);
             ocr_cells_by_page.insert(idx + 1, ocr_cells);
         }
-        assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::AcrossPages);
-        self.apply_heading_hierarchy(&mut doc.nodes, Some(bytes));
-        self.apply_script_positions(&mut doc.nodes, bytes);
+        assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::AcrossPages);
+        self.apply_heading_hierarchy(doc.nodes_mut(), Some(bytes));
+        self.apply_script_positions(doc.nodes_mut(), bytes);
         doc.confidence = Some(confidence_report(confs, ocr_cells_by_page, &layer));
         let timed_out = timed_out.load(std::sync::atomic::Ordering::Relaxed);
         Ok((doc, done, timed_out))
@@ -4960,7 +4960,7 @@ impl Pipeline {
             if let Some(img) = page_image {
                 doc.page_images.insert(page_no, img);
             }
-            doc.nodes.extend(nodes);
+            doc.nodes_mut().extend(nodes);
             doc.links.extend(links);
             confs.insert(page_no, conf);
             ocr_cells_by_page.insert(page_no, ocr_cells);
@@ -4972,11 +4972,11 @@ impl Pipeline {
                 });
             }
         }
-        assemble::merge_continuations(&mut doc.nodes, assemble::Continuations::AcrossPages);
+        assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::AcrossPages);
         // No PDF behind these pages (images, METS): the heading-hierarchy
         // stage degrades to the numbering signal — exactly docling without
         // an outline or parsed pages.
-        self.apply_heading_hierarchy(&mut doc.nodes, None);
+        self.apply_heading_hierarchy(doc.nodes_mut(), None);
         doc.confidence = Some(confidence_report(
             confs,
             ocr_cells_by_page,
@@ -5308,7 +5308,7 @@ mod unreadable_tests {
         .unwrap();
         assert!(!super::convert_text_layer(&real, "multi_page.pdf")
             .unwrap()
-            .nodes
+            .nodes()
             .is_empty());
     }
 
@@ -5418,7 +5418,7 @@ mod text_layer_auto_tests {
         let mut auto = super::Pipeline::new().unwrap().text_layer_auto(true);
         let a = only.convert(&bytes, None, "multi_page.pdf").unwrap();
         let b = auto.convert(&bytes, None, "multi_page.pdf").unwrap();
-        assert!(!a.nodes.is_empty());
+        assert!(!a.nodes().is_empty());
         assert_eq!(a.export_to_markdown(), b.export_to_markdown());
         assert_eq!(a.confidence, b.confidence);
         let streamed = |p: &mut super::Pipeline| {

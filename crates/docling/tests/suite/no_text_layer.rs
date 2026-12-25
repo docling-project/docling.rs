@@ -62,7 +62,7 @@ fn image_only_and_blank_pdfs_are_the_typed_error() {
         ("blank", blank_pdf()),
     ] {
         let err = match convert(bytes) {
-            Ok(r) => panic!("{name}: {:?}", r.document.nodes),
+            Ok(r) => panic!("{name}: {:?}", r.document.nodes()),
             Err(e) => e,
         };
         assert!(err.no_text_layer().is_some(), "{name}: {err}");
@@ -81,7 +81,7 @@ fn image_only_and_blank_pdfs_are_the_typed_error() {
 #[test]
 fn text_and_unreadable_pdfs_are_not_it() {
     let ok = convert(fixture("tests/data/pdf/sources/code_and_formula.pdf")).unwrap();
-    assert!(!ok.document.nodes.is_empty());
+    assert!(!ok.document.nodes().is_empty());
     let err = convert(b"%PDF-1.4\n%%EOF".to_vec()).err().unwrap();
     assert!(err.no_text_layer().is_none(), "{err}");
 }

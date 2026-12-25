@@ -3,18 +3,87 @@
 use crate::markdown::{to_markdown, to_markdown_images};
 use crate::ImageMode;
 
+/// Builds a document's flat nodes from its item tree: the tree, and the
+/// page list (the [`Node::PageInfo`] markers the backend left).
+pub type NodeLowering = fn(&crate::tree::ItemTree, &[Node]) -> Vec<Node>;
+
+/// A document's flat nodes: held, or owed to the item tree. Opaque — read
+/// and changed through [`DoclingDocument::nodes`] and its siblings.
+#[derive(Debug, Clone, Default)]
+pub struct NodeStore {
+    /// The nodes — or, while `lower` is owed, the page list it reads.
+    held: Vec<Node>,
+    /// The lowering owed, until the nodes are changed.
+    lower: Option<NodeLowering>,
+    /// What the owed lowering built, once something read the nodes.
+    lowered: std::sync::OnceLock<Vec<Node>>,
+    /// The converter's finishing pass asked for every table's first-class
+    /// cells ([`DoclingDocument::derive_table_cells`]) while the nodes were
+    /// owed: derived when they are lowered.
+    derive_cells: bool,
+    /// The conversion ran under the Markdown formatting fallback
+    /// ([`crate::fallback::with_fallback`], #1205) — a state of the
+    /// conversion's thread, gone by the time the nodes are lowered, so it
+    /// is taken down here and put back around the lowering.
+    fallback_marks: bool,
+}
+
+impl NodeStore {
+    /// The owed nodes, built: the lowering, then what was asked of the
+    /// nodes while they were owed.
+    fn lower_now(&self, lower: NodeLowering, tree: &crate::tree::ItemTree) -> Vec<Node> {
+        let mut nodes =
+            crate::fallback::with_fallback(self.fallback_marks, || lower(tree, &self.held));
+        if self.derive_cells {
+            derive_cells_in(&mut nodes);
+        }
+        nodes
+    }
+}
+
+/// The top-level tables of a node list, [`Node::Located`] and its sibling
+/// wrappers looked through.
+fn tables_in_mut(nodes: &mut [Node]) -> impl Iterator<Item = &mut Table> {
+    fn unwrap_table(n: &mut Node) -> Option<&mut Table> {
+        match n {
+            Node::Table(t) => Some(t),
+            Node::Located { inner, .. } | Node::Prov { inner, .. } | Node::Track { inner, .. } => {
+                unwrap_table(inner)
+            }
+            _ => None,
+        }
+    }
+    nodes.iter_mut().filter_map(unwrap_table)
+}
+
+/// [`DoclingDocument::derive_table_cells`] over a node list.
+fn derive_cells_in(nodes: &mut [Node]) {
+    for table in tables_in_mut(nodes) {
+        if table.cells.is_none() {
+            table.cells = Some(table.derive_cells());
+        }
+    }
+}
+
 /// The unified, format-agnostic document produced by every backend.
 ///
 /// This is the heart of docling: backends parse their source format into a
 /// `DoclingDocument`, and serializers turn it back into Markdown, HTML, JSON,
 /// etc. Phase 0 uses a flat sequence of [`Node`]s; the production schema will
 /// match docling-core's body-tree-with-references layout.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct DoclingDocument {
     /// Logical document name (usually the input file stem).
     pub name: String,
-    /// Top-level content, in reading order.
-    pub nodes: Vec<Node>,
+    /// Top-level content, in reading order — read through
+    /// [`Self::nodes`] / [`Self::nodes_mut`]. A document whose backend
+    /// built an item tree owes its nodes until something reads them
+    /// (#1426, [`Self::defer_nodes`]): the JSON, HTML, Pandoc and DocLang
+    /// exports read the tree and never ask. The field is public only so
+    /// that `DoclingDocument { name, ..DoclingDocument::new(n) }` keeps
+    /// working outside this module; its type is opaque.
+    #[doc(hidden)]
+    pub node_store: NodeStore,
     /// Default Markdown export mode for [`Self::export_to_markdown`]. `false`
     /// (the default) reproduces docling's legacy output byte-for-byte; `true`
     /// emits cleaner, more conformant Markdown. Set by `DocumentConverter`.
@@ -82,11 +151,15 @@ pub struct DoclingDocument {
     /// result, outside the document schema) — docling-serve surfaces it in
     /// the HTTP response instead.
     pub confidence: Option<crate::confidence::ConfidenceReport>,
-    /// docling's item tree, when the backend built one (the HTML backend
-    /// does): the JSON export serializes it instead of deriving a tree from
-    /// `nodes`, so the JSON carries upstream's exact parent/child structure,
-    /// item numbering, inline groups, formatting and content layers. Every
-    /// other serializer reads `nodes`. See [`crate::tree`].
+    /// docling's item tree, when the backend built one (HTML, DOCX,
+    /// Markdown, ODF, PPTX, AsciiDoc, LaTeX, JATS, USPTO, … do): the JSON
+    /// export serializes it instead of deriving a tree from `nodes`, so the
+    /// JSON carries upstream's exact parent/child structure, item numbering,
+    /// inline groups, formatting and content layers — and HTML and Pandoc,
+    /// built on that JSON, and DocLang ([`crate::doclang_tree`]) read it
+    /// too. Markdown, LaTeX, Typst, plain text and the chunkers read
+    /// `nodes`. Two descriptions of one document can disagree; #1426 is
+    /// about making this one the source of the other. See [`crate::tree`].
     pub tree: Option<crate::tree::ItemTree>,
     /// Rendered page images by 1-based page number — docling's
     /// `PageItem.image`, filled by the PDF/image pipeline only when page
@@ -108,6 +181,60 @@ pub struct DoclingDocument {
     /// name and media type. `None` unless the converter was asked to keep
     /// it.
     pub archive_source: Option<ArchiveSource>,
+    /// The text grids of the top-level tables as they were when
+    /// [`Self::tables_mut`] was first asked for on a document with an item
+    /// tree — what an edit made through it is told from, so the exports that
+    /// read the tree (JSON, HTML, Pandoc, DocLang, the chunk references)
+    /// show it too (#1426). `None` until then, and always for a document
+    /// without a tree. Not content: no export writes it.
+    #[doc(hidden)]
+    pub table_edit_base: Option<Vec<Vec<Vec<String>>>>,
+}
+
+impl PartialEq for DoclingDocument {
+    /// Field by field, the nodes as [`Self::nodes`] gives them — owed or
+    /// held makes no difference.
+    fn eq(&self, other: &Self) -> bool {
+        // Destructured in full, so a new field cannot be left out.
+        let Self {
+            node_store: _,
+            name,
+            strict_markdown,
+            compact_tables,
+            picture_alt_text,
+            pandoc_citations,
+            inline_run_items,
+            layer_items,
+            metadata,
+            metadata_output,
+            page_break_placeholder,
+            links,
+            confidence,
+            tree,
+            page_images,
+            notices,
+            archive_source,
+            table_edit_base,
+        } = self;
+        self.nodes() == other.nodes()
+            && *name == other.name
+            && *strict_markdown == other.strict_markdown
+            && *compact_tables == other.compact_tables
+            && *picture_alt_text == other.picture_alt_text
+            && *pandoc_citations == other.pandoc_citations
+            && *inline_run_items == other.inline_run_items
+            && *layer_items == other.layer_items
+            && *metadata == other.metadata
+            && *metadata_output == other.metadata_output
+            && *page_break_placeholder == other.page_break_placeholder
+            && *links == other.links
+            && *confidence == other.confidence
+            && *tree == other.tree
+            && *page_images == other.page_images
+            && *notices == other.notices
+            && *archive_source == other.archive_source
+            && *table_edit_base == other.table_edit_base
+    }
 }
 
 /// Something the reader did instead of what it does by default (#912),
@@ -1408,7 +1535,8 @@ impl Table {
     /// the grid. When a first-class cell covers the position, the whole
     /// cell is updated: its record text and every grid position its span
     /// covers, so the repair shows once in Markdown, not once per covered
-    /// column.
+    /// column. A rich cell's blocks ([`Self::cell_blocks`]) go: they held
+    /// the old content, and the exports that render them would keep it.
     pub fn set_cell_text(&mut self, row: usize, col: usize, text: impl Into<String>) -> bool {
         if self.rows.get(row).and_then(|r| r.get(col)).is_none() {
             return false;
@@ -1431,6 +1559,17 @@ impl Table {
             }
         } else {
             self.rows[row][col] = text;
+        }
+        // The cell's block content (a list, several paragraphs, a nested
+        // table — what DocLang, LaTeX and Typst render in place of the flat
+        // text) said the old text: the cell is the plain one of the new.
+        if let Some(blocks) = self
+            .cell_blocks
+            .as_mut()
+            .and_then(|b| b.get_mut(row))
+            .and_then(|r| r.get_mut(col))
+        {
+            blocks.clear();
         }
         true
     }
@@ -1802,7 +1941,7 @@ impl DoclingDocument {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            nodes: Vec::new(),
+            node_store: NodeStore::default(),
             strict_markdown: false,
             compact_tables: false,
             picture_alt_text: false,
@@ -1818,6 +1957,7 @@ impl DoclingDocument {
             page_images: std::collections::BTreeMap::new(),
             notices: Vec::new(),
             archive_source: None,
+            table_edit_base: None,
         }
     }
 
@@ -1837,28 +1977,199 @@ impl DoclingDocument {
                 _ => None,
             }
         }
-        self.nodes.iter().filter_map(unwrap_table)
+        self.nodes().iter().filter_map(unwrap_table)
     }
 
     /// Mutable access to the document's top-level tables, for repair
     /// workflows (#238): locate a cell via [`Table::find_cell_by_bbox`], fix
     /// its text with [`Table::set_cell_text`], then re-export — every
-    /// serializer reads the same grid.
+    /// serializer shows the edit.
+    ///
+    /// These are the flat nodes' tables. A backend that also built an item
+    /// tree (HTML, DOCX, Markdown, ODF, …) has a second copy of each table
+    /// there, which the JSON, HTML, Pandoc and DocLang exports read: a cell
+    /// whose text changes here is written into that copy when one of them
+    /// runs ([`Self::tree_with_table_edits`]), so the edit is not Markdown's
+    /// alone (#1426 — it used to be, silently). What carries over is the
+    /// cell text; an edited rich cell (one holding a list, several
+    /// paragraphs, a picture) becomes the plain cell of that text.
     pub fn tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
-        fn unwrap_table(n: &mut Node) -> Option<&mut Table> {
-            match n {
-                Node::Table(t) => Some(t),
-                Node::Located { inner, .. }
-                | Node::Prov { inner, .. }
-                | Node::Track { inner, .. } => unwrap_table(inner),
-                _ => None,
+        if self.tree.is_some() && self.table_edit_base.is_none() {
+            self.table_edit_base = Some(self.tables().map(|t| t.rows.clone()).collect());
+        }
+        self.node_tables_mut()
+    }
+
+    /// First-class cells for every top-level table that has none (#240):
+    /// derived from the grid and the structure overlay
+    /// ([`Table::derive_cells`]). The converter's finishing pass — it touches
+    /// no text, so unlike [`Self::tables_mut`] it leaves no edit to carry
+    /// into the item tree.
+    pub fn derive_table_cells(&mut self) {
+        if self.nodes_deferred() {
+            // Nodes still owed to the tree get their cells when they are
+            // lowered (#1426): nothing to derive from yet.
+            self.node_store.derive_cells = true;
+            return;
+        }
+        derive_cells_in(self.nodes_mut());
+    }
+
+    /// The item tree as the tree-reading exports should see it: the
+    /// backend's, with the cell texts edited through [`Self::tables_mut`]
+    /// written into its tables. Borrowed when nothing was edited.
+    ///
+    /// A flat table is paired with the tree's by position: the top-level
+    /// tables in reading order against the tree's body tables in document
+    /// order (not those nested in another table's cell or on a non-body
+    /// layer), each taking the next one of its own shape. A table that finds
+    /// no partner keeps its edit in the flat exports only.
+    pub fn tree_with_table_edits(&self) -> Option<std::borrow::Cow<'_, crate::tree::ItemTree>> {
+        use std::borrow::Cow;
+        let tree = self.tree.as_ref()?;
+        let Some(base) = &self.table_edit_base else {
+            return Some(Cow::Borrowed(tree));
+        };
+        let shape =
+            |rows: &[Vec<String>]| (rows.len(), rows.iter().map(Vec::len).max().unwrap_or(0));
+        let targets = tree.body_tables();
+        let mut next = 0;
+        let mut edited: Option<crate::tree::ItemTree> = None;
+        for (table, before) in self.tables().zip(base) {
+            // The next tree table of this shape; the ones passed over are
+            // tables the flat stream nests or leaves out.
+            let partner = (next..targets.len()).find(|&i| match &tree.items[targets[i]].kind {
+                crate::tree::TreeKind::Table { table: t, .. } => shape(&t.rows) == shape(before),
+                _ => false,
+            });
+            let Some(found) = partner else { continue };
+            next = found + 1;
+            if table.rows == *before {
+                continue;
+            }
+            for (r, row) in table.rows.iter().enumerate() {
+                for (c, text) in row.iter().enumerate() {
+                    if before.get(r).and_then(|x| x.get(c)) == Some(text) {
+                        continue;
+                    }
+                    edited
+                        .get_or_insert_with(|| tree.clone())
+                        .set_table_cell_text(
+                            targets[found],
+                            r,
+                            c,
+                            &crate::json::plain_cell_text(text),
+                        );
+                }
             }
         }
-        self.nodes.iter_mut().filter_map(unwrap_table)
+        Some(match edited {
+            Some(t) => Cow::Owned(t),
+            None => Cow::Borrowed(tree),
+        })
+    }
+
+    fn node_tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
+        tables_in_mut(self.nodes_mut())
     }
 
     pub fn push(&mut self, node: Node) {
-        self.nodes.push(node);
+        // Appending is how a backend builds its list. On a document whose
+        // nodes are owed it lowers the tree first and then adds a node the
+        // tree does not hold — or holds too, and the node is there twice
+        // (an inline XBRL report's fact graph was). Add the item to the
+        // tree; a caller that means the list to part from the tree says
+        // so with `nodes_mut()`.
+        debug_assert!(
+            self.node_store.lower.is_none(),
+            "a node was pushed onto a document whose nodes are owed to its tree"
+        );
+        self.nodes_mut().push(node);
+    }
+
+    /// The flat nodes, in reading order — what Markdown, LaTeX, Typst,
+    /// plain text and the chunkers read. On a document whose nodes are
+    /// deferred ([`Self::defer_nodes`]) the first call lowers them from the
+    /// item tree; every later one returns the same list.
+    pub fn nodes(&self) -> &[Node] {
+        let store = &self.node_store;
+        debug_assert!(
+            store.lower.is_none() || self.tree.is_some(),
+            "the item tree was taken while the nodes were still owed to it"
+        );
+        match (store.lower, &self.tree) {
+            (Some(lower), Some(tree)) => store.lowered.get_or_init(|| store.lower_now(lower, tree)),
+            _ => &store.held,
+        }
+    }
+
+    /// The flat nodes, to change. Deferred nodes are lowered first: from
+    /// here on the list is the document's own and no longer follows the
+    /// tree.
+    pub fn nodes_mut(&mut self) -> &mut Vec<Node> {
+        debug_assert!(
+            self.node_store.lower.is_none() || self.tree.is_some(),
+            "the item tree was taken while the nodes were still owed to it"
+        );
+        if let Some(lower) = self.node_store.lower.take() {
+            let lowered = self.node_store.lowered.take();
+            if let Some(tree) = &self.tree {
+                self.node_store.held =
+                    lowered.unwrap_or_else(|| self.node_store.lower_now(lower, tree));
+            }
+        }
+        &mut self.node_store.held
+    }
+
+    /// Replace the flat nodes; a lowering still owed is dropped.
+    pub fn set_nodes(&mut self, nodes: Vec<Node>) {
+        self.node_store = NodeStore {
+            held: nodes,
+            ..NodeStore::default()
+        };
+    }
+
+    /// Take the flat nodes out, leaving none.
+    pub fn take_nodes(&mut self) -> Vec<Node> {
+        std::mem::take(self.nodes_mut())
+    }
+
+    /// The flat nodes, the document consumed — for a document that is a
+    /// part of another one (a chapter, an attachment, a page).
+    pub fn into_nodes(mut self) -> Vec<Node> {
+        self.take_nodes()
+    }
+
+    /// Owe the nodes to the item tree (#1426): `lower` builds them from
+    /// [`Self::tree`] the first time [`Self::nodes`] is called — never, when
+    /// only the tree's exports (JSON, HTML, Pandoc, DocLang) are written.
+    /// The nodes held now are handed to `lower` as the page list: the
+    /// [`Node::PageInfo`] markers of a paged document, which the tree does
+    /// not carry. Without a tree there is nothing to lower from, and the
+    /// nodes stay as they are.
+    pub fn defer_nodes(&mut self, lower: NodeLowering) {
+        if self.tree.is_some() {
+            self.node_store.lowered = std::sync::OnceLock::new();
+            self.node_store.lower = Some(lower);
+            self.node_store.fallback_marks = crate::fallback::active();
+        }
+    }
+
+    /// Whether the nodes are still owed — deferred, and nothing has read
+    /// them yet.
+    pub fn nodes_deferred(&self) -> bool {
+        self.node_store.lower.is_some() && self.node_store.lowered.get().is_none()
+    }
+
+    /// The nodes that say what pages the document has ([`Node::PageInfo`])
+    /// without lowering anything: the page list of a document whose nodes
+    /// are still owed, every node otherwise.
+    pub fn page_marker_nodes(&self) -> &[Node] {
+        if self.nodes_deferred() {
+            &self.node_store.held
+        } else {
+            self.nodes()
+        }
     }
 
     /// Visit every [`Node::Picture`] in the flat node stream, wherever it
@@ -1867,7 +2178,7 @@ impl DoclingDocument {
     /// enrichment that reads the embedded images (picture OCR, #645) reaches
     /// each one. The callback gets the picture node itself.
     pub fn for_each_picture_mut(&mut self, f: &mut dyn FnMut(&mut Node)) {
-        for_each_picture_in_mut(&mut self.nodes, f);
+        for_each_picture_in_mut(self.nodes_mut(), f);
     }
 
     /// Change the unit the pages are measured in: every length in page units
@@ -1943,7 +2254,7 @@ impl DoclingDocument {
                 }
             }
         }
-        walk(&mut self.nodes, sx, sy, &scale_box, &scale_dpi);
+        walk(self.nodes_mut(), sx, sy, &scale_box, &scale_dpi);
         for img in self.page_images.values_mut() {
             scale_dpi(img);
         }
@@ -2183,11 +2494,9 @@ impl DoclingDocument {
         pictures: crate::doclang::Pictures,
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let (xml, assets) = self
-            .tree
-            .as_ref()
-            .filter(|t| !t.doclang_nodes)
-            .and_then(|t| crate::doclang_tree::export(t, pictures))
-            .unwrap_or_else(|| crate::doclang::render(&self.nodes, pictures));
+            .tree_with_table_edits()
+            .and_then(|t| crate::doclang_tree::export(&t, pictures))
+            .unwrap_or_else(|| crate::doclang::render(self.nodes(), pictures));
         (crate::fallback::strip_owned(xml), assets)
     }
 
@@ -2530,10 +2839,10 @@ mod rescale_tests {
         doc.rescale_page_units(0.24, 0.5);
 
         assert!(matches!(
-            doc.nodes[0],
+            doc.nodes()[0],
             Node::PageInfo { width, height, .. } if width == 240.0 && height == 1000.0
         ));
-        let Node::Located { location, inner } = &doc.nodes[1] else {
+        let Node::Located { location, inner } = &doc.nodes()[1] else {
             panic!("located table")
         };
         assert_eq!(*location, [1, 2, 3, 4]);
@@ -2545,7 +2854,7 @@ mod rescale_tests {
             t.cells.as_ref().unwrap()[0].bbox,
             Some([24.0, 100.0, 72.0, 200.0])
         );
-        let Node::Group { children, .. } = &doc.nodes[2] else {
+        let Node::Group { children, .. } = &doc.nodes()[2] else {
             panic!("group")
         };
         assert!(matches!(&children[0], Node::Picture { image: Some(i), .. } if i.dpi == 300));

@@ -24,7 +24,7 @@
 
 use super::html::{table_width, MAX_COLSPAN, MAX_ROWSPAN};
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind};
-use docling_core::{DoclingDocument, InlineRun, Node, Table, TableCell};
+use docling_core::{DoclingDocument, Table, TableCell};
 
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
 use crate::backend::markdown::escape_text;
@@ -101,15 +101,18 @@ fn parse(text: &str, name: &str, images: &dyn ImageResolver) -> DoclingDocument 
     };
     for block in blocks(text) {
         match block {
-            Block::Line(line) => p.feed(line, &mut doc),
-            Block::Literal { code, language } => p.feed_literal(code, language, &mut doc),
-            Block::Comment(text) => p.feed_comment(text, &mut doc),
+            Block::Line(line) => p.feed(line),
+            Block::Literal { code, language } => p.feed_literal(code, language),
+            Block::Comment(text) => p.feed_comment(text),
         }
     }
-    p.finish(&mut doc);
+    p.finish();
     // The runs keep their boundary whitespace (schema 1.11.0, #997).
     p.tree.inline_whitespace = true;
     doc.tree = Some(std::mem::take(&mut p.tree));
+    // The nodes every other export reads are the tree's (#1426), in the
+    // HTML backend's flavor: a list item's blocks stay in the item.
+    super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Html);
     doc
 }
 
@@ -270,9 +273,6 @@ struct Parser<'r> {
     in_delimited_table: bool,
     /// Whether the next emitted item starts a fresh list (for the serializer).
     fresh_list: bool,
-    /// Index in `doc.nodes` of the most recent list item, so a continuation
-    /// block can be attached to it as docling attaches a child.
-    last_item: Option<usize>,
     /// Set by a lone `+` inside a list: the next literal block or image stays
     /// inside the open item instead of closing the list.
     list_continuation: bool,
@@ -312,9 +312,6 @@ struct Parser<'r> {
     /// docling's `next_list_numbers`: the next number of each ordered list
     /// that does not start at 1, by its group's tree id.
     next_list_numbers: std::collections::HashMap<usize, u64>,
-    /// Comments met inside a list, for the flat nodes: they reach them when
-    /// the list ends (see [`Parser::feed_comment`]).
-    list_notes: Vec<String>,
 }
 
 /// What is being fed to [`Parser::close_list_if_needed`] — docling passes a
@@ -436,17 +433,14 @@ impl Parser<'_> {
     /// hint is trusted over the content, an unknown one falls back to the
     /// content's markers (docling's `detect_code_language`); without a hint
     /// the language stays unknown, as upstream passes `None`.
-    fn feed_literal(&mut self, code: String, language: Option<String>, doc: &mut DoclingDocument) {
+    fn feed_literal(&mut self, code: String, language: Option<String>) {
         // Block attributes apply to the next block: a delimited one takes
         // (and drops) a pending `start`.
         self.pending_list_start = None;
         let language = language
             .and_then(|hint| super::code_language::detect_code_language(&code, Some(&hint)));
         self.close_list_if_needed(Trigger::Literal);
-        if !self.in_list {
-            self.flush_list_notes(doc);
-        }
-        self.flush_text(doc);
+        self.flush_text();
         // A pending block title is the code item's *caption* since docling
         // 2.127 (`add_code(caption=…)`), and docling-core's Markdown renders
         // a code item's captions after the block — where 2.126 wrote the
@@ -478,32 +472,15 @@ impl Parser<'_> {
                 captions: tree_caption.into_iter().collect(),
             },
         );
-        if !(self.in_list && self.fold_child(doc, &docling_core::code_fence("", &code))) {
-            doc.push(Node::Code {
-                language,
-                text: code,
-                orig: None,
-                pretty: None,
-            });
-        }
-        if let Some(text) = caption {
-            doc.push(Node::Caption {
-                text,
-                href: self.raw_caption_href.clone(),
-            });
-        }
         self.list_continuation = false;
     }
 
-    fn feed(&mut self, line: &str, doc: &mut DoclingDocument) {
+    fn feed(&mut self, line: &str) {
         let stripped = line.trim();
         if self.in_delimited_table && self.continue_table(line) {
             return;
         }
         self.close_list_if_needed(Trigger::Line(line));
-        if !self.in_list {
-            self.flush_list_notes(doc);
-        }
 
         // Block attributes, anchors and entry attributes (`[cols="2,1"]`,
         // `[NOTE]`, `[[some-id]]`, `:experimental:`) are metadata for the
@@ -537,10 +514,6 @@ impl Parser<'_> {
 
         // Title: `= ` — the root of the section tree.
         if let Some(rest) = is_title(line) {
-            doc.push(Node::Heading {
-                level: 1,
-                text: escape_text(rest.trim()),
-            });
             // docling: `parents[0] = add_text(label=TITLE)` — on the body.
             let id = self.add_tree_text(None, "title", rest.trim(), None, None, None);
             self.parents[0] = Some(id);
@@ -555,11 +528,7 @@ impl Parser<'_> {
             // A heading ends the paragraph being accumulated: without this
             // flush the text before it joined the text after it and landed
             // in the wrong section (docling#4428).
-            self.flush_text(doc);
-            doc.push(Node::Heading {
-                level: n.min(6),
-                text: escape_text(text.trim()),
-            });
+            self.flush_text();
             // docling: level = `=` count − 1, parent = the nearest present
             // ancestor level, deeper levels cleared.
             let level = (usize::from(n) - 1).min(LEVELS - 1);
@@ -581,7 +550,7 @@ impl Parser<'_> {
 
         // List item
         if let Some(item) = list_item(line) {
-            self.push_list_item(item, doc);
+            self.push_list_item(item);
             return;
         }
         // A lone `+` inside a list: the next literal block or image belongs to
@@ -594,7 +563,7 @@ impl Parser<'_> {
         // `|===` opens or closes a delimited table.
         if stripped == "|===" {
             if self.in_table {
-                self.flush_table(doc);
+                self.flush_table();
             } else {
                 self.in_table = true;
                 self.in_delimited_table = true;
@@ -612,13 +581,13 @@ impl Parser<'_> {
         // Any other line ends a bare table — and goes with it, as docling's
         // `elif in_table` arm consumes it.
         if self.in_table {
-            self.flush_table(doc);
+            self.flush_table();
             return;
         }
 
         // Picture
         if let Some(uri) = picture_uri(line) {
-            self.push_picture(&uri, doc);
+            self.push_picture(&uri);
             return;
         }
 
@@ -634,8 +603,8 @@ impl Parser<'_> {
         // paragraph it titles — which has no caption slot, so the title goes
         // first as a bold paragraph.
         if !stripped.is_empty() && !self.caption_data.is_empty() {
-            self.flush_text(doc);
-            self.flush_caption_as_paragraph(doc);
+            self.flush_text();
+            self.flush_caption_as_paragraph();
             self.text_data.push(stripped.to_string());
             return;
         }
@@ -644,8 +613,8 @@ impl Parser<'_> {
             // docling's `_flush_blank_line`: the paragraph, then a block title
             // no floating item claimed, as a bold paragraph (docling#4431 — it
             // used to absorb every line after it).
-            self.flush_text(doc);
-            self.flush_caption_as_paragraph(doc);
+            self.flush_text();
+            self.flush_caption_as_paragraph();
         } else {
             self.text_data.push(stripped.to_string());
         }
@@ -686,23 +655,19 @@ impl Parser<'_> {
     /// A pending block title that no picture, table or code block claimed:
     /// docling's `_flush_caption_as_paragraph`, a bold paragraph under `parent`
     /// (a list group has no caption slot either).
-    fn flush_caption_as_paragraph_under(
-        &mut self,
-        parent: Option<usize>,
-        doc: &mut DoclingDocument,
-    ) {
+    fn flush_caption_as_paragraph_under(&mut self, parent: Option<usize>) {
         // docling's `_flush_text_data(bold=True)` over the title's lines:
         // its marks and links are parsed like a paragraph's (docling#5144).
         let lines = std::mem::take(&mut self.caption_data);
-        self.flush_lines(lines, parent, true, doc);
+        self.flush_lines(lines, parent, true);
     }
 
-    fn flush_caption_as_paragraph(&mut self, doc: &mut DoclingDocument) {
+    fn flush_caption_as_paragraph(&mut self) {
         let parent = self.current_parent();
-        self.flush_caption_as_paragraph_under(parent, doc);
+        self.flush_caption_as_paragraph_under(parent);
     }
 
-    fn push_list_item(&mut self, item: ListItem<'_>, doc: &mut DoclingDocument) {
+    fn push_list_item(&mut self, item: ListItem<'_>) {
         // docling's `parents` / `indents` bookkeeping for the tree.
         let mut level = self.current_level();
         let kind = item.kind();
@@ -712,7 +677,7 @@ impl Parser<'_> {
             // `.Verification` lead-ins): docling ≥ 2.127 emits it as a *bold*
             // paragraph right before the list.
             let parent = self.parents[level];
-            self.flush_caption_as_paragraph_under(parent, doc);
+            self.flush_caption_as_paragraph_under(parent);
             self.list_kinds = vec![None; LEVELS];
             self.open_list_group(level, parent, item.indent, kind);
             self.fresh_list = true;
@@ -767,30 +732,6 @@ impl Parser<'_> {
         );
         self.last_item_tree = Some(id);
 
-        // The flat node takes what docling-core's list serializer reads off
-        // the tree: the depth of list groups around the item, and its number
-        // — an explicit `12.` printed verbatim, else the item's position in
-        // its group when the group's *first* item is enumerated (a bullet
-        // `-` otherwise, whatever the item's own marker).
-        let (depth, position, group_enumerated) = self.list_position(id);
-        let (ordered, number) = match explicit {
-            Some(n) => (true, n),
-            None => (group_enumerated, position),
-        };
-        doc.push(Node::ListItem {
-            ordered,
-            number,
-            first_in_list: self.fresh_list,
-            text: escape_text(item.text.trim()),
-            level: depth,
-            marker: explicit.map(|_| marker_text.clone()),
-            location: None,
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        });
-        self.last_item = Some(doc.nodes.len() - 1);
         self.fresh_list = false;
         self.list_continuation = false;
     }
@@ -825,47 +766,7 @@ impl Parser<'_> {
         self.open_list_group(level, parent, item.indent, kind);
     }
 
-    /// How many list groups enclose `group` — its items' Markdown depth.
-    fn group_depth(&self, group: usize) -> u8 {
-        let mut depth = 0u8;
-        let mut at = self.tree.items[group].parent;
-        while let Some(a) = at {
-            if self.is_list_group(a) {
-                depth += 1;
-            }
-            at = self.tree.items[a].parent;
-        }
-        depth
-    }
-
-    /// For a list item of the tree: how many list groups enclose it below
-    /// the outermost (its Markdown depth), its 1-based position among its
-    /// group's children, and whether that group's first child is enumerated.
-    fn list_position(&self, id: usize) -> (u8, u64, bool) {
-        let group = self.tree.items[id].parent;
-        let mut depth = 0u8;
-        let mut at = group.and_then(|g| self.tree.items[g].parent);
-        while let Some(a) = at {
-            if self.is_list_group(a) {
-                depth += 1;
-            }
-            at = self.tree.items[a].parent;
-        }
-        let Some(group) = group else {
-            return (depth, 1, false);
-        };
-        let children = &self.tree.items[group].children;
-        let position = children.iter().position(|&c| c == id).map_or(1, |p| p + 1) as u64;
-        let first_enumerated = children.first().is_some_and(|&c| {
-            matches!(
-                &self.tree.items[c].kind,
-                TreeKind::Text { list: Some(l), .. } if l.enumerated
-            )
-        });
-        (depth, position, first_enumerated)
-    }
-
-    fn push_picture(&mut self, uri: &str, doc: &mut DoclingDocument) {
+    fn push_picture(&mut self, uri: &str) {
         let cap = self.take_caption();
         let image = self.images.and_then(|r| r.resolve(uri));
         // Tree: the caption is a body-level item the picture references; the
@@ -902,53 +803,11 @@ impl Parser<'_> {
         // item and of any bytes `fetch_images` resolved. A picture in a list is
         // only reachable through a `+` continuation, where docling never has a
         // caption either.
-        if self.in_list {
-            let mut block = String::new();
-            if let Some(cap) = &cap {
-                block.push_str(cap);
-                block.push('\n');
-            }
-            block.push_str("<!-- image -->");
-            if self.fold_child(doc, &block) {
-                self.list_continuation = false;
-                return;
-            }
-        }
-        // docling ≥ 2.127 parents the picture to the current section (it used
-        // to go to the body root and render after everything).
-        doc.push(Node::Picture {
-            caption_href: cap.as_ref().and(self.raw_caption_href.clone()),
-            caption: cap,
-            image,
-            classification: None,
-            description: None,
-            caption_parent: Default::default(),
-            caption_location: None,
-        });
         self.list_continuation = false;
-    }
-
-    /// Attach an already-rendered Markdown block to the open list item, the way
-    /// the HTML backend folds an `<li>`'s images into the item text: our node
-    /// list is flat, so docling's *children of a list item* are carried in the
-    /// item's own text, which the Markdown serializer prints as the item's
-    /// block children — after a blank line, at the item's content column
-    /// (docling-core#830) — so the block goes in unindented.
-    fn fold_child(&mut self, doc: &mut DoclingDocument, block: &str) -> bool {
-        let Some(idx) = self.last_item else {
-            return false;
-        };
-        let Some(Node::ListItem { text, .. }) = doc.nodes.get_mut(idx) else {
-            return false;
-        };
-        text.push('\n');
-        text.push_str(block);
-        true
     }
 
     fn end_list(&mut self) {
         self.in_list = false;
-        self.last_item = None;
         self.last_item_tree = None;
         self.list_continuation = false;
     }
@@ -962,7 +821,7 @@ impl Parser<'_> {
     /// that layer out by default — but one met inside a list waits for the
     /// list's end there: a node between two list items would split the
     /// list the default Markdown prints.
-    fn feed_comment(&mut self, text: String, doc: &mut DoclingDocument) {
+    fn feed_comment(&mut self, text: String) {
         self.pending_list_start = None;
         self.pending_table_cols = None;
         let parent = if self.in_list {
@@ -983,18 +842,6 @@ impl Parser<'_> {
                 list: None,
             },
         );
-        if self.in_list {
-            self.list_notes.push(text);
-        } else {
-            push_note(doc, &text);
-        }
-    }
-
-    /// The comments held back while a list was open, now that it is not.
-    fn flush_list_notes(&mut self, doc: &mut DoclingDocument) {
-        for text in std::mem::take(&mut self.list_notes) {
-            push_note(doc, &text);
-        }
     }
 
     /// Take a pending caption for the picture or table that claims it — the
@@ -1025,10 +872,10 @@ impl Parser<'_> {
     }
 
     /// docling's `_flush_text_data`: the accumulated lines as one paragraph.
-    fn flush_text(&mut self, doc: &mut DoclingDocument) {
+    fn flush_text(&mut self) {
         let lines = std::mem::take(&mut self.text_data);
         let parent = self.current_parent();
-        self.flush_lines(lines, parent, false, doc);
+        self.flush_lines(lines, parent, false);
     }
 
     /// docling's `_flush_text_data` for `lines` under `parent`: the lines as
@@ -1039,25 +886,14 @@ impl Parser<'_> {
     /// hyperlink, a monospace run a `code` item. `bold` is a block title's
     /// paragraph (docling#5144): every run bold, its marks dropped when no run
     /// stands out.
-    fn flush_lines(
-        &mut self,
-        lines: Vec<String>,
-        parent: Option<usize>,
-        bold: bool,
-        doc: &mut DoclingDocument,
-    ) {
+    fn flush_lines(&mut self, lines: Vec<String>, parent: Option<usize>, bold: bool) {
         if lines.is_empty() {
             return;
         }
         let text = join_lines(&lines);
-        // Text still pending when a list opened is flushed into the list group
-        // (docling's `parent=_get_current_parent(parents)`), which
-        // docling-core's list serializer prints as one more line of the list,
-        // right after the item before it — an inline group glued onto that
-        // line (see `Node::ListText`).
-        let list_level = parent
-            .filter(|&p| self.is_list_group(p))
-            .map(|g| self.group_depth(g));
+        // Text still pending when a list opened hangs in the list's group
+        // (docling's `parent=_get_current_parent(parents)`), which the
+        // lowering prints as one more line of the list.
         let runs = parse_inline(&text, bold, false, None);
         if !runs
             .iter()
@@ -1068,21 +904,6 @@ impl Parser<'_> {
             } else {
                 text
             };
-            let escaped = escape_text(&text);
-            let shown = if bold {
-                format!("**{escaped}**")
-            } else {
-                escaped
-            };
-            doc.push(match list_level {
-                Some(level) => Node::ListText {
-                    level,
-                    text: shown,
-                    glue: false,
-                    item_child: false,
-                },
-                None => Node::Paragraph { text: shown },
-            });
             let formatting = bold.then(|| Formatting {
                 bold: true,
                 ..Formatting::default()
@@ -1098,18 +919,6 @@ impl Parser<'_> {
                 name: "group".into(),
             },
         );
-        // The DocLang runs keep the stripped shape (ticket B).
-        let node_runs: Vec<InlineRun> = runs
-            .iter()
-            .filter(|r| !r.text.trim().is_empty())
-            .map(|r| InlineRun {
-                text: r.text.trim().to_string(),
-                bold: r.bold,
-                italic: r.italic,
-                code: r.code,
-                ..InlineRun::default()
-            })
-            .collect();
         // docling#3891: the runs keep their boundary whitespace and only the
         // block's outer edges are trimmed; a code run's edge whitespace moves
         // out into a plain run of its own, never inside the backticks.
@@ -1140,13 +949,8 @@ impl Parser<'_> {
             |r, t| r.text = t,
             |_| true,
         );
-        let mut md_text = String::new();
         for run in spaced {
             let href = run.hyperlink.as_deref().and_then(link_href);
-            let link = |md: String| match &href {
-                Some(h) => format!("[{md}]({h})"),
-                None => md,
-            };
             if run.code {
                 self.tree.add(
                     Some(group),
@@ -1160,7 +964,6 @@ impl Parser<'_> {
                         captions: Vec::new(),
                     },
                 );
-                md_text.push_str(&link(docling_core::code_span(&run.text)));
             } else {
                 let (b, i) = (run.bold, run.italic);
                 let formatting = (b || i).then(|| Formatting {
@@ -1172,43 +975,17 @@ impl Parser<'_> {
                 if let TreeKind::Text { hyperlink, .. } = &mut self.tree.items[id].kind {
                     hyperlink.clone_from(&href);
                 }
-                md_text.push_str(&docling_core::inline::hoist(&run.text, |core| {
-                    let escaped = escape_text(core);
-                    link(match (b, i) {
-                        (true, true) => format!("***{escaped}***"),
-                        (true, false) => format!("**{escaped}**"),
-                        (false, true) => format!("*{escaped}*"),
-                        (false, false) => escaped,
-                    })
-                }));
             }
         }
         // Under a heading the group is the heading's child, which DocLang
         // writes without an enclosing `<text>`.
-        if let Some(level) = list_level {
-            doc.push(Node::ListText {
-                level,
-                text: md_text,
-                glue: true,
-                item_child: false,
-            });
-            return;
-        }
-        let unwrapped =
-            parent.is_some_and(|p| matches!(self.tree.items[p].kind, TreeKind::Text { .. }));
-        doc.push(Node::InlineGroup {
-            unwrapped,
-            runs: node_runs,
-            md_text,
-        });
     }
 
-    fn flush_table(&mut self, doc: &mut DoclingDocument) {
+    fn flush_table(&mut self) {
         if !self.table_data.is_empty() {
             // A pending caption is attached to this table and renders before it.
             let mut captions = Vec::new();
-            if let Some(cap) = self.take_caption() {
-                doc.push(Node::Paragraph { text: cap });
+            if self.take_caption().is_some() {
                 let raw = self.raw_caption.clone();
                 let href = self.raw_caption_href.clone();
                 captions.push(self.add_tree_caption(&raw, href));
@@ -1270,7 +1047,6 @@ impl Parser<'_> {
                     captions,
                 },
             );
-            doc.push(Node::Table(table));
         }
         self.in_table = false;
         self.in_delimited_table = false;
@@ -1278,28 +1054,17 @@ impl Parser<'_> {
         self.table_data.clear();
     }
 
-    fn finish(&mut self, doc: &mut DoclingDocument) {
-        self.flush_text(doc);
-        self.flush_list_notes(doc);
+    fn finish(&mut self) {
+        self.flush_text();
         if self.in_table {
             // An unclosed table still consumes its pending caption.
-            self.flush_table(doc);
+            self.flush_table();
         } else {
             // A block title never followed by a floating element still
             // reaches the document.
-            self.flush_caption_as_paragraph(doc);
+            self.flush_caption_as_paragraph();
         }
     }
-}
-
-/// A comment as a flat node: a notes-layer paragraph.
-fn push_note(doc: &mut DoclingDocument, text: &str) {
-    doc.push(Node::Furniture {
-        layer: docling_core::ContentLayer::Notes,
-        inner: Box::new(Node::Paragraph {
-            text: escape_text(text),
-        }),
-    });
 }
 
 /// One run of a paragraph's text — docling's `_InlineRun`. `hyperlink` is
@@ -2508,10 +2273,10 @@ mod tests {
         std::fs::write(&src, "= T\n\nimage::a.png[Alt]\n").unwrap();
 
         let picture = |doc: DoclingDocument| {
-            doc.nodes
+            doc.into_nodes()
                 .into_iter()
                 .find_map(|n| match n {
-                    Node::Picture { image, .. } => Some(image),
+                    docling_core::Node::Picture { image, .. } => Some(image),
                     _ => None,
                 })
                 .expect("a picture")

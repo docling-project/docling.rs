@@ -125,7 +125,7 @@ fn texts(doc: &docling_core::DoclingDocument) -> Vec<(usize, String)> {
         }
     }
     let mut out = Vec::new();
-    walk(&doc.nodes, &mut out);
+    walk(doc.nodes(), &mut out);
     out
 }
 

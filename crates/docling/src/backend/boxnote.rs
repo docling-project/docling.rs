@@ -102,11 +102,11 @@ impl DeclarativeBackend for BoxNoteBackend {
             .map(|s| s.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "file".into());
-        let mut shell = DoclingDocument::new(name.clone());
-        shell.tree = Some(tree);
-        let json = shell.export_to_json_value();
-        let mut doc = crate::backend::docling_json::read_document(json, &name, None)?;
-        doc.tree = shell.tree.take();
+        // One walk: the tree, and the nodes it lowers to ([`super::lower`]).
+        let mut doc = DoclingDocument::new(name);
+        doc.tree = Some(tree);
+        doc.layer_items = true;
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Docling);
         Ok(doc)
     }
 }

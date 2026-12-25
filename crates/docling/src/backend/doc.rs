@@ -275,12 +275,12 @@ impl DeclarativeBackend for DocBackend {
         for (a, b) in unplaced {
             let mut inner = DoclingDocument::new("");
             story.walk(&mut chpx_cache, a, b, false, &mut inner);
-            if !inner.nodes.is_empty() {
+            if !inner.nodes().is_empty() {
                 doc.push(Node::Group {
                     label: "section".into(),
                     name: Some("textbox".into()),
                     layer: None,
-                    children: inner.nodes,
+                    children: inner.into_nodes(),
                 });
             }
         }
@@ -630,8 +630,8 @@ impl Story<'_> {
                             self.placed.borrow_mut().insert(spid);
                             let mut inner = DoclingDocument::new("");
                             self.walk(cache, a, b, false, &mut inner);
-                            if !inner.nodes.is_empty() {
-                                para.textboxes.push(inner.nodes);
+                            if !inner.nodes().is_empty() {
+                                para.textboxes.push(inner.into_nodes());
                             }
                         }
                     }
@@ -3642,12 +3642,12 @@ impl ParaAccum {
             // What came before (a pending table) stays on the body.
             builder.flush(doc);
         }
-        let start = doc.nodes.len();
+        let start = doc.nodes().len();
         builder.paragraph(
             plain, markdown, runs, pictures, textboxes, comments, anchors, mark, props, stis, doc,
         );
         if layered {
-            hide_nodes(&mut doc.nodes[start..]);
+            hide_nodes(&mut doc.nodes_mut()[start..]);
         }
     }
 }
@@ -3949,7 +3949,7 @@ impl NodeBuilder {
             .filter(|(before, _)| !before)
             .map(|(_, image)| image)
             .collect();
-        let before = doc.nodes.len();
+        let before = doc.nodes().len();
         // The paragraph's list, its own or its style's (#641).
         let numbering = resolve_numbering(&props, stis);
         if let Some(level) = style_heading_level(stis, props.istd) {
@@ -4151,8 +4151,8 @@ impl NodeBuilder {
         }
         // The comments anchored here (#699): docling's `comments`
         // back-references on the item, as the DOCX backend's.
-        if !comments.is_empty() && doc.nodes.len() > before {
-            if let Some(inner) = doc.nodes.pop() {
+        if !comments.is_empty() && doc.nodes().len() > before {
+            if let Some(inner) = doc.nodes_mut().pop() {
                 doc.push(Node::Commented {
                     comments,
                     inner: Box::new(inner),
@@ -4748,7 +4748,7 @@ mod tests {
             para("After", Vec::new(), '\r', ParaProps::default(), &mut doc);
             doc
         };
-        let table = |doc: &DoclingDocument| match &doc.nodes[0] {
+        let table = |doc: &DoclingDocument| match &doc.nodes()[0] {
             Node::Table(t) => t.clone(),
             other => panic!("{other:?}"),
         };
@@ -4865,7 +4865,7 @@ mod tests {
 
         let doc = converted("doc_inherited_heading_styles.doc");
         let headings: Vec<(u8, &str)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Heading { level, text } => Some((*level, text.as_str())),
@@ -4927,7 +4927,7 @@ mod tests {
     fn huge_papx_keeps_the_row_in_its_table() {
         let doc = converted("doc_huge_papx_table.doc");
         let tables: Vec<Vec<Vec<String>>> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Table(t) => Some(t.rows.iter().map(|r| r.to_vec()).collect()),
@@ -4954,7 +4954,7 @@ mod tests {
         );
         assert_eq!(tables[0].len(), 2, "{tables:?}");
         let texts = doc
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| matches!(n, Node::Paragraph { .. }))
             .count();
@@ -5015,7 +5015,7 @@ mod tests {
     fn word6_inline_pictures_keep_their_image() {
         let doc = converted("word6_inline_picture.doc");
         let pictures: Vec<bool> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { image, .. } => Some(image.is_some()),
@@ -5153,7 +5153,7 @@ mod tests {
             .convert(&fixture("docx_grouped_images.doc"))
             .expect("converts");
         let images: Vec<_> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { image, .. } => Some(image),
@@ -5162,7 +5162,7 @@ mod tests {
             .collect();
         // 2 grouped + 2 wrapped (floating, via PlcfSpa → Escher pib → delay
         // stream) + 2 inline (Data-stream PICF) — and every one decodable.
-        assert_eq!(images.len(), 6, "expected 6 pictures: {:?}", doc.nodes);
+        assert_eq!(images.len(), 6, "expected 6 pictures: {:?}", doc.nodes());
         assert!(
             images.iter().all(|i| i.is_some()),
             "every picture should carry decoded bytes"

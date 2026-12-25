@@ -21,19 +21,19 @@ fn convert(rel: &str) -> docling::ConversionResult {
 /// `(language, text)` of the document's single code block.
 fn code_block(doc: &docling_core::DoclingDocument) -> (Option<String>, String) {
     let codes: Vec<_> = doc
-        .nodes
+        .nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Code { language, text, .. } => Some((language.clone(), text.clone())),
             _ => None,
         })
         .collect();
-    assert_eq!(codes.len(), 1, "one code block, got {:?}", doc.nodes);
+    assert_eq!(codes.len(), 1, "one code block, got {:?}", doc.nodes());
     assert_eq!(
-        doc.nodes.len(),
+        doc.nodes().len(),
         1,
         "nothing but the code block: {:?}",
-        doc.nodes
+        doc.nodes()
     );
     codes.into_iter().next().unwrap()
 }
@@ -92,7 +92,7 @@ fn docling_json_is_still_parsed() {
     let source = SourceDocument::from_bytes("d.json", InputFormat::JsonDocling, json.into());
     let doc = DocumentConverter::new().convert(source).unwrap().document;
     assert_eq!(doc.export_to_markdown().trim(), "Hello");
-    assert!(!doc.nodes.iter().any(|n| matches!(n, Node::Code { .. })));
+    assert!(!doc.nodes().iter().any(|n| matches!(n, Node::Code { .. })));
 
     // A broken DoclingDocument keeps its parse error; broken plain JSON
     // reads as text, as MarkItDown reads it.
@@ -149,9 +149,9 @@ fn unknown_xml_dialect_is_an_xml_code_block() {
     let source = SourceDocument::from_bytes("paper.xml", InputFormat::Xml, jats.to_vec());
     let doc = DocumentConverter::new().convert(source).unwrap().document;
     assert!(
-        !doc.nodes.iter().any(|n| matches!(n, Node::Code { .. })),
+        !doc.nodes().iter().any(|n| matches!(n, Node::Code { .. })),
         "{:?}",
-        doc.nodes
+        doc.nodes()
     );
     assert!(doc.export_to_markdown().contains("Body text."));
     assert_eq!(InputFormat::from_extension("xml"), Some(InputFormat::Xml));
@@ -195,7 +195,7 @@ fn other_text_becomes_paragraphs() {
     assert_eq!(r.format, InputFormat::Text);
     let paras: Vec<&str> = r
         .document
-        .nodes
+        .nodes()
         .iter()
         .map(|n| match n {
             Node::Paragraph { text } => text.as_str(),
@@ -221,7 +221,7 @@ fn unknown_extensions_route_by_content() {
         .convert(SourceDocument::from_file(&notes).unwrap())
         .unwrap();
     assert_eq!(r.format, InputFormat::Text);
-    assert_eq!(r.document.nodes.len(), 2);
+    assert_eq!(r.document.nodes().len(), 2);
     assert!(r
         .document
         .export_to_markdown()

@@ -350,7 +350,7 @@ mod tests {
         let slk = "ID;PCALCOOO32\nC;X1;Y1;K\"a;;b\"\nC;X2;K42\nC;X1;Y2;K\"c\"\nC;X2;K\"d\"\nE\n";
         let doc = convert("t.slk", slk.as_bytes());
         let tables: Vec<_> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Table(t) => Some(t),
@@ -391,7 +391,7 @@ mod tests {
         f.extend(b"*Del  20000101"); // deleted, skipped
         f.extend(b" Bob  20010615");
         let doc = convert("t.dbf", &f);
-        let Node::Table(t) = &doc.nodes[0] else {
+        let Node::Table(t) = &doc.nodes()[0] else {
             panic!("table expected")
         };
         assert_eq!(t.rows[0], vec!["NAME".to_string(), "BORN".into()]);

@@ -192,7 +192,7 @@ impl HierarchicalChunker {
             stopped: false,
             sink: &mut sink,
         };
-        w.walk(&doc.nodes);
+        w.walk(doc.nodes());
     }
 }
 
@@ -2079,6 +2079,27 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
             .filter(|c| !c.is_empty())
             .map(unescape_text)
             .unwrap_or_default(),
+        // A chart in a cell (a spreadsheet's chart anchored in a cell): its
+        // caption, humanized class and data grid, as the chart's own chunk
+        // has them. Without this arm the cell — and a table that is nothing
+        // but that cell — chunked to nothing.
+        Node::Chart {
+            kind,
+            table,
+            caption,
+            ..
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(c) = caption.as_deref().filter(|c| !c.is_empty()) {
+                parts.push(unescape_text(c));
+            }
+            parts.push(humanize_label(kind));
+            let grid = crate::markdown::render_table(table, false);
+            if !grid.is_empty() {
+                parts.push(unescape_text(&grid));
+            }
+            parts.join("\n\n")
+        }
         Node::ListItem {
             ordered,
             number,
@@ -3440,6 +3461,41 @@ pub use window::{parse_sections, parse_sections_with_stack, Section, WindowChunk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The inline splitter is linear in the paragraph (#1447): it used to
+    /// rebuild the rest of the text as a `String` at every character, so a
+    /// patent's sequence listing (`ipg07997973.xml`, one 100 000-character
+    /// paragraph) took minutes to chunk. Pinned here on the shapes that
+    /// search furthest: a long run without a marker, and openers that never
+    /// close.
+    #[test]
+    fn a_long_paragraph_splits_in_linear_time() {
+        let started = std::time::Instant::now();
+        let long = "acgt tgca ".repeat(40_000);
+        let segs = inline_segments_tagged(&long, &[]);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].0.len(), long.len());
+        // Openers without a closer: brackets, emphasis and dollar signs.
+        for opener in ["[", "*", "**", "~~", "$x "] {
+            let text = opener.repeat(60_000);
+            let segs = inline_segments_tagged(&text, &[]);
+            let joined: String = segs.iter().map(|s| s.0.as_str()).collect();
+            assert_eq!(joined.len(), text.len(), "{opener:?} lost text");
+        }
+        // The spans are still found, at any distance.
+        let spaced = format!(
+            "**bold** {}[a](https://e.org) $x$ tail",
+            "word ".repeat(20_000)
+        );
+        let segs = inline_segments_tagged(&spaced, &[]);
+        let marked: Vec<&str> = segs.iter().filter(|s| !s.1).map(|s| s.0.as_str()).collect();
+        assert_eq!(marked, ["**bold**", "[a](https://e.org)", "$$x$$"]);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
 
     /// A whitespace "tokenizer" for algorithm tests.
     struct WordTok(usize);

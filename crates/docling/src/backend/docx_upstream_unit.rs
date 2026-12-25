@@ -393,7 +393,7 @@ fn footnote_text_outside_plain_paragraphs_is_kept() {
             "{expected:?}"
         );
         assert!(
-            format!("{:?}", doc.nodes).contains(expected),
+            format!("{:?}", doc.nodes()).contains(expected),
             "the flat chain lost {expected:?}"
         );
     }
@@ -746,7 +746,7 @@ fn hidden_text_next_to_equations() {
         md(&doc),
         "Value $x=1$\n\n- Item $x=1$\n\n$$x=1$$\n\n| Cell $x=1$   | Other   |\n|--------------|---------|"
     );
-    assert!(!format!("{:?}", doc.nodes).contains("secret"));
+    assert!(!format!("{:?}", doc.nodes()).contains("secret"));
     assert!(!doc.export_to_json().contains("secret"));
 }
 
@@ -789,7 +789,7 @@ fn hidden_footnote_paragraph_is_left_out() {
         })
         .collect();
     assert_eq!(notes, ["Shown note."]);
-    assert!(!format!("{:?}", doc.nodes).contains("Hidden"));
+    assert!(!format!("{:?}", doc.nodes()).contains("Hidden"));
 }
 
 // ---------------------------------------------------------------------------

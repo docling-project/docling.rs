@@ -1,0 +1,3 @@
+# Fixtures whose flat nodes and item tree print differently (#1426), with the
+# node-reading exports that differ — see src/backend/tree_parity.rs.
+# 0 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.

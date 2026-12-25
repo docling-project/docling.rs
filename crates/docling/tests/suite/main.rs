@@ -91,6 +91,7 @@ mod sideways_outlines;
 mod slide_media;
 mod svg;
 mod table_as_picture;
+mod table_edits;
 mod tesseract;
 mod textline_orientation;
 mod utf8_mutation;

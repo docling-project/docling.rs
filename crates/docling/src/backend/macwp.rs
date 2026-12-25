@@ -532,7 +532,7 @@ mod tests {
     use super::*;
 
     fn paragraphs(doc: &DoclingDocument) -> Vec<String> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Paragraph { text } => Some(text.clone()),
@@ -594,7 +594,7 @@ mod tests {
         assert!(looks_like_mac_word(&d));
         let doc = convert(d);
         assert_eq!(paragraphs(&doc), ["first", "second été", "next"]);
-        assert!(doc.nodes.iter().any(|n| matches!(n, Node::PageBreak)));
+        assert!(doc.nodes().iter().any(|n| matches!(n, Node::PageBreak)));
     }
 
     #[test]

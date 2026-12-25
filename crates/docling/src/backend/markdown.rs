@@ -19,6 +19,7 @@
 //! the serializer.
 
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
+use docling_core::tree::TreeFlavor;
 use docling_core::{DoclingDocument, DocumentMetadata, Node, Table};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -1404,6 +1405,18 @@ fn is_yaml_mapping(body: &str) -> bool {
 
 impl DeclarativeBackend for MarkdownBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+        self.convert_with(source, true)
+    }
+}
+
+impl MarkdownBackend {
+    /// [`DeclarativeBackend::convert`]; `one_walk` off forces the flat walk
+    /// for the nodes — what the tests compare the tree's lowering against.
+    fn convert_with(
+        &self,
+        source: &SourceDocument,
+        one_walk: bool,
+    ) -> Result<DoclingDocument, ConversionError> {
         // GFM makes a table row's edge pipes optional, but pulldown-cmark only
         // recognizes a table whose header starts with one. docling 2.122
         // (docling#3817) reads the pipe-less spelling; normalizing the edges
@@ -1421,39 +1434,6 @@ impl DeclarativeBackend for MarkdownBackend {
         opts.insert(Options::ENABLE_STRIKETHROUGH);
         opts.insert(Options::ENABLE_MATH);
 
-        // Merge neighbouring text events into one run. pulldown splits both
-        // `[11]` (a failed link) and `2\.` (an escape) into several text
-        // events; the escape leaves an offset gap — the backslash. docling
-        // merges marko's neighbouring `RawText` and escaped `Literal` nodes
-        // into one run too (docling#4991, #1022: `snake\_case here` is one
-        // text, not `snake` / `_` / `case here`), as it always did for a
-        // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
-        let raw: Vec<(Event, std::ops::Range<usize>)> =
-            Parser::new_ext(text, opts).into_offset_iter().collect();
-        let raw = marko_strikethrough(raw, text);
-        let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
-        let mut events: Vec<Event> = Vec::with_capacity(raw.len());
-        let mut k = 0;
-        while k < raw.len() {
-            if matches!(raw[k].0, Event::Text(_)) {
-                let mut merged = String::new();
-                let mut end = raw[k].1.start;
-                while let Some((Event::Text(t), range)) = raw.get(k) {
-                    let escape_gap = escaped_at(text, range.start) && range.start == end + 1;
-                    if range.start != end && !escape_gap {
-                        break;
-                    }
-                    merged.push_str(t);
-                    end = range.end;
-                    k += 1;
-                }
-                events.push(Event::Text(merged.into()));
-            } else {
-                events.push(raw[k].0.clone());
-                k += 1;
-            }
-        }
-
         // One resolver (and one per-document budget) for both walks; the
         // `None` tier keeps the no-op resolver, so the default path is the
         // pre-#646 one.
@@ -1468,15 +1448,90 @@ impl DeclarativeBackend for MarkdownBackend {
         // Markdown is written in Pandoc's syntax: its `[@key]` citations are
         // `Cite`s in the Pandoc export (#1275).
         doc.pandoc_citations = true;
+        // docling's item tree — marko's CommonMark view of the document,
+        // walked as upstream does ([`super::md_tree`]) — is what the JSON
+        // serializes, and for a document that is Markdown through and
+        // through it is the only walk (#1426): the flat nodes every other
+        // serializer reads are lowered from it ([`super::lower`]), so the
+        // two descriptions cannot drift apart.
+        //
+        // The flat walk below still builds the nodes where the tree is not
+        // this document's own description yet: under `strict`, whose nodes
+        // differ by design (inline code, hard breaks, a code block's language
+        // as written); with a raw HTML block, where the tree is the HTML
+        // backend's over docling's detour and that backend still has two
+        // walks; and when no tree could be built at all.
+        let built = super::md_tree::build(text, images);
+        let detour = built.as_ref().is_some_and(|b| !b.markdown);
+        let one_walk = one_walk && !self.strict && built.is_some();
+        doc.tree = built.map(|b| b.tree);
+        if let (true, Some(tree)) = (detour && one_walk, doc.tree.as_mut()) {
+            // The detour's tree is the HTML backend's: lowered as a page's.
+            tree.flavor = TreeFlavor::Html;
+        }
+        if one_walk {
+            // Straight from the tree ([`super::tree_lower`]); a tree it
+            // does not read is left to the flat walk.
+            let flavor = if detour {
+                TreeFlavor::Html
+            } else {
+                TreeFlavor::Markdown
+            };
+            let reads = doc
+                .tree
+                .as_ref()
+                .is_some_and(|tree| super::tree_lower::reads(tree, flavor));
+            if reads {
+                // Owed, not built: a conversion to JSON never lowers them.
+                super::lower::lower_tree(&mut doc, flavor);
+                return Ok(doc);
+            }
+        }
+        // The flat walk parses the text itself — only now, so the one walk
+        // above does not pay for a parse it has no use for.
+        let events = flat_events(text, opts);
         let mut i = 0;
-        self.parse_blocks(&events, &mut i, &mut doc.nodes, 0, Stop::Eof, 0, images);
-        // The JSON serializes docling's item tree — marko's CommonMark view of
-        // the document, walked as upstream does ([`super::md_tree`]); the flat
-        // nodes above stay the source for every other serializer. A document
-        // with a raw HTML block keeps the flat export (see the module docs).
-        doc.tree = super::md_tree::build_tree(text, images);
+        self.parse_blocks(&events, &mut i, doc.nodes_mut(), 0, Stop::Eof, 0, images);
         Ok(doc)
     }
+}
+
+/// The flat walk's events: pulldown's, with marko's strikethrough rule, math
+/// and bare URLs folded in and neighbouring text events merged into one run.
+fn flat_events(text: &str, opts: Options) -> Vec<Event<'_>> {
+    // Merge neighbouring text events into one run. pulldown splits both
+    // `[11]` (a failed link) and `2\.` (an escape) into several text
+    // events; the escape leaves an offset gap — the backslash. docling
+    // merges marko's neighbouring `RawText` and escaped `Literal` nodes
+    // into one run too (docling#4991, #1022: `snake\_case here` is one
+    // text, not `snake` / `_` / `case here`), as it always did for a
+    // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
+    let raw: Vec<(Event, std::ops::Range<usize>)> =
+        Parser::new_ext(text, opts).into_offset_iter().collect();
+    let raw = marko_strikethrough(raw, text);
+    let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
+    let mut events: Vec<Event> = Vec::with_capacity(raw.len());
+    let mut k = 0;
+    while k < raw.len() {
+        if matches!(raw[k].0, Event::Text(_)) {
+            let mut merged = String::new();
+            let mut end = raw[k].1.start;
+            while let Some((Event::Text(t), range)) = raw.get(k) {
+                let escape_gap = escaped_at(text, range.start) && range.start == end + 1;
+                if range.start != end && !escape_gap {
+                    break;
+                }
+                merged.push_str(t);
+                end = range.end;
+                k += 1;
+            }
+            events.push(Event::Text(merged.into()));
+        } else {
+            events.push(raw[k].0.clone());
+            k += 1;
+        }
+    }
+    events
 }
 
 /// What terminates a `parse_blocks` run.
@@ -2455,6 +2510,304 @@ mod tests {
         .unwrap()
     }
 
+    /// `(flat walk, one walk)` of a Markdown text, default mode.
+    fn both(md: &str) -> (DoclingDocument, DoclingDocument) {
+        let src = SourceDocument::from_bytes("t", InputFormat::Md, md.as_bytes().to_vec());
+        let backend = MarkdownBackend {
+            strict: false,
+            images: Default::default(),
+        };
+        let mut pair = (
+            backend.convert_with(&src, false).unwrap(),
+            backend.convert_with(&src, true).unwrap(),
+        );
+        pair.0.derive_table_cells();
+        pair.1.derive_table_cells();
+        pair
+    }
+
+    /// The node-reading exports of a document.
+    fn flat_exports(doc: &DoclingDocument) -> Vec<(&'static str, String)> {
+        let chunks: String = docling_core::chunker::HierarchicalChunker
+            .chunk(doc)
+            .iter()
+            .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
+            .collect();
+        vec![
+            ("md", doc.export_to_markdown()),
+            ("text", doc.export_to_text()),
+            ("tex", doc.export_to_latex()),
+            ("typst", doc.export_to_typst()),
+            ("chunks", chunks),
+        ]
+    }
+
+    const PROBES: &[&str] = &[
+        "# Title\n\nA paragraph with *emphasis*, **strong**, ***both*** and ~~strike~~.\n",
+        "Setext\n======\n\nSub\n---\n\ntext\n",
+        "## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\ntext\n",
+        "- a\n- b\n  - b1\n  - b2\n    1. deep\n    2. deeper\n- c\n",
+        "1. one\n2. two\n3. three\n\ntext\n\n5. five\n6. six\n",
+        "* star\n* list\n\n+ plus\n+ list\n",
+        "- [x] done\n- [ ] todo\n- plain\n",
+        "1. one\n\n   extra para\n\n2. two\n\n   ```\n   code\n   ```\n\n3. three\n\n   > quoted\n",
+        "> a quote\n> over lines\n\n> > nested\n",
+        "Text with `code` inline and a [link](https://example.com/a?b=c) and <https://auto.example/x>.\n",
+        "Bare URL https://example.com/page and www.example.org here.\n",
+        "[linked **bold**](https://e.org/x) and **[bold link](https://e.org/y)**.\n",
+        "`lone code`\n",
+        "`&amp; &lt;`\n",
+        "Some *`formatted_code`* and **`bold code`**.\n",
+        "```\nplain fence\n```\n",
+        "```python\nprint('x')\n```\n",
+        "```Rust\nlet x = 1;\n```\n",
+        "    indented code\n    more\n",
+        "~~~\ntilde & <fence>\n~~~\n",
+        "| a | b |\n|---|---|\n| 1 | 2 |\n",
+        "| **A** | B |\n|---|---|\n| x `y` | ~~z~~ |\n",
+        "| a | b |\n|:--|--:|\n| [l](https://e.org/z) | *i* |\n\nafter\n",
+        "a | b\n--|--\n1 | 2\n",
+        "| Espèce | Formule |\n|---|---|\n| Eau | $\\mathrm{H_2O}$ |\n",
+        "Text\n\n| h |\n|---|\n| c |\n\n- item\n\n| h2 |\n|---|\n| c2 |\n",
+        "Line one  \nline two\\\nline three\nsoft break\n",
+        "Escapes: \\* not em \\*, snake\\_case, a_b_c, 2 < 3 & 4 > 1, \"q\" 'a'.\n",
+        "Entities: &amp; &lt; &gt; &quot; &#39; &copy; &nbsp;x.\n",
+        "Eau : $H_2O$, $\\ce{CH4 -> CO2}$ et a_b.\n\nPrice: $9 million ($158 million today).\n",
+        "$$\nH(y) = -\\sum_i y_i \\log y_i\n$$\n\nand $$a + b$$ alone\n",
+        "## Synthèse de $\\mathrm{NH_3}$\n\ntext\n",
+        "![alt text](img/missing.png)\n",
+        "Before ![inline](img/missing.png \"A title\") after.\n",
+        "![](img/missing.png)\n\n![only alt](x.png)\n",
+        "[![badge](b.png)](https://e.org/b)\n",
+        "Para one.\n\n---\n\nPara two.\n\n***\n\nPara three.\n",
+        "Foo *emphasis* **strong** ***both***.\n",
+        "A *b **c** d* e and **f *g* h**.\n",
+        "Footnote ref[^1] here.\n\n[^1]: The note.\n",
+        "Term\n: definition\n",
+        "Ref [text][id] and [id].\n\n[id]: https://e.org/ref \"T\"\n",
+        "# Heading with `code` and *em*\n\n## [Linked heading](https://e.org/h)\n",
+        "- item with `code`\n- item with [link](https://e.org/i)\n- **bold item**\n",
+        "1. First\n   - nested bullet\n   - another\n2. Second\n",
+        "3. third\n4. fourth\n",
+        "- a\n\n- b\n\n- c\n",
+        "Text immediately\n- followed by list\n- items\n",
+        "<!-- a comment -->\n\ntext\n",
+        "Tabs\tand   spaces   collapse?\n",
+        "Unicode: naïve café — “quotes” … 日本語 🦀\n",
+        "Trailing spaces   \n\n\n\nMany blank lines\n",
+        "\\# not a heading\n\n1\\. not a list\n",
+        "*italic* at start and at end *italic*\n\n**bold**\n\n*x*\n",
+        "text<br>with break\n",
+        "H~2~O and x^2^ and ==mark==\n",
+        "Costs $5 and $6, with $x^2$ inline and [$$E=mc^2$$](https://e.org) linked.\n",
+        "[утка](https://ru.wikipedia.org/wiki/Утка) and [idn](https://пример.рф/путь?q=да#якорь)\n",
+        "[rel](./docs/x.md) [anchor](#section-2) [mail](mailto:a@b.org) [up](../y.md \"title\")\n",
+        "[caps](HTTPS://Example.COM/Path?Q=1) [port](http://e.org:80/x) [space](<https://e.org/a b>)\n",
+        "<https://Example.com> and <mailto:x@y.org> and [empty]()\n",
+        "Text with `a &amp; b` inline and `x < y`.\n",
+        "| a | ![pic](p.png) |\n|---|---|\n| text ![in](q.png \"T\") more | plain |\n",
+        "**bold** *italic* ~~strike~~ plain **bold again**\n",
+        "**a** **b** and *c* *d*\n",
+        "***both* bold** and ***both** italic*\n",
+        "**bold with trailing space **word\n",
+        "*a*b*c* and _under_ __strong__\n",
+        "[**a**](https://e.org/1)[b](https://e.org/1) [c](https://e.org/2)\n",
+        "- *em item* with **strong *nested* text**\n- [link *em*](https://e.org/l) tail\n",
+        "## A *b **c** d* heading\n",
+        "*`code`* alone\n\n**`x`**\n",
+        "~~**bold strike**~~ and **~~strike bold~~**\n",
+        "A [link with `code`](https://e.org/c) and `code` after.\n",
+    ];
+
+    /// The probes whose lowering is not the flat walk's, with the Markdown
+    /// the lowering prints. Each is something docling's item model does not
+    /// record, so the tree cannot say it: which of two markers that open on
+    /// the same run the author put outside, whether two neighbouring links
+    /// to one address were one link, where a linked image's alt text stood.
+    /// All four read the same once rendered.
+    const KNOWN: &[(&str, &str)] = &[
+        (
+            "[linked **bold**](https://e.org/x) and **[bold link](https://e.org/y)**.\n",
+            "[linked **bold**](https://e.org/x) and [**bold link**](https://e.org/y).\n",
+        ),
+        (
+            "~~**bold strike**~~ and **~~strike bold~~**\n",
+            "~~**bold strike**~~ and ~~**strike bold**~~\n",
+        ),
+        (
+            "[**a**](https://e.org/1)[b](https://e.org/1) [c](https://e.org/2)\n",
+            "[**a**b](https://e.org/1) [c](https://e.org/2)\n",
+        ),
+        (
+            "[![badge](b.png)](https://e.org/b)\n",
+            "<!-- image -->\n\n[badge](https://e.org/b)\n",
+        ),
+    ];
+
+    /// #1426: a Markdown document's nodes are lowered from its item tree —
+    /// one walk — and print what the flat walk, which built them until now
+    /// and still does under `strict` and for a document with raw HTML,
+    /// prints: across Markdown, plain text, LaTeX, Typst and the chunks, on
+    /// every probe but the [`KNOWN`] four.
+    #[test]
+    fn the_tree_lowers_to_what_the_flat_walk_builds() {
+        let mut failures = Vec::new();
+        let mut one_walk = 0;
+        for md in PROBES {
+            let (flat, tree) = both(md);
+            // A probe with raw HTML takes the flat walk either way.
+            if !tree
+                .tree
+                .as_ref()
+                .is_some_and(|t| t.flavor == TreeFlavor::Markdown)
+            {
+                assert_eq!(flat.nodes(), tree.nodes(), "{md:?}");
+                continue;
+            }
+            one_walk += 1;
+            let (a, b) = (flat_exports(&flat), flat_exports(&tree));
+            if let Some((_, expected)) = KNOWN.iter().find(|(probe, _)| probe == md) {
+                assert_eq!(b[0].1, *expected, "{md:?}");
+                assert_ne!(a[0].1, b[0].1, "{md:?} is no longer a known difference");
+                continue;
+            }
+            for ((kind, x), (_, y)) in a.iter().zip(&b) {
+                if x != y {
+                    failures.push(format!(
+                        "{md:?} [{kind}]\n--- flat walk:\n{x}\n--- one walk:\n{y}"
+                    ));
+                    break;
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+        assert!(one_walk > 60, "only {one_walk} probes took the one walk");
+    }
+
+    /// No silent way back to the flat walk: every Markdown file in the
+    /// repository whose tree is Markdown's own — the fixtures, the expected
+    /// outputs, the docs — is lowered from that tree. `tree_lower` answers
+    /// `None` for a tree it does not read, and the backend then walks the
+    /// events as before; a construct `md_tree.rs` learns to build must be
+    /// one `tree_lower.rs` reads, or this fails.
+    #[test]
+    fn every_markdown_tree_in_the_repository_lowers_from_the_tree() {
+        fn md_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                        md_files(&path, out);
+                    }
+                } else if name.ends_with(".md") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in ["tests/data", "crates/docling/tests/data", "docs"] {
+            md_files(&root.join(dir), &mut files);
+        }
+        let texts = files
+            .iter()
+            .filter_map(|f| Some((f.display().to_string(), std::fs::read_to_string(f).ok()?)))
+            .chain(PROBES.iter().map(|p| (format!("{p:?}"), p.to_string())));
+        let backend = MarkdownBackend::default();
+        let mut lowered = 0;
+        for (name, text) in texts {
+            let src = SourceDocument::from_bytes("t", InputFormat::Md, text.into_bytes());
+            let flat = backend.convert_with(&src, false).unwrap();
+            let Some(tree) = flat
+                .tree
+                .as_ref()
+                .filter(|t| t.flavor == TreeFlavor::Markdown)
+            else {
+                continue;
+            };
+            assert!(
+                crate::backend::tree_lower::nodes(tree, TreeFlavor::Markdown).is_some(),
+                "{name}: not lowered from its tree"
+            );
+            lowered += 1;
+        }
+        assert!(lowered > 500, "only {lowered} Markdown trees found");
+    }
+
+    /// One walk it is: the default conversion of a document without raw
+    /// HTML takes its nodes from the tree; `strict` and raw HTML keep the
+    /// flat walk.
+    #[test]
+    fn which_documents_take_their_nodes_from_the_tree() {
+        let src =
+            |md: &str| SourceDocument::from_bytes("t", InputFormat::Md, md.as_bytes().to_vec());
+        let backend = |strict| MarkdownBackend {
+            strict,
+            images: Default::default(),
+        };
+        // `**[x](u)**` is one of the known differences: it tells the two
+        // walks apart.
+        let md = "**[bold link](https://e.org/y)**\n";
+        let one_walk = backend(false).convert(&src(md)).unwrap();
+        assert_eq!(
+            one_walk.export_to_markdown(),
+            "[**bold link**](https://e.org/y)\n"
+        );
+        let strict = backend(true).convert(&src(md)).unwrap();
+        assert_eq!(
+            strict.export_to_markdown(),
+            "**[bold link](https://e.org/y)**\n"
+        );
+        // A document with a raw HTML block is the HTML backend's tree over
+        // docling's detour, lowered as an HTML page's is.
+        let with_html = backend(false)
+            .convert(&src(&format!("{md}\n<div>raw</div>\n")))
+            .unwrap();
+        assert!(
+            with_html
+                .export_to_markdown()
+                .starts_with("[**bold link**](https://e.org/y)"),
+            "{}",
+            with_html.export_to_markdown()
+        );
+        assert!(!with_html
+            .tree
+            .as_ref()
+            .is_some_and(|t| t.flavor == TreeFlavor::Markdown));
+    }
+
+    /// What docling's item model has no field for reaches the nodes beside
+    /// it: a link's destination and a fence's language as written — while
+    /// the JSON keeps docling's reading of both.
+    #[test]
+    fn the_nodes_keep_what_the_author_wrote_where_the_json_keeps_doclings_reading() {
+        let doc = convert("[site](https://e.org) and [dir](./docs/)\n\n```R\nx <- 1\n```\n");
+        let md = doc.export_to_markdown();
+        assert!(
+            md.contains("[site](https://e.org) and [dir](./docs/)"),
+            "{md}"
+        );
+        let language = doc.nodes().iter().find_map(|n| match n {
+            Node::Code { language, .. } => language.as_deref(),
+            _ => None,
+        });
+        assert_eq!(language, Some("R"));
+        let json = doc.export_to_json_value();
+        let links: Vec<&str> = json["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["hyperlink"].as_str())
+            .collect();
+        assert_eq!(links, ["https://e.org/", "docs"]);
+
+        // One address written two ways: docling's form for both, never one
+        // author's form on the other's link.
+        let md = convert("[a](https://e.org) [b](https://e.org/)\n").export_to_markdown();
+        assert_eq!(md, "[a](https://e.org/) [b](https://e.org/)\n");
+    }
+
     fn convert_strict(md: &str) -> DoclingDocument {
         let src = SourceDocument::from_bytes("t", InputFormat::Md, md.as_bytes().to_vec());
         let mut doc = MarkdownBackend {
@@ -2480,7 +2833,7 @@ mod tests {
                   ## Synthèse de $\\mathrm{NH_3}$\n";
         let doc = convert(md);
         let texts: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Paragraph { text } | Node::Heading { text, .. } => Some(text.clone()),
@@ -2831,7 +3184,9 @@ mod tests {
             .map(|i| format!("{}- item {i}\n", "  ".repeat(i)))
             .collect();
         let md = convert(&list).export_to_markdown();
-        assert!(md.contains("item 0") && md.contains("item 99"), "{md:?}");
+        // 50 levels: the item tree's cap, which the nodes share (#1426).
+        assert!(md.contains("item 0") && md.contains("item 49"), "{md:?}");
+        assert!(!md.contains("item 4999"), "{md:?}");
         // Within the cap every level is kept.
         let shallow: String = (0..20)
             .map(|i| format!("{}- item {i}\n", "  ".repeat(i)))
@@ -2870,7 +3225,7 @@ mod tests {
              $$ a + b $$\n\n- item with $$c$$ inside\n",
         );
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -2906,7 +3261,7 @@ mod tests {
                    \\[ E = mc^2 \\]\n";
         let doc = convert(src);
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -2983,7 +3338,7 @@ mod tests {
         ];
         let doc = convert(src);
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -3041,7 +3396,7 @@ mod tests {
     fn lone_code_span_becomes_code_block_in_legacy() {
         let doc = convert("`&amp; &lt;`\n");
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Code {
                 language: None,
                 text: "& <".into(),

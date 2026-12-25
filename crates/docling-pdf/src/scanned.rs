@@ -132,11 +132,11 @@ pub fn finish_document(name: &str, pages: Vec<AssembledPage>) -> DoclingDocument
     let mut doc = DoclingDocument::new(name);
     for (i, (mut nodes, links)) in pages.into_iter().enumerate() {
         crate::assemble::stamp_page_no(&mut nodes, i + 1);
-        doc.nodes.extend(nodes);
+        doc.nodes_mut().extend(nodes);
         doc.links.extend(links);
     }
     crate::assemble::merge_continuations(
-        &mut doc.nodes,
+        doc.nodes_mut(),
         crate::assemble::Continuations::AcrossPages,
     );
     doc

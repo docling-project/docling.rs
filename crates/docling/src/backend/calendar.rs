@@ -27,7 +27,6 @@ use std::collections::HashSet;
 use docling_core::tree::{ItemTree, TreeKind};
 use docling_core::{DoclingDocument, Node};
 
-use crate::backend::markdown::escape_underscores;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
@@ -56,7 +55,6 @@ impl DeclarativeBackend for CalendarBackend {
             tree: ItemTree::default(),
             level: 1,
             name_as_title: true,
-            escape_html: false,
         };
         for component in &components {
             if component.name == "VCALENDAR" {
@@ -65,8 +63,16 @@ impl DeclarativeBackend for CalendarBackend {
                 writer.add_entry(component);
             }
         }
-        let Writer { mut doc, tree, .. } = writer;
+        let Writer {
+            mut doc, mut tree, ..
+        } = writer;
+        // The nodes every other export reads are the tree's (#1426), with
+        // the calendar's text as upstream's groundtruth prints it: `_`
+        // escaped and `& < >` as they are
+        // (`"Martin, Carla" <carla.martin@example.com>`).
+        tree.text_escape = docling_core::tree::TextEscape::Underscores;
         doc.tree = Some(tree);
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -258,7 +264,6 @@ pub(super) fn email_calendar_nodes(components: &[Component], body_text: &str) ->
         tree: ItemTree::default(),
         level: 3,
         name_as_title: false,
-        escape_html: true,
     };
     writer.add_heading("Calendar", 2);
     for component in without_repeated_descriptions(components, body_text) {
@@ -268,7 +273,9 @@ pub(super) fn email_calendar_nodes(components: &[Component], body_text: &str) ->
             writer.add_entry(&component);
         }
     }
-    writer.doc.nodes
+    // The email has no item tree; its calendar's nodes are this tree's,
+    // escaped like the rest of the message (docling's escaping).
+    super::lower::lowered(&writer.tree, docling_core::tree::TreeFlavor::Backend, &[])
 }
 
 // ---------------------------------------------------------------- reading
@@ -1083,9 +1090,6 @@ struct Writer {
     /// Whether a calendar's name is the document title, or — inside a
     /// document that has one, an email — a `Calendar name:` line.
     name_as_title: bool,
-    /// Escape `& < >` in the flat text too, as the email backend's text is
-    /// (an `.ics` prints them verbatim, as upstream's groundtruth does).
-    escape_html: bool,
 }
 
 fn text_kind(label: &str, text: &str, level: Option<u8>) -> TreeKind {
@@ -1100,45 +1104,17 @@ fn text_kind(label: &str, text: &str, level: Option<u8>) -> TreeKind {
     }
 }
 
-/// Markdown for a text item: underscores escaped, as docling-core prints a
-/// text item's `_`. Unlike [`escape_text`](crate::backend::markdown::escape_text)
-/// `& < >` stay as they are — upstream's groundtruth prints
-/// `"Martin, Carla" <carla.martin@example.com>` verbatim — and a `\n` needs
-/// nothing: the serializer turns it into a hard break itself.
-fn md(text: &str) -> String {
-    escape_underscores(text)
-}
-
 impl Writer {
-    fn md(&self, text: &str) -> String {
-        if self.escape_html {
-            crate::backend::markdown::escape_text(text)
-        } else {
-            md(text)
-        }
-    }
-
     fn add_title(&mut self, text: &str) {
-        self.doc.push(Node::Heading {
-            level: 1,
-            text: self.md(text),
-        });
         self.tree.add(None, None, text_kind("title", text, None));
     }
 
     fn add_heading(&mut self, text: &str, level: u8) {
-        self.doc.push(Node::Heading {
-            level: level + 1,
-            text: self.md(text),
-        });
         self.tree
             .add(None, None, text_kind("section_header", text, Some(level)));
     }
 
     fn add_text(&mut self, text: &str) {
-        self.doc.push(Node::Paragraph {
-            text: self.md(text),
-        });
         self.tree.add(None, None, text_kind("text", text, None));
     }
 
@@ -1155,20 +1131,7 @@ impl Writer {
                 name: heading.to_lowercase(),
             },
         );
-        for (i, item) in items.iter().enumerate() {
-            self.doc.push(Node::ListItem {
-                ordered: false,
-                number: 0,
-                first_in_list: i == 0,
-                text: self.md(item),
-                level: 0,
-                marker: None,
-                location: None,
-                split: None,
-                dclx: None,
-                href: None,
-                layer: None,
-            });
+        for item in items {
             self.tree
                 .add(Some(group), None, text_kind("list_item", item, None));
         }

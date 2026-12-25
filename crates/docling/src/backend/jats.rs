@@ -21,8 +21,8 @@ use crate::error::ConversionError;
 use crate::source::SourceDocument;
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind};
 use docling_core::{
-    inline_paragraph_node, ContentLayer, DoclingDocument, InlineRun, ListItemDclx, Node,
-    PictureImage, Script, Table, TableStructure,
+    inline_paragraph_node, ContentLayer, DoclingDocument, InlineRun, Node, PictureImage, Script,
+    Table, TableStructure,
 };
 
 /// JATS backend. `images` at `Local` or above is docling's `JatsBackendOptions.fetch_images`
@@ -144,15 +144,14 @@ const ORDERED_LIST_TYPES: &[&str] = &[
 /// and table captions body-level `caption` items the picture / table
 /// references, a `<fn-group>` a heading over a `footnotes` list of empty
 /// items each holding an inline group with the `footnote` text.
-struct Out<'a> {
-    doc: &'a mut DoclingDocument,
+struct Out {
     tree: ItemTree,
     /// The content layer new tree items go on — `None` (body) except while
     /// the article statements are added (docling#4866 / #5216: furniture).
     layer: Option<ContentLayer>,
 }
 
-impl Out<'_> {
+impl Out {
     #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
@@ -256,7 +255,6 @@ impl DeclarativeBackend for JatsBackend {
             .map_err(|e| ConversionError::with_source("jats", e))?;
         let mut doc = DoclingDocument::new(&source.name);
         let mut out = Out {
-            doc: &mut doc,
             tree: ItemTree {
                 // The runs keep their boundary whitespace (schema 1.11.0, #997).
                 inline_whitespace: true,
@@ -270,12 +268,6 @@ impl DeclarativeBackend for JatsBackend {
         // whole document hangs off (an empty text when the article has no
         // title-group).
         let title = parse_title(&dom);
-        if let Some(title) = &title {
-            out.doc.push(Node::Heading {
-                level: 1,
-                text: escape_text(title),
-            });
-        }
         let root = out.text(
             None,
             "title",
@@ -289,16 +281,10 @@ impl DeclarativeBackend for JatsBackend {
         let (authors, affiliations) = parse_authors(&dom);
         if !authors.is_empty() {
             let joined = authors.join(", ");
-            out.doc.push(Node::Paragraph {
-                text: escape_text(&joined),
-            });
             out.text(root, "paragraph", &joined, None, None, None, None);
         }
         if !affiliations.is_empty() {
             let joined = affiliations.join("; ");
-            out.doc.push(Node::Paragraph {
-                text: escape_text(&joined),
-            });
             out.text(root, "paragraph", &joined, None, None, None, None);
         }
         // Figure images resolve against the source *file's* directory only
@@ -325,10 +311,6 @@ impl DeclarativeBackend for JatsBackend {
             // and `+ 2` (a section's), with `hlevel` still 0: the abstract is
             // added before the body walk, the only thing that moves it — so
             // the constants are exact, not a shortcut.
-            out.doc.push(Node::Heading {
-                level: 2,
-                text: escape_text(label),
-            });
             let abs_heading = Some(out.heading(root, label, 1));
             // Each paragraph is walked like a body paragraph, its styling
             // kept (docling#4361) — the plain ones first, then each `<sec>`
@@ -350,10 +332,6 @@ impl DeclarativeBackend for JatsBackend {
                 let section_parent = if title.is_empty() {
                     abs_heading
                 } else {
-                    out.doc.push(Node::Heading {
-                        level: 3,
-                        text: escape_text(title),
-                    });
                     Some(out.heading(abs_heading, title, 2))
                 };
                 for p in paragraphs {
@@ -402,6 +380,8 @@ impl DeclarativeBackend for JatsBackend {
         add_statements(&dom, root, &mut hlevel, fig_base, &mut out);
         let tree = out.tree;
         doc.tree = Some(tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -468,22 +448,12 @@ fn add_statements(
             (segs, false)
         };
         out.layer = Some(ContentLayer::Furniture);
-        let start = out.doc.nodes.len();
         emit_inline_labelled(
             out,
             root,
             segments,
             if footnote { "footnote" } else { "text" },
         );
-        // The flat nodes of the statement: furniture, which Markdown and
-        // LaTeX leave out by default and DocLang marks with its layer.
-        let added: Vec<Node> = out.doc.nodes.drain(start..).collect();
-        out.doc
-            .nodes
-            .extend(added.into_iter().map(|inner| Node::Furniture {
-                layer: ContentLayer::Furniture,
-                inner: Box::new(inner),
-            }));
         out.layer = None;
     }
 }
@@ -529,10 +499,6 @@ fn add_sub_article(
     let mut new_parent = parent;
     if !text.is_empty() {
         *hlevel += 1;
-        out.doc.push(Node::Heading {
-            level: fw_level(*hlevel),
-            text: escape_text(&text),
-        });
         new_parent = Some(out.heading(parent, &text, *hlevel));
     }
     for child in node
@@ -591,28 +557,41 @@ pub(crate) fn convert_generic(source: &SourceDocument) -> Result<DoclingDocument
     };
     let dom = Document::parse_with_options(&xml, opts)
         .map_err(|e| ConversionError::with_source("xml", e))?;
+    // The file's items as a tree, read back as nodes (#1426); the document
+    // itself stays without one, so its JSON is the flat writer's.
+    let mut out = Out {
+        tree: ItemTree::default(),
+        layer: None,
+    };
+    walk_generic(dom.root_element(), &mut out);
     let mut doc = DoclingDocument::new(&source.name);
-    walk_generic(dom.root_element(), &mut doc);
+    doc.set_nodes(super::lower::lowered(
+        &out.tree,
+        docling_core::tree::TreeFlavor::Backend,
+        &[],
+    ));
     Ok(doc)
 }
 
-fn walk_generic(node: XmlNode, doc: &mut DoclingDocument) {
+fn walk_generic(node: XmlNode, out: &mut Out) {
     for child in node.children().filter(XmlNode::is_element) {
         let tag = child.tag_name().name();
         if tag == "table-wrap" {
-            // The generic XML path stays flat: the table's tree entry is
-            // built and dropped.
-            let mut out = Out {
-                doc,
-                tree: ItemTree::default(),
-                layer: None,
-            };
-            add_table_grid(&mut out, None, child);
+            add_table_grid(out, None, child);
             continue;
         }
         if tag == "table" {
-            if let Some((t, _)) = parse_jats_table(child) {
-                doc.push(Node::Table(t));
+            if let Some((table, _)) = parse_jats_table(child) {
+                out.tree.add(
+                    None,
+                    None,
+                    TreeKind::Table {
+                        footnotes: Vec::new(),
+                        table,
+                        rich_cells: Vec::new(),
+                        captions: Vec::new(),
+                    },
+                );
             }
             continue;
         }
@@ -626,12 +605,10 @@ fn walk_generic(node: XmlNode, doc: &mut DoclingDocument) {
         if !has_element_children || has_direct_text {
             let t = normalize(&sanitize_generic(&generic_text(child)));
             if !t.trim().is_empty() {
-                doc.push(Node::Paragraph {
-                    text: escape_text(&t),
-                });
+                out.text(None, "text", &t, None, None, None, None);
             }
         } else {
-            walk_generic(child, doc);
+            walk_generic(child, out);
         }
     }
 }
@@ -905,13 +882,6 @@ fn norm_text(node: XmlNode) -> String {
     normalize(&get_text(node))
 }
 
-/// Markdown heading level for docling heading level `dl` (docling renders a
-/// heading at level `N` with `N+1` hashes; `docling.rs`'s serializer emits a
-/// `Heading{level}` with `level` hashes, so `docling.rs level = dl + 1`).
-fn fw_level(dl: i32) -> u8 {
-    (dl + 1).clamp(1, 6) as u8
-}
-
 /// A `<sec>`/`<ack>` header text (its `title|label` children joined,
 /// [`title_or_label`]), or a default for an `<ack>` without one.
 fn header_text(child: XmlNode) -> Option<String> {
@@ -942,20 +912,6 @@ fn add_mixed_citation(out: &mut Out, parent: Option<usize>, segments: Vec<Seg>) 
     if segs.is_empty() {
         return;
     }
-    let md: String = segs.iter().map(seg_markdown).collect();
-    out.doc.push(Node::ListItem {
-        ordered: false,
-        number: 0,
-        first_in_list: false,
-        text: md,
-        level: 0,
-        marker: None,
-        location: None,
-        split: None,
-        dclx: None,
-        href: None,
-        layer: None,
-    });
     if let [seg] = segs.as_slice() {
         if !seg.formula {
             out.text(
@@ -999,24 +955,8 @@ fn add_citation(out: &mut Out, parent: Option<usize>, text: &str) {
         return;
     }
     if out.is_list(parent) {
-        out.doc.push(Node::ListItem {
-            ordered: false,
-            number: 0,
-            first_in_list: false,
-            text: escape_text(text),
-            level: 0,
-            marker: None,
-            location: None,
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        });
         out.list_item(parent, text);
     } else {
-        out.doc.push(Node::Paragraph {
-            text: escape_text(text),
-        });
         out.text(parent, "text", text, None, None, None, None);
     }
 }
@@ -1076,10 +1016,6 @@ fn walk_linear(
             "sec" | "ack" => {
                 if let Some(text) = header_text(child) {
                     *hlevel += 1;
-                    out.doc.push(Node::Heading {
-                        level: fw_level(*hlevel),
-                        text: escape_text(&text),
-                    });
                     new_parent = Some(out.heading(parent, &text, *hlevel));
                     opened_section = true;
                 }
@@ -1114,10 +1050,6 @@ fn walk_linear(
                 let text = Some(title_or_label(child))
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| DEFAULT_HEADER_REFERENCES.to_string());
-                out.doc.push(Node::Heading {
-                    level: fw_level(1),
-                    text: escape_text(&text),
-                });
                 // docling: `add_heading(text, parent)` at its default level 1,
                 // then a `list` group under it for the citations.
                 let heading = out.heading(parent, &text, 1);
@@ -1399,28 +1331,8 @@ fn emit_inline_labelled(out: &mut Out, parent: Option<usize>, segments: Vec<Seg>
     if trimmed.is_empty() {
         return;
     }
-    // Markdown concatenates the runs (docling-core 2.106's inline group,
-    // #997); each run carries its own boundary whitespace, hoisted outside
-    // its emphasis / `$…$` markers.
-    let md_text: String = trimmed.iter().map(seg_markdown).collect();
-    let stripped = strip_segments(trimmed.clone());
-    let runs = stripped
-        .iter()
-        .map(|s| {
-            if s.formula {
-                InlineRun {
-                    text: s.text.clone(),
-                    formula: true,
-                    ..InlineRun::default()
-                }
-            } else {
-                s.fmt.to_inline_run(&s.text)
-            }
-        })
-        .collect();
     // JATS inline groups serialize unwrapped in DocLang (docling adds them
     // directly under the section/body, not inside a `<text>` wrapper).
-    out.doc.push(inline_paragraph_node(md_text, runs, true));
     // Tree: one item under `parent`, or an `inline` group of one item per run
     // (docling's `_emit_inline`); a formula run is a `formula` item.
     let container = if trimmed.len() > 1 {
@@ -1488,14 +1400,6 @@ fn seg_markdown_core(s: &Seg, text: &str) -> String {
 fn add_list_item(out: &mut Out, parent: Option<usize>, item: XmlNode, level: u8) {
     let list = item.parent_element();
     let enumerated = list.is_some_and(is_enumerated_list);
-    // docling numbers an enumerated item by its position in the list group.
-    let number = list.map_or(1, |l| {
-        l.children()
-            .filter(|c| c.has_tag_name("list-item"))
-            .position(|c| c == item)
-            .unwrap_or(0) as u64
-            + 1
-    });
     let label = item_label(item);
     let mut text = String::new();
     for p in item.children().filter(|c| c.has_tag_name("p")) {
@@ -1507,27 +1411,6 @@ fn add_list_item(out: &mut Out, parent: Option<usize>, item: XmlNode, level: u8)
             text.push(' ');
         }
         text.push_str(&t);
-    }
-    if !text.is_empty() || !label.is_empty() {
-        let shape = markdown_shape(enumerated, &label, &text);
-        out.doc.push(Node::ListItem {
-            ordered: shape.ordered,
-            number,
-            first_in_list: number == 1,
-            text: escape_text(&shape.text),
-            level,
-            marker: shape.marker,
-            location: None,
-            split: None,
-            dclx: shape.dclx.then(|| ListItemDclx {
-                ordered: enumerated,
-                marker: (!label.is_empty()).then(|| label.clone()),
-                text: escape_text(&text),
-                runs: Vec::new(),
-            }),
-            href: None,
-            layer: None,
-        });
     }
     // docling adds the item whatever its text (an empty one too).
     let item_id = Some(out.list_item_meta(
@@ -1562,68 +1445,6 @@ fn item_label(item: XmlNode) -> String {
         .unwrap_or_default()
 }
 
-/// The flat Markdown fields of a list item.
-struct MarkdownShape {
-    ordered: bool,
-    marker: Option<String>,
-    /// The item text the Markdown line carries after the serializer's own
-    /// `-` / `N.` (the label joined in front when docling prints it there).
-    text: String,
-    /// Whether DocLang needs the [`ListItemDclx`] overlay: the flat fields
-    /// above differ from the item's real list kind / marker / text.
-    dclx: bool,
-}
-
-/// docling-core's Markdown list-item rule (default
-/// `orig_list_item_marker_mode=AUTO`, `ensure_valid_list_item_marker=True`)
-/// for a JATS item, mapped onto the flat fields the shared serializer reads
-/// (it prints `N.` / a verbatim `\d+.` marker for an ordered item and `-`
-/// otherwise):
-///
-/// * no label — `N. text` when enumerated, else `- text`;
-/// * a valid label (`\d+.`) — printed verbatim, `1. text`, whatever the list;
-/// * a label with a letter or digit (`(a)`, `ii`) — `- (a) text`, enumerated
-///   or not;
-/// * any other label (`•`) — dropped: `- text`.
-///
-/// docling-core also keeps a label of `*` / `+` verbatim as the bullet; the
-/// serializer always bullets with `-`, so such an item reads `- text` here —
-/// a cosmetic difference for a label JATS does not use in practice.
-fn markdown_shape(enumerated: bool, label: &str, text: &str) -> MarkdownShape {
-    let digits_dot = label
-        .strip_suffix('.')
-        .is_some_and(|d| !d.is_empty() && d.chars().all(char::is_numeric));
-    if label.is_empty() {
-        MarkdownShape {
-            ordered: enumerated,
-            marker: None,
-            text: text.to_string(),
-            dclx: false,
-        }
-    } else if digits_dot {
-        MarkdownShape {
-            ordered: true,
-            marker: Some(label.to_string()),
-            text: text.to_string(),
-            dclx: !enumerated,
-        }
-    } else if label.chars().any(char::is_alphanumeric) {
-        MarkdownShape {
-            ordered: false,
-            marker: None,
-            text: format!("{label} {text}"),
-            dclx: true,
-        }
-    } else {
-        MarkdownShape {
-            ordered: false,
-            marker: None,
-            text: text.to_string(),
-            dclx: true,
-        }
-    }
-}
-
 /// A `<disp-formula>`'s `<tex-math>` child (`…$$formula$$…`) → a `$$…$$` block.
 /// A block `<tex-math>` → a formula item holding the LaTeX body (docling's
 /// `_add_equation`: `add_text(label=FORMULA, text=formula)`). Emitted as
@@ -1631,11 +1452,6 @@ fn markdown_shape(enumerated: bool, label: &str, text: &str) -> MarkdownShape {
 /// keeps its newlines, the GFM hard-line-break rule applies to text items only.
 fn add_equation(out: &mut Out, parent: Option<usize>, node: XmlNode) {
     if let Some(formula) = extract_tex_math(node) {
-        out.doc.push(Node::Formula {
-            orig: formula.clone(),
-            latex: formula.clone(),
-            location: None,
-        });
         out.text(parent, "formula", &formula, None, None, None, None);
     }
 }
@@ -1657,12 +1473,6 @@ fn add_code_block(out: &mut Out, parent: Option<usize>, node: XmlNode) {
         return;
     }
     let language = super::code_language::detect_code_language(code, node.attribute("language"));
-    out.doc.push(Node::Code {
-        language: language.clone(),
-        text: code.to_string(),
-        orig: None,
-        pretty: None,
-    });
     out.tree.add(
         parent,
         None,
@@ -1699,15 +1509,6 @@ fn add_figure(out: &mut Out, parent: Option<usize>, node: XmlNode, fig_base: Opt
     };
     let fig_text = format!("{label}{sep}{caption}");
     let image = fig_base.and_then(|base| load_figure_image(node, base));
-    out.doc.push(Node::Picture {
-        caption: (!fig_text.is_empty()).then(|| escape_text(&fig_text)),
-        caption_href: None,
-        image: image.clone(),
-        classification: None,
-        description: None,
-        caption_parent: Default::default(),
-        caption_location: None,
-    });
     let captions = if fig_text.is_empty() {
         Vec::new()
     } else {
@@ -2061,7 +1862,6 @@ fn add_table_grid(out: &mut Out, parent: Option<usize>, node: XmlNode) -> bool {
     // the `TableItem` rather than emitting a standalone paragraph before it).
     // Stored escaped, matching the backend's text-node convention.
     table.caption = (!cap_text.is_empty()).then(|| escape_text(&cap_text));
-    out.doc.push(Node::Table(table));
     true
 }
 
@@ -2335,10 +2135,6 @@ fn add_footnote_group(out: &mut Out, parent: Option<usize>, node: XmlNode, hleve
         .map(|t| normalize(&get_text(t)))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_HEADER_FOOTNOTES.to_string());
-    out.doc.push(Node::Heading {
-        level: fw_level(hlevel + 1),
-        text: escape_text(&title),
-    });
     // Tree (docling's `_add_footnote_group`): the heading, a `footnotes`
     // list group under it, and per note an empty list item holding an inline
     // group of its runs — even a single one (`always_group`, docling#5643,
@@ -2362,20 +2158,6 @@ fn add_footnote_group(out: &mut Out, parent: Option<usize>, node: XmlNode, hleve
                 None,
             );
         }
-        let text: String = segs.iter().map(seg_markdown).collect();
-        out.doc.push(Node::ListItem {
-            ordered: false,
-            number: 0,
-            first_in_list: false,
-            text,
-            level: 0,
-            marker: None,
-            location: None,
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        });
     }
 }
 
@@ -2821,7 +2603,7 @@ a=b
         );
         assert!(md.contains("A. S. de\u{a0}Castro"), "{md}");
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Formula { latex, .. } if latex.starts_with("\\begin"))));
     }
@@ -3155,7 +2937,7 @@ Sectioned.
         let src = SourceDocument::from_bytes("p", InputFormat::XmlJats, xml.as_bytes().to_vec());
         let doc = JatsBackend::default().convert(&src).unwrap();
         let items: Vec<(String, u8)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::ListItem { text, level, .. } => Some((text.clone(), *level)),
@@ -3270,7 +3052,7 @@ Sectioned.
     }
 
     fn picture_images(doc: &DoclingDocument) -> Vec<Option<&docling_core::PictureImage>> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { image, .. } => Some(image.as_ref()),
@@ -3304,7 +3086,7 @@ Sectioned.
         let img = pics[0].expect("embedded");
         assert_eq!(size_and_pixel(img), ((7, 5), [255, 0, 0]));
         assert_eq!(img.mimetype, "image/png");
-        let caption = doc.nodes.iter().find_map(|n| match n {
+        let caption = doc.nodes().iter().find_map(|n| match n {
             Node::Picture { caption, .. } => caption.clone(),
             _ => None,
         });
@@ -3993,7 +3775,7 @@ Sectioned.
             </tbody></table></table-wrap>"#,
         );
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),

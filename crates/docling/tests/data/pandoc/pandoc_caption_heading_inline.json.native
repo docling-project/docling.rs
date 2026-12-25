@@ -1,21 +1,23 @@
-[ Para
-    [ Str "**Table"
-    , Space
-    , Str "1:**"
-    , Space
-    , Link
-        ( "" , [] , [] )
-        [ Str "Multi-run"
-        , Space
-        , Str "caption"
-        , Space
-        , Str "text"
-        ]
-        ( "https://example.org/caption" , "" )
-    ]
-, Table
+[ Table
     ( "" , [] , [] )
-    (Caption Nothing [])
+    (Caption
+       Nothing
+       [ Plain
+           [ Str "**Table"
+           , Space
+           , Str "1:**"
+           , Space
+           , Link
+               ( "" , [] , [] )
+               [ Str "Multi-run"
+               , Space
+               , Str "caption"
+               , Space
+               , Str "text"
+               ]
+               ( "https://example.org/caption" , "" )
+           ]
+       ])
     [ ( AlignDefault , ColWidthDefault ) ]
     (TableHead
        ( "" , [] , [] )

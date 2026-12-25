@@ -918,13 +918,13 @@ mod tests {
             md,
             "# T\n\nPlain **bold**\n\n**all bold**\n\n1. one\n2. two\n    - deep\n\n| c   |\n|-----|\n\n- again\n"
         );
-        assert!(matches!(&doc.nodes[1], Node::Commented { comments, .. } if comments == &[0]));
+        assert!(matches!(&doc.nodes()[1], Node::Commented { comments, .. } if comments == &[0]));
         assert!(matches!(
-            &doc.nodes[2],
+            &doc.nodes()[2],
             Node::InlineGroup { runs, .. } if runs.len() == 1 && runs[0].bold
         ));
         assert!(matches!(
-            doc.nodes.last(),
+            doc.nodes().last(),
             Some(Node::CommentSection { grouped: false, text, .. }) if text == "note"
         ));
         let v: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();

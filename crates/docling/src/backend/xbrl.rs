@@ -103,7 +103,7 @@ pub(crate) fn convert_xbrl(
     let mut doc = DoclingDocument::new(&source.name);
     // Each text block's item tree, merged at the end the way docling's
     // `concatenate` merges the block documents into the title document.
-    let mut blocks: Vec<Option<ItemTree>> = Vec::new();
+    let mut blocks: Vec<DoclingDocument> = Vec::new();
 
     // The title: the last non-empty value of each dei fact, joined as written
     // (docling strips the ends only); the file name when there is none.
@@ -126,11 +126,6 @@ pub(crate) fn convert_xbrl(
     if title.is_empty() {
         title = source.name.clone();
     }
-    doc.push(Node::Heading {
-        level: 1,
-        text: escape_text(&title),
-    });
-
     // The text blocks, in fact order.
     for fact in facts {
         let value = fact.value.as_str();
@@ -148,24 +143,38 @@ pub(crate) fn convert_xbrl(
             None => local.ends_with("TextBlock") || html.starts_with('<'),
         };
         if is_text_block {
-            let block = super::html::convert_html_with("text_block", &html, &NoFetch, false);
-            doc.nodes.extend(block.nodes);
-            blocks.push(block.tree);
+            blocks.push(super::html::convert_html_with(
+                "text_block",
+                &html,
+                &NoFetch,
+                false,
+            ));
         }
     }
 
-    let graph = graph.inspect(|(cells, links)| {
-        doc.push(Node::KeyValueGraph {
-            cells: cells.clone(),
-            links: links.clone(),
+    if blocks.iter().all(|block| block.tree.is_some()) {
+        // The document is the assembled tree; its nodes are owed to it
+        // (#1426) — the blocks' own, owed to their trees, are never built.
+        doc.tree = Some(assemble_tree(
+            title,
+            blocks.into_iter().filter_map(|block| block.tree).collect(),
+            graph,
+        ));
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Html);
+    } else {
+        // A block too deep for the DOM walk has no tree: then the JSON,
+        // like the other exports, comes from the flat nodes — the title,
+        // each block's, the fact graph.
+        doc.push(Node::Heading {
+            level: 1,
+            text: escape_text(&title),
         });
-    });
-    // A block too deep for the DOM walk has no tree: then the JSON, like the
-    // other exports, comes from the flat nodes.
-    if blocks.iter().all(Option::is_some) {
-        let (tree, redirects) = assemble_tree(title, blocks.into_iter().flatten().collect(), graph);
-        redirect_cell_text(&mut doc.nodes, &redirects);
-        doc.tree = Some(tree);
+        for block in blocks {
+            doc.nodes_mut().extend(block.into_nodes());
+        }
+        if let Some((cells, links)) = graph {
+            doc.push(Node::KeyValueGraph { cells, links });
+        }
     }
     Ok(doc)
 }
@@ -181,17 +190,18 @@ fn inline_report(
     let html = super::html::decode_html_bytes(&source.bytes);
     let mut doc = super::html::convert_html(&source.name, &html, &NoFetch);
     if let Some((cells, links)) = graph {
-        if let Some(tree) = doc.tree.as_mut() {
-            tree.add(
-                None,
-                None,
-                TreeKind::KeyValueGraph {
-                    cells: cells.clone(),
-                    links: links.clone(),
-                },
-            );
+        match doc.tree.as_mut() {
+            // The page's nodes are owed to its tree (#1426): the graph
+            // joins the tree, and the lowering reads it there. Pushing the
+            // node as well would lower the page first and print the graph
+            // twice.
+            Some(tree) => {
+                tree.add(None, None, TreeKind::KeyValueGraph { cells, links });
+            }
+            // A page too deep for the DOM walk has no tree: its nodes are
+            // all there is.
+            None => doc.push(Node::KeyValueGraph { cells, links }),
         }
-        doc.push(Node::KeyValueGraph { cells, links });
     }
     doc
 }
@@ -293,54 +303,6 @@ fn fact_graph(filing: &Filing, taxonomy: &Taxonomy) -> Option<(Vec<GraphCell>, V
     (!graph.cells.is_empty() && !graph.links.is_empty()).then_some((graph.cells, graph.links))
 }
 
-/// A rich table cell concatenate left pointing at another cell's group: the
-/// table (by document order), the cell and the cell whose group it shows.
-struct Redirect {
-    table: usize,
-    cell: (usize, usize),
-    shows: (usize, usize),
-}
-
-/// docling's Markdown renders a rich cell from the group it references, so a
-/// redirected cell shows the other cell's content. Apply that to the flat
-/// tables' Markdown grid.
-fn redirect_cell_text(nodes: &mut [Node], redirects: &[Redirect]) {
-    if redirects.is_empty() {
-        return;
-    }
-    fn tables<'a>(nodes: &'a mut [Node], out: &mut Vec<&'a mut docling_core::Table>) {
-        for node in nodes {
-            match node {
-                Node::Table(table) => out.push(table),
-                Node::Group { children, .. } => tables(children, out),
-                _ => {}
-            }
-        }
-    }
-    let mut found = Vec::new();
-    tables(nodes, &mut found);
-    let mut by_table: HashMap<usize, Vec<&Redirect>> = HashMap::new();
-    for r in redirects {
-        by_table.entry(r.table).or_default().push(r);
-    }
-    for (index, table) in found.into_iter().enumerate() {
-        let Some(list) = by_table.get(&index) else {
-            continue;
-        };
-        let before = table.rows.clone();
-        for r in list {
-            let text = before.get(r.shows.0).and_then(|row| row.get(r.shows.1));
-            let slot = table
-                .rows
-                .get_mut(r.cell.0)
-                .and_then(|row| row.get_mut(r.cell.1));
-            if let (Some(text), Some(slot)) = (text, slot) {
-                *slot = text.clone();
-            }
-        }
-    }
-}
-
 /// docling's document: the title, each text block's items, the fact graph —
 /// numbered as `DoclingDocument.concatenate` numbers them, in traversal
 /// order, with its one quirk reproduced. Concatenating re-points a rich
@@ -354,8 +316,14 @@ fn assemble_tree(
     title: String,
     blocks: Vec<ItemTree>,
     graph: Option<(Vec<GraphCell>, Vec<GraphLink>)>,
-) -> (ItemTree, Vec<Redirect>) {
-    let mut tree = ItemTree::default();
+) -> ItemTree {
+    // The blocks' runs carry their own whitespace (schema 1.11.0), as the
+    // HTML backend's trees do: without the flag the JSON export padded each
+    // run as a legacy document's (`'- '` became `'-  '`).
+    let mut tree = ItemTree {
+        inline_whitespace: true,
+        ..ItemTree::default()
+    };
     tree.add(
         None,
         None,
@@ -394,17 +362,13 @@ fn assemble_tree(
     let groups: Vec<usize> = (0..tree.items.len())
         .filter(|&id| matches!(tree.items[id].kind, TreeKind::Group { .. }))
         .collect();
-    let mut redirects = Vec::new();
-    let mut table_index = 0;
     for table in 0..tree.items.len() {
         let TreeKind::Table { rich_cells, .. } = &tree.items[table].kind else {
             continue;
         };
-        table_index += 1;
         if rich_cells.is_empty() {
             continue;
         }
-        let owners: Vec<(usize, usize, usize)> = rich_cells.clone();
         let mut refs: Vec<Option<usize>> =
             rich_cells.iter().map(|&(_, _, g)| old_index[g]).collect();
         for child in tree.items[table].children.clone() {
@@ -423,20 +387,8 @@ fn assemble_tree(
                 cell.2 = group;
             }
         }
-        for &(row, col, group) in rich_cells.iter() {
-            if let Some(&(r, c, _)) = owners
-                .iter()
-                .find(|o| o.2 == group && (o.0, o.1) != (row, col))
-            {
-                redirects.push(Redirect {
-                    table: table_index - 1,
-                    cell: (row, col),
-                    shows: (r, c),
-                });
-            }
-        }
     }
-    (tree, redirects)
+    tree
 }
 
 /// One fact, from an instance's top-level item or an inline report's

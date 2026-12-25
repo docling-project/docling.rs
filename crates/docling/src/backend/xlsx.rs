@@ -524,7 +524,7 @@ impl DeclarativeBackend for XlsxBackend {
             prev_item_page = Some(page_ix + 1);
         }
         for (name, text) in comments {
-            doc.nodes.push(Node::CommentSection {
+            doc.nodes_mut().push(Node::CommentSection {
                 name,
                 text,
                 // The xlsx backend goes through docling-core's `add_comment`,
@@ -2108,21 +2108,21 @@ mod tests {
         let doc = XlsxBackend::default().convert(&src).expect("converts");
         // (Items sit inside the sheet group — look through it.)
         assert!(
-            !flatten(&doc.nodes)
+            !flatten(doc.nodes())
                 .iter()
                 .any(|n| matches!(n, Node::Table(_))),
             "{:?}",
-            doc.nodes
+            doc.nodes()
         );
         // (`A2`, not `B2`: diagonal cells are two regions under docling's
         // 4-neighbour flood fill.)
         let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, tiny_xlsx("A2"));
         let doc = XlsxBackend::default().convert(&src).expect("converts");
-        let table = flatten(&doc.nodes).into_iter().find_map(|n| match n {
+        let table = flatten(doc.nodes()).into_iter().find_map(|n| match n {
             Node::Table(t) => Some(t),
             _ => None,
         });
-        assert_eq!(table.map(|t| t.rows.len()), Some(2), "{:?}", doc.nodes);
+        assert_eq!(table.map(|t| t.rows.len()), Some(2), "{:?}", doc.nodes());
     }
 
     /// docling's sheet groups and cell comments: each worksheet becomes a
@@ -2145,9 +2145,9 @@ mod tests {
             name,
             layer,
             children,
-        }) = doc.nodes.iter().find(|n| matches!(n, Node::Group { .. }))
+        }) = doc.nodes().iter().find(|n| matches!(n, Node::Group { .. }))
         else {
-            panic!("no sheet group in {:?}", doc.nodes);
+            panic!("no sheet group in {:?}", doc.nodes());
         };
         assert_eq!(
             (label.as_str(), name.as_deref(), *layer),
@@ -2159,7 +2159,7 @@ mod tests {
         // threaded cell contributes one section node per message (the JSON
         // export folds same-named neighbours into one group, docling#4353).
         let sections: Vec<&str> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::CommentSection { name, .. } => Some(name.as_str()),
@@ -2335,7 +2335,7 @@ mod tests {
         let bytes = std::fs::read(&path).expect("fixture exists");
         let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, bytes);
         let doc = XlsxBackend::default().convert(&src).expect("converts");
-        let nodes = flatten(&doc.nodes);
+        let nodes = flatten(doc.nodes());
         let para = nodes
             .iter()
             .position(|n| matches!(n, Node::Paragraph { text } if text == "Reading List"));
@@ -2367,13 +2367,13 @@ mod tests {
         let bytes = std::fs::read(&path).expect("fixture exists");
         let src = SourceDocument::from_bytes("x.xlsb", InputFormat::Xlsx, bytes);
         let doc = XlsxBackend::default().convert(&src).expect("converts");
-        let nodes = flatten(&doc.nodes);
+        let nodes = flatten(doc.nodes());
         let Some(Node::Table(sales)) = nodes.iter().find(|n| matches!(n, Node::Table(_))) else {
-            panic!("no visible table in {:?}", doc.nodes);
+            panic!("no visible table in {:?}", doc.nodes());
         };
         assert_eq!(sales.rows[0], vec!["region", "q1", "q2"]);
         assert_eq!(sales.rows[1], vec!["EMEA", "100", "110.5"]);
-        let hidden = doc.nodes.iter().any(|n| {
+        let hidden = doc.nodes().iter().any(|n| {
             matches!(
                 n,
                 Node::Group { layer: Some(docling_core::ContentLayer::Invisible), children, .. }
@@ -2383,8 +2383,8 @@ mod tests {
         assert!(
             hidden,
             "hidden sheet's group on the invisible layer: {:?}",
-            doc.nodes
+            doc.nodes()
         );
-        assert!(doc.nodes.iter().any(|n| matches!(n, Node::PageBreak)));
+        assert!(doc.nodes().iter().any(|n| matches!(n, Node::PageBreak)));
     }
 }

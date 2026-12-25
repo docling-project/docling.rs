@@ -40,8 +40,6 @@ pub(crate) mod doclang;
 mod doclang_tree;
 mod docling_json;
 mod docx;
-#[cfg(test)]
-mod docx_chain_parity;
 mod docx_drawingml;
 mod docx_hidden;
 #[cfg(test)]
@@ -76,6 +74,7 @@ mod keynote_xml;
 mod latex;
 mod latex_walker;
 mod lotus;
+mod lower;
 pub(crate) mod lwp;
 pub(crate) mod macwp;
 pub(crate) mod markdown;
@@ -120,6 +119,7 @@ mod styled;
 pub(crate) mod svg;
 mod symbol_fonts;
 pub mod text;
+mod tree_lower;
 #[cfg(feature = "youtube")]
 pub mod youtube;
 // DjVu (#434): pure-Rust decode via `djvu-rs`, so it builds everywhere,
@@ -128,6 +128,8 @@ pub(crate) mod djvu;
 pub use cgm::CgmBackend;
 pub use djvu::looks_like_djvu;
 mod t602;
+#[cfg(test)]
+mod tree_parity;
 pub(crate) mod uspto;
 mod uspto_entities;
 mod visio;

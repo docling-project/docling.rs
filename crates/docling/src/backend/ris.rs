@@ -38,6 +38,10 @@
 //! an inline group's runs with spaces, which would split `„*x*“`). Table
 //! cells keep docling's escaping, as every backend's do.
 //!
+//! The backend builds its item tree alone (#1426); the nodes Markdown and
+//! the other node-reading exports read are lowered from it, and the two
+//! conventions above ride on the tree (`TextEscape::Stars`).
+//!
 //! The item tree keeps the source's blocks (#909, as the HTML backend does
 //! since #903): every element that produced an item, every element with
 //! text of its own, every empty `absatz` / `ueberschrift` / cell, as a
@@ -53,12 +57,9 @@ use docling_core::tree::{
     BlockOmission, Formatting, ItemTree, ListMeta, SourceBlock, SourceElement, SourceTextBuilder,
     TreeKind,
 };
-use docling_core::{
-    inline_paragraph_node, ContentLayer, DoclingDocument, InlineRun, Node, Script, Table, TableCell,
-};
+use docling_core::{ContentLayer, DoclingDocument, Script, Table, TableCell};
 use roxmltree::{Document, Node as XmlNode};
 
-use crate::backend::markdown::escape_text;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
@@ -146,8 +147,11 @@ impl DeclarativeBackend for RisBackend {
         // The runs keep their own whitespace (schema 1.11.0, #997).
         tree.inline_whitespace = true;
         collect_blocks(root, &b.el_of, &mut tree);
-        doc.nodes = b.nodes;
+        // The nodes every other export reads are the tree's (#1426), with
+        // RIS's pseudonymizing stars escaped (see the module docs).
+        tree.text_escape = docling_core::tree::TextEscape::Stars;
         doc.tree = Some(tree);
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -197,17 +201,6 @@ impl Fmt {
             strikethrough: false,
             script: self.script,
         })
-    }
-
-    fn run(self, text: &str) -> InlineRun {
-        InlineRun {
-            text: text.to_string(),
-            bold: self.bold,
-            italic: self.italic,
-            underline: self.underline,
-            script: self.script,
-            ..InlineRun::default()
-        }
     }
 }
 
@@ -267,47 +260,6 @@ fn normalize(raw: Vec<(String, Fmt)>) -> Vec<(String, Fmt)> {
     runs
 }
 
-/// The Markdown of a run sequence: each run escaped, the styled ones wrapped
-/// in their markers against their neighbours (the edge spaces moved outside
-/// the markers). Underline and sub/superscript have no Markdown and print
-/// plain, so runs that only differ in those merge first.
-fn markdown(runs: &[(String, Fmt)]) -> String {
-    let mut merged: Vec<(String, bool, bool)> = Vec::new();
-    for (t, f) in runs {
-        match merged.last_mut() {
-            Some((mt, b, i)) if *b == f.bold && *i == f.italic => mt.push_str(t),
-            _ => merged.push((t.clone(), f.bold, f.italic)),
-        }
-    }
-    let mut out = String::new();
-    for (t, bold, italic) in merged {
-        let marker = match (bold, italic) {
-            (true, true) => "***",
-            (true, false) => "**",
-            (false, true) => "*",
-            (false, false) => "",
-        };
-        let core = t.trim();
-        if marker.is_empty() || core.is_empty() {
-            out.push_str(&md_escape(&t));
-            continue;
-        }
-        let lead = &t[..t.len() - t.trim_start().len()];
-        let trail = &t[t.trim_end().len()..];
-        out.push_str(lead);
-        out.push_str(marker);
-        out.push_str(&md_escape(core));
-        out.push_str(marker);
-        out.push_str(trail);
-    }
-    out
-}
-
-/// Markdown text: docling's escaping, and the stars (module docs).
-fn md_escape(text: &str) -> String {
-    escape_text(text).replace('*', "\\*")
-}
-
 fn plain(runs: &[(String, Fmt)]) -> String {
     runs.iter().map(|(t, _)| t.as_str()).collect()
 }
@@ -347,7 +299,6 @@ fn heading_level(typ: Option<&str>) -> u8 {
 #[derive(Default)]
 struct Builder {
     tree: ItemTree,
-    nodes: Vec<Node>,
     /// The open list: its tree group and the parent it hangs in.
     list: Option<(usize, Option<usize>)>,
     /// The element each item was created for (#909): item → element.
@@ -430,10 +381,6 @@ impl Builder {
                 text_kind(label, &text, None),
             );
             self.record(p, first);
-            self.nodes.push(Node::FurnitureText {
-                label: label.into(),
-                text: md_escape(&text),
-            });
         }
     }
 
@@ -452,10 +399,6 @@ impl Builder {
         let first = self.tree.items.len();
         self.add(parent, None, kind);
         self.record(el, first);
-        self.nodes.push(Node::Heading {
-            level: level + 1,
-            text: md_escape(&text),
-        });
     }
 
     /// A paragraph: a text item, or an inline group of its runs.
@@ -479,9 +422,6 @@ impl Builder {
             }
         }
         self.record(el, first);
-        let inline: Vec<InlineRun> = runs.iter().map(|(t, f)| f.run(t)).collect();
-        self.nodes
-            .push(inline_paragraph_node(markdown(&runs), inline, false));
     }
 
     /// An `absatz` that is a bullet (module docs) as a list item; `false`
@@ -542,19 +482,6 @@ impl Builder {
             }
         }
         self.record(el, first);
-        self.nodes.push(Node::ListItem {
-            ordered: false,
-            number: 0,
-            first_in_list,
-            text: markdown(&runs),
-            level: 0,
-            marker: None,
-            location: None,
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        });
         true
     }
 
@@ -634,24 +561,16 @@ impl Builder {
             .map(|c| c.start_col + c.col_span)
             .max()
             .unwrap_or(0);
-        let grid = |escape: bool| -> Vec<Vec<String>> {
-            let mut g = vec![vec![String::new(); num_cols]; num_rows];
-            for cell in &cells {
-                let t = if escape {
-                    escape_text(&cell.text)
-                } else {
-                    cell.text.clone()
-                };
-                for row in g.iter_mut().skip(cell.start_row).take(cell.row_span) {
-                    for slot in row.iter_mut().skip(cell.start_col).take(cell.col_span) {
-                        slot.clone_from(&t);
-                    }
+        let mut rows = vec![vec![String::new(); num_cols]; num_rows];
+        for cell in &cells {
+            for row in rows.iter_mut().skip(cell.start_row).take(cell.row_span) {
+                for slot in row.iter_mut().skip(cell.start_col).take(cell.col_span) {
+                    slot.clone_from(&cell.text);
                 }
             }
-            g
-        };
+        }
         let tree_table = Table {
-            rows: grid(false),
+            rows,
             cells: Some(cells.clone()),
             ..Table::default()
         };
@@ -667,19 +586,6 @@ impl Builder {
             },
         );
         self.record(el, first);
-        let flat_rows = grid(true);
-        let flat_cells = cells
-            .into_iter()
-            .map(|c| TableCell {
-                text: escape_text(&c.text),
-                ..c
-            })
-            .collect();
-        self.nodes.push(Node::Table(Table {
-            rows: flat_rows,
-            cells: Some(flat_cells),
-            ..Table::default()
-        }));
     }
 }
 

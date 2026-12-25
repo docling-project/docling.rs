@@ -2191,7 +2191,7 @@ fn pdf_text_layer_fallback(
     }
     let (bytes, name) = source?;
     match docling::pdf_text_layer_pages_opts(bytes, name, pages, text) {
-        Ok(mut doc) if !doc.nodes.is_empty() => {
+        Ok(mut doc) if !doc.nodes().is_empty() => {
             eprintln!(
                 "warning: models unavailable — --text-layer-only extracted the embedded text \
                  layer only (run scripts/install/download_dependencies.sh for the full pipeline)"

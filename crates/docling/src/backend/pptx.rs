@@ -147,12 +147,7 @@ impl DeclarativeBackend for PptxOptions {
             .collect();
         let mut tree = ItemTree::default();
         for ((slide_ix, _), frag) in slides.into_iter().zip(frags) {
-            let Some(SlideFrag {
-                content,
-                comments,
-                tree: slide_tree,
-            }) = frag
-            else {
+            let Some(SlideFrag { tree: slide_tree }) = frag else {
                 continue;
             };
             tree.append(slide_tree);
@@ -168,26 +163,18 @@ impl DeclarativeBackend for PptxOptions {
             // a caption belongs to its slide rather than to the document body.
             // Groups are transparent to Markdown and DocLang, so only the JSON
             // gains the structure.
-            doc.push(Node::Group {
-                label: "chapter".into(),
-                name: Some(format!("slide-{slide_ix}")),
-                layer: None,
-                children: content,
-            });
             // DocLang page break: docling's serializer places each slide
             // boundary's break *after* the following slide's content (every
             // slide beyond the first trails one — same artifact as XLSX
             // sheets, see the xlsx module docs).
-            if slide_ix > 0 {
-                doc.push(Node::PageBreak);
-            }
             // Review comments (`p:cm`) carry no provenance, so they serialize
             // after the page break, matching docling's comment_section groups.
-            doc.nodes.extend(comments);
         }
-        // The JSON serializes docling's item tree (see the module docs); the
-        // flat nodes above stay the source for every other serializer.
+        // The JSON serializes docling's item tree (see the module docs) —
+        // and every other serializer reads the nodes lowered from it
+        // (#1426); the nodes built above are what the lowering is held to.
         doc.tree = Some(tree);
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
@@ -197,8 +184,6 @@ impl DeclarativeBackend for PptxOptions {
 /// group with everything under it, then the slide's `comment_section`
 /// groups as body children — upstream's creation order within a slide).
 struct SlideFrag {
-    content: Vec<Node>,
-    comments: Vec<Node>,
     tree: ItemTree,
 }
 
@@ -236,58 +221,27 @@ struct SlideCtx<'a> {
     smart_art_text: &'a HashMap<String, Vec<(usize, String)>>,
 }
 
-/// What every shape handler on a slide writes: the flat nodes and the tree
-/// fragment, whose `slide` group every body item hangs off.
+/// What every shape handler on a slide writes: the tree fragment, whose
+/// `slide` group every body item hangs off.
 struct SlideOut {
-    doc: DoclingDocument,
     tree: ItemTree,
     slide: usize,
 }
 
 impl SlideOut {
-    /// How much has been written so far — the tree items and the flat nodes
-    /// — for [`move_to_layer`](Self::move_to_layer).
-    fn mark(&self) -> (usize, usize) {
-        (self.tree.items.len(), self.doc.nodes.len())
+    /// How many tree items have been written so far — for
+    /// [`move_to_layer`](Self::move_to_layer).
+    fn mark(&self) -> usize {
+        self.tree.items.len()
     }
 
     /// Move what was written since `mark` from the layers in `from` (`None`
-    /// = body) to `layer`, as docling re-tags `item.content_layer`: each tree
-    /// item, and each flat node — a list item through its own layer (so a
-    /// list stays one list), a furniture node by re-tagging it, any other
-    /// body node by wrapping it in [`Node::Furniture`]. Items on a layer not
-    /// in `from` (speaker notes, comments) keep it.
-    fn move_to_layer(
-        &mut self,
-        (items, nodes): (usize, usize),
-        layer: ContentLayer,
-        from: &[Option<ContentLayer>],
-    ) {
+    /// = body) to `layer`, as docling re-tags `item.content_layer`. Items on
+    /// a layer not in `from` (speaker notes, comments) keep it.
+    fn move_to_layer(&mut self, items: usize, layer: ContentLayer, from: &[Option<ContentLayer>]) {
         for item in &mut self.tree.items[items..] {
             if from.contains(&item.layer) {
                 item.layer = Some(layer);
-            }
-        }
-        for node in &mut self.doc.nodes[nodes..] {
-            match node {
-                Node::Furniture { layer: l, .. } => {
-                    if from.contains(&Some(*l)) {
-                        *l = layer;
-                    }
-                }
-                Node::ListItem { layer: l, .. } => {
-                    if from.contains(l) {
-                        *l = Some(layer);
-                    }
-                }
-                _ if from.contains(&None) => {
-                    let inner = std::mem::replace(node, Node::PageBreak);
-                    *node = Node::Furniture {
-                        layer,
-                        inner: Box::new(inner),
-                    };
-                }
-                _ => {}
             }
         }
     }
@@ -420,7 +374,6 @@ fn convert_slide(
         smart_art_text: &smart_art_text,
     };
     let mut out = SlideOut {
-        doc: DoclingDocument::new("slide"),
         tree: ItemTree::default(),
         slide: 0,
     };
@@ -463,26 +416,13 @@ fn convert_slide(
         Some("0") | Some("false")
     ) {
         out.move_to_layer(
-            (0, 0),
+            0,
             ContentLayer::Invisible,
             &[None, Some(ContentLayer::Furniture)],
         );
     }
-    let mut comments = DoclingDocument::new("comments");
-    slide_comments(
-        &mut pkg,
-        part,
-        &dir,
-        slide_ix,
-        authors,
-        &mut comments,
-        &mut out.tree,
-    );
-    Some(SlideFrag {
-        content: out.doc.nodes,
-        comments: comments.nodes,
-        tree: out.tree,
-    })
+    slide_comments(&mut pkg, part, &dir, slide_ix, authors, &mut out.tree);
+    Some(SlideFrag { tree: out.tree })
 }
 
 /// Author id → (name, initials) from `ppt/commentAuthors.xml`.
@@ -551,15 +491,6 @@ fn slide_notes(pkg: &mut Package, part: &str, dir: &str, page_no: usize, out: &m
             .join("\n");
         let text = text.trim();
         if !text.is_empty() {
-            out.doc.push(Node::Furniture {
-                layer: ContentLayer::Notes,
-                inner: Box::new(Node::Located {
-                    location: [0, 0, 0, 0],
-                    inner: Box::new(Node::Paragraph {
-                        text: text.to_string(),
-                    }),
-                }),
-            });
             // docling: a `text` item on the notes layer under the slide, with
             // a zero `BoundingBox()` — top-left origin, unlike the shapes.
             out.tree.add_with_prov(
@@ -632,15 +563,6 @@ fn shape_hyperlink(shape: XmlNode, ctx: &SlideCtx) -> Option<String> {
     super::odf::hyperlink_from_href(Some(address))
 }
 
-/// A flat node's text for an item carrying its shape's link: the whole text
-/// as a Markdown link, as docling-core serializes an item's `hyperlink`.
-fn linked_text(text: &str, link: Option<&str>) -> String {
-    match link {
-        Some(url) if !text.is_empty() => docling_core::hyperlink::markdown_link(text, url),
-        _ => text.to_string(),
-    }
-}
-
 /// Emit a slide's review comments as notes-layer texts, docling's format:
 /// `[author: Name (IN), time: dt]: text` (either metadata part may be absent;
 /// `dt` is the raw attribute string). In the tree each one is a
@@ -652,7 +574,6 @@ fn slide_comments(
     dir: &str,
     slide_ix: usize,
     authors: &HashMap<String, (String, String)>,
-    doc: &mut DoclingDocument,
     tree: &mut ItemTree,
 ) {
     for r in pkg.rels_for(part) {
@@ -694,10 +615,6 @@ fn slide_comments(
             } else {
                 format!("[{}]: {}", meta.join(", "), text)
             };
-            doc.push(Node::Furniture {
-                layer: ContentLayer::Notes,
-                inner: Box::new(Node::Paragraph { text: full.clone() }),
-            });
             let idx = cm
                 .attribute("idx")
                 .unwrap_or(&slide_ix.to_string())
@@ -814,7 +731,6 @@ fn is_hidden_shape(shape: XmlNode) -> bool {
 }
 
 fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
-    let location = shape_location(shape, ctx.slide_size, ctx.phmap);
     match shape.tag_name().name() {
         "grpSp" => {
             // #1382: a slide's group of shapes is one drawing, a picture
@@ -829,7 +745,7 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                         docx_drawingml::render_shapes(&[shape], &drawings.theme, ctx.smart_art)
                     {
                         let alt = shape_alt(shape);
-                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), location, ctx, out);
+                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), ctx, out);
                     }
                 }
             }
@@ -864,7 +780,6 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                             shape_prov(shape, ctx, 0),
                         );
                     }
-                    push_located(&mut out.doc, location, Node::Table(table));
                 }
             } else if let Some(chart_el) = descendant(shape, "chart") {
                 let rid = chart_el
@@ -903,10 +818,8 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                 } = chart;
                 let kind = labels[0].to_string();
                 // No data (an unreadable Office 2016 chart): no
-                // `tabular_chart` in the JSON, an empty table in the flat
-                // nodes.
+                // `tabular_chart` in the JSON.
                 let chart_table = table.clone();
-                let table = table.clone().unwrap_or_default();
                 let caption = title.as_deref().filter(|t| !t.is_empty()).map(|t| {
                     out.tree.add_with_prov(
                         Some(out.slide),
@@ -930,23 +843,17 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                     },
                     shape_prov(shape, ctx, 0),
                 );
-                out.doc.push(Node::Chart {
-                    kind: kind.clone(),
-                    table: table.clone(),
-                    caption: title.clone(),
-                    location: Some(location),
-                });
             } else if let Some(rid) =
                 ole_preview_rid(shape).filter(|rid| ctx.valid_imgs.contains(rid))
             {
                 // An embedded OLE object (a Visio drawing, a ChemDraw
                 // structure): its preview, the picture PowerPoint shows.
-                push_picture(shape, &rid, location, ctx, out);
+                push_picture(shape, &rid, ctx, out);
             } else if let Some(points) = descendant(shape, "relIds")
                 .and_then(|r| r.attributes().find(|a| a.name() == "dm"))
                 .and_then(|dm| ctx.smart_art_text.get(dm.value()))
             {
-                push_smart_art_text(points, shape, location, ctx, out);
+                push_smart_art_text(points, shape, ctx, out);
             } else if let Some(drawings) = ctx.drawings {
                 // #1382: a SmartArt graphic, drawn from the shapes Office
                 // cached for it, in its frame.
@@ -957,7 +864,7 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                         docx_drawingml::render_frame(data, frame, &drawings.theme, ctx.smart_art)
                     {
                         let alt = shape_alt(shape);
-                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), location, ctx, out);
+                        push_drawing(rendered, alt, shape_prov(shape, ctx, 0), ctx, out);
                     }
                 }
             }
@@ -970,7 +877,7 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                     .map(|a| a.value().to_string())
             });
             if let Some(rid) = embedded.filter(|rid| ctx.valid_imgs.contains(rid)) {
-                push_picture(shape, &rid, location, ctx, out);
+                push_picture(shape, &rid, ctx, out);
             }
         }
         "sp" => {
@@ -981,9 +888,9 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
             // missing part adds no picture, as upstream's `_picture_fill_rid`
             // / `_handle_pictures` skip it; the text stays either way.
             if let Some(rid) = picture_fill_rid(shape).filter(|rid| ctx.valid_imgs.contains(*rid)) {
-                push_picture(shape, rid, location, ctx, out);
+                push_picture(shape, rid, ctx, out);
             }
-            handle_text_shape(shape, location, ctx, out)
+            handle_text_shape(shape, ctx, out)
         }
         _ => {}
     }
@@ -1071,8 +978,7 @@ fn push_joined_drawing(set: &[XmlNode], ctx: &SlideCtx, out: &mut SlideOut) {
         bottom_left: false,
         charspan: [0, 0],
     };
-    let location = box_location([l, t, r, b], ctx.slide_size);
-    push_drawing(rendered, None, prov, location, ctx, out);
+    push_drawing(rendered, None, prov, ctx, out);
 }
 
 /// The author's alt text of a group or a graphic frame (#676): its
@@ -1088,7 +994,6 @@ fn push_drawing(
     rendered: Rendered,
     alt: Option<String>,
     prov: TreeProv,
-    location: [u16; 4],
     ctx: &SlideCtx,
     out: &mut SlideOut,
 ) {
@@ -1111,19 +1016,6 @@ fn push_drawing(
         },
         prov.clone(),
     );
-    push_located(
-        &mut out.doc,
-        location,
-        Node::Picture {
-            caption: None,
-            caption_href: None,
-            image: Some(image),
-            classification: None,
-            description: alt.map(PictureDescription::alt_text),
-            caption_parent: Default::default(),
-            caption_location: None,
-        },
-    );
     if let Some((language, text)) = diagram {
         out.tree.add_with_prov(
             Some(out.slide),
@@ -1139,16 +1031,6 @@ fn push_drawing(
             TreeProv {
                 charspan: [0, text.chars().count()],
                 ..prov
-            },
-        );
-        push_located(
-            &mut out.doc,
-            location,
-            Node::Code {
-                language: Some(language),
-                text,
-                orig: None,
-                pretty: None,
             },
         );
     }
@@ -1223,13 +1105,12 @@ fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
 fn push_smart_art_text(
     points: &[(usize, String)],
     shape: XmlNode,
-    location: [u16; 4],
     ctx: &SlideCtx,
     out: &mut SlideOut,
 ) {
     // The open `list` groups, outermost first, each with its last item.
     let mut lists: Vec<(usize, Option<usize>)> = Vec::new();
-    for (ix, (level, text)) in points.iter().enumerate() {
+    for (level, text) in points {
         lists.truncate(level + 1);
         if lists.len() <= *level {
             let parent = lists.last().and_then(|(_, item)| *item);
@@ -1256,19 +1137,6 @@ fn push_smart_art_text(
             },
             shape_prov(shape, ctx, text.chars().count()),
         ));
-        out.doc.push(Node::ListItem {
-            ordered: false,
-            number: 0,
-            first_in_list: ix == 0,
-            text: text.clone(),
-            level: *level as u8,
-            marker: None,
-            location: Some(location),
-            split: None,
-            dclx: None,
-            href: None,
-            layer: None,
-        });
     }
 }
 
@@ -1303,7 +1171,7 @@ fn picture_fill_rid<'a>(sp: XmlNode<'a, '_>) -> Option<&'a str> {
 
 /// Emit the picture whose image part `rid` names for `shape` (a `p:pic`, or a
 /// picture-filled `p:sp`) — docling's `_handle_pictures`.
-fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, out: &mut SlideOut) {
+fn push_picture(shape: XmlNode, rid: &str, ctx: &SlideCtx, out: &mut SlideOut) {
     let image = ctx.images.get(rid);
     // The author's alt text (#676): the shape's `p:cNvPr/@descr`.
     let alt = descendant(shape, "cNvPr")
@@ -1329,17 +1197,6 @@ fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, o
             },
             shape_prov(shape, ctx, 0),
         );
-        push_located(
-            &mut out.doc,
-            location,
-            Node::TrackItem {
-                caption: None,
-                cover: Some(img.clone()),
-                audio: None,
-                video: None,
-                children: Vec::new(),
-            },
-        );
         return;
     }
     // docling: PIL decodes it → a picture with the image (at the
@@ -1362,19 +1219,6 @@ fn push_picture(shape: XmlNode, rid: &str, location: [u16; 4], ctx: &SlideCtx, o
             shape_prov(shape, ctx, 0),
         );
     }
-    push_located(
-        &mut out.doc,
-        location,
-        Node::Picture {
-            caption: None,
-            caption_href: None,
-            image: image.cloned(),
-            classification: None,
-            description: alt,
-            caption_parent: Default::default(),
-            caption_location: None,
-        },
-    );
 }
 
 /// docling#4752's `_media_of`: the video or audio file a picture shape
@@ -1532,36 +1376,6 @@ fn slide_size(presentation: &str) -> (i64, i64) {
             ))
         })
         .unwrap_or((9144000, 6858000))
-}
-
-/// The shape's DocLang `<location>`: its box ([`shape_box`] — own or
-/// inherited geometry mapped out of its groups, the whole slide when it has
-/// none) on DocLang's 0–511 grid, as docling-core's
-/// `_create_location_tokens_for_bbox` derives it from the provenance box:
-/// top-left origin (docling#4294 tags PPTX provenance `TOPLEFT`, so y runs
-/// down the slide), each edge `round(512 · v / size)` with Python's
-/// half-to-even rounding, clamped to `0..=511`. The location used to flip y
-/// as for a bottom-left box, which turned every shape's box upside down
-/// against docling's. A shape at x = 0 EMU keeps its own box (docling#3990,
-/// 2.120).
-fn shape_location(shape: XmlNode, (w, h): (i64, i64), phmap: &PhMap) -> [u16; 4] {
-    box_location(shape_box(shape, (w, h), phmap), (w, h))
-}
-
-/// A slide box's DocLang `<location>` ([`shape_location`]).
-fn box_location([left, top, right, bottom]: [f64; 4], (w, h): (i64, i64)) -> [u16; 4] {
-    let n = |v: f64, dim: i64| -> u16 {
-        if dim == 0 {
-            return 0;
-        }
-        ((512.0 * v / dim as f64).round_ties_even() as i64).clamp(0, 511) as u16
-    };
-    [
-        n(left.min(right), w),
-        n(top.min(bottom), h),
-        n(left.max(right), w),
-        n(top.max(bottom), h),
-    ]
 }
 
 /// A shape's box `[left, top, right, bottom]` on the slide, in EMU: its own
@@ -1883,14 +1697,6 @@ fn collect_placeholders(xml: &str, map: &mut PhMap) {
     }
 }
 
-/// Wrap `node` in a [`Node::Located`] carrying the shape's provenance.
-fn push_located(doc: &mut DoclingDocument, location: [u16; 4], node: Node) {
-    doc.push(Node::Located {
-        location,
-        inner: Box::new(node),
-    });
-}
-
 /// Whether a shape is a title placeholder (`title` or `ctrTitle`), whose
 /// non-list text docling labels `title`. A subtitle stays a paragraph on
 /// purpose: docling settled it in docling#3785 and, after briefly moving it to
@@ -1902,7 +1708,7 @@ fn is_title_placeholder(ph: Option<XmlNode>) -> bool {
     )
 }
 
-fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut SlideOut) {
+fn handle_text_shape(sp: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
     let Some(tx_body) = descendant(sp, "txBody") else {
         return;
     };
@@ -1949,7 +1755,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                 while open_lists.len() > 1 && open_lists.last().is_some_and(|l| l.level > level) {
                     open_lists.pop();
                 }
-                let first_in_list = open_lists.is_empty();
                 if open_lists.is_empty() {
                     let group = out.tree.add(Some(out.slide), None, list_group_kind());
                     open_lists.push(OpenList::new(group, level));
@@ -1962,7 +1767,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                     let group = out.tree.add(parent, None, list_group_kind());
                     open_lists.push(OpenList::new(group, level));
                 }
-                let depth = open_lists.len() - 1;
                 let current = open_lists.last_mut().expect("a list is open");
                 let n = if numbered {
                     // A numbered group starts from its first enumerated
@@ -1976,8 +1780,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                 } else {
                     0
                 };
-                current.items += 1;
-                let first_enumerated = *current.first_enumerated.get_or_insert(numbered);
                 // docling passes numbered items the marker of their
                 // effective `a:buAutoNum/@type` (`a.`, `IV.`, `(C)`, else
                 // `N.`, docling#5122) and bulleted ones an empty one.
@@ -2003,30 +1805,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                     prov,
                 );
                 current.last_item = Some(item);
-                // Each item carries its shape's `<location>` (all items of a
-                // body placeholder share the one box); the location rides on the
-                // item itself so consecutive items still group into one `<list>`.
-                // docling-core's Markdown numbers an unmarked item by its
-                // position when its group's first item is enumerated
-                // (`first_item_is_enumerated`) — a bullet that joins a
-                // numbered group renders `N.`, not `-`.
-                let (ordered, number) = match (numbered, first_enumerated) {
-                    (false, true) => (true, current.items),
-                    _ => (numbered, n),
-                };
-                out.doc.push(Node::ListItem {
-                    ordered,
-                    number,
-                    first_in_list,
-                    text: linked_text(&text, link),
-                    level: depth as u8,
-                    marker,
-                    location: Some(location),
-                    split: None,
-                    dclx: None,
-                    href: link.map(str::to_string),
-                    layer: None,
-                });
             }
             None if !is_title && paragraph_math(para).is_some() => {
                 open_lists.clear();
@@ -2038,11 +1816,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                         linked_text_kind("formula", &latex, link),
                         prov,
                     );
-                    out.doc.push(Node::Formula {
-                        orig: latex.clone(),
-                        latex,
-                        location: Some(location),
-                    });
                 }
             }
             None => {
@@ -2056,13 +1829,6 @@ fn handle_text_shape(sp: XmlNode, location: [u16; 4], ctx: &SlideCtx, out: &mut 
                     linked_text_kind(label, &text, link),
                     prov,
                 );
-                let text = linked_text(&text, link);
-                let node = if is_title {
-                    Node::Heading { level: 1, text }
-                } else {
-                    Node::Paragraph { text }
-                };
-                push_located(&mut out.doc, location, node);
             }
         }
     }
@@ -2082,10 +1848,6 @@ struct OpenList {
     counter: u64,
     /// The most recent item, which parents any list nested below it.
     last_item: Option<usize>,
-    /// Items added so far (a nested group hangs off an item, not the group).
-    items: u64,
-    /// Whether the group's first item is enumerated, once it has one.
-    first_enumerated: Option<bool>,
 }
 
 impl OpenList {
@@ -2095,8 +1857,6 @@ impl OpenList {
             level,
             counter: 0,
             last_item: None,
-            items: 0,
-            first_enumerated: None,
         }
     }
 }

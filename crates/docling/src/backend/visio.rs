@@ -624,7 +624,7 @@ mod tests {
             </PageContents>"#,
         );
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![
                 Node::Heading {
                     level: 1,
@@ -659,7 +659,7 @@ mod tests {
             </PageContents>"#,
         );
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![
                 Node::Heading {
                     level: 1,
@@ -708,7 +708,7 @@ mod tests {
             </PageContents>"#,
         );
         let texts: Vec<_> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Paragraph { text } => Some(text.as_str()),
@@ -736,7 +736,7 @@ mod tests {
         ));
         // Shape 1 inherits the master text; shape 2's empty override drops it.
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![
                 Node::Heading {
                     level: 1,
@@ -759,7 +759,7 @@ mod tests {
             </PageContents>",
         );
         assert_eq!(
-            doc.nodes[1],
+            doc.nodes()[1],
             Node::Paragraph {
                 text: "Sekundärer\nSpeicher".into()
             }

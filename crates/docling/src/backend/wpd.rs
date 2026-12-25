@@ -1303,8 +1303,8 @@ mod tests {
         .concat();
         let doc = convert(wp6(&body)).unwrap();
         assert_eq!(md(&doc), "**Bold** *it* \u{2019}\u{e5}\n");
-        let Node::InlineGroup { runs, .. } = &doc.nodes[0] else {
-            panic!("expected inline runs, got {:?}", doc.nodes[0]);
+        let Node::InlineGroup { runs, .. } = &doc.nodes()[0] else {
+            panic!("expected inline runs, got {:?}", doc.nodes()[0]);
         };
         // whitespace-only runs are dropped from the structured runs
         assert_eq!(runs.len(), 3, "{runs:?}");
@@ -1332,12 +1332,12 @@ mod tests {
         ]
         .concat();
         let doc = convert(wp6(&body)).unwrap();
-        let Node::Table(t) = &doc.nodes[1] else {
-            panic!("expected a table, got {:?}", doc.nodes[1]);
+        let Node::Table(t) = &doc.nodes()[1] else {
+            panic!("expected a table, got {:?}", doc.nodes()[1]);
         };
         assert_eq!(t.rows, vec![vec!["a", "b"], vec!["c", "d"]]);
-        assert!(matches!(&doc.nodes[0], Node::Paragraph { text } if text == "Before"));
-        assert!(matches!(&doc.nodes[2], Node::Paragraph { text } if text == "After"));
+        assert!(matches!(&doc.nodes()[0], Node::Paragraph { text } if text == "Before"));
+        assert!(matches!(&doc.nodes()[2], Node::Paragraph { text } if text == "After"));
     }
 
     /// A WP6 EOL group with one spanning sub-record (id 133): `flags=0`, no
@@ -1370,8 +1370,8 @@ mod tests {
         ]
         .concat();
         let doc = convert(wp6(&body)).unwrap();
-        let Node::Table(t) = &doc.nodes[0] else {
-            panic!("expected a table, got {:?}", doc.nodes[0]);
+        let Node::Table(t) = &doc.nodes()[0] else {
+            panic!("expected a table, got {:?}", doc.nodes()[0]);
         };
         assert_eq!(t.rows, vec![vec!["a", "bc", "bc"], vec!["d", "", "e"]]);
     }
@@ -1422,11 +1422,11 @@ mod tests {
         ]
         .concat();
         let doc = convert(wp5(&body)).unwrap();
-        let Node::Table(t) = &doc.nodes[0] else {
-            panic!("expected a table, got {:?}", doc.nodes[0]);
+        let Node::Table(t) = &doc.nodes()[0] else {
+            panic!("expected a table, got {:?}", doc.nodes()[0]);
         };
         assert_eq!(t.rows, vec![vec!["a", "b"], vec!["c", "c"]]);
-        assert!(matches!(&doc.nodes[1], Node::Paragraph { text } if text == "After"));
+        assert!(matches!(&doc.nodes()[1], Node::Paragraph { text } if text == "After"));
     }
 
     #[test]

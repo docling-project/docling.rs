@@ -27,9 +27,9 @@
 //! YouTube page with no URL converts as HTML like any other page.
 
 use docling_core::tree::{ItemTree, ListMeta, TreeKind};
-use docling_core::{DoclingDocument, Node};
+use docling_core::DoclingDocument;
 
-use crate::backend::markdown::{escape_text, unescape_entities};
+use crate::backend::markdown::unescape_entities;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::fetch::FetchPolicy;
@@ -296,9 +296,9 @@ pub fn transcript_url(track: &CaptionTrack, tlang: Option<&str>) -> String {
 pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> DoclingDocument {
     let mut doc = DoclingDocument::new(name);
     let mut tree = ItemTree::default();
-    heading(&mut doc, &mut tree, 1, "YouTube");
+    heading(&mut tree, 1, "YouTube");
     if let Some(title) = &page.title {
-        heading(&mut doc, &mut tree, 2, title);
+        heading(&mut tree, 2, title);
     }
     let mut stats: Vec<(&str, String)> = Vec::new();
     if let Some(views) = &page.views {
@@ -311,7 +311,7 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
         stats.push(("Runtime", duration.clone()));
     }
     if !stats.is_empty() {
-        heading(&mut doc, &mut tree, 3, "Video Metadata");
+        heading(&mut tree, 3, "Video Metadata");
         let group = tree.add(
             None,
             None,
@@ -320,30 +320,16 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
                 name: "list".into(),
             },
         );
-        for (i, (key, value)) in stats.iter().enumerate() {
-            let text = format!("**{key}:** {}", escape_text(value));
-            doc.push(Node::ListItem {
-                ordered: false,
-                number: 0,
-                first_in_list: i == 0,
-                text: text.clone(),
-                level: 0,
-                marker: None,
-                location: None,
-                split: None,
-                dclx: None,
-                href: None,
-                layer: None,
-            });
+        for (key, value) in &stats {
             tree.add(
                 Some(group),
                 None,
-                // The same Markdown markup as the flat item, so the item
-                // tree's serializers (the Python package exports from it)
-                // print MarkItDown's `- **Views:** 1234` too.
+                // The key's bold is Markdown markup in the item's text, so
+                // every export prints MarkItDown's `- **Views:** 1234`; the
+                // value is the text as it is — the exports escape it.
                 TreeKind::Text {
                     label: "list_item".into(),
-                    text: text.clone(),
+                    text: format!("**{key}:** {value}"),
                     orig: None,
                     formatting: None,
                     hyperlink: None,
@@ -357,15 +343,12 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
         }
     }
     if let Some(description) = &page.description {
-        heading(&mut doc, &mut tree, 3, "Description");
+        heading(&mut tree, 3, "Description");
         for para in description
             .split("\n\n")
             .map(str::trim)
             .filter(|p| !p.is_empty())
         {
-            doc.push(Node::Paragraph {
-                text: escape_text(para),
-            });
             tree.add(
                 None,
                 None,
@@ -382,15 +365,17 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
         }
     }
     if let Some(vtt) = vtt {
-        heading(&mut doc, &mut tree, 3, "Transcript");
+        heading(&mut tree, 3, "Transcript");
         let content = vtt.replace("\r\n", "\n").replace('\r', "\n");
         let body = content.split_once('\n').map_or("", |(_, body)| body);
         let body = dedupe_rolling_cues(body);
-        crate::backend::webvtt::append_cues(&mut doc, &mut tree, &body);
+        crate::backend::webvtt::append_cues(&mut tree, &body);
     }
     // The cues' runs keep their own whitespace (schema 1.11.0, #997).
     tree.inline_whitespace = true;
     doc.tree = Some(tree);
+    // The nodes every other export reads are the tree's (#1426).
+    super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
     doc.metadata.title = page.title.clone();
     doc.metadata.description = page.description.clone();
     doc.metadata.keywords = page.keywords.clone();
@@ -398,13 +383,9 @@ pub fn transcript_document(name: &str, page: &WatchPage, vtt: Option<&str>) -> D
     doc
 }
 
-/// A heading on both the flat nodes and the tree: level 1 is the `title`,
+/// A heading: level 1 is the `title`,
 /// deeper ones `section_header`s a level down (docling's numbering).
-fn heading(doc: &mut DoclingDocument, tree: &mut ItemTree, level: u8, text: &str) {
-    doc.push(Node::Heading {
-        level,
-        text: escape_text(text),
-    });
+fn heading(tree: &mut ItemTree, level: u8, text: &str) {
     let (label, lvl) = if level == 1 {
         ("title", None)
     } else {

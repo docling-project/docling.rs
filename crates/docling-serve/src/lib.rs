@@ -4651,7 +4651,7 @@ mod cancel_tests {
         let _scope = CancelScope::enter(live);
         let converted = convert_document(&st, pdf(), &text_layer()).expect("convert");
         assert!(converted.errors.is_empty());
-        assert!(!converted.document.nodes.is_empty());
+        assert!(!converted.document.nodes().is_empty());
     }
 
     fn panicking_pdf() -> docling::SourceDocument {

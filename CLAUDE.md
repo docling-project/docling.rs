@@ -364,13 +364,86 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `page_range` for the full pattern.
 - Degradation over failure: a missing optional tool/model (ffmpeg, enrichment
   model) warns and degrades; only "nothing convertible at all" errors.
-- DOCX is walked twice — `docx.rs` (flat `Node` stream: Markdown, DocLang,
-  LaTeX) and `docx_tree.rs` (item tree: JSON, HTML, Pandoc). A change to one
-  walk's traversal goes with the same change in the other, and
-  `backend/docx_chain_parity.rs` (#628) checks that both carry the same words
-  on every DOCX fixture and on a generated wrapper × context matrix; add a
-  payload or context there when a new wrapper is special-cased. The flat
-  chain is to be retired for the tree eventually.
+- A document with an item tree is described twice — the flat `Node` stream
+  (Markdown, LaTeX, Typst, text, chunks) and the tree (JSON, HTML, Pandoc,
+  DocLang). #1426 makes the tree the one model: a backend builds its tree
+  and its nodes are a walk of that tree, `backend/tree_lower.rs` — the
+  docling-JSON reader's walk read off the tree (through the tree's JSON, as
+  `backend/lower.rs` did at first, a large Markdown file cost 5× its
+  conversion), provenance and pages included (`nodes_paged`: the page list
+  rides on the flat nodes' `PageInfo` markers, not on the tree).
+  The nodes are **owed, not built**: `lower::lower_tree` only records the
+  lowering (`DoclingDocument::defer_nodes`), and `doc.nodes()` runs it the
+  first time an export reads them — never for JSON / HTML / Pandoc /
+  DocLang, which read the tree (a 7 MB page's node list is 33 MB).
+  `nodes` is not a field: `nodes()` reads, `nodes_mut()` lowers what is
+  owed and makes the list the document's own, `set_nodes` / `take_nodes`
+  / `into_nodes` move it. Four rules follow: nothing between the backend
+  and the export may touch the nodes of a tree-backed document
+  (`tree_parity.rs` asserts every fixture is still owed after
+  `convert`; the picture strip and `derive_table_cells` step aside and
+  are applied when the nodes are lowered); read the nodes **before**
+  taking or dropping `doc.tree` (`vlm.rs`, `slide_media.rs` — a debug
+  assertion catches the other order); a backend that defers must know
+  up front that the walk reads its tree (`tree_lower::reads`), since its
+  flat walk cannot run later; and the lowering runs **after** `convert`
+  returned, on whatever thread exports — state the conversion keeps on
+  its thread is gone by then, so `defer_nodes` takes it down and
+  `NodeStore::lower_now` puts it back (the Markdown formatting fallback,
+  `fallback::with_fallback`; anything new the lowering reads the same
+  way).
+  `ItemTree::flavor` says what the nodes keep beyond docling's model:
+  `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
+  `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to
+  the JSON path on every tree-bearing fixture — a reader change is made in
+  `docling_json.rs` *and* `tree_lower.rs`), `Markdown` keeps the source's
+  markup, `Html` and `Office` (DOCX, ODF) what those backends' flat walks'
+  nodes carried (inline groups, furniture as layered nodes, cell blocks,
+  caption links, list markers and `dclx`; the HTML flavor also prints a
+  list item's blocks in the item, as AsciiDoc needs), `Backend` the
+  reader's nodes plus what a JSON round trip does not hand back (a
+  track's media, a rich cell's blocks, layered furniture, an item's link).
+  Where each backend stands:
+  - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
+    USPTO, LaTeX, XBRL, DocLang, WebVTT, YouTube, calendar, RIS: the
+    backend builds its tree and
+    nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
+    (`doc.nodes` on entry holds only the `PageInfo` markers — the page
+    list). The lowering is total (past 256 levels it writes the rest
+    flat), so there is no fallback and no second walk. The XML readers in
+    `docx.rs` (styles, numbering, run text, markers) are shared by
+    `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. The generic XML
+    reader (`jats::convert_generic`) lowers a tree it does not attach.
+  - **one walk, flat walk kept** — Markdown, HTML. Markdown's default
+    mode is its tree whatever the document (a raw HTML block makes it the
+    HTML backend's tree over docling's detour, lowered in the HTML
+    flavor); its flat events serve `strict` alone — a rendering with no
+    form in the tree — and a document no tree could be built for. HTML's
+    walk (`html.rs`) renders a table cell's text for the tree
+    (`parse_table`) and reads HTML that has no tree: a page past the
+    depth cap, and a fragment spliced into a treeless document — a feed
+    item, an email body, strict Markdown's raw HTML (`convert_html_flat`,
+    `append_fragment`). Tests named
+    `the_tree_lowers_to_what_the_flat_walk_builds` (`markdown.rs`,
+    `html.rs`) hold each to its flat walk.
+  `backend/tree_parity.rs` holds the distance between a document's nodes
+  and its tree's lowering — zero since every backend takes its nodes from
+  its tree; a line is a backend that drifted: every
+  tree-bearing fixture's node-reading exports, rendered both ways, with
+  the ones that differ listed in
+  `crates/docling/tests/data/tree_parity.tsv` — a ratchet both
+  ways (`DOCLING_RS_REGEN=1 cargo test -p docling --lib tree_parity`
+  records a move). `TREE_PARITY_ONLY=<part of format/file>` narrows a run,
+  `TREE_PARITY_DUMP=<dir>` writes what differs, `TREE_PARITY_FLAVOR=…`
+  lowers in another flavor. A fixture agreeing is not enough to switch
+  (LaTeX agreed on every fixture and failed five unit tests — three
+  docling-core rules the walk had not learned): run the backend's unit
+  and suite tests. `ItemTree::text_escape` holds a
+  backend's convention about its Markdown (a calendar's unescaped angle
+  brackets, RIS's escaped stars) — the tree has the text as it is. A
+  construct a tree builder learns to build must be one `tree_lower.rs`
+  reads; what docling's model has no field for rides on `TreeItem`
+  (`language_hint`, `href_source`).
 - A `str` is indexed by bytes (`&s[a..b]`, `split_at`) only where the offset
   is known to be a character boundary — it came from `find` of an ASCII
   pattern, or the bytes before it were checked to be ASCII. Otherwise

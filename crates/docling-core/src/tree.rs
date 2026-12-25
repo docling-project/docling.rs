@@ -15,8 +15,18 @@
 //! the result here — an arena of items in
 //! creation order, each with its parent and children — and the JSON export
 //! ([`DoclingDocument::export_to_json`](crate::DoclingDocument::export_to_json))
-//! serializes this tree instead of deriving one from the nodes. Every other
-//! serializer keeps reading the flat nodes, so their output is unaffected.
+//! serializes this tree instead of deriving one from the nodes — and with it
+//! the HTML and Pandoc exports, which are built on that JSON, and DocLang
+//! ([`crate::doclang_tree`]). Markdown, LaTeX, Typst, plain text and the
+//! chunkers keep reading the flat nodes.
+//!
+//! A document with a tree is therefore described twice, and the two feed
+//! different exports. The direction of travel (#1426) is one description:
+//! the backend builds the tree and its nodes are lowered from it — the
+//! LaTeX, USPTO APS and Box Note backends already work that way — until the
+//! node-reading serializers read the tree themselves. An edit made through
+//! [`DoclingDocument::tables_mut`](crate::DoclingDocument::tables_mut) is
+//! carried into the tree's tables meanwhile.
 
 use crate::{ContentLayer, FieldItem, PictureImage, Script, Table};
 
@@ -28,6 +38,44 @@ pub struct Formatting {
     pub underline: bool,
     pub strikethrough: bool,
     pub script: Script,
+}
+
+/// Which backend's own description of its document a tree is — what the
+/// lowering of the tree to the flat nodes (#1426) keeps beyond docling's
+/// item model, which is lossier than a source format: a document converted
+/// to Markdown should not come out rewritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeFlavor {
+    /// docling's model and nothing else: the nodes are the ones the tree's
+    /// JSON reads back as.
+    #[default]
+    Docling,
+    /// A Markdown document, built by the Markdown backend's walk (not
+    /// through the HTML backend): neighbouring runs share their markers
+    /// (`*b **c** d*` stays that, not `*b* ***c*** *d*`), a code item's
+    /// entities print decoded as docling-core's Markdown serializer prints
+    /// them, a link's destination and a fence's language are the ones
+    /// written, and a table cell holding a formula or a picture keeps its
+    /// blocks for the exports that render them.
+    Markdown,
+    /// An HTML page, built by the HTML backend: the nodes are the ones its
+    /// flat walk built — inline groups with their runs, furniture as
+    /// layered nodes, a rich cell's blocks, a caption's link beside its
+    /// text — which the chunker and the LaTeX / Typst exports read more
+    /// from than from the reader's.
+    Html,
+    /// A backend's own tree, lowered as the reader lowers docling's JSON —
+    /// the nodes the slide and sheet backends (PPTX, Keynote, Numbers)
+    /// built beside their trees were that shape — keeping what a round
+    /// trip through the JSON does not hand back: a track's cover and its
+    /// media.
+    Backend,
+    /// An office document — Word (the DOCX backend), OpenDocument (the ODF
+    /// one): the structured nodes of [`Self::Html`], and a numbered list
+    /// item as the application numbers it — its marker kept (`1.1.`,
+    /// `第九条`), the ordered item of the clean text beside it for the
+    /// exports that number lists themselves.
+    Office,
 }
 
 /// A `list_item`'s docling fields.
@@ -175,6 +223,25 @@ pub struct TreeTrack {
     pub voice: Option<String>,
 }
 
+/// What the lowering to the flat nodes escapes in a text item's text
+/// (#1426). The nodes hold Markdown; the tree — and the JSON — the text as
+/// it is, so this is where a backend's convention about its Markdown lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextEscape {
+    /// docling-core's: `_` and the HTML specials `& < >`.
+    #[default]
+    Docling,
+    /// `_` alone — a calendar's text, which upstream's groundtruth prints
+    /// with its angle brackets as they are
+    /// (`"Martin, Carla" <carla.martin@example.com>`).
+    Underscores,
+    /// docling-core's and `*` — RIS, whose documents pseudonymize with
+    /// stars (`A*** GmbH`, `FN *0*271*h`) that would open emphasis; with
+    /// it, neighbouring runs of one style share their markers
+    /// (`**1. Sachverhalt:**`), as RIS's Markdown always had them.
+    Stars,
+}
+
 /// One item of an [`ItemTree`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeItem {
@@ -247,6 +314,19 @@ pub struct TreeItem {
     /// blocks (HTML). `None` when the backend does not, or for an item no
     /// single block produced.
     pub block: Option<usize>,
+    /// A code item's language as its source named it — a Markdown fence's
+    /// info string (`rust`, `R`, `mermaid`). [`TreeKind::Code`]'s `language`
+    /// is what docling's label is derived from, and a Markdown backend's is
+    /// docling's *detection* (the hint when docling knows it, a guess from
+    /// the code otherwise): the JSON wants that, the flat nodes lowered from
+    /// the tree (#1426) want the name as written. No JSON field.
+    pub language_hint: Option<String>,
+    /// A linked item's destination as its source wrote it, when that
+    /// differs from the item's `hyperlink` — which is docling's reading of
+    /// it (`https://e.org` gains a `/`, a relative `./docs/` loses its `./`
+    /// and its trailing slash). The JSON writes docling's; the flat nodes
+    /// lowered from the tree (#1426) keep the author's. No JSON field.
+    pub href_source: Option<String>,
 }
 
 /// A block of the source document (#903, #904): the original element an
@@ -587,15 +667,79 @@ pub struct ItemTree {
     /// that join into them ([`Self::separate_legacy_inline_runs`]) so the
     /// output reads as it did.
     pub inline_whitespace: bool,
-    /// The DocLang export serializes the flat nodes rather than this tree,
-    /// which every other tree gets its DocLang from: the tree reproduces a
-    /// loss of docling's the nodes avoid (USPTO's tables, emptied when
-    /// docling's table regex misses them), and the DocLang follows the
-    /// Markdown there.
-    pub doclang_nodes: bool,
+    /// Whose description the tree is, for the lowering to the flat nodes
+    /// (#1426): see [`TreeFlavor`].
+    pub flavor: TreeFlavor,
+    /// How the lowering escapes a text item's text for Markdown: see
+    /// [`TextEscape`].
+    pub text_escape: TextEscape,
 }
 
 impl ItemTree {
+    /// The body's tables in document order: body-layer `Table` items
+    /// reached from the body without passing through another table (a rich
+    /// cell's nested table) or a picture. What a flat node stream lists as
+    /// its top-level tables, give or take the ones it nests in a group.
+    pub fn body_tables(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack: Vec<usize> = self.body.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let item = &self.items[id];
+            if item.deleted || item.layer.is_some() {
+                continue;
+            }
+            match item.kind {
+                TreeKind::Table { .. } => out.push(id),
+                TreeKind::Picture { .. } => {}
+                _ => stack.extend(item.children.iter().rev().copied()),
+            }
+        }
+        out
+    }
+
+    /// Replace a table cell's text ([`Table::set_cell_text`]). A rich cell
+    /// at that position becomes a plain one: its group, whose items would
+    /// still say the old text, is deleted with them.
+    pub fn set_table_cell_text(&mut self, table: usize, row: usize, col: usize, text: &str) {
+        let TreeKind::Table {
+            table: t,
+            rich_cells,
+            ..
+        } = &mut self.items[table].kind
+        else {
+            return;
+        };
+        if !t.set_cell_text(row, col, text) {
+            return;
+        }
+        // The anchor of the cell covering the position, when it spans.
+        let (r0, c0) = t
+            .cells
+            .as_ref()
+            .and_then(|cells| {
+                cells.iter().find(|c| {
+                    (c.start_row..c.start_row + c.row_span).contains(&row)
+                        && (c.start_col..c.start_col + c.col_span).contains(&col)
+                })
+            })
+            .map_or((row, col), |c| (c.start_row, c.start_col));
+        let mut groups = Vec::new();
+        rich_cells.retain(|&(r, c, group)| {
+            let hit = (r, c) == (row, col) || (r, c) == (r0, c0);
+            if hit {
+                groups.push(group);
+            }
+            !hit
+        });
+        for group in groups {
+            let mut stack = vec![group];
+            while let Some(id) = stack.pop() {
+                stack.extend(self.items[id].children.iter().copied());
+                self.delete(id);
+            }
+        }
+    }
+
     /// Append an item under `parent` (`None` = body) on `layer`, registering
     /// it as its parent's last child — docling's `add_*` calls do exactly that.
     pub fn add(
@@ -623,6 +767,8 @@ impl ItemTree {
             revision: None,
             code_meta: None,
             block: None,
+            language_hint: None,
+            href_source: None,
         });
         match parent {
             Some(p) => self.items[p].children.push(id),

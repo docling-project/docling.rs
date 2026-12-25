@@ -204,14 +204,14 @@ fn emit(label: &str, content: &str, caption: Option<String>, doc: &mut DoclingDo
             if let Some(cap) = caption {
                 doc.push(Node::Paragraph { text: cap });
             }
-            let start = doc.nodes.len();
-            append_fragment(content, &mut doc.nodes, &crate::backend::images::NoFetch);
+            let start = doc.nodes().len();
+            append_fragment(content, doc.nodes_mut(), &crate::backend::images::NoFetch);
             // docling's `_parse_table_html` flags a `<th>` as `column_header`
             // only on the first row (`is_header and row_idx == 0`), so a
             // two-row `<thead>` keeps its second row in the body — rendered
             // as data, its spanning cells repeated — where the HTML backend
             // would fold both into one ` - `-joined header line.
-            for node in &mut doc.nodes[start..] {
+            for node in &mut doc.nodes_mut()[start..] {
                 if let Node::Table(t) = node {
                     if let Some(s) = t.structure.as_mut() {
                         for h in s.header_row.iter_mut().skip(1) {

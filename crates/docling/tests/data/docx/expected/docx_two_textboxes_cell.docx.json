@@ -24,9 +24,6 @@
         "$ref": "#/tables/0"
       },
       {
-        "$ref": "#/pictures/0"
-      },
-      {
         "$ref": "#/texts/3"
       }
     ],
@@ -59,6 +56,9 @@
         },
         {
           "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/pictures/0"
         }
       ],
       "content_layer": "body",
@@ -148,7 +148,7 @@
     {
       "self_ref": "#/pictures/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",

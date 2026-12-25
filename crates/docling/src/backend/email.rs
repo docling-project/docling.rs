@@ -116,12 +116,10 @@ impl DeclarativeBackend for EmailBackend {
         // it holds is left out (docling#5455).
         let body_text = match self.body_with_images(source, &msg, projected.as_ref()) {
             Some(nodes) => {
-                let text = DoclingDocument {
-                    nodes: nodes.clone(),
-                    ..DoclingDocument::new("body")
-                }
-                .export_to_text();
-                doc.nodes.extend(nodes);
+                let mut body = DoclingDocument::new("body");
+                body.set_nodes(nodes.clone());
+                let text = body.export_to_text();
+                doc.nodes_mut().extend(nodes);
                 text
             }
             None => {
@@ -150,9 +148,10 @@ impl DeclarativeBackend for EmailBackend {
         };
         if !calendars.is_empty() {
             let body_text = body_text.split_whitespace().collect::<Vec<_>>().join(" ");
-            doc.nodes.extend(super::calendar::email_calendar_nodes(
-                &calendars, &body_text,
-            ));
+            doc.nodes_mut()
+                .extend(super::calendar::email_calendar_nodes(
+                    &calendars, &body_text,
+                ));
         }
         if self.list_attachments {
             let labels = match &projected {
@@ -223,13 +222,13 @@ impl EmailBackend {
             // docling's `_convert_html_part` options (no title, no inferred
             // furniture), as on the paragraph path.
             let html_doc =
-                super::html::convert_html_opts("email-body.html", &html, &resolver, false, false);
+                super::html::convert_html_flat("email-body.html", &html, &resolver, false, false);
             if html_doc
-                .nodes
+                .nodes()
                 .iter()
                 .any(|n| matches!(n, Node::Picture { image: Some(_), .. }))
             {
-                return Some(html_doc.nodes);
+                return Some(html_doc.into_nodes());
             }
         }
         None
@@ -679,7 +678,7 @@ fn body_paragraphs(
     }
     let mut out = Vec::new();
     for html in &parts.html {
-        let html_doc = super::html::convert_html_opts(
+        let html_doc = super::html::convert_html_flat(
             "email-body.html",
             html,
             &super::images::NoFetch,

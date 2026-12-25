@@ -69,7 +69,7 @@ fn streamed_markdown_has_the_tags() {
     );
     let mut streamer =
         docling_core::MarkdownStreamer::new(false, docling_core::ImageMode::Placeholder, false);
-    let mut md = streamer.push(&doc.nodes, &doc.links);
+    let mut md = streamer.push(doc.nodes(), &doc.links);
     md.push_str(&streamer.finish());
     assert_eq!(md, doc.export_to_markdown());
 }

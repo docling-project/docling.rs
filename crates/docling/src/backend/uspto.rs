@@ -11,13 +11,12 @@ use std::borrow::Cow;
 
 use roxmltree::{Document, Node as XmlNode, ParsingOptions};
 
-use crate::backend::markdown::escape_text;
 use crate::backend::uspto_entities::NAMED_ENTITIES;
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
 use docling_core::tree::{Formatting, ItemTree, TreeKind};
-use docling_core::{DoclingDocument, Node, Script, Table, TableCell, TableStructure};
+use docling_core::{DoclingDocument, Script, TableCell};
 
 /// A table entry's text split into runs of one script (docling#5236).
 type ScriptRuns = Vec<(String, Script)>;
@@ -131,11 +130,6 @@ struct PatentTree {
     tree: ItemTree,
     level: i32,
     parents: std::collections::BTreeMap<i32, Option<usize>>,
-    /// docling parses the tables *again* from the raw text with a regex
-    /// (`^(<table .*?</table>)`) and fills the placeholders by index only when
-    /// it found exactly as many as the handler recorded; otherwise every
-    /// table stays an empty `TableData`.
-    tables_broken: bool,
     /// Each table's entries holding a sub- or superscript: the table item and,
     /// per such cell, its grid anchor and script runs. docling fills the
     /// tables once the whole document is parsed and only then turns these
@@ -150,7 +144,6 @@ impl Default for PatentTree {
             tree: ItemTree::default(),
             level: 1,
             parents: [(1, None)].into_iter().collect(),
-            tables_broken: false,
             rich_cells: Vec::new(),
         }
     }
@@ -232,13 +225,16 @@ impl PatentTree {
     }
 
     /// The `</table>` placeholder under `parents[level]`, filled with the
-    /// table's `XmlTable` data (or left empty, see `tables_broken`).
+    /// table's `XmlTable` data. A deliberate divergence: docling parses the
+    /// tables *again* from the raw text with a regex
+    /// (`^(<table .*?</table>)`) and fills the placeholders only when it
+    /// finds exactly as many as its handler recorded — a `<table` that does
+    /// not open a line leaves every table of the file an empty `TableData`.
+    /// The table is filled whatever the file's line breaks (#1426: the
+    /// nodes, which had the tables, are this tree's now). On a file docling
+    /// reads whole — every fixture — the JSON is docling's.
     fn add_table(&mut self, node: XmlNode) {
-        let (cells, num_rows, num_cols, runs) = if self.tables_broken {
-            (Vec::new(), 0, 0, Vec::new())
-        } else {
-            xml_table_cells(node)
-        };
+        let (cells, num_rows, num_cols, runs) = xml_table_cells(node);
         let rich: Vec<RichCell> = runs
             .into_iter()
             .map(|(index, runs)| (cells[index].start_row, cells[index].start_col, runs))
@@ -391,34 +387,12 @@ impl PatentTree {
         }
     }
 
-    /// The document: docling's item tree for the JSON export and the flat
-    /// nodes (title `#`, a level-L heading as `#` × (L+1), paragraphs) for the
-    /// other serializers.
+    /// The document: docling's item tree, and the nodes lowered from it.
     fn finish(self, name: &str) -> DoclingDocument {
         let mut doc = DoclingDocument::new(name);
-        for item in &self.tree.items {
-            let TreeKind::Text {
-                label, text, level, ..
-            } = &item.kind
-            else {
-                continue;
-            };
-            match label.as_str() {
-                "title" => doc.push(Node::Heading {
-                    level: 1,
-                    text: escape_text(text),
-                }),
-                "section_header" => doc.push(Node::Heading {
-                    level: level.unwrap_or(1) + 1,
-                    text: escape_text(text),
-                }),
-                _ if !text.is_empty() => doc.push(Node::Paragraph {
-                    text: escape_text(text),
-                }),
-                _ => {}
-            }
-        }
         doc.tree = Some(self.tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         doc
     }
 }
@@ -440,22 +414,13 @@ impl DeclarativeBackend for UsptoBackend {
         let dom = Document::parse_with_options(&xml, opts)
             .map_err(|e| ConversionError::with_source("uspto", e))?;
 
-        // The item tree for the JSON export, built alongside the flat nodes.
-        let mut tree = PatentTree {
-            tables_broken: regex_table_count(&raw)
-                != dom
-                    .descendants()
-                    .filter(|n| n.has_tag_name("table"))
-                    .count(),
-            ..PatentTree::default()
-        };
+        // The item tree — the document; its nodes are lowered from it.
+        let mut tree = PatentTree::default();
         // Dispatch on the document root, mirroring docling's `_set_parser`.
         match dom.root_element().tag_name().name() {
-            "patent-application-publication" => parse_app_v1(&dom, &mut doc, &mut tree),
-            root if root.eq_ignore_ascii_case("PATDOC") => {
-                parse_grant_v2(&dom, &mut doc, &mut tree)
-            }
-            _ => parse_ice(&dom, &mut doc, &mut tree), // modern us-patent-application / -grant
+            "patent-application-publication" => parse_app_v1(&dom, &mut tree),
+            root if root.eq_ignore_ascii_case("PATDOC") => parse_grant_v2(&dom, &mut tree),
+            _ => parse_ice(&dom, &mut tree), // modern us-patent-application / -grant
         }
         // docling's emptied tables are a loss its JSON carries (and ours,
         // the tree); the DocLang export keeps the nodes' parsed tables, as the
@@ -464,14 +429,15 @@ impl DeclarativeBackend for UsptoBackend {
         let mut item_tree = tree.tree;
         // The rich cells' runs are the entry's strings as written.
         item_tree.inline_whitespace = true;
-        item_tree.doclang_nodes = tree.tables_broken;
         doc.tree = Some(item_tree);
+        // The nodes every other export reads are the tree's (#1426).
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Backend);
         Ok(doc)
     }
 }
 
 /// Modern ICE path (`us-patent-application` / `us-patent-grant`, v4x).
-fn parse_ice(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
+fn parse_ice(dom: &Document, tree: &mut PatentTree) {
     if let Some(title) = dom
         .descendants()
         .find(|n| n.has_tag_name("invention-title"))
@@ -479,32 +445,21 @@ fn parse_ice(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
         .filter(|s| !s.is_empty())
     {
         tree.add_title(&title);
-        doc.push(Node::Heading {
-            level: 1,
-            text: escape_text(&title),
-        });
     }
 
     if let Some(abs) = dom.descendants().find(|n| n.has_tag_name("abstract")) {
         let paras = paragraphs(abs);
         if !paras.is_empty() {
-            doc.push(Node::Heading {
-                level: 3,
-                text: "ABSTRACT".into(),
-            });
             // docling emits the abstract as a single text item — its
             // paragraphs (with any chemistry-drawing `<p>` dropped as empty)
             // are joined into one, not split per `<p>`.
             let joined = paras.join(" ");
             tree.add_section("ABSTRACT", std::slice::from_ref(&joined));
-            doc.push(Node::Paragraph {
-                text: escape_text(&joined),
-            });
         }
     }
 
     if let Some(desc) = dom.descendants().find(|n| n.has_tag_name("description")) {
-        walk_description(desc, doc, tree);
+        walk_description(desc, tree);
     }
 
     if let Some(claims) = dom.descendants().find(|n| n.has_tag_name("claims")) {
@@ -512,7 +467,7 @@ fn parse_ice(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
         // parent of that moment, while the CLAIMS heading and the claim
         // paragraphs are only added at `</claims>` — so a table inside a
         // claim (`ipa20110039701`'s substituent table) precedes the heading.
-        push_tables(claims, doc, tree);
+        push_tables(claims, tree);
         let texts: Vec<String> = claims
             .children()
             .filter(|c| c.has_tag_name("claim"))
@@ -522,15 +477,6 @@ fn parse_ice(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
         // `</claims>` with no claim text adds nothing upstream either.
         if !texts.is_empty() {
             tree.add_section("CLAIMS", &texts);
-        }
-        doc.push(Node::Heading {
-            level: 3,
-            text: "CLAIMS".into(),
-        });
-        for t in texts {
-            doc.push(Node::Paragraph {
-                text: escape_text(&t),
-            });
         }
     }
 }
@@ -588,46 +534,6 @@ fn claim_text(claim: XmlNode) -> String {
 // Ported from docling's `PatentUsptoAppV1.PatentHandler`.
 // ===========================================================================
 
-/// Heading-nesting state machine mirroring docling's `self.level` / `parents`.
-struct HeadingLevels {
-    level: i32,
-    present: std::collections::BTreeSet<i32>,
-}
-
-impl HeadingLevels {
-    fn new() -> Self {
-        let mut present = std::collections::BTreeSet::new();
-        present.insert(1);
-        Self { level: 1, present }
-    }
-
-    /// docling's `PatentHeading` sections (ABSTRACT/CLAIMS, base level 2): the
-    /// emitted DocLang level is `base + 1` when `base` is already a known level.
-    fn tagged_section_level(&self, base: i32) -> u8 {
-        let lvl = if self.present.contains(&base) {
-            base
-        } else {
-            1
-        };
-        (lvl + 1) as u8
-    }
-
-    /// A `<heading lvl="L">`: pick `self.level`, return the DocLang level to
-    /// emit, then advance — the port of docling's heading branch.
-    fn heading_level(&mut self, lvl_attr: i32) -> u8 {
-        let cand = lvl_attr + 1;
-        self.level = if self.present.contains(&cand) {
-            cand
-        } else {
-            *self.present.iter().next().unwrap()
-        };
-        let dclx = (self.level + 1) as u8;
-        self.present.insert(self.level + 1);
-        self.level += 1;
-        dclx
-    }
-}
-
 /// Raw styled text (super/subscript applied, whitespace *not* collapsed) — what
 /// docling accumulates for the abstract (which keeps its trailing space).
 fn styled_raw(node: XmlNode) -> String {
@@ -636,29 +542,17 @@ fn styled_raw(node: XmlNode) -> String {
     s
 }
 
-fn parse_app_v1(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
-    let mut lv = HeadingLevels::new();
-    walk_app_v1(dom.root_element(), doc, &mut lv, tree);
+fn parse_app_v1(dom: &Document, tree: &mut PatentTree) {
+    walk_app_v1(dom.root_element(), tree);
 }
 
-fn walk_app_v1(
-    node: XmlNode,
-    doc: &mut DoclingDocument,
-    lv: &mut HeadingLevels,
-    tree: &mut PatentTree,
-) {
+fn walk_app_v1(node: XmlNode, tree: &mut PatentTree) {
     for child in node.children().filter(XmlNode::is_element) {
         match child.tag_name().name() {
             "title-of-invention" => {
                 let t = node_text(child);
                 if !t.is_empty() {
                     tree.add_title(&t);
-                    doc.push(Node::Heading {
-                        level: 1,
-                        text: escape_text(&t),
-                    });
-                    lv.level += 1;
-                    lv.present.insert(lv.level);
                 }
             }
             "subdoc-abstract" => {
@@ -671,13 +565,6 @@ fn walk_app_v1(
                     // `add_text(text=self.abstract)`: the raw accumulation,
                     // trailing space included.
                     tree.add_section("ABSTRACT", std::slice::from_ref(&abstract_text));
-                    doc.push(Node::Heading {
-                        level: lv.tagged_section_level(2),
-                        text: "ABSTRACT".into(),
-                    });
-                    doc.push(Node::Paragraph {
-                        text: escape_text(&abstract_text),
-                    });
                 }
             }
             "heading" => {
@@ -685,25 +572,17 @@ fn walk_app_v1(
                 let t = node_text(child);
                 if !t.is_empty() {
                     tree.add_heading(&t, lvl_attr);
-                    let level = lv.heading_level(lvl_attr as i32);
-                    doc.push(Node::Heading {
-                        level,
-                        text: escape_text(&t),
-                    });
                 }
             }
             "paragraph" => {
                 // docling adds a table at each `<table>` position (fires at
                 // `</table>`), then the paragraph's own text at `</paragraph>`.
                 if child.descendants().any(|n| n.has_tag_name("table")) {
-                    push_tables(child, doc, tree);
+                    push_tables(child, tree);
                 }
                 let t = node_text(child);
                 if !t.is_empty() {
                     tree.add_paragraph(&t);
-                    doc.push(Node::Paragraph {
-                        text: escape_text(&t),
-                    });
                 }
             }
             "subdoc-claims" => {
@@ -715,20 +594,11 @@ fn walk_app_v1(
                     .collect();
                 if !claims.is_empty() {
                     tree.add_section("CLAIMS", &claims);
-                    doc.push(Node::Heading {
-                        level: lv.tagged_section_level(2),
-                        text: "CLAIMS".into(),
-                    });
-                    for claim in claims {
-                        doc.push(Node::Paragraph {
-                            text: escape_text(&claim),
-                        });
-                    }
                 }
             }
-            "tables" | "table" => push_tables(child, doc, tree),
+            "tables" | "table" => push_tables(child, tree),
             "math-cwu" | "math" | "maths" => {}
-            _ => walk_app_v1(child, doc, lv, tree),
+            _ => walk_app_v1(child, tree),
         }
     }
 }
@@ -809,42 +679,23 @@ fn patdoc_claim_text(clm: XmlNode) -> String {
     claim.trim().to_string()
 }
 
-fn parse_grant_v2(dom: &Document, doc: &mut DoclingDocument, tree: &mut PatentTree) {
-    let mut lv = HeadingLevels::new();
-    walk_grant_v2(dom.root_element(), doc, &mut lv, tree);
+fn parse_grant_v2(dom: &Document, tree: &mut PatentTree) {
+    walk_grant_v2(dom.root_element(), tree);
 }
 
-fn walk_grant_v2(
-    node: XmlNode,
-    doc: &mut DoclingDocument,
-    lv: &mut HeadingLevels,
-    tree: &mut PatentTree,
-) {
+fn walk_grant_v2(node: XmlNode, tree: &mut PatentTree) {
     for child in node.children().filter(XmlNode::is_element) {
         match child.tag_name().name() {
             "B540" => {
                 let t = grant_text(child);
                 if !t.is_empty() {
                     tree.add_title(&t);
-                    doc.push(Node::Heading {
-                        level: 1,
-                        text: escape_text(&t),
-                    });
-                    lv.level += 1;
-                    lv.present.insert(lv.level);
                 }
             }
             "SDOAB" => {
                 let t = grant_text(child);
                 if !t.is_empty() {
                     tree.add_section("ABSTRACT", std::slice::from_ref(&t));
-                    doc.push(Node::Heading {
-                        level: lv.tagged_section_level(2),
-                        text: "ABSTRACT".into(),
-                    });
-                    doc.push(Node::Paragraph {
-                        text: escape_text(&t),
-                    });
                 }
             }
             // A heading inside the claim statement ("What is claimed is:",
@@ -857,23 +708,15 @@ fn walk_grant_v2(
                 let t = grant_text(child);
                 if !t.is_empty() {
                     tree.add_heading(&t, lvl_attr);
-                    let level = lv.heading_level(lvl_attr as i32);
-                    doc.push(Node::Heading {
-                        level,
-                        text: escape_text(&t),
-                    });
                 }
             }
             "PARA" => {
                 if child.descendants().any(|n| n.has_tag_name("table")) {
-                    push_tables(child, doc, tree);
+                    push_tables(child, tree);
                 }
                 let t = grant_text(child);
                 if !t.is_empty() {
                     tree.add_paragraph(&t);
-                    doc.push(Node::Paragraph {
-                        text: escape_text(&t),
-                    });
                 }
             }
             "CL" => {
@@ -885,42 +728,25 @@ fn walk_grant_v2(
                     .collect();
                 if !claims.is_empty() {
                     tree.add_section("CLAIMS", &claims);
-                    doc.push(Node::Heading {
-                        level: lv.tagged_section_level(2),
-                        text: "CLAIMS".into(),
-                    });
-                    for claim in claims {
-                        doc.push(Node::Paragraph {
-                            text: escape_text(&claim),
-                        });
-                    }
                 }
             }
-            "tables" | "table" => push_tables(child, doc, tree),
+            "tables" | "table" => push_tables(child, tree),
             "CWU" => {}
-            _ => walk_grant_v2(child, doc, lv, tree),
+            _ => walk_grant_v2(child, tree),
         }
     }
 }
 
 /// Walk `<description>`: `<heading level="N">` → a heading (`#`×(N+2)), `<p>` →
 /// a paragraph; recurse into other containers.
-fn walk_description(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentTree) {
+fn walk_description(node: XmlNode, tree: &mut PatentTree) {
     for child in node.children().filter(XmlNode::is_element) {
         match child.tag_name().name() {
             "heading" => {
-                let level = child
-                    .attribute("level")
-                    .and_then(|v| v.parse::<u8>().ok())
-                    .unwrap_or(1);
                 let t = node_text(child);
                 if !t.is_empty() {
                     // `int(level_attr) if level_attr.isnumeric() else 1`.
                     tree.add_heading(&t, child.attribute("level").and_then(as_index).unwrap_or(1));
-                    doc.push(Node::Heading {
-                        level: level + 2,
-                        text: escape_text(&t),
-                    });
                 }
             }
             "p" => {
@@ -931,19 +757,16 @@ fn walk_description(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentT
                 // the `Table N: …` captions with their `<ul>` substituent lists
                 // that follow a table in `ipa20110039701` are such text.
                 if child.descendants().any(|n| n.has_tag_name("table")) {
-                    push_tables(child, doc, tree);
+                    push_tables(child, tree);
                 }
                 let t = node_text(child);
                 if !t.is_empty() {
                     tree.add_paragraph(&t);
-                    doc.push(Node::Paragraph {
-                        text: escape_text(&t),
-                    });
                 }
             }
             "maths" => {}
-            "tables" | "table" => push_tables(child, doc, tree),
-            _ => walk_description(child, doc, tree),
+            "tables" | "table" => push_tables(child, tree),
+            _ => walk_description(child, tree),
         }
     }
 }
@@ -960,7 +783,7 @@ fn walk_description(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentT
 /// Emit a [`Node::Table`] for every `<table>` element in `node`'s subtree
 /// (or `node` itself), in document order — mirroring docling, which records one
 /// table per `<table>` tag it encounters.
-fn push_tables(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentTree) {
+fn push_tables(node: XmlNode, tree: &mut PatentTree) {
     let tables: Vec<XmlNode> = if node.has_tag_name("table") {
         vec![node]
     } else {
@@ -969,38 +792,9 @@ fn push_tables(node: XmlNode, doc: &mut DoclingDocument, tree: &mut PatentTree) 
             .collect()
     };
     for tn in tables {
-        // The tree gets docling's placeholder for every `<table>`, data or
-        // not; the flat stream skips a table with nothing to render.
+        // docling's placeholder for every `<table>`, data or not.
         tree.add_table(tn);
-        if let Some(t) = parse_table(tn) {
-            doc.push(Node::Table(t));
-        }
     }
-}
-
-/// How many tables docling's `re.findall(r"^(<table .*?</table>)", text,
-/// MULTILINE | DOTALL)` finds in the raw file: a `<table ` opening a line,
-/// up to the nearest `</table>` after it.
-fn regex_table_count(raw: &str) -> usize {
-    let mut count = 0;
-    let mut pos = 0;
-    while pos <= raw.len() {
-        let rest = &raw[pos..];
-        let start = if rest.starts_with("<table ") && (pos == 0 || raw[..pos].ends_with('\n')) {
-            0
-        } else {
-            match rest.find("\n<table ") {
-                Some(i) => i + 1,
-                None => break,
-            }
-        };
-        let Some(end) = rest[start..].find("</table>") else {
-            break;
-        };
-        count += 1;
-        pos += start + end + "</table>".len();
-    }
-    count
 }
 
 /// `XmlTable._parse_table` as docling records it in `TableData`: one
@@ -1265,138 +1059,6 @@ fn cell_text(node: XmlNode) -> String {
         }
     }
     s.trim().to_string()
-}
-
-/// Port of `XmlTable._parse_table`: CALS `<table>` → a [`Table`] with an OTSL
-/// [`TableStructure`] overlay. Returns `None` for a broken/empty table.
-fn parse_table(table: XmlNode) -> Option<Table> {
-    let tgroups: Vec<XmlNode> = table
-        .children()
-        .filter(|n| n.has_tag_name("tgroup"))
-        .collect();
-    let tgs_cw: Vec<Vec<f64>> = tgroups
-        .iter()
-        .map(|tg| {
-            tg.children()
-                .filter(|n| n.has_tag_name("colspec"))
-                .map(|cs| cs.attribute("colwidth").map(parse_colwidth).unwrap_or(0.0))
-                .collect()
-        })
-        .collect();
-
-    let tgs_range = create_tg_range(&tgs_cw)?;
-    if tgs_range.is_empty() {
-        return None;
-    }
-    let ncols_max = tgs_cw.iter().map(Vec::len).max().unwrap_or(0);
-    if ncols_max == 0 {
-        return None;
-    }
-
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut header_row: Vec<bool> = Vec::new();
-    let mut col_continuation: Vec<Vec<bool>> = Vec::new();
-
-    for (itg, tg) in tgroups.iter().enumerate() {
-        let cell_offst = &tgs_range[itg];
-        let row_nodes: Vec<XmlNode> = tg
-            .descendants()
-            .filter(|n| n.has_tag_name("row") || n.has_tag_name("tr"))
-            .collect();
-        for row_sec in row_nodes {
-            let is_header = row_sec.parent().is_some_and(|p| p.has_tag_name("thead"));
-            let entries: Vec<XmlNode> = row_sec
-                .children()
-                .filter(|n| n.has_tag_name("entry") || n.has_tag_name("td"))
-                .collect();
-
-            // docling appends every replicated cell to the row and then lets
-            // docling-core's `TableData.grid` place them by column offset in a
-            // grid `ncols_max` wide — cells past that width (a tgroup whose
-            // unified span exceeds the widest tgroup's column count, as in
-            // `pa20010031492` / `ipa20110039701`) are silently clipped. Place
-            // by index into a fixed-width row to get the same grid.
-            let mut row_text: Vec<String> = vec![String::new(); ncols_max];
-            let mut row_cont: Vec<bool> = vec![false; ncols_max];
-            let mut is_row_empty = true;
-            let mut wrong_nbr_cols = false;
-
-            for (ientry, entry) in entries.iter().enumerate() {
-                let text = cell_text(*entry);
-                let start = entry
-                    .attribute("namest")
-                    .and_then(as_index)
-                    .unwrap_or(ientry as i64 + 1);
-                let (end, shift) = match entry.attribute("nameend").and_then(as_index) {
-                    Some(e) => (e, 0),
-                    None => (ientry as i64 + 2, 1),
-                };
-                // A malformed span (an index outside the declared columns) marks
-                // the row as broken rather than indexing past `cell_offst` —
-                // docling#3822 / #179. `start` needs the upper bound too: it is
-                // the `namest` attribute, so `namest="9"` on a 2-column tgroup
-                // used to panic here instead of degrading the row.
-                let n_offst = cell_offst.len() as i64;
-                // `nameend="0"` is a column that does not exist, like a
-                // `namest` of 0: the row has the wrong number of columns.
-                // (`end - 1` as an index wrapped to `usize::MAX` — an
-                // out-of-bounds panic.)
-                if start < 1 || start > n_offst || end < 1 || end > n_offst {
-                    wrong_nbr_cols = true;
-                    break;
-                }
-                let r0 = cell_offst[(start - 1) as usize];
-                let r1 = cell_offst[(end - 1) as usize] - shift;
-                if !text.is_empty() {
-                    is_row_empty = false;
-                }
-                let mut irep = r0;
-                while irep <= r1 {
-                    if let Some(idx) = usize::try_from(irep).ok().filter(|&i| i < ncols_max) {
-                        row_text[idx] = text.clone();
-                        row_cont[idx] = irep != r0;
-                    }
-                    irep += 1;
-                }
-            }
-
-            if wrong_nbr_cols {
-                // Keep the row empty-texted, not to introduce noise (docling).
-                row_text = vec![String::new(); ncols_max];
-                row_cont = vec![false; ncols_max];
-            }
-
-            if !is_row_empty {
-                rows.push(row_text);
-                col_continuation.push(row_cont);
-                header_row.push(is_header);
-            }
-        }
-    }
-
-    if rows.is_empty() {
-        return None;
-    }
-    Some(Table {
-        footnotes: Vec::new(),
-        footnotes_as_runs: false,
-        rows,
-        location: None,
-        structure: Some(TableStructure {
-            header_row,
-            col_continuation,
-            // CALS spans are horizontal-only; no vertical-span continuations.
-            row_continuation: Vec::new(),
-            row_header: Vec::new(),
-            col_header: Vec::new(),
-        }),
-        cell_blocks: None,
-        cells: None,
-        caption: None,
-        caption_parent: Default::default(),
-        caption_location: None,
-        document_index: false,
-    })
 }
 
 /// Each `<p>` descendant's normalized text.
@@ -1849,9 +1511,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {s:?} in:\n{md}"))
         };
         assert!(pos("| a ") < pos("Intro Table 2: X₂"));
-        assert!(pos("| T ") < pos("### CLAIMS"));
+        // (No title in this document: the heading is one level up.)
+        assert!(pos("| T ") < pos("## CLAIMS"));
         assert!(
-            md.contains("### CLAIMS\n\n1. A compound in which R¹ is H, and\n\n2. Uses"),
+            md.contains("## CLAIMS\n\n1. A compound in which R¹ is H, and\n\n2. Uses"),
             "{md}"
         );
     }
@@ -2192,9 +1855,11 @@ mod tests {
             1,
             "empty row not dropped:\n{dclx}"
         );
+        // The entry's script is a run of its rich cell (docling#5236), as
+        // docling writes it for a table it reads.
         assert!(
-            dclx.contains("m2"),
-            "cell script converted (should be plain):\n{dclx}"
+            dclx.contains("m<superscript>2</superscript>"),
+            "the cell's script run:\n{dclx}"
         );
     }
 
@@ -2288,7 +1953,7 @@ mod tests {
         let md = UsptoBackend.convert(&src).unwrap().export_to_markdown();
         assert!(
             md.contains(
-                "### ABSTRACT\n\nThe invention relates to compounds of the formula (I) in which X has the meaning given above."
+                "## ABSTRACT\n\nThe invention relates to compounds of the formula (I) in which X has the meaning given above."
             ),
             "got:\n{md}"
         );

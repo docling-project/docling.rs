@@ -520,7 +520,7 @@ mod tests {
         let src = SourceDocument::from_bytes("epub_purvis_poetry", InputFormat::Epub, bytes);
 
         let embedded = |doc: &DoclingDocument| {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .filter_map(|n| match n {
                     Node::Picture {

@@ -5,10 +5,22 @@
 
 use serde_json::Value;
 
-use super::docx_chain_parity::package;
 use super::DeclarativeBackend;
 use crate::format::InputFormat;
 use crate::source::SourceDocument;
+
+/// A zip package of `parts` (name, content), stored uncompressed.
+pub(super) fn package(parts: &[(&str, String)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, content) in parts {
+        zw.start_file(*name, opts).unwrap();
+        zw.write_all(content.as_bytes()).unwrap();
+    }
+    zw.finish().unwrap().into_inner()
+}
 
 pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(super) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";

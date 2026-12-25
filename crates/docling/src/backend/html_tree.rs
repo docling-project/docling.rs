@@ -127,6 +127,12 @@ const BLOCK_TAGS: &[&str] = &[
 const INLINE_TAGS: &[&str] = &[
     "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "label",
     "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "u", "var",
+    // Not upstream's: MathML is inline content, one run of its text. Left
+    // to the walk as an unknown element, every `<mi>` and `<mo>` of an
+    // equation became a paragraph of its own (`H`, `(`, `y`, …) — in the
+    // JSON only, while the flat walk read the equation as one line; the
+    // nodes are lowered from this tree now (#1426).
+    "math",
 ];
 
 /// upstream's `_FORMAT_TAG_MAP` keys, in its order (a later tag wins a
@@ -1257,6 +1263,22 @@ impl<'a> Walker<'a> {
                         // its inline runs into separate items.
                         if matches!(element_name, "td" | "th") && t.contains('\n') {
                             self.flush(&mut buffer, element, &mut added);
+                        } else if !buffer.is_empty() {
+                            // A bare line break between two inline siblings
+                            // is a word boundary, as a browser renders it:
+                            // `<span>a</span>⏎<span>b</span>` reads `a b`.
+                            // A deliberate divergence — upstream drops the
+                            // node and glues the words (`ab`), which the
+                            // flat walk never did; with the nodes lowered
+                            // from this tree (#1426) the Markdown would
+                            // have picked the glue up.
+                            buffer.push(Part {
+                                text: " ".into(),
+                                hyperlink: None,
+                                formatting: None,
+                                code: false,
+                                formula: false,
+                            });
                         }
                         continue;
                     }
@@ -1352,6 +1374,13 @@ impl<'a> Walker<'a> {
                                 captions.push(cap_item);
                             }
                         }
+                        // The caption is part of what the figure added, so
+                        // a figure inside a rich table cell keeps it in the
+                        // cell with its other content. Upstream leaves it
+                        // out of the returned refs, and the caption of a
+                        // figure in a cell lands in the body, after the
+                        // table — which the flat walk never did (#1426).
+                        added.push(cap_item);
                     }
                 }
             }
@@ -1445,7 +1474,7 @@ impl<'a> Walker<'a> {
                 for p in &mut parts {
                     p.code = false;
                 }
-                let mut parts = simplify(parts);
+                let mut parts = merge_runs(parts, true);
                 // Preformatted: every interior space is significant, only the
                 // block's edges are trimmed (HTML drops the newline right
                 // after `<pre>`).
@@ -1487,6 +1516,9 @@ impl<'a> Walker<'a> {
                         part.formatting,
                         part.hyperlink.clone(),
                     );
+                    // The language as the page's class names it, for the
+                    // nodes (`rust`, where the item holds `Rust`).
+                    self.tree.items[r].language_hint = super::html::pre_class_language(tag);
                     if group.is_none() {
                         added.push(r);
                     }
@@ -2085,8 +2117,12 @@ impl<'a> Walker<'a> {
         let mut row_spans: Vec<Vec<(usize, usize)>> = Vec::with_capacity(rows.len());
         for tr in &rows {
             let mut spans = Vec::new();
-            let mut is_row_header = true;
-            for cell in cells_of(*tr) {
+            let row_cells = cells_of(*tr);
+            // A row without cells is a row, not a header of the rows after
+            // it (upstream's test is vacuously true for it): the flat walk
+            // counted it, and a rowspan reaching into it keeps its place.
+            let mut is_row_header = !row_cells.is_empty();
+            for cell in row_cells {
                 let (col_span, row_span) = cell_spans(cell);
                 spans.push((col_span, row_span));
                 if cell.value().name() == "td" || row_span == 1 {
@@ -2099,6 +2135,16 @@ impl<'a> Walker<'a> {
             }
         }
         let num_cols = super::html::table_width(&row_spans);
+        // A table whose every row is a "row header" (one `<th rowspan>` and
+        // no body row to span into) counts zero rows — upstream's
+        // out-of-bounds crash in that shape (docling#3827, 2.122), which
+        // keeps the cells: the rows are ordinary ones then. The flat walk
+        // had this; the tree lost the table's grid, and with it the cell in
+        // the JSON (#1426).
+        let all_row_headers = num_rows == 0 && !rows.is_empty();
+        if all_row_headers {
+            num_rows = rows.len();
+        }
         // `parse_table_data`.
         let mut grid: Vec<Vec<Option<String>>> = vec![vec![None; num_cols]; num_rows];
         let mut cells: Vec<TableCell> = Vec::new();
@@ -2109,7 +2155,7 @@ impl<'a> Walker<'a> {
             let row_is_section = classes(tr.value()).contains(&"row_section");
             let tr_cells = cells_of(*tr);
             let mut col_header = true;
-            let mut row_header = true;
+            let mut row_header = !tr_cells.is_empty();
             for cell in &tr_cells {
                 let (_, row_span) = cell_spans(*cell);
                 if cell.value().name() == "td" {
@@ -2118,6 +2164,9 @@ impl<'a> Walker<'a> {
                 } else if row_span == 1 {
                     row_header = false;
                 }
+            }
+            if all_row_headers {
+                row_header = false;
             }
             if !row_header {
                 row_idx += 1;
@@ -2448,6 +2497,14 @@ impl<'a> Walker<'a> {
 /// parts with the same annotation, a space between them unless one side is
 /// blank.
 fn simplify(parts: Vec<Part>) -> Vec<Part> {
+    merge_runs(parts, false)
+}
+
+/// [`simplify`]; `verbatim` for preformatted text, where the whitespace on
+/// both sides of a seam is content — a highlighter wraps every token of a
+/// `<pre>` in a `<span>`, and a line's indentation follows the newline that
+/// ends the span before it.
+fn merge_runs(parts: Vec<Part>, verbatim: bool) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
     let Some(first) = parts.first() else {
         return out;
@@ -2456,8 +2513,20 @@ fn simplify(parts: Vec<Part>) -> Vec<Part> {
     for p in &parts[1..] {
         if p.same_annotation(&cur) {
             // Same-format neighbours merge faithfully: the whitespace between
-            // them is already in the run text (#997).
-            cur.text.push_str(&p.text);
+            // them is already in the run text (#997). Whitespace on *both*
+            // sides of the seam — two text nodes around an element that
+            // holds no text, `before <img> after` — is one boundary, and
+            // collapses to one space as it does between runs of different
+            // formats ([`normalize_whitespace`]): docling prints `before
+            // after`, as a browser renders it, where the plain join left
+            // `before  after` in the item (#1426 — the flat walk had it
+            // right, and hid it from the Markdown).
+            let seam = |c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r';
+            if !verbatim && !cur.code && cur.text.ends_with(seam) && p.text.starts_with(seam) {
+                cur.text.push_str(p.text.trim_start_matches(seam));
+            } else {
+                cur.text.push_str(&p.text);
+            }
         } else {
             out.push(cur);
             cur = p.clone();
@@ -2627,6 +2696,72 @@ mod tests {
             TreeKind::Text { text, .. } | TreeKind::Code { text, .. } => text,
             _ => "",
         }
+    }
+
+    /// The texts of a page's items, in creation order.
+    fn texts(html: &str) -> Vec<String> {
+        tree(html)
+            .items
+            .iter()
+            .filter(|it| !it.deleted && !text(it).is_empty())
+            .map(|it| text(it).to_string())
+            .collect()
+    }
+
+    /// #1426: five places where this walk and the flat one disagreed and the
+    /// flat one was right — the JSON had these, the Markdown did not, until
+    /// the nodes came from this tree.
+    #[test]
+    fn the_tree_reads_what_the_flat_walk_read() {
+        // Whitespace on both sides of an element without text is one
+        // boundary, not two spaces.
+        assert_eq!(
+            texts("<p>before <img src=\"x.png\"> after</p>"),
+            ["before after"]
+        );
+        // A bare line break between two inline siblings is a word boundary.
+        assert_eq!(
+            texts("<div><span>Price:</span>\n<span>5</span></div>"),
+            ["Price: 5"]
+        );
+        // MathML is inline content: one run, not a paragraph per token.
+        let math = texts("<p>Then <math><mi>a</mi><mo>+</mo><mi>b</mi></math> holds.</p>");
+        assert_eq!(math, ["Then a+b holds."]);
+        // A table whose only row is a spanning header keeps its cell, and
+        // an empty row is a row.
+        for html in [
+            "<table><tr><th rowspan=\"2\">h</th></tr></table>",
+            "<table><tr><th rowspan=\"2\">h</th></tr><tr></tr></table>",
+        ] {
+            let t = tree(html);
+            let rows = t
+                .items
+                .iter()
+                .find_map(|it| match &it.kind {
+                    TreeKind::Table { table, .. } => Some(table.rows.clone()),
+                    _ => None,
+                })
+                .expect("a table");
+            assert!(rows.iter().flatten().any(|c| c == "h"), "{html}: {rows:?}");
+        }
+        // The caption of a picture-less figure in a rich cell stays in the
+        // cell, with the cell's other content.
+        let t = tree(
+            "<table><tr><td><p><b>Head</b></p>\
+             <figure><figcaption>Cap</figcaption></figure></td><td>x</td></tr></table>",
+        );
+        let cap = t
+            .items
+            .iter()
+            .find(|it| label(it) == "caption")
+            .expect("the caption");
+        let parent = cap.parent.map(|p| label(&t.items[p]));
+        assert!(
+            parent
+                .as_deref()
+                .is_some_and(|p| p.starts_with("unspecified:rich_cell_group_")),
+            "{parent:?}"
+        );
     }
 
     /// upstream's part merging: same-annotation neighbours join with a

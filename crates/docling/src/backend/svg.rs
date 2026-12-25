@@ -336,7 +336,7 @@ pub(crate) fn extract_text(source: &SourceDocument) -> Result<DoclingDocument, C
         i = j;
     }
 
-    if doc.nodes.is_empty() {
+    if doc.nodes().is_empty() {
         return Err(ConversionError::Parse(
             "SVG contains no text elements; graphical content needs the ML image pipeline \
              (a build with the `pdf` feature, converting without --no-ocr or --text-layer-only)"

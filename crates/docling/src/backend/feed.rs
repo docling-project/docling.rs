@@ -227,10 +227,12 @@ impl DeclarativeBackend for FeedBackend {
                             continue;
                         }
                         let html = resolve_links(&html, item_base.as_deref());
-                        let sub = crate::backend::html::convert_html_with(
-                            "item", &html, &resolver, false,
+                        // The item's nodes join the feed's, which has no
+                        // item tree: the flat walk's.
+                        let mut sub = crate::backend::html::convert_html_flat(
+                            "item", &html, &resolver, false, true,
                         );
-                        doc.nodes.extend(sub.nodes);
+                        doc.nodes_mut().extend(sub.take_nodes());
                         doc.links.extend(sub.links);
                     }
                 }

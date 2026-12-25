@@ -54,9 +54,22 @@ impl DeclarativeBackend for DoclingJsonBackend {
 /// way docling-core's serializers do. `base` resolves referenced images;
 /// `fallback_name` names a document whose JSON has no `name`.
 pub(crate) fn read_document(
+    root: Value,
+    fallback_name: &str,
+    base: Option<&std::path::Path>,
+) -> Result<DoclingDocument, ConversionError> {
+    read_document_with_images(root, fallback_name, base, Vec::new())
+}
+
+/// [`read_document`] for a JSON written without its pictures' bitmaps:
+/// `images[n]` is the payload of `#/pictures/n`. How an item tree lowers to
+/// nodes ([`super::lower`]) without its images going through base64 and
+/// back.
+pub(crate) fn read_document_with_images(
     mut root: Value,
     fallback_name: &str,
     base: Option<&std::path::Path>,
+    images: Vec<Option<PictureImage>>,
 ) -> Result<DoclingDocument, ConversionError> {
     // docling-core's `RefItem` reads a reference under either key
     // (`populate_by_name`): upstream fixtures written with `cref`
@@ -81,6 +94,7 @@ pub(crate) fn read_document(
     let mut guard = WalkGuard {
         pages: page_sizes(&root),
         claimed_footnotes: claimed_footnotes(&root),
+        images,
         ..WalkGuard::default()
     };
     if let Some(children) = root["body"]["children"].as_array() {
@@ -189,8 +203,15 @@ fn inline_text(reference: &Value, root: &Value, depth: usize) -> String {
 fn run_text(item: &Value) -> String {
     let text = item["text"].as_str().unwrap_or("");
     match item["label"].as_str() {
-        Some("code") if !text.is_empty() => docling_core::code_span(text),
+        // A code run keeps its formatting and its link around the span —
+        // ``*`formatted_code`*``, as docling-core prints it; the markers
+        // used to be dropped (#1426).
+        Some("code") if !text.is_empty() => apply_markers(docling_core::code_span(text), item),
         Some("formula") if !text.is_empty() => format!("${text}$"),
+        // A checkbox among a line's runs (DocLang's `x <checkbox/> y`) is
+        // the task-list line docling-core writes for the item: `x - [x] y`.
+        Some("checkbox_selected") => format!("- [x] {}", formatted_text(item).trim()),
+        Some("checkbox_unselected") => format!("- [ ] {}", formatted_text(item).trim()),
         _ => formatted_text(item),
     }
 }
@@ -383,7 +404,12 @@ fn formatted_text(item: &Value) -> String {
 }
 
 fn decorate(text: &str, item: &Value) -> String {
-    let mut res = escape_text(text);
+    apply_markers(escape_text(text), item)
+}
+
+/// The item's formatting markers and hyperlink around `res`, which is
+/// Markdown already.
+fn apply_markers(mut res: String, item: &Value) -> String {
     let fmt = &item["formatting"];
     if fmt["bold"].as_bool() == Some(true) {
         res = format!("**{res}**");
@@ -426,6 +452,8 @@ struct WalkGuard {
     pages: std::collections::BTreeMap<usize, (f32, f32)>,
     /// The page the last provenanced item sat on (0 before the first).
     cur_page: usize,
+    /// Where the page breaks go.
+    breaks: PageBreaks,
     /// Pages a [`Node::PageInfo`] marker was emitted for.
     seen_pages: std::collections::BTreeSet<usize>,
     /// Refs some table, picture or code item lists in its `footnotes`
@@ -437,6 +465,9 @@ struct WalkGuard {
     /// Markdown table — the outer table would pad every row to that already
     /// padded width again, growing the output ~4× per nesting level.
     in_table_cell: bool,
+    /// The pictures' payloads by `#/pictures/N` index, for a JSON written
+    /// without them ([`read_document_with_images`]); empty otherwise.
+    images: Vec<Option<PictureImage>>,
 }
 
 /// Rewrite every `{"cref": …}` reference object to `{"$ref": …}`.
@@ -612,20 +643,20 @@ fn enter_page(
         return false;
     }
     if page_no == g.cur_page {
+        g.breaks.item_on(page_no, doc.nodes_mut());
         return true;
     }
     let Some(&(width, height)) = g.pages.get(&page_no) else {
         return false;
     };
-    if list_item && matches!(doc.nodes.last(), Some(Node::ListItem { .. })) {
+    if list_item && matches!(doc.nodes().last(), Some(Node::ListItem { .. })) {
         return false;
     }
     // docling-core's `_iterate_items` yields a page break between two items
     // on different pages (DocLang's `<page_break/>`; Markdown's placeholder,
-    // which absorbs the marker pair into one). Not before the first item.
-    if g.cur_page != 0 {
-        doc.push(Node::PageBreak);
-    }
+    // which absorbs the marker pair into one). Not before the first item —
+    // and, for an item inside a group, after the group ([`PageBreaks`]).
+    g.breaks.item_on(page_no, doc.nodes_mut());
     g.cur_page = page_no;
     g.seen_pages.insert(page_no);
     doc.push(Node::PageInfo {
@@ -636,13 +667,78 @@ fn enter_page(
     true
 }
 
+/// Where docling-core's serializers put a page break (`_iterate_items`,
+/// `DocSerializer.get_parts`): each group is serialized in a scope of its
+/// own — its page count starts over — while the scope around it keeps
+/// iterating the group's items and yields the break for the first one on a
+/// new page *after* the group it has already written whole. So a slide's
+/// or a sheet's break trails the slide's content (every slide beyond the
+/// first ends in one), where items straight under the body have it between
+/// them. The break nodes are numbered per scope and written once per
+/// number — `#/pb/N` in the serializer's visited set — which this keeps,
+/// quirk included: it is docling's DocLang that the conformance numbers
+/// are measured against.
+#[derive(Default)]
+pub(crate) struct PageBreaks {
+    /// The scopes around the walk, the body's first: the last page seen,
+    /// the next break's number, and the breaks to write when the group
+    /// below it closes.
+    scopes: Vec<(Option<usize>, usize, usize)>,
+    written: std::collections::HashSet<usize>,
+}
+
+impl PageBreaks {
+    /// A group opens: its content is serialized in a scope of its own.
+    pub(crate) fn open(&mut self) {
+        if self.scopes.is_empty() {
+            self.scopes.push((None, 0, 0));
+        }
+        self.scopes.push((None, 0, 0));
+    }
+
+    /// The group closes: the breaks its scope's parent owes follow it.
+    pub(crate) fn close(&mut self, nodes: &mut Vec<Node>) {
+        self.scopes.pop();
+        if let Some(parent) = self.scopes.last_mut() {
+            for _ in 0..std::mem::take(&mut parent.2) {
+                nodes.push(Node::PageBreak);
+            }
+        }
+    }
+
+    /// An item on page `page_no` is about to be written.
+    pub(crate) fn item_on(&mut self, page_no: usize, nodes: &mut Vec<Node>) {
+        if self.scopes.is_empty() {
+            self.scopes.push((None, 0, 0));
+        }
+        let innermost = self.scopes.len() - 1;
+        for depth in 0..self.scopes.len() {
+            let (prev, number, owed) = &mut self.scopes[depth];
+            if *prev == Some(page_no) {
+                continue;
+            }
+            if prev.replace(page_no).is_some() {
+                let n = *number;
+                *number += 1;
+                if self.written.insert(n) {
+                    if depth == innermost {
+                        nodes.push(Node::PageBreak);
+                    } else {
+                        *owed += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Wrap the node at `index` (the first node the item pushed) in the item's
 /// provenance: the exact box for the JSON export (`Node::Prov`, outside —
 /// the JSON export prefers it) around, when the walk is on the item's page,
 /// the location grid for DocLang (`Node::Located`, inside — its serializer
 /// renders the node it wraps directly).
 fn wrap_prov(doc: &mut DoclingDocument, index: usize, prov: &Prov, grid: Option<[u16; 4]>) {
-    let inner = std::mem::replace(&mut doc.nodes[index], Node::PageBreak);
+    let inner = std::mem::replace(&mut doc.nodes_mut()[index], Node::PageBreak);
     let inner = match grid {
         Some(location) => Node::Located {
             location,
@@ -650,7 +746,7 @@ fn wrap_prov(doc: &mut DoclingDocument, index: usize, prov: &Prov, grid: Option<
         },
         None => inner,
     };
-    doc.nodes[index] = Node::Prov {
+    doc.nodes_mut()[index] = Node::Prov {
         page_no: prov.page_no,
         bbox: prov.bbox,
         charspan: prov.charspan,
@@ -676,8 +772,11 @@ fn grid_location(prov: &Prov, g: &WalkGuard) -> Option<[u16; 4]> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let q =
-        |v: f32, dim: f32| ((512.0 * v as f64 / dim as f64).round() as i64).clamp(0, 511) as u16;
+    // `round(xres * (v / page_w))` — Python's `round`, half to even: a box
+    // edge at 354.5 of 512 is 354, as docling-core writes it.
+    let q = |v: f32, dim: f32| {
+        ((512.0 * (v as f64 / dim as f64)).round_ties_even() as i64).clamp(0, 511) as u16
+    };
     let [l, t, r, b] = prov.bbox;
     let (top, bottom) = if prov.bottom_left {
         (h - t, h - b)
@@ -737,7 +836,7 @@ fn walk_inner(
     // Markdown and the chunks leave it out as docling's do. The layer is the
     // item's own (docling-core's `iterate_items`): children are judged alone.
     let layer = hidden_layer(item);
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     if kind.starts_with("#/texts/") {
         // A heading without text of its own over an inline group alone —
         // docling-core's shape for a heading whose runs carry links or
@@ -760,6 +859,13 @@ fn walk_inner(
             });
         } else {
             text_item(item, root, level, doc, g);
+            if item["label"].as_str() == Some("caption") && caption_is_claimed(item, root) {
+                // A claimed caption's runs were its floating item's
+                // caption text: not a line of their own.
+                if let Some(group) = caption_group(reference, root) {
+                    g.seen.insert(ref_kind(group).to_string());
+                }
+            }
         }
         move_to_layer(doc, start, layer);
         // docling nests a section's content under its heading (and a list
@@ -795,17 +901,32 @@ fn walk_inner(
         with_prov(item, doc, g, |doc, _| table_item(item, root, doc));
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/pictures/") {
-        with_prov(item, doc, g, |doc, _| picture_item(item, root, doc));
+        let image = kind
+            .strip_prefix("#/pictures/")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| g.images.get_mut(n))
+            .and_then(Option::take);
+        with_prov(item, doc, g, |doc, grid| {
+            picture_item(item, root, doc, image, grid)
+        });
         move_to_layer(doc, start, layer);
     } else if kind.starts_with("#/tracks/") {
         // A `TrackItem` (schema 1.12, docling-core#940): its cues, read as
         // the body items they were before it, kept under one track node so
         // the JSON export writes the track back.
-        let start = doc.nodes.len();
+        // The track's own provenance (a slide's media frame) is read like
+        // any item's: its page, its box, its `<location>`.
+        let prov = prov_of(item);
+        let grid = prov.as_ref().and_then(|p| {
+            enter_page(p.page_no, false, doc, g)
+                .then(|| grid_location(p, g))
+                .flatten()
+        });
+        let start = doc.nodes().len();
         for c in item["children"].as_array().into_iter().flatten() {
             walk(c, root, level, doc, g);
         }
-        let children = doc.nodes.split_off(start);
+        let children = doc.nodes_mut().split_off(start);
         doc.push(Node::TrackItem {
             caption: caption_of(item, root),
             cover: None,
@@ -813,6 +934,9 @@ fn walk_inner(
             video: None,
             children,
         });
+        if let Some(prov) = &prov {
+            wrap_prov(doc, start, prov, grid);
+        }
     }
 }
 
@@ -833,7 +957,7 @@ fn move_to_layer(doc: &mut DoclingDocument, start: usize, layer: Option<ContentL
     let Some(layer) = layer else {
         return;
     };
-    for node in &mut doc.nodes[start..] {
+    for node in &mut doc.nodes_mut()[start..] {
         if matches!(
             node,
             Node::PageInfo { .. } | Node::ProvContinuation { .. } | Node::Furniture { .. }
@@ -888,20 +1012,20 @@ fn with_prov(
     };
     let list_item = item["label"].as_str() == Some("list_item");
     let on_page = enter_page(prov.page_no, list_item, doc, g);
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     let grid = on_page.then(|| grid_location(&prov, g)).flatten();
     push(doc, grid);
-    if doc.nodes.len() > start && !matches!(doc.nodes[start], Node::ListItem { .. }) {
+    if doc.nodes().len() > start && !matches!(doc.nodes()[start], Node::ListItem { .. }) {
         wrap_prov(doc, start, &prov, grid);
     }
 }
 
 fn text_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, g: &mut WalkGuard) {
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     with_prov(item, doc, g, |doc, location| {
         text_node(item, root, level, doc, location)
     });
-    if doc.nodes.len() > start && item["label"].as_str() != Some("list_item") {
+    if doc.nodes().len() > start && item["label"].as_str() != Some("list_item") {
         push_continuations(item, doc, g);
     }
 }
@@ -1020,10 +1144,18 @@ fn text_node(
             text,
         }),
         // A decoded formula renders as `$$…$$`, also unescaped.
+        // A linked formula is the link around it, as docling-core's Markdown
+        // writes any linked item: `[$$E=mc^2$$](url)`.
+        "formula" if item["hyperlink"].as_str().is_some() => doc.push(Node::Paragraph {
+            text: docling_core::hyperlink::markdown_link(
+                &format!("$${}$$", raw()),
+                item["hyperlink"].as_str().unwrap_or_default(),
+            ),
+        }),
         "formula" => doc.push(Node::Formula {
             latex: raw(),
             orig: item["orig"].as_str().unwrap_or("").to_string(),
-            location: None,
+            location,
         }),
         // A caption some table/picture/code claims renders with that element;
         // one nobody claims is an ordinary body item and renders where it sits
@@ -1071,15 +1203,54 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
             // are; an older document's were migrated on load.
             let joined: String = children.iter().map(|c| text_of(c, root)).collect();
             let joined = joined.trim().to_string();
-            if !joined.is_empty() {
+            // A heading in several runs (a slide title with a bold word):
+            // docling's presentation backends make it an inline group of
+            // `title` runs, which docling-core prints as `# a # b` — every
+            // run a heading on the one line. One heading of the runs, as
+            // `heading_runs` reads the newer shape; a paragraph lost that
+            // it is a heading at all (#1426).
+            let heading_level = children.first().and_then(|first| {
+                let heading = |c: &Value| {
+                    ref_kind(c).starts_with("#/texts/")
+                        && resolve(c, root).is_some_and(|it| {
+                            matches!(it["label"].as_str(), Some("title" | "section_header"))
+                        })
+                };
+                let first = resolve(first, root)?;
+                children
+                    .iter()
+                    .all(heading)
+                    .then(|| match first["label"].as_str() {
+                        Some("title") => 1,
+                        _ => (first["level"].as_u64().unwrap_or(1) as u8).saturating_add(1),
+                    })
+            });
+            if joined.is_empty() {
+            } else if let Some(level) = heading_level {
+                doc.push(Node::Heading {
+                    level,
+                    text: joined.replace("  \n", "\n").replace('\n', " "),
+                });
+            } else {
                 doc.push(Node::Paragraph { text: joined });
+            }
+            // A picture among the runs (`Before ![x](y.png) after`: docling
+            // parents it to the group) follows the line it sits in. It was
+            // not rendered at all: only the group's text runs were read
+            // (#1426).
+            for c in children {
+                if ref_kind(c).starts_with("#/pictures/") {
+                    walk(c, root, level, doc, g);
+                }
             }
         }
         // section / chapter / unspecified / sheet / comment_section → transparent
         _ => {
+            g.breaks.open();
             for c in children {
                 walk(c, root, level, doc, g);
             }
+            g.breaks.close(doc.nodes_mut());
         }
     }
 }
@@ -1121,9 +1292,11 @@ fn marker_of(item: &Value) -> Marker {
             return Marker::Verbatim(digits.parse().ok());
         }
     }
+    // Python's `str.isalnum`, which is Unicode's: `（一）` and `①` are
+    // markers to keep, as `a.` is (#1426 — the ASCII test dropped them).
     Marker::Bullet(
         raw.chars()
-            .any(|c| c.is_ascii_alphanumeric())
+            .any(char::is_alphanumeric)
             .then(|| raw.to_string()),
     )
 }
@@ -1151,7 +1324,7 @@ fn list_group(
             // A bare nested list (no enclosing item). It still occupies a
             // position in this group, which is why a later item can be
             // numbered past it.
-            walk(c, root, level + 1, doc, g);
+            walk(c, root, level.saturating_add(1), doc, g);
             continue;
         }
         let Some(item) = resolve(c, root) else {
@@ -1185,7 +1358,7 @@ fn list_group(
             first = false;
             if let Some(sub) = item["children"].as_array() {
                 for s in sub {
-                    walk(s, root, level + 1, doc, g);
+                    walk(s, root, level.saturating_add(1), doc, g);
                 }
             }
             continue;
@@ -1224,13 +1397,22 @@ fn list_group(
                 body.push_str(more);
             }
         }
+        // A marker docling-core prints as it stands — a bullet, a plain
+        // number — is the item's marker in DocLang too
+        // (`<ldiv><marker>3.</marker></ldiv>`).
+        // So is a marker without a letter or digit (`•`), which Markdown
+        // replaces with its bullet; one with (`a.`) rides in the text.
+        let numbered = matches!(marker_of(item), Marker::Verbatim(_) | Marker::Bullet(None))
+            .then(|| item["marker"].as_str().unwrap_or("").to_string());
         let (ordered, number, text) = match marker_of(item) {
             Marker::Verbatim(Some(n)) => (true, n, body),
             Marker::Verbatim(None) => (false, position, body),
             Marker::Bullet(kept) => {
                 let text = match kept {
                     Some(m) if !body.is_empty() => format!("{m} {body}"),
-                    Some(m) => m,
+                    // A marker alone keeps the space docling-core's `{marker} {text}`
+                    // leaves after it.
+                    Some(m) => format!("{m} "),
                     None => body,
                 };
                 (false, position, text)
@@ -1245,7 +1427,7 @@ fn list_group(
         // back: a marker between it and its parent item would cut the
         // nesting.
         let continues = !first
-            || matches!(doc.nodes.last(), Some(Node::ListItem { level: l, .. }) if *l < level);
+            || matches!(doc.nodes().last(), Some(Node::ListItem { level: l, .. }) if *l < level);
         let location = prov_of(item)
             .filter(|p| enter_page(p.page_no, continues, doc, g))
             .and_then(|p| grid_location(&p, g));
@@ -1255,16 +1437,69 @@ fn list_group(
             first_in_list: first,
             text,
             level,
-            marker: None,
+            marker: numbered,
             location,
             split: None,
             dclx: None,
             href: None,
-            layer: None,
+            // The layer is the item's own: a hidden item of a shown list
+            // stays out of the body.
+            layer: hidden_layer(item),
         });
         first = false;
         for s in &sub[lead..] {
-            walk(s, root, level + 1, doc, g);
+            item_child(s, root, level, doc, g);
+        }
+    }
+}
+
+/// A list item's child after its own line. A text, a footnote or an inline
+/// group is a block of the item — docling-core 2.109's list serializer
+/// writes it after a blank line at the item's content column
+/// ([`Node::ListText`] with `item_child`); it printed after the list, at
+/// the margin. Anything else (a nested list, a table, a picture) is walked
+/// one level deeper, as before. A child on a layer of its own stays on it.
+fn item_child(
+    reference: &Value,
+    root: &Value,
+    level: u8,
+    doc: &mut DoclingDocument,
+    g: &mut WalkGuard,
+) {
+    let kind = ref_kind(reference);
+    let item = resolve(reference, root);
+    let plain = kind.starts_with("#/texts/")
+        && item.is_some_and(|it| {
+            matches!(
+                it["label"].as_str(),
+                Some("text" | "paragraph" | "footnote")
+            )
+        });
+    let body_layer =
+        item.is_some_and(|it| matches!(it["content_layer"].as_str(), None | Some("body")));
+    if !(body_layer && (plain || leading_inline(reference, root))) {
+        walk(reference, root, level.saturating_add(1), doc, g);
+        return;
+    }
+    if g.depth >= MAX_DEPTH || !g.seen.insert(kind.to_string()) {
+        return;
+    }
+    let text = match item {
+        Some(it) if plain => formatted_text(it),
+        _ => inline_text(reference, root, 0).trim().to_string(),
+    };
+    if !text.is_empty() {
+        doc.push(Node::ListText {
+            level,
+            text,
+            glue: false,
+            item_child: true,
+        });
+    }
+    if plain {
+        let children = item.and_then(|it| it["children"].as_array());
+        for c in children.into_iter().flatten() {
+            walk(c, root, level.saturating_add(1), doc, g);
         }
     }
 }
@@ -1498,8 +1733,19 @@ fn flags(cells: &[Value], f: impl FnMut(&Value) -> bool) -> Vec<bool> {
     cells.iter().map(f).collect()
 }
 
-fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
-    if let Some(chart) = chart_of(item, root) {
+fn picture_item(
+    item: &Value,
+    root: &Value,
+    doc: &mut DoclingDocument,
+    image: Option<PictureImage>,
+    grid: Option<[u16; 4]>,
+) {
+    let image = image.or_else(|| picture_image(item));
+    if let Some(mut chart) = chart_of(item, root).filter(|_| image.is_none()) {
+        // The chart's box is its `<location>` in DocLang.
+        if let Node::Chart { location, .. } = &mut chart {
+            *location = grid;
+        }
         doc.push(chart);
         push_footnotes(item, root, doc);
         return;
@@ -1509,7 +1755,7 @@ fn picture_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
         caption_parent: caption_parent_of(item, root),
         caption_location: None,
         caption_href: None,
-        image: picture_image(item),
+        image,
         classification: picture_classification(item),
         description: picture_description(item),
     });
@@ -1780,16 +2026,53 @@ fn caption_of(item: &Value, root: &Value) -> Option<String> {
     let caps = item["captions"].as_array()?;
     let joined = caps
         .iter()
-        .map(|c| text_of(c, root))
+        .map(|c| match caption_group(c, root) {
+            // A caption in runs: an empty caption item over an inline
+            // group, which docling-core serializes as the caption's text.
+            Some(group) => text_of(group, root).trim().to_string(),
+            None => text_of(c, root),
+        })
         .collect::<Vec<_>>()
         .join(" ");
     (!joined.trim().is_empty()).then_some(joined)
+}
+
+/// The inline group a caption item without text of its own holds — its
+/// text, in runs (LaTeX's `\caption{Tab $t$ cap}`).
+fn caption_group<'a>(caption: &Value, root: &'a Value) -> Option<&'a Value> {
+    let item = resolve(caption, root)?;
+    if item["label"].as_str() != Some("caption") || !item["text"].as_str().unwrap_or("").is_empty()
+    {
+        return None;
+    }
+    item["children"].as_array()?.iter().find(|c| {
+        ref_kind(c).starts_with("#/groups/")
+            && resolve(c, root).is_some_and(|g| g["label"].as_str() == Some("inline"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::format::InputFormat;
+
+    /// #1426, found by lowering a Markdown tree through this reader: an
+    /// inline `code` run lost its formatting and its link on the way back,
+    /// and a picture parented to an inline group was not read at all.
+    #[test]
+    fn a_formatted_code_run_and_a_picture_inside_a_line_read_back() {
+        let md = "Run *`formatted_code`* and [`linked`](https://e.org/x) here.\n\n\
+                  Before ![alt](y.png) after.\n";
+        let src = SourceDocument::from_bytes("d.md", InputFormat::Md, md.as_bytes().to_vec());
+        let json = crate::backend::MarkdownBackend::default()
+            .convert(&src)
+            .unwrap()
+            .export_to_json_value();
+        let back = read_document(json, "d", None).unwrap().export_to_markdown();
+        assert!(back.contains("*`formatted_code`*"), "{back}");
+        assert!(back.contains("[`linked`](https://e.org/x)"), "{back}");
+        assert!(back.contains("<!-- image -->"), "{back}");
+    }
 
     /// #1231: tables nested in rich table cells read back flattened, as
     /// docling-core's Markdown serializer does (`_collect_subtree_text`),
@@ -2207,7 +2490,7 @@ mod tests {
             ))
             .unwrap();
         let parents: Vec<CaptionParent> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { caption_parent, .. } => Some(*caption_parent),
@@ -2267,7 +2550,7 @@ mod tests {
             )
         };
         let picture_of = |doc: &DoclingDocument| {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .find_map(|n| match n {
                     Node::Picture {
@@ -2362,7 +2645,7 @@ mod tests {
             )
         };
         let image_of = |doc: &DoclingDocument| {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .find_map(|n| match n {
                     Node::Picture { image, .. } => image.clone(),
@@ -2416,7 +2699,7 @@ mod tests {
             .convert(&SourceDocument::from_file(dir.join("t.json")).unwrap())
             .unwrap();
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Picture { image: None, .. })));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3022,7 +3305,7 @@ mod tests {
         v["tables"][0]["label"] = "document_index".into();
         let reloaded = convert(&v.to_string());
         assert!(matches!(
-            reloaded.nodes.iter().find(|n| matches!(n, Node::Table(_))),
+            reloaded.nodes().iter().find(|n| matches!(n, Node::Table(_))),
             Some(Node::Table(t)) if t.document_index
         ));
         let out: Value = serde_json::from_str(&reloaded.export_to_json()).unwrap();
@@ -3245,7 +3528,7 @@ mod tests {
         let png = r##","image":{"mimetype":"image/png","dpi":72,"size":{"width":1.0,"height":1.0},"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}"##;
         let doc = convert(&json(png));
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Picture { image: Some(_), .. })));
     }

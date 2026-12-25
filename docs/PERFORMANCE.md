@@ -873,6 +873,85 @@ export) the export went from 256 ms to 179 ms, on an EBCDIC table dump from
 remaining cost; the rest is the `Value` allocation itself, so a further
 step would be serializing straight from the document.
 
+That `Value` tree is why a backend's flat nodes are not lowered from its item
+tree *through* the JSON (#1426, where the Markdown backend went from two
+walks of its input to one). Done that way — the tree written as a `Value`,
+read back by the docling-JSON reader — a 486 KB Markdown document (this
+repo's `MIGRATION.md`: 18 866 items, a 5.3 MB JSON) took 160 ms instead of
+32 ms, 80 of them building the `Value` and 40 reading it, and ten copies of
+it 1.9 s at 1.04 GB instead of 0.42 s at 366 MB. Lowered by a walk of the
+tree itself (`backend/tree_lower.rs`), one walk is cheaper than the two it
+replaces, which each parsed the text:
+
+| Markdown document | two walks | one walk |
+| --- | --- | --- |
+| corpus fixtures, 1–4 KB | 0.06–0.18 ms | 0.04–0.14 ms |
+| `MIGRATION.md`, 486 KB | 30 ms | 24 ms |
+| the same ×10, 4.8 MB | 0.40 s, 347 MB peak | 0.34 s, 331 MB peak |
+
+A document with a raw HTML block (its tree goes through the HTML backend:
+14 ms for the 38 KB `README.md`) and `strict` are unchanged.
+
+The HTML backend went the same way: it parsed a page twice — once for the
+flat walk, once for the tree — and now parses it once and lowers the nodes
+from the tree.
+
+| HTML page | two walks | one walk |
+| --- | --- | --- |
+| `example_03.html`, 1 KB | 0.146 ms | 0.103 ms |
+| `formatting.html`, 1 KB | 0.158 ms | 0.121 ms |
+| `wiki_duck.html`, 239 KB | 18.4 ms | 13.0 ms |
+| its body ×10, 2.4 MB | 277 ms, 80 MB peak | 176 ms, 80 MB peak |
+
+The DOCX backend parsed the package once already and walked the document
+twice; one walk is no slower (the XML parse dominates):
+
+| DOCX document | two walks | one walk |
+| --- | --- | --- |
+| `tablecell.docx`, 14 KB | 1.13 ms | 1.11 ms |
+| `docx_lists.docx`, 16 KB | 2.39 ms | 2.44 ms |
+| `unit_test_formatting.docx`, 28 KB | 2.40 ms | 1.73 ms |
+| `word_sample.docx`, 101 KB | 3.21 ms | 2.95 ms |
+| `docx_rich_tables_01.docx`, 3.1 MB | 5.68 ms | 3.85 ms |
+
+The ODF backend the same — one parse, two walks until now; the cost of a
+file with a metafile is the metafile's rendering either way:
+
+| OpenDocument file | two walks | one walk |
+| --- | --- | --- |
+| `odf_table_with_title_01.ods`, 12 KB | 0.24 ms | 0.24 ms |
+| `text_document_03.odt`, 30 KB | 1.45 ms | 1.29 ms |
+| `odf_presentation_01.odp`, 34 KB | 3.87 ms | 3.70 ms |
+| `word_sample.docx` as `.odt`, 102 KB | 1.22 ms | 1.62 ms |
+| `xlsx_04_inflated.xlsx` as `.ods`, 180 KB | 1.30 ms | 1.33 ms |
+
+The walk of the tree (`backend/tree_lower.rs`) reads every tree the
+docling-JSON reader reads — provenance and pages, footnotes and tracks
+included — so the lowering through the JSON (`backend/lower.rs`) is the
+reference the walk is tested against, and no conversion's path.
+
+**The nodes are owed, not built** (#1426). With every backend's nodes a walk
+of its tree, a conversion no longer lowers them: `DoclingDocument::nodes()`
+does, the first time an export reads them. JSON, HTML, Pandoc and DocLang
+read the tree and never ask, so a conversion to one of them skips the walk
+and never holds the list. On a synthetic 6.5 MB Markdown file and a 7.1 MB
+HTML page (9 000 sections of a heading, a paragraph, a list and a table;
+peak RSS of the CLI, debug build — the absolute numbers are a debug
+build's, the difference is the node list):
+
+| Input → export | nodes built at conversion | nodes owed |
+| --- | --- | --- |
+| Markdown → JSON | 510 MB, 9.4 s | 478 MB, 8.9 s |
+| Markdown → HTML | 511 MB, 10.2 s | 478 MB, 9.7 s |
+| HTML → JSON | 602 MB, 5.8 s | 568 MB, 5.5 s |
+| HTML → HTML | 602 MB, 6.3 s | 567 MB, 6.1 s |
+| either → Markdown | 232 / 264 MB | the same — the export reads them |
+
+The list is about five times the source's size in memory (33 MB for the
+7 MB page). An export that reads nodes — Markdown, LaTeX, Typst, plain
+text, the chunkers — costs what it did; removing the list for those too
+means writers that read the tree, which is the next step, not this one.
+
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's
 per-stage wall-clock (`crates/docling-pdf/src/timing.rs`) into one table. On

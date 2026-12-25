@@ -440,7 +440,7 @@ mod tests {
             ))
             .unwrap();
         let texts = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => text.clone(),

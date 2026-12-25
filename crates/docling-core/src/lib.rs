@@ -54,14 +54,16 @@ pub use document::{
     for_each_picture_in, for_each_picture_in_mut, inline_paragraph_node, media_type_of,
     rich_cell_group, ArchiveSource, CaptionParent, ContentLayer, ContentLayers, ContinuationProv,
     DoclingDocument, FieldItem, GraphCell, GraphLink, HtmlExportOptions, InlineRun, ListItemDclx,
-    ListItemSplit, MarkdownExportOptions, MediaRef, Node, Notice, NoticeKind, PictureClass,
-    PictureDescription, PictureImage, Script, ScriptRun, ScriptRunProv, Table, TableCell,
-    TableStructure, MEDIA_EXTENSIONS,
+    ListItemSplit, MarkdownExportOptions, MediaRef, Node, NodeLowering, Notice, NoticeKind,
+    PictureClass, PictureDescription, PictureImage, Script, ScriptRun, ScriptRunProv, Table,
+    TableCell, TableStructure, MEDIA_EXTENSIONS,
 };
 pub use encryption::EncryptionError;
 pub use fallback::FormattingFallback;
 #[doc(hidden)]
 pub use html::to_html_with_picture_refs;
+#[doc(hidden)]
+pub use json::{chart_table_grid, tree_table_grid, TreeGrid, TreeGridCell};
 pub use json::{code_language_label, text_char_len};
 pub use labels::DocItemLabel;
 pub use latex::escape_latex;

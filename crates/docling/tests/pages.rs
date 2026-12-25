@@ -112,12 +112,12 @@ fn pdf_page_window_converts_only_that_window() {
         .convert(pdf_source())
         .expect("windowed convert")
         .document;
-    assert!(!windowed.nodes.is_empty(), "window selected real pages");
+    assert!(!windowed.nodes().is_empty(), "window selected real pages");
     assert!(
-        windowed.nodes.len() < full.nodes.len(),
+        windowed.nodes().len() < full.nodes().len(),
         "2 of 9 pages must yield fewer nodes ({} vs {})",
-        windowed.nodes.len(),
-        full.nodes.len()
+        windowed.nodes().len(),
+        full.nodes().len()
     );
     // A window covering the whole document is exactly the full conversion
     // (`last` clamps past the end).
