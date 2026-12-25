@@ -16,14 +16,10 @@ use crate::source::SourceDocument;
 pub(crate) struct StreamSettings {
     pub strict: bool,
     pub password: Option<String>,
-    pub force_full_page_ocr: bool,
-    /// [`DocumentConverter::force_ocr_pages`] (#1410).
-    pub force_ocr_pages: Vec<(usize, usize)>,
+    /// The page window, for the progress of the pages a spent budget cut
+    /// off; the pipeline gets it from [`DocumentConverter::pdf_pipeline`]
+    /// (#1434), as every other pipeline setting.
     pub page_range: Option<(usize, usize)>,
-    /// Picture-crop scale (#520); page images have no place in a stream.
-    pub images_scale: Option<f32>,
-    /// [`DocumentConverter::use_embedded_picture_images`] (#1007).
-    pub embedded_pictures: bool,
     /// [`DocumentConverter::keep_picture_images`] (#645): off, each page
     /// batch loses its pictures' bytes before it is serialized (#896), as
     /// the buffered path's document does.
@@ -103,10 +99,13 @@ pub(super) fn run_pdf(
         options,
     );
     // The converter's pipeline (#1430): the lent warm one, its own cached
-    // one, or a fresh one — configured by the setters the buffered path
-    // uses (progress hook included), so a stream neither reloads the
-    // models a warm handle holds nor drifts from `convert`'s settings.
-    let mut pipeline = match converter.ml_pipeline(reporter) {
+    // one, or a fresh one — set up by the function the buffered PDF route
+    // uses (#1434), progress hook, OCR forcing and page window included,
+    // so a stream neither reloads the models a warm handle holds nor
+    // drifts from `convert`'s settings. No page images: a stream has no
+    // document to carry them.
+    let mut pipeline = match converter.pdf_pipeline(reporter, crate::converter::PdfRoute::Streamed)
+    {
         Ok(p) => p,
         Err(e) => {
             reporter.document_completed(crate::ConversionStatus::Failure);
@@ -114,16 +113,6 @@ pub(super) fn run_pdf(
             return;
         }
     };
-    // What the PDF route sets for itself (`convert`'s `InputFormat::Pdf`
-    // arm), and no page images: a stream has no document to carry them.
-    pipeline.set_force_full_page_ocr(settings.force_full_page_ocr);
-    pipeline.set_force_ocr_pages(settings.force_ocr_pages.clone());
-    pipeline.set_pages(settings.page_range);
-    pipeline.set_images(docling_pdf::ImageOutput {
-        scale: settings.images_scale,
-        page_images: false,
-        embedded_pictures: settings.embedded_pictures,
-    });
 
     let result = pipeline.convert_streaming_outcome(
         &source.bytes,
