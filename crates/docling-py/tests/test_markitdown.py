@@ -21,9 +21,9 @@ from typing import List
 import pytest
 
 from docling_rs.markitdown import (
+    PRIORITY_GENERIC_FILE_FORMAT,
     DocumentConverterResult,
     FileConversionException,
-    PRIORITY_GENERIC_FILE_FORMAT,
     MarkItDown,
     StreamInfo,
     UnsupportedFormatException,

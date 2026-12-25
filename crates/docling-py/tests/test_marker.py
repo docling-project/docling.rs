@@ -22,7 +22,7 @@ DOCX = REPO / "tests/data/docx/sources/word_sample.docx"
 
 pytest.importorskip("docling_rs")
 
-from docling_rs.marker import BlockTypes, BlockId, parse_range_str  # noqa: E402
+from docling_rs.marker import BlockId, BlockTypes, parse_range_str  # noqa: E402
 from docling_rs.marker.config.parser import ConfigParser  # noqa: E402
 from docling_rs.marker.converters.ocr import OCRConverter  # noqa: E402
 from docling_rs.marker.converters.pdf import PdfConverter  # noqa: E402

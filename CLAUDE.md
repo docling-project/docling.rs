@@ -86,6 +86,7 @@ cargo check -p docling --no-default-features --features pdf-text \
 cargo test -p docling --no-default-features --features metafile --lib \
   -- stream:: metafile::                             # streaming + EMF/WMF without `pdf` (#1429)
 (cd crates/docling-py && cargo check)               # pyo3 binding (outside the workspace)
+pipx run ruff==0.17.8 check crates/docling-py      # the Python lint gate (version: ci.yml RUFF_VERSION; rules: crates/docling-py/ruff.toml)
 cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # the pdfium oracle tests (need .pdfium/lib)
 ```
 
