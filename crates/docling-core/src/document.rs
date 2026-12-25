@@ -2563,8 +2563,22 @@ impl DoclingDocument {
         let (xml, assets) = self
             .tree_with_table_edits()
             .and_then(|t| crate::doclang_tree::export(&t, pictures))
+            .or_else(|| {
+                self.derived_tree()
+                    .and_then(|t| crate::doclang_tree::export(&t, pictures))
+            })
             .unwrap_or_else(|| crate::doclang::render(self.nodes(), pictures));
         (crate::fallback::strip_owned(xml), assets)
+    }
+
+    /// The DocLang the flat nodes' own writer gives, pictures as
+    /// placeholders — what a document without a tree exported before its
+    /// DocLang came from [`Self::derived_tree`], and still what a paged one
+    /// (a PDF) exports. For `tree_parity.rs`, which holds the two together.
+    #[doc(hidden)]
+    pub fn doclang_from_nodes(&self) -> String {
+        let xml = crate::doclang::render(self.nodes(), crate::doclang::Pictures::Placeholder).0;
+        crate::fallback::strip_owned(xml)
     }
 
     /// The item tree of a document whose backend built none (#1448): the
@@ -2591,22 +2605,48 @@ impl DoclingDocument {
         if self.tree.is_some() {
             return None;
         }
-        let paged = |n: &Node| {
-            matches!(
-                n,
-                Node::Prov { .. } | Node::Located { .. } | Node::PageInfo { .. }
-            )
-        };
-        // A track's recording is held by its node and is not in the JSON:
-        // the archive stores it from there.
-        let held_media = |n: &Node| match n {
-            Node::TrackItem { audio, video, .. } => [audio, video]
-                .into_iter()
-                .flatten()
-                .any(|m| m.data.is_some()),
-            _ => false,
-        };
-        if self.nodes().iter().any(|n| paged(n) || held_media(n)) {
+        // Pages (a box, a page marker, a page break) and a track's held
+        // recording are the nodes' alone, wherever they sit.
+        fn outside(n: &Node) -> bool {
+            match n {
+                Node::Prov { .. }
+                | Node::Located { .. }
+                | Node::PageInfo { .. }
+                | Node::PageBreak
+                | Node::ProvContinuation { .. }
+                | Node::PageFurniture { .. } => true,
+                // A box on the item itself, in the 0–511 grid of a page the
+                // JSON does not declare.
+                Node::Table(t) => t.location.is_some() || t.caption_location.is_some(),
+                Node::ListItem { location, .. }
+                | Node::Formula { location, .. }
+                | Node::Chart { location, .. } => location.is_some(),
+                Node::Picture {
+                    caption_location, ..
+                } => caption_location.is_some(),
+                Node::TrackItem {
+                    audio,
+                    video,
+                    children,
+                    ..
+                } => {
+                    [audio, video]
+                        .into_iter()
+                        .flatten()
+                        .any(|m| m.data.is_some())
+                        || children.iter().any(outside)
+                }
+                Node::Group { children, .. } | Node::PictureChildren(children) => {
+                    children.iter().any(outside)
+                }
+                Node::Furniture { inner, .. }
+                | Node::Commented { inner, .. }
+                | Node::Track { inner, .. }
+                | Node::ScriptText { inner, .. } => outside(inner),
+                _ => false,
+            }
+        }
+        if self.nodes().iter().any(outside) {
             return None;
         }
         // Page furniture included: the flat JSON export leaves it out, a

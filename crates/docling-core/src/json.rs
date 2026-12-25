@@ -2729,12 +2729,27 @@ impl Builder {
             // trimmed `runs` do not hold — unless a run carries what
             // Markdown cannot (underline, a script, a formula).
             Node::InlineGroup { runs, md_text, .. }
-                if self.every_layer
-                    && !runs.iter().any(|r| {
-                        r.underline || r.formula || r.strike || r.script != crate::Script::Baseline
-                    }) =>
+                if self.every_layer && !runs.iter().any(|r| r.formula) =>
             {
-                Some(self.add_marked_text("text", md_text, parent, json!({})))
+                let special = runs
+                    .iter()
+                    .any(|r| r.underline || r.strike || r.script != crate::Script::Baseline);
+                match overlaid_runs(md_text, runs) {
+                    // Underline and the scripts, which Markdown does not
+                    // write, laid over the runs it does.
+                    Some(runs) if runs.len() > 1 => Some(self.add_run_group(&runs, parent)),
+                    Some(runs) => match runs.first() {
+                        Some(run) => {
+                            let fields = Value::Object(Self::run_fields(run, false));
+                            Some(self.add_text("text", &run.text, parent, fields))
+                        }
+                        None => Some(self.add_text("text", md_text, parent, json!({}))),
+                    },
+                    // A run the Markdown does not spell the same way: the
+                    // node's own runs, as they are.
+                    None if special && !runs.is_empty() => Some(self.add_inline_runs(runs, parent)),
+                    None => Some(self.add_marked_text("text", md_text, parent, json!({}))),
+                }
             }
             Node::InlineGroup { runs, .. } if self.inline_run_items && !runs.is_empty() => {
                 Some(self.add_inline_runs(runs, parent))
@@ -3065,7 +3080,12 @@ impl Builder {
     /// inline group carries it.
     fn run_fields(run: &crate::InlineRun, always: bool) -> serde_json::Map<String, Value> {
         let mut m = serde_json::Map::new();
-        if always || run.bold || run.italic || run.strike {
+        let formatted = run.bold
+            || run.italic
+            || run.underline
+            || run.strike
+            || run.script != crate::Script::Baseline;
+        if always || formatted {
             m.insert(
                 "formatting".into(),
                 formatting_json(&crate::tree::Formatting {
@@ -3620,15 +3640,17 @@ impl Builder {
         }
     }
 
-    /// A derived tree's cells (#1448), as docling's DOCX backend has them:
-    /// a cell holding blocks (a list, several paragraphs) or mixed runs is a
-    /// `RichTableCell` over a `rich_cell_group_<table>_<col>_<row>` group
-    /// with its items; a cell that is one formatted run is its plain text,
-    /// the formatting dropped as docling drops it (`word_tables.docx`'s
-    /// bold header cells are `Header 0.0`); a linked or code cell keeps its
-    /// run in a group. The flat JSON has all of these as Markdown in the
-    /// cell text. Only on a rectangular grid, where a cell's position names
-    /// its source text.
+    /// A derived tree's cells (#1448), in the shape docling's DOCX backend
+    /// gives a rich one: a cell holding blocks (a list, several paragraphs)
+    /// or any formatted, linked or code run is a `RichTableCell` over a
+    /// `rich_cell_group_<table>_<col>_<row>` group with its items, its
+    /// `text` the plain text. The flat JSON has all of these as Markdown in
+    /// the cell text. One step past docling: its DOCX backend drops the
+    /// formatting of a cell that is a single run (`word_tables.docx`'s bold
+    /// header cells are `Header 0.0`, plain) — a tree derived from nodes
+    /// that say `**Header 0.0**` keeps it, as the nodes' own DocLang does.
+    /// Only on a rectangular grid, where a cell's position names its source
+    /// text.
     fn add_cell_runs(
         &mut self,
         t: &Table,
@@ -3663,9 +3685,7 @@ impl Builder {
                 (Some(blocks), _) => {
                     self.add_group("unspecified", Some(&name), None, blocks, self_ref)
                 }
-                (None, Some(runs))
-                    if runs.len() > 1 || runs.iter().any(|r| r.code || r.hyperlink.is_some()) =>
-                {
+                (None, Some(_)) => {
                     let paragraph = [Node::Paragraph {
                         text: md.to_string(),
                     }];
@@ -3707,7 +3727,7 @@ impl Builder {
         if self.cur_page > 0 && location.is_some() {
             self.pending_loc = location;
         }
-        let cap_ref = ref_value(self.add_text("caption", text, cap_parent, extra));
+        let cap_ref = ref_value(self.add_marked_text("caption", text, cap_parent, extra));
         match choice {
             CaptionParent::Item => return (vec![cap_ref.clone()], vec![cap_ref]),
             // Created ahead of the item, so it precedes the item in the
@@ -4096,6 +4116,79 @@ fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
 /// A `{"$ref": r}` reference object.
 fn ref_value(r: impl Into<String>) -> Value {
     object([("$ref", Value::String(r.into()))])
+}
+
+/// An inline group's runs for a derived tree (#1448), when some run
+/// carries what its Markdown text does not show — underline, a sub- or
+/// superscript, a strike. The Markdown has the spaces between the runs,
+/// the code spans and the links; the node's `runs` (trimmed) have those
+/// formats. So the Markdown's runs are the base, and each such node run is
+/// found in their text, in order, and its format laid over the characters
+/// it covers. `None` when no run needs it, or one is not found.
+fn overlaid_runs(md_text: &str, runs: &[crate::InlineRun]) -> Option<Vec<crate::InlineRun>> {
+    use crate::Script;
+    let special = |r: &crate::InlineRun| r.underline || r.strike || r.script != Script::Baseline;
+    if !runs.iter().any(special) {
+        return None;
+    }
+    // One entry per character of the base text, with the run it is of.
+    let base = crate::doclang::markdown_text_runs(md_text);
+    let mut chars: Vec<(char, crate::InlineRun)> = Vec::new();
+    for run in &base {
+        let style = crate::InlineRun {
+            text: String::new(),
+            ..run.clone()
+        };
+        chars.extend(unescape_text(&run.text).chars().map(|c| (c, style.clone())));
+    }
+    let mut cursor = 0;
+    for run in runs {
+        let want: Vec<char> = run.text.chars().collect();
+        if want.is_empty() {
+            continue;
+        }
+        let at = (cursor..=chars.len().checked_sub(want.len())?).find(|&i| {
+            chars[i..i + want.len()]
+                .iter()
+                .map(|c| c.0)
+                .eq(want.iter().copied())
+        })?;
+        if special(run) {
+            for (_, style) in &mut chars[at..at + want.len()] {
+                style.underline = run.underline;
+                style.strike = run.strike;
+                style.script = run.script;
+            }
+        }
+        cursor = at + want.len();
+    }
+    // Back into runs: a stretch of one style, in the stored escaping.
+    let mut out: Vec<crate::InlineRun> = Vec::new();
+    for (c, style) in chars {
+        let mut buf = [0u8; 4];
+        let piece: &str = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '_' => "\\_",
+            c => c.encode_utf8(&mut buf),
+        };
+        match out.last_mut() {
+            Some(last)
+                if crate::InlineRun {
+                    text: String::new(),
+                    ..last.clone()
+                } == style =>
+            {
+                last.text.push_str(piece);
+            }
+            _ => out.push(crate::InlineRun {
+                text: piece.to_string(),
+                ..style
+            }),
+        }
+    }
+    Some(out)
 }
 
 /// A flat table cell's text as the JSON writes it — the Markdown escaping

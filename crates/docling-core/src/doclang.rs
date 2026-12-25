@@ -510,11 +510,28 @@ pub(crate) fn markdown_text_runs(text: &str) -> Vec<InlineRun> {
             hyperlink: hyperlink.clone(),
             ..InlineRun::default()
         };
+        // A span's own text is read again: a code span or a link inside
+        // bold is a run of its own, with the span's formatting.
+        let mut nested = |text: String, bold: bool, italic: bool| {
+            let inner = inline_runs(&text);
+            if let [Run::Plain(_)] | [] = inner.as_slice() {
+                out.push(styled(text, bold, italic, false));
+                return;
+            }
+            let from = out.len();
+            for run in inner {
+                push(out, run, link);
+            }
+            for run in &mut out[from..] {
+                run.bold |= bold;
+                run.italic |= italic;
+            }
+        };
         match run {
             Run::Plain(t) => out.push(styled(t, false, false, false)),
-            Run::Bold(t) => out.push(styled(t, true, false, false)),
-            Run::Italic(t) => out.push(styled(t, false, true, false)),
-            Run::BoldItalic(t) => out.push(styled(t, true, true, false)),
+            Run::Bold(t) => nested(t, true, false),
+            Run::Italic(t) => nested(t, false, true),
+            Run::BoldItalic(t) => nested(t, true, true),
             Run::Code(t) => out.push(styled(t, false, false, true)),
             // A link inside a link is text.
             Run::Link { anchor, uri } if link.is_some() => {

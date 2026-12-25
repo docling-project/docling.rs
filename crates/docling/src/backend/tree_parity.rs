@@ -805,7 +805,7 @@ fn the_nodes_doclang_and_the_derived_trees_differ_only_where_recorded() {
                     .document;
                 let tree = doc.derived_tree()?;
                 let placeholder = docling_core::ImageMode::Placeholder;
-                let from_nodes = doc.export_to_doclang_with_images(placeholder).0;
+                let from_nodes = doc.doclang_from_nodes();
                 let mut twin = doc.clone();
                 twin.tree = Some(tree);
                 let from_tree = twin.export_to_doclang_with_images(placeholder).0;

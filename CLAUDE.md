@@ -401,6 +401,18 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   that looks ahead across nodes in a new way needs that rule taught;
   `tree_parity.rs::an_export_from_owed_nodes_is_the_export_from_the_list`
   holds every writer to the list at one node a piece.
+  A document **without** a tree gets one for DocLang (#1448):
+  `DoclingDocument::derived_tree` reads the nodes into the tree docling
+  would have (`json.rs`'s derive mode, `Builder::every_layer`: all layers,
+  Markdown runs as items, rich cells) and `doclang_tree.rs` serializes it —
+  docling-core's `export_to_doclang()` of that JSON to the byte. Paged
+  documents (PDF, boxed sheet items, page breaks) and tracks holding media
+  keep the nodes' writer (`doclang.rs`). The *exported* JSON of those
+  formats is still the flat one; `tests/data/doclang_parity.tsv` is the
+  ratchet between the two DocLang writers (`DOCLING_RS_REGEN=1`,
+  `TREELESS_DUMP=<dir>` to look; hold a change to docling-core's export of
+  the dumped JSON *and* to the nodes' words and markup — the first alone
+  is hollow where our JSON is the weak part).
   A docling JSON *input* is a tree too (#1448): `tree_json::tree_from_json`
   is the inverse of the JSON export's tree writer, strict — what it reads,
   `write_tree` writes back (`tree_parity.rs` holds that on every JSON file

@@ -1,8 +1,8 @@
 # Fixtures without an item tree whose DocLang differs between the flat nodes'
 # writer and the tree their JSON reads into (#1448), with the lines that differ
-# — see src/backend/tree_parity.rs. 52 of 193 fixtures.
+# — see src/backend/tree_parity.rs. 41 of 182 fixtures.
 # Regenerate: DOCLING_RS_REGEN=1.
-abiword/unit_test_formatting.abw	35
+abiword/unit_test_formatting.abw	37
 abiword/word_sample.abw	38
 abiword/word_sample.zabw	38
 doc/doc_run_formatting.doc	2
@@ -21,12 +21,7 @@ feed/w3c_news.rss	252
 hwp/hwplib_para_head.hwp	120
 hwp/hwpxlib_table.hwpx	12
 iwork/proposal_nested_dir.pages	6
-json_docling/pandoc_caption_heading_inline.json	2
-lwp/libreoffice_wordpro.lwp	1
-mac_wp/libreoffice_word_1.0.mcw	1
-mac_wp/libreoffice_word_5.0.mcw	1
-ppt/powerpoint_sample.ppt	74
-print_file/lotus_report.prn	1
+pages/pages_iwork09_formatted.pages	2
 rtf/docx_checkboxes.rtf	2
 rtf/docx_lists.doc.rtf	154
 rtf/docx_lists.rtf	154
@@ -35,7 +30,6 @@ rtf/docx_rich_tables_01.doc.rtf	24
 rtf/docx_rich_tables_01.rtf	24
 rtf/equations.rtf	12
 rtf/list_after_num_headers.rtf	28
-rtf/rtf-basic.rtf	11
 rtf/textbox.rtf	6
 rtf/unit_test_formatting.rtf	30
 rtf/unit_test_headers_numbered.rtf	66
@@ -49,8 +43,3 @@ works/works3.wps	2
 works/works45.wps	2
 works/works5.wps	2
 works/works6.wps	2
-xls/xlsx_01.xls	31
-xls/xlsx_05_table_with_title.xls	8
-xls/xlsx_09_section_label_header.xls	4
-xls/xlsx_number_formats_min.xls	4
-xlsx/xlsb-tables.xlsb	9
