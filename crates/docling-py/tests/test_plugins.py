@@ -1,9 +1,6 @@
 """Pluggable backends (#680): Python callables registered as backends."""
 
 import io
-import json
-import sys
-import zipfile
 from pathlib import Path
 
 import pytest
