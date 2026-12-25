@@ -34,8 +34,14 @@ preserve-order = ["docling-core/preserve-order"]
 # PDF/image/METS-GBS ML pipeline (the pure-Rust renderer + ONNX Runtime via
 # docling-pdf). resvg rides along so SVG input (#212) can rasterize into the
 # same image pipeline; the non-ML SVG path (direct <text> extraction) needs
-# no deps.
-pdf = ["dep:docling-pdf", "docling-pdf/ml", "docling-pdf/cid-collections", "docling-pdf/glyph-list", "dep:resvg"]
+# no deps. Implies `metafile`: the full build renders EMF / WMF pictures.
+pdf = ["dep:docling-pdf", "docling-pdf/ml", "docling-pdf/cid-collections", "docling-pdf/glyph-list", "dep:resvg", "metafile"]
+# EMF / WMF pictures of the office formats (DOC, DOCX, PPT, RTF, XLS…)
+# rendered to PNG (`backend/metafile.rs`, #536) — resvg alone, no ML stack,
+# so a `default-features = false` build can keep those pictures (#1429);
+# without it they stay image-less placeholders. Pure Rust; text is drawn in
+# the host's fonts, of which a wasm target has none.
+metafile = ["dep:resvg"]
 # pdfium as an opt-in renderer (`DOCLING_RS_RENDERER=pdfium`, docling's
 # pypdfium2 chain) and the last resort for a file lopdf cannot read — off by
 # default; forwards to docling-pdf's `pdfium` feature.
@@ -114,9 +120,11 @@ quick-xml = "0.41"
 # slides) — see the profile in the module docs of `backend/xlsx.rs`.
 rayon = "1.10"
 regex = "1.11"
-# SVG → PNG rasterization for the image ML pipeline (#212). Pure Rust
-# (usvg + tiny-skia); gated behind `pdf` since without ML the raster has
-# no consumer — the wasm/pdf-text SVG path extracts <text> directly.
+# SVG → PNG rasterization for the image ML pipeline (#212) and for the
+# office formats' EMF / WMF pictures (`metafile`, #1429). Pure Rust
+# (usvg + tiny-skia); the SVG-input raster is gated behind `pdf` since
+# without ML it has no consumer — the wasm/pdf-text SVG path extracts
+# <text> directly.
 # 0.48 brought the harfrust/skrifa font stack (font-types 0.12.2+, rustc
 # 1.89+), which the 1.88 MSRV once pinned out; the floor is 1.92 since #598.
 resvg = { version = "0.48", optional = true }

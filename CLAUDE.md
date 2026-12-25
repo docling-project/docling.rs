@@ -83,6 +83,8 @@ cargo clippy --all-targets  <same -p list>          # keep it warning-free
 cargo fmt --all
 cargo check -p docling --no-default-features --features pdf-text \
   --target wasm32-unknown-unknown --locked           # the wasm CI gate
+cargo test -p docling --no-default-features --features metafile --lib \
+  -- stream:: metafile::                             # streaming + EMF/WMF without `pdf` (#1429)
 (cd crates/docling-py && cargo check)               # pyo3 binding (outside the workspace)
 cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # the pdfium oracle tests (need .pdfium/lib)
 ```
