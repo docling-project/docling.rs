@@ -430,7 +430,7 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   keep the nodes' writer (`doclang.rs`). The *exported* JSON is that
   structure too for the flat formats docling has no backend for
   (`DoclingDocument::item_structure`, set per format by
-  `converter.rs::structured_in_json`: `.doc`, RTF, feeds, HWP, …) and the
+  `converter.rs::structured_in_json`: `.doc`, RTF, feeds, e-mail, HWP, …) and the
   flat one for CSV / XLSX / the page pipeline, where it is held to
   docling's; `tests/data/doclang_parity.tsv` is the
   ratchet between the two DocLang writers (`DOCLING_RS_REGEN=1`,

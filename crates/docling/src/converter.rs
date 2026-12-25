@@ -4002,8 +4002,10 @@ fn has_content(doc: &docling_core::DoclingDocument) -> bool {
 /// The formats whose flat documents are exported in docling's item
 /// structure ([`docling_core::DoclingDocument::item_structure`], #1448):
 /// no item tree, node text that is Markdown by construction, and no docling
-/// backend whose JSON the flat export was tuned to — CSV, XLSX and the
-/// page pipeline keep theirs, where a literal `*` is text.
+/// backend whose JSON the flat export was tuned to. CSV, XLSX and the other
+/// sheets, and the page pipeline, keep the flat export on purpose: it is
+/// held to docling's own, and a literal `*` in a cell is text there, not
+/// markup. EPUB and MHTML are not here because they build the HTML tree.
 fn structured_in_json(format: InputFormat) -> bool {
     matches!(
         format,
@@ -4021,11 +4023,62 @@ fn structured_in_json(format: InputFormat) -> bool {
             | InputFormat::Lwp
             | InputFormat::Pages
             | InputFormat::Feed
+            | InputFormat::Email
     )
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// #1454: a flat format docling has no backend for is exported in
+    /// docling's structure — an e-mail's HTML body with a bold run and a
+    /// link is an `inline` group of runs with `formatting` and `hyperlink`,
+    /// not the Markdown the nodes carry; the Markdown is unchanged.
+    #[test]
+    fn an_email_body_is_exported_in_item_structure() {
+        let eml = "From: a@example.org\r\nTo: b@example.org\r\nSubject: Hello\r\n\
+                   MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                   <html><body><p>Please read the <b>notes</b> at \
+                   <a href=\"https://example.org/notes\">the site</a> today.</p></body></html>\r\n";
+        let doc = crate::DocumentConverter::new()
+            .convert(crate::SourceDocument::from_bytes(
+                "hello.eml",
+                InputFormat::Email,
+                eml.as_bytes().to_vec(),
+            ))
+            .expect("converts")
+            .document;
+        assert!(doc.item_structure);
+        let md = doc.export_to_markdown();
+        assert!(
+            md.contains("**notes**") && md.contains("[the site](https://example.org/notes)"),
+            "{md}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let texts = json["texts"].as_array().unwrap();
+        assert!(
+            texts.iter().all(|t| {
+                let text = t["text"].as_str().unwrap_or_default();
+                !text.contains("**") && !text.contains("](")
+            }),
+            "Markdown left in a text item: {json:#}"
+        );
+        let bold = texts
+            .iter()
+            .find(|t| t["text"].as_str().is_some_and(|x| x.trim() == "notes"))
+            .expect("the bold run");
+        assert_eq!(bold["formatting"]["bold"], true);
+        let link = texts
+            .iter()
+            .find(|t| t["text"].as_str().is_some_and(|x| x.trim() == "the site"))
+            .expect("the linked run");
+        assert_eq!(link["hyperlink"], "https://example.org/notes");
+        assert!(json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["label"] == "inline"));
+    }
     use super::*;
 
     /// The warm slot records the switches it was built with and rebuilds
