@@ -1,0 +1,47 @@
+<doclang version="0.11">
+  <text>
+    <location value="43"/>
+    <location value="32"/>
+    <location value="469"/>
+    <location value="45"/>
+    Before the list.
+  </text>
+  <list>
+    <thread thread_id="1"/>
+    <ldiv/>
+    <location value="51"/>
+    <location value="64"/>
+    <location value="461"/>
+    <location value="77"/>
+    Item 1
+    <ldiv/>
+    <location value="51"/>
+    <location value="83"/>
+    <location value="461"/>
+    <location value="96"/>
+    Item 2
+  </list>
+  <page_break/>
+  <list>
+    <thread thread_id="1"/>
+    <ldiv/>
+    <location value="51"/>
+    <location value="38"/>
+    <location value="461"/>
+    <location value="51"/>
+    Item 3
+    <ldiv/>
+    <location value="51"/>
+    <location value="58"/>
+    <location value="461"/>
+    <location value="70"/>
+    Item 4
+  </list>
+  <text>
+    <location value="43"/>
+    <location value="90"/>
+    <location value="469"/>
+    <location value="102"/>
+    After the list.
+  </text>
+</doclang>

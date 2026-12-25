@@ -73,12 +73,14 @@ pub(crate) fn export(
         {
             Some("provenance on an undeclared page".to_string())
         } else if !it.more_prov.is_empty()
-            && !matches!(&it.kind, TreeKind::Text { .. } | TreeKind::Code { .. })
+            && !matches!(
+                &it.kind,
+                TreeKind::Text { .. } | TreeKind::Code { .. } | TreeKind::Table { .. }
+            )
         {
-            // A table or picture over several boxes is threaded by
-            // fragments of its grid: not ported yet. (docling-core raises
-            // on a list item over several boxes; so do we decline.)
-            Some("a float over several boxes".to_string())
+            // docling-core raises on a picture over several boxes, and on a
+            // list item over several; so do we decline.
+            Some("a picture over several boxes".to_string())
         } else if !it.more_prov.is_empty()
             && matches!(&it.kind, TreeKind::Text { label, .. } if label == "list_item")
         {
@@ -102,12 +104,6 @@ pub(crate) fn export(
     let tree = &tree;
     let mut ser = Ser::new(tree, pictures);
     ser.pages = declared;
-    // A list whose items sit on more than one page is threaded page by
-    // page: not ported yet.
-    if (0..tree.items.len()).any(|id| ser.is_list_group(id) && ser.spans_pages(id)) {
-        crate::debug_log!("doclang: a list over several pages, serializing the nodes");
-        return None;
-    }
     // `serialize_doc`: the parts regrouped page-major when a thread broke
     // inside one, joined, and each page-break marker made one
     // `<page_break/>` per declared page.
@@ -206,6 +202,16 @@ struct Ser<'t> {
     /// `_thread_id_by_ref`: the thread id of each item written in
     /// fragments.
     threads: HashMap<usize, usize>,
+}
+
+/// One box of a table written as a thread: its slice of the grid
+/// (`row_start, row_end, col_start, col_end`), its provenance, the thread,
+/// and whether it is the first.
+struct TableSlice {
+    bounds: (usize, usize, usize, usize),
+    prov: crate::tree::TreeProv,
+    thread: usize,
+    first: bool,
 }
 
 /// One box of an item written as a thread: its slice of the text, its
@@ -400,19 +406,6 @@ impl<'t> Ser<'t> {
         order
             .into_iter()
             .find_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no))
-    }
-
-    /// Whether the located items under `id` sit on more than one page.
-    fn spans_pages(&self, id: usize) -> bool {
-        let mut order = Vec::new();
-        pre_order(self.tree, id, &mut order);
-        let mut pages = order
-            .into_iter()
-            .filter_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no));
-        match pages.next() {
-            Some(first) => pages.any(|p| p != first),
-            None => false,
-        }
     }
 
     /// `_iterate_items(add_page_breaks=True)` over `order`: each item, with
@@ -684,10 +677,7 @@ impl<'t> Ser<'t> {
                     self.text(id, inline)
                 }
             }
-            TreeKind::Table { .. } => {
-                let host = self.table(id);
-                self.with_footnotes(id, host)
-            }
+            TreeKind::Table { .. } => self.table(id),
             TreeKind::Picture { .. } => {
                 let host = self.picture(id);
                 self.with_footnotes(id, host)
@@ -781,7 +771,10 @@ impl<'t> Ser<'t> {
     /// picture of an item right after it), joined and closed by the delimiter.
     fn list(&mut self, id: usize, inline: bool) -> String {
         let tree = self.tree;
-        let mut segments = Vec::new();
+        // Each segment with its primary page (`_primary_page_no`): an
+        // item's first box's, none for a nested list.
+        let mut segments: Vec<(String, Option<usize>)> = Vec::new();
+        let page_of = |i: usize| tree.items[i].prov.as_ref().map(|p| p.page_no);
         let children = &tree.items[id].children;
         for &c in children {
             if self.is_list_group(c) {
@@ -791,7 +784,7 @@ impl<'t> Ser<'t> {
                 self.visited[c] = true;
                 let s = self.serialize(c, inline);
                 if !s.is_empty() {
-                    segments.push(s);
+                    segments.push((s, None));
                 }
                 continue;
             }
@@ -801,7 +794,7 @@ impl<'t> Ser<'t> {
             self.visited[c] = true;
             let s = self.serialize(c, inline);
             if !s.is_empty() {
-                segments.push(s);
+                segments.push((s, page_of(c)));
             }
             for &sub in &tree.items[c].children {
                 if !self.segment_sibling(sub) || self.visited[sub] {
@@ -810,7 +803,8 @@ impl<'t> Ser<'t> {
                 self.visited[sub] = true;
                 let s = self.serialize(sub, inline);
                 if !s.is_empty() {
-                    segments.push(s);
+                    let group = matches!(tree.items[sub].kind, TreeKind::Group { .. });
+                    segments.push((s, if group { None } else { page_of(sub) }));
                 }
             }
         }
@@ -826,7 +820,38 @@ impl<'t> Ser<'t> {
         } else {
             "<list>"
         };
-        format!("{open}{}{DELIM}</list>", segments.join(DELIM))
+        // A list is split into threaded per-page blocks only to place the
+        // page breaks between them.
+        let spans_pages = segments
+            .windows(2)
+            .any(|w| matches!((w[0].1, w[1].1), (Some(a), Some(b)) if a != b));
+        if !spans_pages {
+            let texts: Vec<String> = segments.into_iter().map(|s| s.0).collect();
+            return format!("{open}{}{DELIM}</list>", texts.join(DELIM));
+        }
+        let thread = self.thread_id(id);
+        let list_open = format!("{open}<thread thread_id=\"{thread}\"/>");
+        let mut out = String::new();
+        let mut block: Vec<String> = Vec::new();
+        let mut current: Option<usize> = None;
+        for (text, page) in segments {
+            if let (false, Some(page), Some(before)) = (block.is_empty(), page, current) {
+                if page != before {
+                    out.push_str(&format!("{list_open}{}{DELIM}</list>", block.join(DELIM)));
+                    self.suppressed.insert((before, page));
+                    out.push_str(&break_marker(before, page));
+                    block.clear();
+                }
+            }
+            block.push(text);
+            if page.is_some() {
+                current = page;
+            }
+        }
+        if !block.is_empty() {
+            out.push_str(&format!("{list_open}{}{DELIM}</list>", block.join(DELIM)));
+        }
+        out
     }
 
     /// `DocLangInlineSerializer`: the runs concatenated as they are — no
@@ -1334,9 +1359,63 @@ impl<'t> Ser<'t> {
         rtl(res, text)
     }
 
-    /// `DocLangTableSerializer` for a table without provenance: the caption
-    /// head, then the OTSL grid — a rich cell's content serialized in place.
+    /// `DocLangTableSerializer`: the caption head, then the OTSL grid — a
+    /// rich cell's content serialized in place — with the table's footnotes
+    /// around it. A table over several boxes is one element per box, a
+    /// slice of its grid each (`_table_fragment_bounds`), under a shared
+    /// thread id; the captions and the footnotes go with the first.
     fn table(&mut self, id: usize) -> String {
+        let tree = self.tree;
+        let item = &tree.items[id];
+        let TreeKind::Table { table, .. } = &item.kind else {
+            unreachable!("table() on a non-table item");
+        };
+        if item.more_prov.is_empty() {
+            let host = self.table_fragment(id, None);
+            return self.with_footnotes(id, host);
+        }
+        let provs: Vec<crate::tree::TreeProv> =
+            item.prov.iter().chain(&item.more_prov).cloned().collect();
+        let data = crate::json::raw_table_data(table);
+        let (rows, cols) = if data.has_cells() {
+            data.dims()
+        } else {
+            (0, 0)
+        };
+        let n = provs.len();
+        // Boxes on one page cut the columns, boxes on several the rows.
+        let one_page = provs.iter().all(|p| p.page_no == provs[0].page_no);
+        let thread = self.thread_id(id);
+        let mut out = String::new();
+        for (i, prov) in provs.iter().enumerate() {
+            let bounds = if one_page {
+                (0, rows, i * cols / n, (i + 1) * cols / n)
+            } else {
+                (i * rows / n, (i + 1) * rows / n, 0, cols)
+            };
+            if i > 0 && provs[i - 1].page_no != prov.page_no {
+                let (prev, next) = (provs[i - 1].page_no, prov.page_no);
+                self.suppressed.insert((prev, next));
+                out.push_str(&break_marker(prev, next));
+            }
+            let slice = TableSlice {
+                bounds,
+                prov: prov.clone(),
+                thread,
+                first: i == 0,
+            };
+            let host = self.table_fragment(id, Some(&slice));
+            out.push_str(&if i == 0 {
+                self.with_footnotes(id, host)
+            } else {
+                host
+            });
+        }
+        out
+    }
+
+    /// `_serialize_single_table`: the whole table, or one slice of it.
+    fn table_fragment(&mut self, id: usize, slice: Option<&TableSlice>) -> String {
         let tree = self.tree;
         let TreeKind::Table {
             table, rich_cells, ..
@@ -1346,9 +1425,24 @@ impl<'t> Ser<'t> {
         };
         let rich: HashMap<(usize, usize), usize> =
             rich_cells.iter().map(|&(r, c, g)| ((r, c), g)).collect();
-        let caption = self.captions(id);
-        let otsl = self.otsl(table, &rich);
-        let head = self.head(id, None, self.hyperlink(id), &caption, false);
+        let caption = if slice.is_none_or(|s| s.first) {
+            self.captions(id)
+        } else {
+            String::new()
+        };
+        let otsl = self.otsl(table, &rich, slice.map(|s| s.bounds));
+        let head = match slice {
+            None => self.head(id, None, self.hyperlink(id), &caption, false),
+            Some(s) => self.head_with(
+                id,
+                None,
+                Some(s.thread),
+                self.hyperlink(id),
+                &self.location(&s.prov),
+                &caption,
+                false,
+            ),
+        };
         // A table of contents (docling's `document_index` label) is an
         // `<index>`.
         let tag = if table.document_index {
@@ -1361,13 +1455,21 @@ impl<'t> Ser<'t> {
 
     /// `_emit_otsl` without cell locations: the grid's OTSL tokens, a rich
     /// cell's content serialized in place.
-    fn otsl(&mut self, table: &crate::Table, rich: &HashMap<(usize, usize), usize>) -> String {
+    fn otsl(
+        &mut self,
+        table: &crate::Table,
+        rich: &HashMap<(usize, usize), usize>,
+        bounds: Option<(usize, usize, usize, usize)>,
+    ) -> String {
         let data = crate::json::raw_table_data(table);
         let mut otsl = String::new();
         if data.has_cells() {
             let (rows, cols) = data.dims();
-            for i in 0..rows {
-                for j in 0..cols {
+            // A fragment's slice of the grid (`row_start..row_end`,
+            // `col_start..col_end`); the whole grid otherwise.
+            let (row_start, row_end, col_start, col_end) = bounds.unwrap_or((0, rows, 0, cols));
+            for i in row_start..row_end.min(rows) {
+                for j in col_start..col_end.min(cols) {
                     let cell = data.at(i, j);
                     let (r0, c0) = (cell.start_row, cell.start_col);
                     if r0 != i || c0 != j {
@@ -1384,7 +1486,14 @@ impl<'t> Ser<'t> {
                         Some(g) => self.serialize(g, false).trim().to_string(),
                         None => cell.text.trim().to_string(),
                     };
+                    // `_otsl_origin_token_for_slice`: a cell opening a
+                    // later slice of columns reads as a continuation.
+                    let cont_left = j == col_start && col_start > 0;
+                    let cont_up = r0 < row_start && i == row_start;
                     let token = match (cell.column_header, cell.row_header) {
+                        _ if cont_left && cont_up => "xcel",
+                        _ if cont_up => "ucel",
+                        _ if cont_left => "lcel",
                         (true, true) => "corn",
                         _ if content.is_empty() => "ecel",
                         (true, false) => "ched",
@@ -1437,7 +1546,7 @@ impl<'t> Ser<'t> {
             _ => None,
         };
         if let Some(t) = chart {
-            let otsl = self.otsl(t, &HashMap::new());
+            let otsl = self.otsl(t, &HashMap::new(), None);
             if !otsl.is_empty() {
                 body.push_str(&wrap(&otsl, "tabular"));
             }

@@ -2786,49 +2786,38 @@ impl DoclingDocument {
             .map(|built| std::borrow::Cow::Owned(built.tree))
     }
 
-    /// The item tree of a document whose backend built none (#1448): the
-    /// tree its own JSON reads into ([`crate::tree_json`]), with every layer
-    /// and a paragraph's runs as items — docling's structure as the JSON
-    /// export derives it from the flat nodes.
+    /// The item tree of a document whose backend built none, for the DocLang
+    /// export (#1448, #1454) — docling's structure as the flat nodes
+    /// describe it, serialized by docling-core's port (`doclang_tree.rs`).
     ///
-    /// **Not what any export reads yet.** The DocLang of this tree is
-    /// docling-core's `export_to_doclang()` of that JSON to the byte, on
-    /// every fixture — and still the poorer document: the flat JSON bakes
-    /// Markdown into a list item's, a table cell's and a linked heading's
-    /// text (`**Phase 1** …`, `[The Go Blog](https://…)`), where the nodes'
-    /// own DocLang writes `<bold>` and `<href>`. Until the JSON says what
-    /// the nodes say, the nodes are the better source;
-    /// `tree_parity.rs`'s `doclang_parity.tsv` lists the fixtures where the
-    /// two differ and is the distance left.
+    /// - A document **with pages** (the page pipeline's PDFs and images, a
+    ///   sheet with boxed items): the tree of its JSON export
+    ///   ([`Self::item_tree`]) — the items with their provenance on the
+    ///   declared pages. Its DocLang is then docling-core's
+    ///   `export_to_doclang()` of that JSON; no Markdown is read out of a
+    ///   page's text, where a `*` is a character.
+    /// - A document **without pages**: the tree of the JSON written with
+    ///   every layer and a node's Markdown runs as items
+    ///   (`json::to_json_every_layer`), so that the tree says what the
+    ///   nodes' own DocLang writer printed (`<bold>`, `<href>`).
     ///
-    /// `None` when the document has a tree of its own, when it carries page
-    /// provenance (a PDF: outside the DocLang port), when a track holds its
-    /// recording (the JSON has the reference alone), or when its JSON holds
-    /// something the tree does not (the reader is strict).
+    /// `None` — the nodes' writer then serializes — when the document has
+    /// a tree of its own; when a track holds its recording (the JSON has
+    /// the reference alone, and the archive stores the recording); when it
+    /// has a page break or an item located on the page grid but declares
+    /// no page (a legacy deck, a sheet's table: the JSON has no place for
+    /// either); or when its JSON holds something the tree does not.
+    ///
+    /// The pictures travel as the JSON's `data:` URIs and are decoded
+    /// again: the price of one more export, paid by DocLang alone.
     #[doc(hidden)]
     pub fn derived_tree(&self) -> Option<crate::tree::ItemTree> {
         if self.tree.is_some() {
             return None;
         }
-        // Pages (a box, a page marker, a page break) and a track's held
-        // recording are the nodes' alone, wherever they sit.
-        fn outside(n: &Node) -> bool {
+        // A track's held recording is the nodes' alone, wherever it sits.
+        fn holds_media(n: &Node) -> bool {
             match n {
-                Node::Prov { .. }
-                | Node::Located { .. }
-                | Node::PageInfo { .. }
-                | Node::PageBreak
-                | Node::ProvContinuation { .. }
-                | Node::PageFurniture { .. } => true,
-                // A box on the item itself, in the 0–511 grid of a page the
-                // JSON does not declare.
-                Node::Table(t) => t.location.is_some() || t.caption_location.is_some(),
-                Node::ListItem { location, .. }
-                | Node::Formula { location, .. }
-                | Node::Chart { location, .. } => location.is_some(),
-                Node::Picture {
-                    caption_location, ..
-                } => caption_location.is_some(),
                 Node::TrackItem {
                     audio,
                     video,
@@ -2839,19 +2828,56 @@ impl DoclingDocument {
                         .into_iter()
                         .flatten()
                         .any(|m| m.data.is_some())
-                        || children.iter().any(outside)
+                        || children.iter().any(holds_media)
                 }
                 Node::Group { children, .. } | Node::PictureChildren(children) => {
-                    children.iter().any(outside)
+                    children.iter().any(holds_media)
                 }
                 Node::Furniture { inner, .. }
                 | Node::Commented { inner, .. }
                 | Node::Track { inner, .. }
-                | Node::ScriptText { inner, .. } => outside(inner),
+                | Node::Prov { inner, .. }
+                | Node::Located { inner, .. }
+                | Node::ScriptText { inner, .. } => holds_media(inner),
                 _ => false,
             }
         }
-        if self.nodes().iter().any(outside) {
+        // A place on a page: a box, a page break, a located item.
+        fn placed(n: &Node) -> bool {
+            match n {
+                Node::Prov { .. }
+                | Node::Located { .. }
+                | Node::PageBreak
+                | Node::ProvContinuation { .. }
+                | Node::PageFurniture { .. } => true,
+                Node::Table(t) => t.location.is_some() || t.caption_location.is_some(),
+                Node::ListItem { location, .. }
+                | Node::Formula { location, .. }
+                | Node::Chart { location, .. } => location.is_some(),
+                Node::Picture {
+                    caption_location, ..
+                } => caption_location.is_some(),
+                Node::TrackItem { children, .. }
+                | Node::Group { children, .. }
+                | Node::PictureChildren(children) => children.iter().any(placed),
+                Node::Furniture { inner, .. }
+                | Node::Commented { inner, .. }
+                | Node::Track { inner, .. }
+                | Node::ScriptText { inner, .. } => placed(inner),
+                _ => false,
+            }
+        }
+        let nodes = self.nodes();
+        if nodes.iter().any(holds_media) {
+            return None;
+        }
+        let pages = nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }));
+        if pages {
+            // The export's own tree: its items on its declared pages.
+            let json = self.export_to_json_value();
+            return crate::tree_json::tree_from_json(&json).ok().map(|b| b.tree);
+        }
+        if nodes.iter().any(placed) {
             return None;
         }
         // Page furniture included: the flat JSON export leaves it out, a

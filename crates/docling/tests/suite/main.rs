@@ -35,6 +35,7 @@ mod djvu_prov;
 mod doc_runs_hidden;
 mod doclang_hyperlinks;
 mod doclang_page_breaks_rtl;
+mod doclang_paged;
 mod doclang_reading;
 mod doclang_threads;
 mod doclang_track;

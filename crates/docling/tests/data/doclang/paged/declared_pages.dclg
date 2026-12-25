@@ -1,0 +1,20 @@
+<doclang version="0.11">
+  <page_break/>
+  <heading level="2">
+    <location value="43"/>
+    <location value="32"/>
+    <location value="469"/>
+    <location value="51"/>
+    On page two
+  </heading>
+  <page_break/>
+  <page_break/>
+  <text>
+    <location value="43"/>
+    <location value="32"/>
+    <location value="469"/>
+    <location value="51"/>
+    On page four.
+  </text>
+  <page_break/>
+</doclang>

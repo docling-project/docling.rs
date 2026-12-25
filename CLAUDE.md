@@ -425,9 +425,18 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `DoclingDocument::derived_tree` reads the nodes into the tree docling
   would have (`json.rs`'s derive mode, `Builder::every_layer`: all layers,
   Markdown runs as items, rich cells) and `doclang_tree.rs` serializes it —
-  docling-core's `export_to_doclang()` of that JSON to the byte. Paged
-  documents (PDF, boxed sheet items, page breaks) and tracks holding media
-  keep the nodes' writer (`doclang.rs`). The *exported* JSON is that
+  docling-core's `export_to_doclang()` of that JSON to the byte. A paged
+  document (PDF, image, boxed sheet) derives the tree of its *export*
+  JSON instead (no Markdown read out of page text), and `doclang_tree.rs`
+  writes its provenance (#1454: location tokens, page breaks per declared
+  page, threads for a paragraph / list / table over several boxes,
+  footnotes placed by layout) — measure a change there with
+  `PAGED_DUMP=<dir> cargo test -p docling --lib paged_json_doclang --
+  --ignored` and docling-core's export of the same JSON; the small
+  fixtures in `tests/data/doclang/paged/` (built by
+  `scripts/conformance/gen_doclang_paged_fixtures.py`) hold it in CI.
+  The nodes' writer (`doclang.rs`) keeps a track holding media, page
+  breaks or located items without declared pages, form field regions. The *exported* JSON is that
   structure too for the flat formats docling has no backend for
   (`DoclingDocument::item_structure`, set per format by
   `converter.rs::structured_in_json`: `.doc`, RTF, feeds, e-mail, HWP, …) and the

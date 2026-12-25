@@ -1,0 +1,42 @@
+<doclang version="0.11">
+  <group>
+    <footnote>
+      <location value="43"/>
+      <location value="166"/>
+      <location value="469"/>
+      <location value="179"/>
+      Above the table.
+    </footnote>
+    <table>
+      <location value="43"/>
+      <location value="192"/>
+      <location value="469"/>
+      <location value="256"/>
+      <caption>
+        <location value="43"/>
+        <location value="147"/>
+        <location value="469"/>
+        <location value="160"/>
+        Table 1: a caption.
+      </caption>
+      <ched/>
+      r0c0
+      <ched/>
+      r0c1
+      <nl/>
+      <fcel/>
+      r1c0
+      <fcel/>
+      r1c1
+      <nl/>
+    </table>
+    <footnote>
+      <location value="43"/>
+      <location value="269"/>
+      <location value="469"/>
+      <location value="282"/>
+      Below the table.
+    </footnote>
+    <footnote>No place.</footnote>
+  </group>
+</doclang>

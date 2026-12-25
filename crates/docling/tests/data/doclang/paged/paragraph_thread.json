@@ -1,0 +1,131 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.13.0",
+  "name": "paragraph_thread",
+  "furniture": {
+    "self_ref": "#/furniture",
+    "children": [],
+    "content_layer": "furniture",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "body": {
+    "self_ref": "#/body",
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      }
+    ],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 50.0,
+            "t": 600.0,
+            "r": 290.0,
+            "b": 780.0,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            0,
+            16
+          ]
+        },
+        {
+          "page_no": 1,
+          "bbox": {
+            "l": 310.0,
+            "t": 50.0,
+            "r": 550.0,
+            "b": 120.0,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            16,
+            30
+          ]
+        },
+        {
+          "page_no": 2,
+          "bbox": {
+            "l": 50.0,
+            "t": 50.0,
+            "r": 290.0,
+            "b": 90.0,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            30,
+            56
+          ]
+        }
+      ],
+      "orig": "It starts here, goes on there and ends on the next page.",
+      "text": "It starts here, goes on there and ends on the next page."
+    },
+    {
+      "self_ref": "#/texts/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [
+        {
+          "page_no": 2,
+          "bbox": {
+            "l": 50.0,
+            "t": 120.0,
+            "r": 290.0,
+            "b": 140.0,
+            "coord_origin": "TOPLEFT"
+          },
+          "charspan": [
+            0,
+            23
+          ]
+        }
+      ],
+      "orig": "A paragraph of its own.",
+      "text": "A paragraph of its own."
+    }
+  ],
+  "pictures": [],
+  "tables": [],
+  "key_value_items": [],
+  "form_items": [],
+  "pages": {
+    "1": {
+      "size": {
+        "width": 600.0,
+        "height": 800.0
+      },
+      "page_no": 1
+    },
+    "2": {
+      "size": {
+        "width": 600.0,
+        "height": 800.0
+      },
+      "page_no": 2
+    }
+  }
+}

@@ -1,0 +1,34 @@
+<doclang version="0.11">
+  <text>
+    <thread thread_id="1"/>
+    <location value="43"/>
+    <location value="384"/>
+    <location value="247"/>
+    <location value="499"/>
+    <content>It starts here, </content>
+  </text>
+  <text>
+    <thread thread_id="1"/>
+    <location value="265"/>
+    <location value="32"/>
+    <location value="469"/>
+    <location value="77"/>
+    <content>goes on there </content>
+  </text>
+  <page_break/>
+  <text>
+    <thread thread_id="1"/>
+    <location value="43"/>
+    <location value="32"/>
+    <location value="247"/>
+    <location value="58"/>
+    and ends on the next page.
+  </text>
+  <text>
+    <location value="43"/>
+    <location value="77"/>
+    <location value="247"/>
+    <location value="90"/>
+    A paragraph of its own.
+  </text>
+</doclang>
