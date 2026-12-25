@@ -750,69 +750,136 @@ fn a_json_file_read_as_a_tree_lowers_to_the_flat_walk() {
     assert!(same > 600, "only {same} JSON files read as a tree");
 }
 
-/// #1448, a measurement: the DocLang of every fixture without an item
-/// tree, written from its nodes and from the tree its JSON reads into,
-/// with that JSON beside them — `TREELESS_DUMP=<dir>`; docling-core's
-/// `export_to_doclang()` of the JSON is the reference both are held to.
+/// Where the DocLang ratchet is recorded.
+const DOCLANG_BASELINE: &str = "tests/data/doclang_parity.tsv";
+
+/// #1448: the distance between the two DocLang writers on the documents
+/// without an item tree. Their DocLang is written from the flat nodes
+/// (`doclang.rs`); the tree their JSON reads into
+/// ([`DoclingDocument::derived_tree`]) serializes through docling-core's
+/// port (`doclang_tree.rs`) — to docling-core's own
+/// `export_to_doclang()` of that JSON, byte for byte, on every fixture
+/// (measured with docling-core 2.110). Where the two differ the nodes are
+/// usually the *better* document: the flat JSON bakes Markdown into a list
+/// item's, a cell's and a linked heading's text, which the nodes' writer
+/// reads back into `<bold>` and `<href>`. So each line of
+/// `tests/data/doclang_parity.tsv` is something the JSON of a flat
+/// document does not say yet (or a rule the nodes' writer has not
+/// learned), with the count of lines that differ; when it is empty the
+/// nodes' writer has nothing left to add and the tree's can take over. A
+/// ratchet both ways: `DOCLING_RS_REGEN=1` records a move.
+/// `TREELESS_DUMP=<dir>` writes both and the JSON, `TREE_PARITY_ONLY`
+/// narrows.
 #[test]
-#[ignore = "a measurement, run by hand: --ignored --nocapture"]
-fn treeless_doclang_from_nodes_and_from_the_tree() {
-    let Some(dir) = std::env::var_os("TREELESS_DUMP").map(PathBuf::from) else {
-        return;
-    };
-    std::fs::create_dir_all(&dir).unwrap();
+fn the_nodes_doclang_and_the_derived_trees_differ_only_where_recorded() {
+    use rayon::prelude::*;
+    let dump = std::env::var_os("TREELESS_DUMP").map(PathBuf::from);
+    if let Some(dir) = &dump {
+        std::fs::create_dir_all(dir).unwrap();
+    }
     let only = std::env::var("TREE_PARITY_ONLY").ok();
-    let (mut written, mut outside) = (0, 0);
-    for (key, path) in fixtures() {
-        if only.as_deref().is_some_and(|o| !key.contains(o)) {
-            continue;
+    let mut fixtures = fixtures();
+    if let Some(only) = &only {
+        fixtures.retain(|(key, _)| key.contains(only.as_str()));
+    }
+    let measured: Vec<(String, Option<usize>)> = fixtures
+        .par_iter()
+        .map(|(key, path)| {
+            let lines = (|| {
+                let source = SourceDocument::from_file(path).ok()?;
+                if matches!(
+                    source.format,
+                    InputFormat::Pdf
+                        | InputFormat::Image
+                        | InputFormat::Audio
+                        | InputFormat::Video
+                        | InputFormat::MetsGbs
+                        | InputFormat::Djvu
+                ) {
+                    return None;
+                }
+                let doc = DocumentConverter::new()
+                    .keep_picture_images(false)
+                    .convert(source)
+                    .ok()?
+                    .document;
+                let tree = doc.derived_tree()?;
+                let placeholder = docling_core::ImageMode::Placeholder;
+                let from_nodes = doc.export_to_doclang_with_images(placeholder).0;
+                let mut twin = doc.clone();
+                twin.tree = Some(tree);
+                let from_tree = twin.export_to_doclang_with_images(placeholder).0;
+                if let Some(dir) = &dump {
+                    let stem = key.replace('/', "__");
+                    let json = twin.export_to_json_value().to_string();
+                    std::fs::write(dir.join(format!("{stem}.json")), json).unwrap();
+                    std::fs::write(dir.join(format!("{stem}.nodes.dclg")), &from_nodes).unwrap();
+                    std::fs::write(dir.join(format!("{stem}.tree.dclg")), &from_tree).unwrap();
+                }
+                // Lines of one that the other does not have, both ways.
+                let mut count: std::collections::HashMap<&str, i64> = Default::default();
+                for line in from_nodes.lines() {
+                    *count.entry(line.trim()).or_default() += 1;
+                }
+                for line in from_tree.lines() {
+                    *count.entry(line.trim()).or_default() -= 1;
+                }
+                Some(count.values().map(|n| n.unsigned_abs() as usize).sum())
+            })();
+            (key.clone(), lines)
+        })
+        .collect();
+    if only.is_some() {
+        for (key, lines) in &measured {
+            println!("{key}\t{}", lines.map_or("-".into(), |n| n.to_string()));
         }
-        let Ok(source) = SourceDocument::from_file(&path) else {
-            continue;
-        };
-        if matches!(
-            source.format,
-            InputFormat::Pdf
-                | InputFormat::Image
-                | InputFormat::Audio
-                | InputFormat::Video
-                | InputFormat::MetsGbs
-                | InputFormat::Djvu
-        ) {
-            continue;
-        }
-        let Ok(result) = DocumentConverter::new()
-            .keep_picture_images(false)
-            .convert(source)
-        else {
-            continue;
-        };
-        let doc = result.document;
-        if doc.tree.is_some() {
-            continue;
-        }
-        let json = doc.export_to_json_value();
-        let Ok(built) = docling_core::tree_json::tree_from_json(&json) else {
-            continue;
-        };
-        let from_nodes = doc
-            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
-            .0;
-        let mut twin = doc.clone();
-        twin.tree = Some(built.tree);
-        let from_tree = twin
-            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
-            .0;
-        let stem = key.replace('/', "__");
-        std::fs::write(dir.join(format!("{stem}.json")), json.to_string()).unwrap();
-        std::fs::write(dir.join(format!("{stem}.nodes.dclg")), &from_nodes).unwrap();
-        std::fs::write(dir.join(format!("{stem}.tree.dclg")), &from_tree).unwrap();
-        written += 1;
-        if from_nodes == from_tree {
-            outside += 1;
+        return;
+    }
+    let derived = measured.iter().filter(|(_, d)| d.is_some()).count();
+    assert!(derived > 150, "only {derived} fixtures derive a tree");
+    let now: BTreeMap<String, String> = measured
+        .into_iter()
+        .filter_map(|(key, d)| Some((key, d?)))
+        .filter(|(_, lines)| *lines > 0)
+        .map(|(key, lines)| (key, lines.to_string()))
+        .collect();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(DOCLANG_BASELINE);
+    let header = format!(
+        "# Fixtures without an item tree whose DocLang differs between the flat nodes'\n\
+         # writer and the tree their JSON reads into (#1448), with the lines that differ\n\
+         # — see src/backend/tree_parity.rs. {} of {derived} fixtures.\n\
+         # Regenerate: DOCLING_RS_REGEN=1.\n",
+        now.len()
+    );
+    if docling_core::env::flag("DOCLING_RS_REGEN") {
+        let body: String = now.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
+        std::fs::write(&file, header + &body).expect("write the baseline");
+        return;
+    }
+    let recorded: BTreeMap<String, String> = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let mut report = Vec::new();
+    for (key, lines) in &now {
+        match recorded.get(key) {
+            None => report.push(format!("new:     {key}\t{lines}")),
+            Some(was) if was != lines => report.push(format!("changed: {key}\t{was} -> {lines}")),
+            Some(_) => {}
         }
     }
-    println!("DOCLANG {written} written, {outside} the same from both");
+    for key in recorded.keys().filter(|k| !now.contains_key(*k)) {
+        report.push(format!("gone:    {key}"));
+    }
+    assert!(
+        report.is_empty(),
+        "the two DocLang writers moved relative to {DOCLANG_BASELINE} — record an \
+         intended move with DOCLING_RS_REGEN=1:\n{}",
+        report.join("\n")
+    );
 }
 
 /// #1448, a measurement: for every fixture **without** an item tree, the

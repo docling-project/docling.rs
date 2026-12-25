@@ -258,6 +258,15 @@ pub fn to_json(doc: &DoclingDocument) -> Value {
     build_parts(doc, false).into_value(None)
 }
 
+/// [`to_json`] of a document's flat nodes with **every** layer written —
+/// the furniture-layer items the flat export leaves out included (see
+/// [`Builder::every_layer`]). What a tree derived from the nodes is read
+/// from ([`DoclingDocument::derived_tree`]): the export leaves page
+/// furniture out of a flat document's JSON, a tree holds the document.
+pub(crate) fn to_json_every_layer(doc: &DoclingDocument) -> Value {
+    build_parts_with(doc, false, true).into_value(None)
+}
+
 /// The key a table's `data` is replaced by in [`to_json_typed_tables`]'s
 /// `Value`: the index of its [`TableData`] beside it.
 pub(crate) const TYPED_TABLE: &str = "_typed_table";
@@ -295,10 +304,17 @@ pub(crate) fn to_json_with_notes(doc: &DoclingDocument) -> (Value, Vec<TableData
 }
 
 fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
+    build_parts_with(doc, note_keys, false)
+}
+
+fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -> Parts {
     let mut b = Builder {
         note_keys,
-        inline_run_items: doc.inline_run_items,
+        // A derived tree holds a paragraph's runs as items, whether or not
+        // the export writes them so.
+        inline_run_items: doc.inline_run_items || every_layer,
         layer_items: doc.layer_items,
+        every_layer,
         ..Builder::default()
     };
     // A backend that built docling's item tree ([`crate::tree`]) has already
@@ -1618,6 +1634,11 @@ struct Builder {
     inline_run_items: bool,
     /// [`DoclingDocument::layer_items`].
     layer_items: bool,
+    /// Write the furniture-layer [`Node::Furniture`] items too, each on its
+    /// layer — for a tree derived from the nodes ([`to_json_every_layer`]).
+    /// The export proper keeps page furniture out of a flat document's
+    /// JSON.
+    every_layer: bool,
     texts: Vec<Item>,
     groups: Vec<Value>,
     tables: Vec<TableItem>,
@@ -2728,11 +2749,11 @@ impl Builder {
             // `invisible` layer, the item and everything under it.
             // A document read from docling JSON writes back every layer
             // ([`DoclingDocument::layer_items`]), so each item keeps its ref.
-            Node::Furniture {
-                layer: layer @ (ContentLayer::Invisible | ContentLayer::Background),
-                inner,
-            } if self.layer_items
-                || (self.inline_run_items && *layer == ContentLayer::Invisible) =>
+            Node::Furniture { layer, inner }
+                if self.every_layer
+                    || (matches!(layer, ContentLayer::Invisible | ContentLayer::Background)
+                        && (self.layer_items
+                            || (self.inline_run_items && *layer == ContentLayer::Invisible))) =>
             {
                 let mark = (self.texts.len(), self.groups.len());
                 let item = self.add_node(inner, parent)?;

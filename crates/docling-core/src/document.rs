@@ -2567,6 +2567,54 @@ impl DoclingDocument {
         (crate::fallback::strip_owned(xml), assets)
     }
 
+    /// The item tree of a document whose backend built none (#1448): the
+    /// tree its own JSON reads into ([`crate::tree_json`]), with every layer
+    /// and a paragraph's runs as items — docling's structure as the JSON
+    /// export derives it from the flat nodes.
+    ///
+    /// **Not what any export reads yet.** The DocLang of this tree is
+    /// docling-core's `export_to_doclang()` of that JSON to the byte, on
+    /// every fixture — and still the poorer document: the flat JSON bakes
+    /// Markdown into a list item's, a table cell's and a linked heading's
+    /// text (`**Phase 1** …`, `[The Go Blog](https://…)`), where the nodes'
+    /// own DocLang writes `<bold>` and `<href>`. Until the JSON says what
+    /// the nodes say, the nodes are the better source;
+    /// `tree_parity.rs`'s `doclang_parity.tsv` lists the fixtures where the
+    /// two differ and is the distance left.
+    ///
+    /// `None` when the document has a tree of its own, when it carries page
+    /// provenance (a PDF: outside the DocLang port), when a track holds its
+    /// recording (the JSON has the reference alone), or when its JSON holds
+    /// something the tree does not (the reader is strict).
+    #[doc(hidden)]
+    pub fn derived_tree(&self) -> Option<crate::tree::ItemTree> {
+        if self.tree.is_some() {
+            return None;
+        }
+        let paged = |n: &Node| {
+            matches!(
+                n,
+                Node::Prov { .. } | Node::Located { .. } | Node::PageInfo { .. }
+            )
+        };
+        // A track's recording is held by its node and is not in the JSON:
+        // the archive stores it from there.
+        let held_media = |n: &Node| match n {
+            Node::TrackItem { audio, video, .. } => [audio, video]
+                .into_iter()
+                .flatten()
+                .any(|m| m.data.is_some()),
+            _ => false,
+        };
+        if self.nodes().iter().any(|n| paged(n) || held_media(n)) {
+            return None;
+        }
+        // Page furniture included: the flat JSON export leaves it out, a
+        // tree is the whole document.
+        let json = crate::json::to_json_every_layer(self);
+        crate::tree_json::tree_from_json(&json).ok().map(|b| b.tree)
+    }
+
     /// Serialize to Markdown with an explicit picture [`ImageMode`] (mirrors
     /// docling's `image_mode`). Returns the Markdown and, for
     /// [`ImageMode::Referenced`], the `(relative-path, bytes)` of each image the
