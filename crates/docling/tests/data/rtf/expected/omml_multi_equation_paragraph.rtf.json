@@ -48,8 +48,15 @@
       "content_layer": "body",
       "label": "section_header",
       "prov": [],
-      "orig": "**Issue 3: Concatenated equation blocks**",
-      "text": "**Issue 3: Concatenated equation blocks**",
+      "orig": "Issue 3: Concatenated equation blocks",
+      "text": "Issue 3: Concatenated equation blocks",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      },
       "level": 1
     },
     {

@@ -317,9 +317,11 @@ impl docling::backend::DeclarativeBackend for PyBackend {
 struct PyDocumentConverter {
     inner: docling::DocumentConverter,
     /// A persistent, primed PDF pipeline once `initialize_pipeline` runs — so
-    /// PDFs reuse its warm models across `convert` calls instead of reloading
-    /// them each time (the transient path `inner` takes otherwise). `Arc` so
-    /// the interruptible worker threads can own a handle to it.
+    /// PDFs reuse its warm models across `convert` calls from the first one.
+    /// Without it `inner` still keeps the pipeline its first PDF/image
+    /// conversion loaded (#1430, `DocumentConverter::reuse_pipeline`), for
+    /// images and archives too, and every per-call clone of `inner` shares
+    /// it. `Arc` so the interruptible worker threads can own a handle to it.
     pdf_pipeline: std::sync::Arc<std::sync::Mutex<Option<docling::Pipeline>>>,
     /// The warm `docling::Pipeline`'s switches, in its (pre-2.0) names:
     /// `no_ocr` is `text_layer_only`, `skip_ocr` is `do_ocr=False` (#611);
@@ -1203,7 +1205,8 @@ impl PyDocumentConverter {
     /// unsupported type, nested archive, unsafe path, over a
     /// `DOCLING_RS_ZIP_MAX_*` limit) or failed (with the error). Raises only
     /// when the file is not a readable ZIP archive. PDFs inside go through the
-    /// transient pipeline, not the one `initialize_pipeline` primed.
+    /// converter's own cached pipeline (#1430), not the one
+    /// `initialize_pipeline` primed.
     fn convert_archive(
         &self,
         py: Python<'_>,
@@ -1272,8 +1275,8 @@ fn check_page_range(range: Option<(usize, usize)>) -> PyResult<Option<(usize, us
 
 impl PyDocumentConverter {
     /// Convert a prepared [`SourceDocument`], routing PDFs through the warm
-    /// pipeline when `initialize_pipeline` has primed it (otherwise the transient
-    /// `inner` path, which reloads models per call).
+    /// pipeline when `initialize_pipeline` has primed it (otherwise `inner`,
+    /// whose own pipeline loads on the first PDF/image and is kept, #1430).
     /// `page_range`: a per-call window overriding the constructor's (#518).
     fn convert_source(
         &self,

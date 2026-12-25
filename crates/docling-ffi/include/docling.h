@@ -11,6 +11,16 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+// A PDF/image ML pipeline kept loaded across conversions (#1430) —
+// [`docling::WarmPipeline`] behind an opaque pointer. Created with
+// [`docling_pipeline_new`], used by [`docling_convert_on_pipeline`],
+// released with [`docling_pipeline_free`]. The models load on the first
+// PDF/image conversion and stay until the handle is freed; each call's
+// options are still its own (`options_json`), and a change of model set
+// (`no_ocr`, `do_table_structure`, the enrichments, …) reloads them.
+// Conversions on one handle from several threads take turns.
+typedef struct DoclingPipeline DoclingPipeline;
+
 // An opaque conversion result. Exactly one of output/error is set; the
 // output buffer always carries a trailing NUL byte (not counted by `len`)
 // so textual formats read as C strings.
@@ -69,6 +79,38 @@ struct DoclingResult *docling_convert_with_progress(const uint8_t *bytes,
                                                     const char *options_json,
                                                     DoclingProgressCallback callback,
                                                     void *user_data);
+
+// A new, empty [`DoclingPipeline`] (#1430); nothing loads until its first
+// PDF/image conversion. Never NULL; release it with
+// [`docling_pipeline_free`].
+struct DoclingPipeline *docling_pipeline_new(void);
+
+// Release a pipeline and the models it holds. NULL is a no-op; freeing the
+// same pointer twice, or while a conversion on it is running, is undefined
+// behavior.
+//
+// # Safety
+//
+// `pipeline` must be NULL or a pointer returned by [`docling_pipeline_new`]
+// that has not already been freed, with no conversion running on it.
+void docling_pipeline_free(struct DoclingPipeline *pipeline);
+
+// [`docling_convert_with_progress`] on `pipeline`'s loaded models (#1430):
+// a PDF or image after the first reuses the layout, TableFormer and OCR
+// sessions instead of loading them again. `pipeline` NULL is
+// [`docling_convert_with_progress`]; `callback` may be NULL.
+//
+// # Safety
+//
+// As [`docling_convert_with_progress`]; `pipeline` must be NULL or a live
+// pointer from [`docling_pipeline_new`] that is not freed during the call.
+struct DoclingResult *docling_convert_on_pipeline(const struct DoclingPipeline *pipeline,
+                                                  const uint8_t *bytes,
+                                                  uintptr_t len,
+                                                  const char *filename,
+                                                  const char *options_json,
+                                                  DoclingProgressCallback callback,
+                                                  void *user_data);
 
 // The converted output, or NULL when the conversion failed. NUL-terminated
 // (readable as a C string for `to` = `md` / `json` / `text` / `latex` / `html` /

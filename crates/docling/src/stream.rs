@@ -240,14 +240,7 @@ fn produce(
         // The stream's progress events (#783): the converter's
         // callbacks, as document 1, bracketing the page walk below.
         let reporter = std::sync::Arc::new(converter.reporter(1, &source.name, None));
-        return pdf::run_pdf(
-            converter.stream_settings(),
-            &source,
-            options,
-            emit,
-            &reporter,
-            slot,
-        );
+        return pdf::run_pdf(&converter, &source, options, emit, &reporter, slot);
     }
     // Every other backend builds the whole `DoclingDocument` synchronously, so
     // there is no latency to stream away; serialize it through the same chunk
@@ -324,12 +317,28 @@ fn run_buffered(
         doc.metadata_output.front_matter().then_some(&doc.metadata),
         options,
     );
-    let chunk = streamer.push(doc.nodes(), &doc.links);
-    if let Err(e) = write_artifacts(streamer.take_artifacts()) {
-        emit(Err(e));
-        return;
-    }
-    if !chunk.is_empty() && !emit(Ok(chunk)) {
+    // A run of nodes at a time (#1448): a document that owes its nodes to
+    // its tree is streamed as they are lowered — a chunk per run, the list
+    // never built — and one that holds them goes out in one chunk, as
+    // before. The recovered links ride with the first push; the streamer
+    // places them as their anchors come.
+    let mut links: &[(String, String)] = &doc.links;
+    let mut stopped = false;
+    doc.for_each_node_run(&mut |run| {
+        if stopped {
+            return;
+        }
+        let chunk = streamer.push(run, std::mem::take(&mut links));
+        if let Err(e) = write_artifacts(streamer.take_artifacts()) {
+            emit(Err(e));
+            stopped = true;
+            return;
+        }
+        if !chunk.is_empty() && !emit(Ok(chunk)) {
+            stopped = true;
+        }
+    });
+    if stopped {
         return;
     }
     let tail = streamer.finish();

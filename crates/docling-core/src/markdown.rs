@@ -257,7 +257,9 @@ pub fn to_markdown_with_options(
 ) -> (String, Vec<(String, Vec<u8>)>) {
     let mut ctx = Ctx::new(doc, strict, options);
     let mut blocks: Vec<String> = Vec::new();
-    render(doc.nodes(), &mut blocks, &mut ctx);
+    // A run at a time (#1448): a document that owes its nodes to its tree
+    // is rendered as they are lowered, and never holds the list.
+    doc.for_each_node_run(&mut |run| render(run, &mut blocks, &mut ctx));
     let mut body = blocks.join("\n\n");
     // Strict mode only: turn recovered source hyperlinks into Markdown links.
     // docling's standard pipeline drops them, so doing this in legacy mode would

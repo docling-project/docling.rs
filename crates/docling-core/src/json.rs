@@ -258,6 +258,15 @@ pub fn to_json(doc: &DoclingDocument) -> Value {
     build_parts(doc, false).into_value(None)
 }
 
+/// [`to_json`] of a document's flat nodes with **every** layer written —
+/// the furniture-layer items the flat export leaves out included (see
+/// [`Builder::every_layer`]). What a tree derived from the nodes is read
+/// from ([`DoclingDocument::derived_tree`]): the export leaves page
+/// furniture out of a flat document's JSON, a tree holds the document.
+pub(crate) fn to_json_every_layer(doc: &DoclingDocument) -> Value {
+    build_parts_with(doc, false, true).into_value(None)
+}
+
 /// The key a table's `data` is replaced by in [`to_json_typed_tables`]'s
 /// `Value`: the index of its [`TableData`] beside it.
 pub(crate) const TYPED_TABLE: &str = "_typed_table";
@@ -295,10 +304,17 @@ pub(crate) fn to_json_with_notes(doc: &DoclingDocument) -> (Value, Vec<TableData
 }
 
 fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
+    build_parts_with(doc, note_keys, doc.item_structure)
+}
+
+fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -> Parts {
     let mut b = Builder {
         note_keys,
-        inline_run_items: doc.inline_run_items,
+        // A derived tree holds a paragraph's runs as items, whether or not
+        // the export writes them so.
+        inline_run_items: doc.inline_run_items || every_layer,
         layer_items: doc.layer_items,
+        every_layer,
         ..Builder::default()
     };
     // A backend that built docling's item tree ([`crate::tree`]) has already
@@ -1604,7 +1620,7 @@ impl serde::Serialize for Child {
     }
 }
 
-fn round2(v: f64) -> f64 {
+pub(crate) fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
@@ -1618,6 +1634,11 @@ struct Builder {
     inline_run_items: bool,
     /// [`DoclingDocument::layer_items`].
     layer_items: bool,
+    /// Write the furniture-layer [`Node::Furniture`] items too, each on its
+    /// layer — for a tree derived from the nodes ([`to_json_every_layer`]).
+    /// The export proper keeps page furniture out of a flat document's
+    /// JSON.
+    every_layer: bool,
     texts: Vec<Item>,
     groups: Vec<Value>,
     tables: Vec<TableItem>,
@@ -2276,13 +2297,23 @@ impl Builder {
                     // `PictureMeta` field order — and as the annotation the
                     // flat node writes (see `description_meta`).
                     if let Some(desc) = description {
-                        let mut d = description_meta(desc);
                         let mut merged = Map::new();
-                        merged.insert("description".into(), d["description"].take());
-                        if let Some(Value::Object(rest)) = meta {
-                            merged.extend(rest);
+                        if desc.is_docling_meta() {
+                            // docling's backend-written description: `text`
+                            // alone, and no annotation mirrors it
+                            // (docling#5015; see `picture_meta`).
+                            merged.insert("description".into(), json!({ "text": desc.text }));
+                            if let Some(Value::Object(rest)) = meta {
+                                merged.extend(rest);
+                            }
+                        } else {
+                            let mut d = description_meta(desc);
+                            merged.insert("description".into(), d["description"].take());
+                            if let Some(Value::Object(rest)) = meta {
+                                merged.extend(rest);
+                            }
+                            merged.insert("annotations".into(), d["annotations"].take());
                         }
-                        merged.insert("annotations".into(), d["annotations"].take());
                         meta = Some(Value::Object(merged));
                     }
                     // The source of a picture no engine rendered (a LaTeX
@@ -2380,6 +2411,16 @@ impl Builder {
                     }
                 }
             }
+            // An annotated table or picture: docling's `comments` back-refs
+            // follow `prov` (a text item wrote its own above).
+            if !item.comments.is_empty()
+                && !matches!(item.kind, TreeKind::Text { .. } | TreeKind::Code { .. })
+            {
+                let refs = item.comments.iter().map(|&c| ref_of(c)).collect();
+                if let Some(v) = self.item_mut(&self_ref) {
+                    insert_after(v, "prov", "comments", Value::Array(refs));
+                }
+            }
             // A float's own footnotes (`FloatingItem.footnotes`).
             if !item.footnotes.is_empty() {
                 let notes: Vec<Value> = item
@@ -2403,9 +2444,9 @@ impl Builder {
     fn add_node(&mut self, node: &Node, parent: &str) -> Option<String> {
         match node {
             Node::Heading { level: 1, text } => {
-                Some(self.add_text("title", text, parent, json!({})))
+                Some(self.add_marked_text("title", text, parent, json!({})))
             }
-            Node::Heading { level, text } => Some(self.add_text(
+            Node::Heading { level, text } => Some(self.add_marked_text(
                 "section_header",
                 text,
                 parent,
@@ -2469,7 +2510,7 @@ impl Builder {
                 let t = text.trim();
                 match t.strip_prefix("$$").and_then(|s| s.strip_suffix("$$")) {
                     Some(inner) if !inner.is_empty() => Some(self.add_formula(inner, parent)),
-                    _ => Some(self.add_text("text", text, parent, json!({}))),
+                    _ => Some(self.add_marked_text("text", text, parent, json!({}))),
                 }
             }
             Node::CheckboxItem { checked, text } => {
@@ -2683,6 +2724,33 @@ impl Builder {
             }
             // A rich inline group is a text item over its Markdown text; the
             // structured runs are DocLang-only, so the JSON matches a paragraph.
+            // A derived tree's group (#1448): the runs as its Markdown spells
+            // them — spaces, code spans and links included, which the
+            // trimmed `runs` do not hold — unless a run carries what
+            // Markdown cannot (underline, a script, a formula).
+            Node::InlineGroup { runs, md_text, .. }
+                if self.every_layer && !runs.iter().any(|r| r.formula) =>
+            {
+                let special = runs
+                    .iter()
+                    .any(|r| r.underline || r.strike || r.script != crate::Script::Baseline);
+                match overlaid_runs(md_text, runs) {
+                    // Underline and the scripts, which Markdown does not
+                    // write, laid over the runs it does.
+                    Some(runs) if runs.len() > 1 => Some(self.add_run_group(&runs, parent)),
+                    Some(runs) => match runs.first() {
+                        Some(run) => {
+                            let fields = Value::Object(Self::run_fields(run, false));
+                            Some(self.add_text("text", &run.text, parent, fields))
+                        }
+                        None => Some(self.add_text("text", md_text, parent, json!({}))),
+                    },
+                    // A run the Markdown does not spell the same way: the
+                    // node's own runs, as they are.
+                    None if special && !runs.is_empty() => Some(self.add_inline_runs(runs, parent)),
+                    None => Some(self.add_marked_text("text", md_text, parent, json!({}))),
+                }
+            }
             Node::InlineGroup { runs, .. } if self.inline_run_items && !runs.is_empty() => {
                 Some(self.add_inline_runs(runs, parent))
             }
@@ -2708,11 +2776,11 @@ impl Builder {
             // `invisible` layer, the item and everything under it.
             // A document read from docling JSON writes back every layer
             // ([`DoclingDocument::layer_items`]), so each item keeps its ref.
-            Node::Furniture {
-                layer: layer @ (ContentLayer::Invisible | ContentLayer::Background),
-                inner,
-            } if self.layer_items
-                || (self.inline_run_items && *layer == ContentLayer::Invisible) =>
+            Node::Furniture { layer, inner }
+                if self.every_layer
+                    || (matches!(layer, ContentLayer::Invisible | ContentLayer::Background)
+                        && (self.layer_items
+                            || (self.inline_run_items && *layer == ContentLayer::Invisible))) =>
             {
                 let mark = (self.texts.len(), self.groups.len());
                 let item = self.add_node(inner, parent)?;
@@ -2992,6 +3060,110 @@ impl Builder {
         self_ref
     }
 
+    /// A node's text as the runs its Markdown markers spell, when a derived
+    /// tree is being written ([`Self::every_layer`]) and the text has any —
+    /// a flat backend's inline formatting is Markdown in its node text, and
+    /// docling's model has it as items: one text item per run with its
+    /// `formatting` and `hyperlink` (#1448).
+    fn markdown_runs(&self, text: &str) -> Option<Vec<crate::InlineRun>> {
+        if !self.every_layer || !text.contains(['*', '`', '[']) {
+            return None;
+        }
+        let runs = crate::doclang::markdown_text_runs(text);
+        runs.iter()
+            .any(|r| r.bold || r.italic || r.code || r.hyperlink.is_some())
+            .then_some(runs)
+    }
+
+    /// `formatting` / `hyperlink` of one run, in docling's field order;
+    /// `always` writes `formatting` for a plain run too, as a run of an
+    /// inline group carries it.
+    fn run_fields(run: &crate::InlineRun, always: bool) -> serde_json::Map<String, Value> {
+        let mut m = serde_json::Map::new();
+        let formatted = run.bold
+            || run.italic
+            || run.underline
+            || run.strike
+            || run.script != crate::Script::Baseline;
+        if always || formatted {
+            m.insert(
+                "formatting".into(),
+                formatting_json(&crate::tree::Formatting {
+                    bold: run.bold,
+                    italic: run.italic,
+                    underline: run.underline,
+                    strikethrough: run.strike,
+                    script: run.script,
+                }),
+            );
+        }
+        if let Some(url) = &run.hyperlink {
+            m.insert("hyperlink".into(), json!(url));
+        }
+        m
+    }
+
+    /// The runs of [`Self::markdown_runs`] as docling writes mixed
+    /// formatting: an `inline` group of one item per run under `parent` —
+    /// a `code` item for a code span, a `text` item otherwise.
+    fn add_run_group(&mut self, runs: &[crate::InlineRun], parent: &str) -> String {
+        let self_ref = format!("#/groups/{}", self.groups.len());
+        self.groups.push(Value::Null);
+        let children: Vec<Value> = runs
+            .iter()
+            .map(|run| {
+                let r = if run.code {
+                    self.add_code(&run.text, None, None, &self_ref)
+                } else {
+                    let fields = Value::Object(Self::run_fields(run, true));
+                    self.add_text("text", &run.text, &self_ref, fields)
+                };
+                ref_value(&r)
+            })
+            .collect();
+        self.groups[group_index(&self_ref)] = json!({
+            "self_ref": self_ref,
+            "parent": { "$ref": parent },
+            "children": children,
+            "content_layer": "body",
+            "name": "group",
+            "label": "inline",
+        });
+        self_ref
+    }
+
+    /// A text item of `label` over a node's Markdown text, as docling has
+    /// it: the item itself when the text is one run (its `formatting` and
+    /// `hyperlink` on the item), else — a paragraph — the inline group of
+    /// its runs, or — a heading, anything with a role of its own — the
+    /// item, empty, over that group.
+    fn add_marked_text(&mut self, label: &str, text: &str, parent: &str, extra: Value) -> String {
+        let Some(runs) = self.markdown_runs(text) else {
+            return self.add_text(label, text, parent, extra);
+        };
+        if let [run] = runs.as_slice() {
+            if run.code && label == "text" {
+                return self.add_code(&run.text, None, None, parent);
+            }
+            if !run.code {
+                let mut fields = Self::run_fields(run, false);
+                if let Value::Object(extra) = extra {
+                    fields.extend(extra);
+                }
+                return self.add_text(label, &run.text, parent, Value::Object(fields));
+            }
+        }
+        if label == "text" {
+            return self.add_run_group(&runs, parent);
+        }
+        let item = self.add_text(label, "", parent, extra);
+        let group = self.add_run_group(&runs, &item);
+        if let Some(obj) = self.item_mut(&item).and_then(Value::as_object_mut) {
+            obj.insert("children".into(), json!([{ "$ref": group }]));
+        }
+        item
+    }
+
     /// Move an already-emitted item onto a content layer. Notes are single
     /// text items today; a deeper notes subtree would need its children moved
     /// too, and no backend builds one.
@@ -3269,6 +3441,23 @@ impl Builder {
                 (raw.clone(), raw, *ordered, marker)
             }
         };
+        // A derived tree's item (#1448): its Markdown runs as docling has
+        // them — one run on the item itself, several in an inline group
+        // under an empty item.
+        let runs = match split {
+            None => self.markdown_runs(text),
+            Some(_) => None,
+        };
+        let lone = runs
+            .as_deref()
+            .and_then(|r| <&[_; 1]>::try_from(r).ok())
+            .map(|[run]| run)
+            .filter(|run| !run.code);
+        let (orig, raw) = match (&runs, lone) {
+            (_, Some(run)) => (unescape_text(&run.text), unescape_text(&run.text)),
+            (Some(_), None) => (String::new(), String::new()),
+            (None, _) => (orig, raw),
+        };
         let prov = self.take_prov(orig.chars().count());
         let mut item = json!({
             "self_ref": self_ref,
@@ -3280,6 +3469,9 @@ impl Builder {
             "orig": orig,
             "text": raw,
         });
+        if let Some(run) = lone {
+            merge(&mut item, Value::Object(Self::run_fields(run, false)));
+        }
         // A page pipeline's linked item (#1388): docling's `hyperlink`,
         // between `text` and `enumerated` as its field order has it. Only
         // there — another backend's `href` is DocLang's alone, its JSON
@@ -3290,6 +3482,12 @@ impl Builder {
         item["enumerated"] = json!(enumerated);
         item["marker"] = json!(marker);
         self.texts.push(Item::json(item));
+        if let (Some(runs), None) = (&runs, lone) {
+            let group = self.add_run_group(runs, &self_ref);
+            if let Some(obj) = self.item_mut(&self_ref).and_then(Value::as_object_mut) {
+                obj.insert("children".into(), json!([{ "$ref": group }]));
+            }
+        }
         self_ref
     }
 
@@ -3329,6 +3527,9 @@ impl Builder {
         let mut data = table_data_with(t, raw);
         if !raw {
             self.add_cell_pictures(t, &self_ref, &mut data, &mut children);
+            if self.every_layer {
+                self.add_cell_runs(t, &self_ref, &mut data, &mut children);
+            }
         }
         let item = json!({
             "self_ref": self_ref,
@@ -3439,6 +3640,65 @@ impl Builder {
         }
     }
 
+    /// A derived tree's cells (#1448), in the shape docling's DOCX backend
+    /// gives a rich one: a cell holding blocks (a list, several paragraphs)
+    /// or any formatted, linked or code run is a `RichTableCell` over a
+    /// `rich_cell_group_<table>_<col>_<row>` group with its items, its
+    /// `text` the plain text. The flat JSON has all of these as Markdown in
+    /// the cell text. One step past docling: its DOCX backend drops the
+    /// formatting of a cell that is a single run (`word_tables.docx`'s bold
+    /// header cells are `Header 0.0`, plain) — a tree derived from nodes
+    /// that say `**Header 0.0**` keeps it, as the nodes' own DocLang does.
+    /// Only on a rectangular grid, where a cell's position names its source
+    /// text.
+    fn add_cell_runs(
+        &mut self,
+        t: &Table,
+        self_ref: &str,
+        data: &mut TableData,
+        children: &mut Vec<Value>,
+    ) {
+        if t.rows.iter().any(|r| r.len() != data.num_cols) {
+            return;
+        }
+        for i in 0..data.cells.len() {
+            if data.cells[i].cell_ref.is_some() {
+                continue;
+            }
+            let (r, c) = (data.cells[i].start_row, data.cells[i].start_col);
+            let Some(md) = t.rows.get(r).and_then(|row| row.get(c)) else {
+                continue;
+            };
+            let name = format!("rich_cell_group_{}_{c}_{r}", self.tables.len() + 1);
+            let blocks = t
+                .cell_blocks
+                .as_ref()
+                .and_then(|b| b.get(r)?.get(c))
+                .filter(|b| b.len() > 1 || !matches!(b.as_slice(), [] | [Node::Paragraph { .. }]));
+            let md = crate::markdown::strip_hard_breaks(md);
+            let runs = self.markdown_runs(&md);
+            if let Some(runs) = &runs {
+                let plain: String = runs.iter().map(|r| unescape_text(&r.text)).collect();
+                data.cells[i].text = plain.into();
+            }
+            let group = match (blocks, &runs) {
+                (Some(blocks), _) => {
+                    self.add_group("unspecified", Some(&name), None, blocks, self_ref)
+                }
+                (None, Some(_)) => {
+                    let paragraph = [Node::Paragraph {
+                        text: md.to_string(),
+                    }];
+                    self.add_group("unspecified", Some(&name), None, &paragraph, self_ref)
+                }
+                _ => continue,
+            };
+            let group = ref_value(group);
+            children.push(group.clone());
+            data.cells[i].cell_ref = Some(Box::new(group));
+        }
+    }
+
     /// Add a picture's or table's caption text item where `choice` says it
     /// hangs (#390), returning the `captions` entry for the item and the
     /// item's own `children` (the caption, when it is the item's child).
@@ -3467,7 +3727,7 @@ impl Builder {
         if self.cur_page > 0 && location.is_some() {
             self.pending_loc = location;
         }
-        let cap_ref = ref_value(self.add_text("caption", text, cap_parent, extra));
+        let cap_ref = ref_value(self.add_marked_text("caption", text, cap_parent, extra));
         match choice {
             CaptionParent::Item => return (vec![cap_ref.clone()], vec![cap_ref]),
             // Created ahead of the item, so it precedes the item in the
@@ -3856,6 +4116,79 @@ fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
 /// A `{"$ref": r}` reference object.
 fn ref_value(r: impl Into<String>) -> Value {
     object([("$ref", Value::String(r.into()))])
+}
+
+/// An inline group's runs for a derived tree (#1448), when some run
+/// carries what its Markdown text does not show — underline, a sub- or
+/// superscript, a strike. The Markdown has the spaces between the runs,
+/// the code spans and the links; the node's `runs` (trimmed) have those
+/// formats. So the Markdown's runs are the base, and each such node run is
+/// found in their text, in order, and its format laid over the characters
+/// it covers. `None` when no run needs it, or one is not found.
+fn overlaid_runs(md_text: &str, runs: &[crate::InlineRun]) -> Option<Vec<crate::InlineRun>> {
+    use crate::Script;
+    let special = |r: &crate::InlineRun| r.underline || r.strike || r.script != Script::Baseline;
+    if !runs.iter().any(special) {
+        return None;
+    }
+    // One entry per character of the base text, with the run it is of.
+    let base = crate::doclang::markdown_text_runs(md_text);
+    let mut chars: Vec<(char, crate::InlineRun)> = Vec::new();
+    for run in &base {
+        let style = crate::InlineRun {
+            text: String::new(),
+            ..run.clone()
+        };
+        chars.extend(unescape_text(&run.text).chars().map(|c| (c, style.clone())));
+    }
+    let mut cursor = 0;
+    for run in runs {
+        let want: Vec<char> = run.text.chars().collect();
+        if want.is_empty() {
+            continue;
+        }
+        let at = (cursor..=chars.len().checked_sub(want.len())?).find(|&i| {
+            chars[i..i + want.len()]
+                .iter()
+                .map(|c| c.0)
+                .eq(want.iter().copied())
+        })?;
+        if special(run) {
+            for (_, style) in &mut chars[at..at + want.len()] {
+                style.underline = run.underline;
+                style.strike = run.strike;
+                style.script = run.script;
+            }
+        }
+        cursor = at + want.len();
+    }
+    // Back into runs: a stretch of one style, in the stored escaping.
+    let mut out: Vec<crate::InlineRun> = Vec::new();
+    for (c, style) in chars {
+        let mut buf = [0u8; 4];
+        let piece: &str = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '_' => "\\_",
+            c => c.encode_utf8(&mut buf),
+        };
+        match out.last_mut() {
+            Some(last)
+                if crate::InlineRun {
+                    text: String::new(),
+                    ..last.clone()
+                } == style =>
+            {
+                last.text.push_str(piece);
+            }
+            _ => out.push(crate::InlineRun {
+                text: piece.to_string(),
+                ..style
+            }),
+        }
+    }
+    Some(out)
 }
 
 /// A flat table cell's text as the JSON writes it — the Markdown escaping
