@@ -184,6 +184,10 @@ name = "register_backend"
 path = "examples/register_backend.rs"
 test = true
 
+# `required-features` (#1428): a target that cannot build or pass without a
+# feature names it, so `cargo test --no-default-features` skips it instead of
+# failing to compile. `suite` builds in every configuration — its modules and
+# tests carry their own `cfg`s.
 [[test]]
 name = "suite"
 path = "tests/suite/main.rs"
@@ -199,18 +203,26 @@ path = "tests/no_ocr.rs"
 [[test]]
 name = "pages"
 path = "tests/pages.rs"
+# The page window, OCR modes and streaming of the PDF pipeline.
+required-features = ["pdf"]
 
 [[test]]
 name = "picture_description"
 path = "tests/picture_description.rs"
+# `docling::vlm`.
+required-features = ["vlm"]
 
 [[test]]
 name = "textline_orientation_no_model"
 path = "tests/textline_orientation_no_model.rs"
+# `docling::Pipeline`.
+required-features = ["pdf"]
 
 [[test]]
 name = "ocr_unavailable"
 path = "tests/ocr_unavailable.rs"
+# `WarmPipeline`.
+required-features = ["pdf"]
 
 [[test]]
 name = "youtube"
@@ -219,6 +231,9 @@ path = "tests/youtube.rs"
 [[test]]
 name = "regression"
 path = "tests/regression.rs"
+# Every format's expected output: the streaming API (`pdf`) and docling's
+# JSON field order (`preserve-order`).
+required-features = ["pdf", "preserve-order"]
 
 [dev-dependencies]
 # Builds the crafted OLE2 containers of the `.xls` DoS regression tests

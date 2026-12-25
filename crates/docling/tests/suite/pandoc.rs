@@ -121,6 +121,7 @@ fn native(bin: &str, json: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(feature = "preserve-order")] // field-order assertions (#970)
 #[test]
 fn pandoc_output_matches_the_stored_references() {
     let regen = std::env::var_os("DOCLING_RS_REGEN").is_some();
@@ -276,6 +277,7 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
 /// counting them), and citation-looking text in a code span or block stays
 /// literal. With a `pandoc` binary, `--citeproc` resolves the citations
 /// against a synthetic bibliography.
+#[cfg(feature = "preserve-order")] // field-order assertions (#970)
 #[test]
 fn markdown_frontmatter_and_citations_reach_the_ast() {
     const MD: &str = "---\ntitle: Synthetic citation example\nauthor:\n  - Ada Example\n  - Lin Example\ndate: 2026-01-15\nlang: en-US\n---\n\nPrior work supports this claim [@doe2024].\nTwo sources support this one [@doe2024; @roe2025].\n\nInline code: `[@not-a-citation]`\n\n```\n[@in-block]\n```\n";

@@ -17,6 +17,7 @@ fn pdf_source() -> SourceDocument {
     SourceDocument::from_file(&path).expect("multi-page PDF fixture")
 }
 
+#[cfg(feature = "pdf")] // the page pipeline; the `pdf-text` path differs (#1428)
 #[test]
 fn a_spent_budget_is_a_partial_success_with_a_timeout_error() {
     let result = DocumentConverter::new()
@@ -38,6 +39,7 @@ fn a_spent_budget_is_a_partial_success_with_a_timeout_error() {
     assert!(result.document.nodes().is_empty());
 }
 
+#[cfg(any(feature = "pdf", feature = "pdf-text"))] // converts a PDF (#1428)
 #[test]
 fn an_ample_budget_converts_the_whole_document() {
     let whole = DocumentConverter::new()
@@ -58,6 +60,7 @@ fn an_ample_budget_converts_the_whole_document() {
 /// The streaming conversion emits the pages that fit and ends with
 /// `ConversionError::Timeout` as its last item — the chunk stream's spelling
 /// of a partial success.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn a_streaming_conversion_ends_with_the_timeout_item() {
     let stream = DocumentConverter::new()
@@ -97,6 +100,7 @@ fn declarative_formats_ignore_the_budget() {
 /// the next page boundary — checked where the budget is — and the
 /// conversion fails with `PdfError::Cancelled` instead of assembling a
 /// document nobody waits for. Text-layer path: no models.
+#[cfg(feature = "pdf")] // a warm `Pipeline` (#1428)
 mod cancel {
     use super::pdf_source;
     use docling::{CancelToken, PageProgress, PdfError, Pipeline};

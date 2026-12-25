@@ -201,6 +201,7 @@ fn a_failing_backend_is_not_retried_as_a_built_in_format() {
 /// The backend's document gets the converter's post-processing — here the
 /// PII redaction pass — and the streaming path converts a claimed PDF
 /// through the backend, not the page pipeline.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn backend_documents_get_the_usual_post_processing_and_streaming() {
     struct Email;

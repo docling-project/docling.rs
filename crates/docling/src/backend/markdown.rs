@@ -2887,7 +2887,14 @@ mod tests {
         );
         let pandoc = doc.export_to_pandoc_json();
         assert!(pandoc.contains(r#"{"t":"InlineMath"},"H_2O"]"#), "{pandoc}");
-        assert!(pandoc.contains(r#""t":"Str","c":"($158""#), "{pandoc}");
+        // An object's keys are in Pandoc's order only with `preserve-order`
+        // (#970); without it they are sorted.
+        let str_158 = if cfg!(feature = "preserve-order") {
+            r#""t":"Str","c":"($158""#
+        } else {
+            r#""c":"($158","t":"Str""#
+        };
+        assert!(pandoc.contains(str_158), "{pandoc}");
     }
 
     /// The JSON's text items as `(label, text)` and its group labels.
