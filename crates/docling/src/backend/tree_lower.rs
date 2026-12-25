@@ -155,6 +155,48 @@ pub(super) fn nodes_paged(
     flavor: Flavor,
     pages: &[(usize, f32, f32)],
 ) -> Option<Vec<Node>> {
+    lower(tree, flavor, pages, None)
+}
+
+/// [`nodes_paged`] in pieces (#1448): the nodes are handed to `sink` as the
+/// walk produces them — a few dozen at a time, in order, their
+/// concatenation the list [`nodes_paged`] returns — so that a writer can
+/// read a document's nodes without the whole list ever existing. `false`,
+/// with nothing handed over, for a tree [`reads`] says the walk does not
+/// read; a caller checks that first.
+///
+/// A piece ends only where the walk will not come back to what it has
+/// written: never inside a list group or a track, whose nodes are settled
+/// when the group closes.
+pub(super) fn stream(
+    tree: &ItemTree,
+    flavor: Flavor,
+    pages: &[(usize, f32, f32)],
+    piece: usize,
+    sink: &mut dyn FnMut(Vec<Node>),
+) -> bool {
+    if !reads(tree, flavor) {
+        return false;
+    }
+    // `reads` said yes, so the walk goes through: what it has not handed
+    // over when it ends is the last piece.
+    let rest = lower(tree, flavor, pages, Some((piece.max(1), &mut *sink)));
+    debug_assert!(
+        rest.is_some(),
+        "the walk gave up on a tree `reads` accepted"
+    );
+    if let Some(rest) = rest.filter(|r| !r.is_empty()) {
+        sink(rest);
+    }
+    true
+}
+
+fn lower(
+    tree: &ItemTree,
+    flavor: Flavor,
+    pages: &[(usize, f32, f32)],
+    sink: Option<(usize, &mut dyn FnMut(Vec<Node>))>,
+) -> Option<Vec<Node>> {
     if tree.body.iter().any(|&id| id >= tree.items.len()) {
         return None;
     }
@@ -238,10 +280,15 @@ pub(super) fn nodes_paged(
         },
         nodes: Vec::new(),
         unreadable: false,
+        piece: sink.as_ref().map_or(usize::MAX, |s| s.0),
+        sink: sink.map(|s| s.1),
+        hold: 0,
+        last_list_level: None,
     };
     for &id in &tree.body {
         if !tree.items[id].deleted {
             walk.walk(id, 0);
+            walk.flush();
         }
     }
     // A page no body item sits on (a blank page, a furniture-only one) is
@@ -743,7 +790,7 @@ struct Cell {
     formula: bool,
 }
 
-struct Lowering<'a> {
+struct Lowering<'a, 's> {
     tree: &'a ItemTree,
     flavor: Flavor,
     /// The captions a picture, table or code item lists: rendered with it,
@@ -773,9 +820,19 @@ struct Lowering<'a> {
     nodes: Vec<Node>,
     /// Something the up-front check could not rule out turned up.
     unreadable: bool,
+    /// Streaming ([`stream`]): where finished nodes go, and how many make
+    /// a piece worth handing over. `None` builds the whole list.
+    sink: Option<&'s mut (dyn FnMut(Vec<Node>) + 's)>,
+    piece: usize,
+    /// Scopes open around the walk that come back to nodes they wrote (a
+    /// list group, a track): nothing is handed over inside one.
+    hold: usize,
+    /// The level of the list item the last piece handed over ended on —
+    /// what `nodes.last()` would say had the piece stayed.
+    last_list_level: Option<u8>,
 }
 
-impl<'a> Lowering<'a> {
+impl<'a, 's> Lowering<'a, 's> {
     fn children(&self, id: usize) -> impl Iterator<Item = usize> + 'a {
         let tree = self.tree;
         tree.items[id]
@@ -790,6 +847,34 @@ impl<'a> Lowering<'a> {
             TreeKind::Text { label, .. } | TreeKind::Group { label, .. } => label,
             TreeKind::Code { .. } => "code",
             _ => "",
+        }
+    }
+
+    /// Hand the nodes written so far to the sink, when streaming, outside
+    /// any scope that still owns them, and when there are enough.
+    fn flush(&mut self) {
+        if self.hold > 0 || self.nodes.len() < self.piece {
+            return;
+        }
+        let Some(sink) = self.sink.as_mut() else {
+            return;
+        };
+        if let Some(last) = self.nodes.last() {
+            self.last_list_level = match last {
+                Node::ListItem { level, .. } => Some(*level),
+                _ => None,
+            };
+        }
+        sink(std::mem::take(&mut self.nodes));
+    }
+
+    /// The level of the list item the node list ends on, the pieces
+    /// already handed over counted in.
+    fn ends_on_list_item(&self) -> Option<u8> {
+        match self.nodes.last() {
+            Some(Node::ListItem { level, .. }) => Some(*level),
+            Some(_) => None,
+            None => self.last_list_level,
         }
     }
 
@@ -955,12 +1040,15 @@ impl<'a> Lowering<'a> {
                 // children are body content.
                 for c in self.children(id) {
                     self.walk(c, level);
+                    self.flush();
                 }
             }
             TreeKind::Group { label, .. } => match label.as_str() {
                 "list" | "ordered_list" => {
                     self.list_depth += 1;
+                    self.hold += 1;
                     self.list_group(id, level);
+                    self.hold -= 1;
                     self.list_depth -= 1;
                     self.move_to_layer(start, layer);
                     if self.list_depth == 0 {
@@ -1009,6 +1097,7 @@ impl<'a> Lowering<'a> {
                     self.breaks.open();
                     for c in self.children(id) {
                         self.walk(c, level);
+                        self.flush();
                     }
                     self.breaks.close(&mut self.nodes);
                 }
@@ -1105,9 +1194,11 @@ impl<'a> Lowering<'a> {
                 // one track node so the JSON export writes the track back.
                 let prov = self.open_prov(id);
                 let at = self.nodes.len();
+                self.hold += 1;
                 for c in self.children(id) {
                     self.walk(c, level);
                 }
+                self.hold -= 1;
                 let children = self.nodes.split_off(at);
                 // A backend's own track keeps its cover and its media, as
                 // its flat walk had them; the reader reads the cues alone.
@@ -1128,7 +1219,7 @@ impl<'a> Lowering<'a> {
     /// box rounded to two decimals and clamped to its page (docling-core's
     /// `_clamp_provenance_bboxes_to_pages`); one with a non-finite
     /// coordinate — `null` in the JSON — does not read as an entry.
-    fn provs(&self, id: usize) -> impl Iterator<Item = Option<Prov>> + '_ {
+    fn provs(&self, id: usize) -> impl Iterator<Item = Option<Prov>> + use<'_, 'a, 's> {
         let item = &self.tree.items[id];
         let r2 = |v: f64| (v * 100.0).round() / 100.0;
         item.prov.iter().chain(&item.more_prov).map(move |p| {
@@ -1172,7 +1263,7 @@ impl<'a> Lowering<'a> {
         let Some(&(width, height)) = self.pages.sizes.get(&page_no) else {
             return false;
         };
-        if list_item && matches!(self.nodes.last(), Some(Node::ListItem { .. })) {
+        if list_item && self.ends_on_list_item().is_some() {
             return false;
         }
         // docling-core's `_iterate_items` yields a page break between two
@@ -2038,8 +2129,7 @@ impl<'a> Lowering<'a> {
             // either way, so its page and box are kept. The first item of
             // a nested list stays held back — a marker between it and its
             // parent item would cut the nesting.
-            let continues = !first
-                || matches!(self.nodes.last(), Some(Node::ListItem { level: l, .. }) if *l < level);
+            let continues = !first || self.ends_on_list_item().is_some_and(|l| l < level);
             let location = match self.prov_of(c) {
                 Some(p) if self.enter_page(p.page_no, continues) => self.grid_location(&p),
                 _ => None,
@@ -2226,7 +2316,7 @@ impl<'a> Lowering<'a> {
 
     /// A walk of its own over the same tree: a rich cell's content is read
     /// apart from the body's.
-    fn sub(&self) -> Lowering<'a> {
+    fn sub(&self) -> Lowering<'a, 'static> {
         Lowering {
             tree: self.tree,
             flavor: self.flavor,
@@ -2244,6 +2334,10 @@ impl<'a> Lowering<'a> {
             escape: self.escape,
             nodes: Vec::new(),
             unreadable: false,
+            sink: None,
+            piece: usize::MAX,
+            hold: 0,
+            last_list_level: None,
         }
     }
 
@@ -2499,7 +2593,7 @@ impl<'a> Lowering<'a> {
             Picture(usize),
         }
         fn collect<'a>(
-            w: &Lowering<'a>,
+            w: &Lowering<'a, '_>,
             id: usize,
             depth: usize,
             segs: &mut Vec<Seg<'a>>,

@@ -392,6 +392,15 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `NodeStore::lower_now` puts it back (the Markdown formatting fallback,
   `fallback::with_fallback`; anything new the lowering reads the same
   way).
+  The writers do not ask for the list either (#1448): the lowering hands
+  nodes over in pieces (`tree_lower::stream` — a piece ends only where the
+  walk will not come back, never inside a list group or a track), and
+  Markdown, text, LaTeX, Typst, the chunkers and the Markdown stream read
+  them a run at a time (`DoclingDocument::for_each_node_run`, whose
+  `same_block` keeps a list and a picture's follower in one run). A writer
+  that looks ahead across nodes in a new way needs that rule taught;
+  `tree_parity.rs::an_export_from_owed_nodes_is_the_export_from_the_list`
+  holds every writer to the list at one node a piece.
   `ItemTree::flavor` says what the nodes keep beyond docling's model:
   `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
   `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to

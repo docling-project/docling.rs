@@ -1814,11 +1814,18 @@ impl DocumentConverter {
                 if doc.metadata_output.front_matter() {
                     streamer = streamer.with_metadata(&doc.metadata);
                 }
-                for chunk in [streamer.push(doc.nodes(), &doc.links), streamer.finish()] {
+                // A run of nodes at a time (#1448): nodes owed to the
+                // document's tree are streamed as they are lowered.
+                let mut links: &[(String, String)] = &doc.links;
+                let emit = |chunk: String| {
                     if !chunk.is_empty() {
                         callback.call(Ok(Some(chunk)), ThreadsafeFunctionCallMode::NonBlocking);
                     }
-                }
+                };
+                doc.for_each_node_run(&mut |run| {
+                    emit(streamer.push(run, std::mem::take(&mut links)));
+                });
+                emit(streamer.finish());
                 // End-of-stream sentinel.
                 callback.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
                 return;

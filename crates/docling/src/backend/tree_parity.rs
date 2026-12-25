@@ -336,3 +336,283 @@ fn the_tree_walk_lowers_to_what_the_json_reader_reads() {
         results.len()
     );
 }
+
+/// #1448: the lowering handed over in pieces ([`super::tree_lower::stream`])
+/// is the lowering — every tree-bearing fixture, a piece per node (the
+/// smallest the walk will cut), against the list built whole.
+#[test]
+fn the_lowering_in_pieces_is_the_lowering() {
+    let mut checked = 0;
+    let mut pieces_total = 0;
+    for (key, path) in fixtures() {
+        let Ok(source) = SourceDocument::from_file(&path) else {
+            continue;
+        };
+        if matches!(
+            source.format,
+            InputFormat::Pdf
+                | InputFormat::Image
+                | InputFormat::Audio
+                | InputFormat::Video
+                | InputFormat::MetsGbs
+                | InputFormat::Djvu
+        ) {
+            continue;
+        }
+        let Ok(result) = DocumentConverter::new()
+            .keep_picture_images(false)
+            .convert(source)
+        else {
+            continue;
+        };
+        let doc = result.document;
+        let Some(tree) = doc.tree.as_ref() else {
+            continue;
+        };
+        let pages = super::lower::pages_of(doc.page_marker_nodes());
+        let Some(whole) = super::tree_lower::nodes_paged(tree, tree.flavor, &pages) else {
+            continue;
+        };
+        let mut joined = Vec::new();
+        let mut pieces = 0;
+        let read = super::tree_lower::stream(tree, tree.flavor, &pages, 1, &mut |piece| {
+            assert!(!piece.is_empty(), "{key}: an empty piece");
+            pieces += 1;
+            joined.extend(piece);
+        });
+        assert!(
+            read,
+            "{key}: the walk reads the tree whole but not in pieces"
+        );
+        assert!(joined == whole, "{key}: the pieces are not the lowering");
+        checked += 1;
+        pieces_total += pieces;
+    }
+    assert!(checked > 250, "only {checked} fixtures checked");
+    assert!(
+        pieces_total > checked * 3,
+        "{pieces_total} pieces over {checked} fixtures: the walk hardly cuts"
+    );
+}
+
+/// One node-reading export of `doc`, by name ([`exports`]' names).
+fn export(doc: &DoclingDocument, name: &str) -> String {
+    match name {
+        "md" => doc.export_to_markdown(),
+        "strict" => doc.export_to_markdown_with(true),
+        "layers" => {
+            let all_layers = docling_core::MarkdownExportOptions {
+                layers: docling_core::ContentLayers::ALL,
+                traverse_pictures: true,
+                ..Default::default()
+            };
+            doc.export_to_markdown_with_options(&all_layers).0
+        }
+        "text" => doc.export_to_text(),
+        "tex" => doc.export_to_latex(),
+        "typst" => doc.export_to_typst(),
+        "chunks" => docling_core::chunker::HierarchicalChunker
+            .chunk(doc)
+            .iter()
+            .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
+            .collect(),
+        other => unreachable!("no export named {other}"),
+    }
+}
+
+/// The exports that read the nodes a run at a time, as they are lowered
+/// (#1448): written from a document that owes its nodes, they leave it
+/// owing them.
+const STREAMED: &[&str] = &["md", "strict", "layers", "text", "tex", "typst", "chunks"];
+
+/// #1448: an export written from a document that still owes its nodes —
+/// read a run at a time, the list never built — is the export written from
+/// the list; and the exports in [`STREAMED`] do not build it.
+#[test]
+fn an_export_from_owed_nodes_is_the_export_from_the_list() {
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (key, path) in fixtures() {
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(source) = SourceDocument::from_file(&path) else {
+            continue;
+        };
+        if matches!(
+            source.format,
+            InputFormat::Pdf
+                | InputFormat::Image
+                | InputFormat::Audio
+                | InputFormat::Video
+                | InputFormat::MetsGbs
+                | InputFormat::Djvu
+        ) {
+            continue;
+        }
+        let Ok(result) = DocumentConverter::new()
+            .keep_picture_images(false)
+            .convert(source)
+        else {
+            continue;
+        };
+        let owed = result.document;
+        if owed.tree.is_none() || !owed.nodes_deferred() {
+            continue;
+        }
+        let built = owed.clone();
+        let _ = built.nodes();
+        for name in ["md", "strict", "layers", "text", "tex", "typst", "chunks"] {
+            let from_list = export(&built, name);
+            // A piece per node cuts wherever the walk can cut; the size a
+            // conversion uses cuts where it will.
+            for piece in [1, 7, 64] {
+                let doc = owed.clone();
+                let from_owed = super::lower::with_piece(piece, || export(&doc, name));
+                if STREAMED.contains(&name) && !doc.nodes_deferred() {
+                    failures.push(format!("{key}\t{name}\tbuilt the list"));
+                }
+                if from_owed != from_list {
+                    failures.push(format!("{key}\t{name}\tdiffers at {piece} a piece"));
+                }
+            }
+        }
+        checked += 1;
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        only.is_some() || checked > 250,
+        "only {checked} fixtures checked"
+    );
+}
+
+/// #1448: the Markdown stream of a document — a chunk per run of nodes as
+/// its tree is lowered — put together is its Markdown, in the default mode
+/// and in strict, on every fixture that converts without the models.
+#[test]
+fn the_markdown_stream_is_the_markdown() {
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (key, path) in fixtures() {
+        for strict in [false, true] {
+            let Ok(source) = SourceDocument::from_file(&path) else {
+                continue;
+            };
+            if matches!(
+                source.format,
+                InputFormat::Pdf
+                    | InputFormat::Image
+                    | InputFormat::Audio
+                    | InputFormat::Video
+                    | InputFormat::MetsGbs
+                    | InputFormat::Djvu
+            ) {
+                continue;
+            }
+            let converter = DocumentConverter::new().strict(strict);
+            let Ok(result) = converter.convert(source.clone()) else {
+                continue;
+            };
+            let markdown = result.document.export_to_markdown();
+            let streamed: Result<String, _> = super::lower::with_piece(1, || {
+                converter
+                    .convert_streaming(source)
+                    .map(|stream| stream.collect::<Result<Vec<String>, _>>())
+            })
+            .and_then(|chunks| chunks)
+            .map(|chunks| chunks.concat());
+            match streamed {
+                Ok(streamed) if streamed == markdown => checked += 1,
+                Ok(_) => failures.push(format!("{key} (strict {strict}): the stream differs")),
+                Err(e) => failures.push(format!("{key} (strict {strict}): {e}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(checked > 800, "only {checked} streams checked");
+}
+
+/// #1448, a measurement: for every fixture **without** an item tree, the
+/// exports of its nodes against the exports of the nodes its own JSON
+/// reads back to — what giving the backend a tree (its JSON's) and
+/// lowering it would change. `TREELESS_DUMP=<dir>` writes what differs.
+#[test]
+#[ignore = "a measurement, run by hand: --ignored --nocapture"]
+fn treeless_fixtures_against_their_json() {
+    let dump = std::env::var_os("TREELESS_DUMP").map(PathBuf::from);
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut by_format: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut lines = Vec::new();
+    for (key, path) in fixtures() {
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(source) = SourceDocument::from_file(&path) else {
+            continue;
+        };
+        if matches!(
+            source.format,
+            InputFormat::Pdf
+                | InputFormat::Image
+                | InputFormat::Audio
+                | InputFormat::Video
+                | InputFormat::MetsGbs
+                | InputFormat::Djvu
+        ) {
+            continue;
+        }
+        let Ok(result) = DocumentConverter::new()
+            .keep_picture_images(false)
+            .convert(source)
+        else {
+            continue;
+        };
+        let doc = result.document;
+        if doc.tree.is_some() {
+            continue;
+        }
+        let before = exports(&doc);
+        let json = doc.export_to_json_value();
+        let Ok(read) = super::docling_json::read_document(json, &doc.name, None) else {
+            lines.push(format!("{key}\tUNREADABLE"));
+            continue;
+        };
+        let mut back = doc.clone();
+        back.set_nodes(read.into_nodes());
+        let after = exports(&back);
+        let differ: Vec<&str> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|(a, _)| a.0)
+            .collect();
+        let format = key.split('/').next().unwrap_or("").to_string();
+        let slot = by_format.entry(format).or_default();
+        slot.0 += 1;
+        if !differ.is_empty() {
+            slot.1 += 1;
+            lines.push(format!("{key}\t{}", differ.join(",")));
+            if let Some(dir) = &dump {
+                std::fs::create_dir_all(dir).unwrap();
+                let stem = key.replace('/', "__");
+                for ((name, a), (_, b)) in before.iter().zip(&after) {
+                    if a != b {
+                        std::fs::write(dir.join(format!("{stem}.{name}.nodes")), a).unwrap();
+                        std::fs::write(dir.join(format!("{stem}.{name}.json")), b).unwrap();
+                    }
+                }
+            }
+        }
+    }
+    for line in &lines {
+        println!("DIFF {line}");
+    }
+    let (total, differing) = by_format
+        .values()
+        .fold((0, 0), |acc, v| (acc.0 + v.0, acc.1 + v.1));
+    for (format, (n, d)) in &by_format {
+        println!("FORMAT {format}: {d} of {n} differ");
+    }
+    println!("TOTAL {differing} of {total} treeless fixtures differ");
+}

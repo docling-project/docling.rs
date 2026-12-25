@@ -104,8 +104,38 @@ pub(crate) fn lower_tree(doc: &mut DoclingDocument, flavor: docling_core::tree::
 
 /// The lowering a document owes its nodes to: its tree's, in the tree's
 /// flavor, over the page list the backend left.
-fn owed(tree: &docling_core::tree::ItemTree, pages: &[Node]) -> Vec<Node> {
-    lowered(tree, tree.flavor, &pages_of(pages))
+fn owed(tree: &docling_core::tree::ItemTree, pages: &[Node], sink: &mut dyn FnMut(Vec<Node>)) {
+    let pages = pages_of(pages);
+    // In pieces (#1448), so that a writer reading them never holds the
+    // whole list; a tree the walk does not read goes through its JSON,
+    // whole.
+    #[cfg(test)]
+    let piece = PIECE_IN_TESTS.with(std::cell::Cell::get).unwrap_or(PIECE);
+    #[cfg(not(test))]
+    let piece = PIECE;
+    if !super::tree_lower::stream(tree, tree.flavor, &pages, piece, sink) {
+        sink(lowered(tree, tree.flavor, &pages));
+    }
+}
+
+/// How many nodes the lowering hands over at a time: enough that the
+/// hand-over costs nothing, few enough that a piece is a few kilobytes.
+const PIECE: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's piece size: one node a piece cuts at every place the walk
+    /// can cut, which the fixtures' few dozen nodes otherwise never reach.
+    static PIECE_IN_TESTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with the owed lowering handing over `piece` nodes at a time.
+#[cfg(test)]
+pub(crate) fn with_piece<T>(piece: usize, f: impl FnOnce() -> T) -> T {
+    PIECE_IN_TESTS.with(|p| p.set(Some(piece)));
+    let out = f();
+    PIECE_IN_TESTS.with(|p| p.set(None));
+    out
 }
 
 /// The pages a document's flat nodes mark ([`Node::PageInfo`]), in order:
@@ -158,8 +188,9 @@ mod tests {
 
     /// #1426: a conversion that built a tree owes its nodes. The tree's
     /// exports — JSON, HTML, Pandoc, DocLang — are written without lowering
-    /// them; the first export that reads nodes lowers them, once, to what
-    /// an eager lowering gives.
+    /// them, and (#1448) the writers that read nodes read them as they are
+    /// lowered; asking for the list lowers it, once, to what an eager
+    /// lowering gives.
     #[test]
     fn a_tree_backed_document_owes_its_nodes_until_an_export_reads_them() {
         let html = "<html><body><h1>T</h1><p>a <b>b</b> c</p><ul><li>one</li></ul>\
@@ -189,9 +220,18 @@ mod tests {
                 doc.nodes_deferred(),
                 "{name}: an export of the tree lowered the nodes"
             );
+            // The writers that read nodes read them a run at a time, as
+            // they are lowered (#1448): the list is still not built.
             let markdown = doc.export_to_markdown();
-            assert!(!doc.nodes_deferred(), "{name}");
+            let _ = doc.export_to_latex();
+            let _ = doc.export_to_typst();
+            let _ = doc.export_to_text();
+            assert!(doc.nodes_deferred(), "{name}: a writer built the node list");
             assert!(markdown.contains('T'), "{name}: {markdown}");
+            // Asking for the list builds it.
+            let _ = doc.nodes();
+            assert!(!doc.nodes_deferred(), "{name}");
+            assert_eq!(doc.export_to_markdown(), markdown, "{name}");
             // Lowered once: the same list on every read, and the list an
             // eager lowering of the same tree gives.
             // (…with the cells the converter's finishing pass derives for

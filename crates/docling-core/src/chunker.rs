@@ -192,7 +192,9 @@ impl HierarchicalChunker {
             stopped: false,
             sink: &mut sink,
         };
-        w.walk(doc.nodes());
+        // A run at a time (#1448): owed nodes are chunked as they are
+        // lowered.
+        doc.for_each_node_run(&mut |run| w.walk(run));
     }
 }
 

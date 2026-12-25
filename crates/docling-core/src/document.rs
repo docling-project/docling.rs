@@ -3,9 +3,11 @@
 use crate::markdown::{to_markdown, to_markdown_images};
 use crate::ImageMode;
 
-/// Builds a document's flat nodes from its item tree: the tree, and the
-/// page list (the [`Node::PageInfo`] markers the backend left).
-pub type NodeLowering = fn(&crate::tree::ItemTree, &[Node]) -> Vec<Node>;
+/// Builds a document's flat nodes from its item tree: the tree, the page
+/// list (the [`Node::PageInfo`] markers the backend left), and where the
+/// nodes go — handed over in reading order, a piece at a time, so that a
+/// writer can read them without the whole list ever existing (#1448).
+pub type NodeLowering = fn(&crate::tree::ItemTree, &[Node], &mut dyn FnMut(Vec<Node>));
 
 /// A document's flat nodes: held, or owed to the item tree. Opaque — read
 /// and changed through [`DoclingDocument::nodes`] and its siblings.
@@ -32,12 +34,29 @@ impl NodeStore {
     /// The owed nodes, built: the lowering, then what was asked of the
     /// nodes while they were owed.
     fn lower_now(&self, lower: NodeLowering, tree: &crate::tree::ItemTree) -> Vec<Node> {
-        let mut nodes =
-            crate::fallback::with_fallback(self.fallback_marks, || lower(tree, &self.held));
-        if self.derive_cells {
-            derive_cells_in(&mut nodes);
-        }
+        let mut nodes = Vec::new();
+        self.lower_pieces(lower, tree, &mut |piece| nodes.extend(piece));
         nodes
+    }
+
+    /// The owed nodes, a piece at a time: the lowering under the state the
+    /// conversion ran in, each piece finished (its tables' cells) before
+    /// `sink` — which runs under the caller's own state — gets it.
+    fn lower_pieces(
+        &self,
+        lower: NodeLowering,
+        tree: &crate::tree::ItemTree,
+        sink: &mut dyn FnMut(Vec<Node>),
+    ) {
+        let outer = crate::fallback::active();
+        crate::fallback::with_fallback(self.fallback_marks, || {
+            lower(tree, &self.held, &mut |mut piece| {
+                if self.derive_cells {
+                    derive_cells_in(&mut piece);
+                }
+                crate::fallback::with_fallback(outer, || sink(piece));
+            });
+        });
     }
 }
 
@@ -54,6 +73,20 @@ fn tables_in_mut(nodes: &mut [Node]) -> impl Iterator<Item = &mut Table> {
         }
     }
     nodes.iter_mut().filter_map(unwrap_table)
+}
+
+/// Whether a writer reads `next` together with `prev`, so that a run of
+/// nodes must not end between them ([`DoclingDocument::for_each_node_run`]):
+/// the items of a list and the lines glued to them, the empty paragraph a
+/// list absorbs, and the block after a picture (a `mermaid` code item takes
+/// the place of the picture's placeholder, #858).
+fn same_block(prev: &Node, next: &Node) -> bool {
+    let of_a_list = |n: &Node| matches!(n, Node::ListItem { .. } | Node::ListText { .. });
+    let blank = |n: &Node| matches!(n, Node::Paragraph { text } if text.is_empty());
+    of_a_list(next)
+        || (of_a_list(prev) && blank(next))
+        || blank(prev)
+        || matches!(prev, Node::Picture { .. })
 }
 
 /// [`DoclingDocument::derive_table_cells`] over a node list.
@@ -2100,6 +2133,40 @@ impl DoclingDocument {
         match (store.lower, &self.tree) {
             (Some(lower), Some(tree)) => store.lowered.get_or_init(|| store.lower_now(lower, tree)),
             _ => &store.held,
+        }
+    }
+
+    /// The flat nodes in reading order, a run at a time — how a writer
+    /// reads them (#1448). A document that holds its nodes hands them over
+    /// in one run. One that still owes them lowers its tree piece by piece
+    /// and hands each run to `read` as it is finished, so the whole list is
+    /// never in memory; the document goes on owing them.
+    ///
+    /// A run never ends inside something a writer reads as one: a list (a
+    /// run of items and the lines glued to them) or a picture and the
+    /// block after it stay together, so rendering run by run with the same
+    /// state gives what rendering the whole list gives.
+    pub fn for_each_node_run(&self, read: &mut dyn FnMut(&[Node])) {
+        let store = &self.node_store;
+        let (Some(lower), Some(tree), None) = (store.lower, &self.tree, store.lowered.get()) else {
+            read(self.nodes());
+            return;
+        };
+        let mut run: Vec<Node> = Vec::new();
+        store.lower_pieces(lower, tree, &mut |mut piece| {
+            let joins = match (run.last(), piece.first()) {
+                (Some(prev), Some(next)) => same_block(prev, next),
+                _ => true,
+            };
+            if joins {
+                run.append(&mut piece);
+            } else {
+                read(&run);
+                run = piece;
+            }
+        });
+        if !run.is_empty() {
+            read(&run);
         }
     }
 
