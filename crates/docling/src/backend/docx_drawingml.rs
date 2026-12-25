@@ -2339,7 +2339,7 @@ mod tests {
                     }
                     let svg = dir.join(format!("{stem}-{n}.svg"));
                     std::fs::write(&svg, &img.data).unwrap();
-                    #[cfg(feature = "pdf")]
+                    #[cfg(feature = "metafile")]
                     {
                         use resvg::{tiny_skia, usvg};
                         let mut db = usvg::fontdb::Database::new();

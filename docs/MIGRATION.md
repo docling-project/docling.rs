@@ -3613,6 +3613,18 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   renderer, no model) without `ort` / `docling-onnx` in the dependency graph:
   `docling-pdf = { default-features = false, features = ["render"] }`. `ml`
   (the default) implies it. docling has no counterpart.
+- **Streaming and metafile pictures without the `pdf` feature** (#1429) —
+  `convert_streaming` / `convert_streaming_images` /
+  `convert_streaming_with_options` and `MarkdownStream` are in every build of
+  `docling`, where they used to exist only with `pdf`: a
+  `default-features = false` build (the declarative converters, the set that
+  compiles for wasm) streams through the same iterator — buffered, one chunk
+  and the tail, since only the PDF page pipeline emits incrementally; on a
+  target without threads the conversion runs at the stream's first read. The
+  EMF / WMF rasterizer (`metafile.rs`, #536) is the new `metafile` feature
+  (resvg alone), which `pdf` implies: `default-features = false, features =
+  ["metafile"]` keeps those pictures, and without it they are placeholders as
+  before. The default build is unchanged.
 - **`docling-rag`** — documents → chunking → embeddings → vector search,
   with swappable embedders (Ollama/Gemini/local ONNX), stores
   (SQLite+sqlite-vec / PostgreSQL+pgvector), LLM, sources and queues, plus an
