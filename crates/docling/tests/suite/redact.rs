@@ -174,6 +174,7 @@ fn pseudonyms_are_consistent_and_fixed_text_is_literal() {
 
 /// The streaming Markdown of a PDF, concatenated, is the buffered redacted
 /// Markdown byte for byte — the pass runs per page batch with one numbering.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn streaming_matches_buffered_redacted_markdown() {
     if !ml_stack_ready() {
@@ -343,6 +344,7 @@ fn embedded_picture_box_out() {
 /// NER detector is loaded once per process (and found relative to the
 /// working directory), so a test sharing this binary that redacts first
 /// would otherwise decide which half this one sees.
+#[cfg(feature = "ner")] // without it the pass warns "no NER detector" instead (#1428)
 #[test]
 fn ner_redacts_names_or_warns() {
     match std::env::var("DOCLING_RS_REDACT_CHILD").as_deref() {

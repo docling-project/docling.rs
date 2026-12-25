@@ -113,6 +113,7 @@ fn page_images_land_in_the_page_map() {
 /// #896: `keep_picture_images(false)` on a PDF — the buffered document and
 /// the streamed Markdown alike lose the pictures' bytes, the picture items
 /// stay; both keep them by default.
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn keep_picture_images_false_reaches_pdf_pictures() {
     if !ml_stack_ready() {

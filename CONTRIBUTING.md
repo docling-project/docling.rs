@@ -36,6 +36,9 @@ CI additionally checks:
 - MSRV: `docling-core` on 1.85, the workspace on 1.88;
 - `wasm32-unknown-unknown`: `cargo check -p docling --no-default-features [--features pdf-text]`,
   a release build of `docling-wasm`, and its host-side tests;
+- the feature-sliced builds' tests: `cargo test --no-default-features --lib --tests` for
+  `docling-core` and `docling` — a test that needs a feature says so with a `cfg`, a test
+  target with `required-features` in `Cargo.toml`;
 - GPU feature combinations for `docling-cli` / `docling-rag` / `docling-pdf`;
 - `cargo test --workspace --locked`.
 

@@ -77,6 +77,7 @@ fn slides_are_pages_too() {
     );
 }
 
+#[cfg(feature = "pdf")] // `convert_streaming` rides on the PDF stack (#1428)
 #[test]
 fn streamed_markdown_matches_the_buffered_export() {
     let src = root().join("crates/docling/tests/data/djvu/sources/example.djvu");

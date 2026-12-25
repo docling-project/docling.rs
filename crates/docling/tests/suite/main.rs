@@ -16,6 +16,14 @@
 //! does `regression`, which the fixture docs name (`DOCLING_RS_REGEN=1 cargo
 //! test --release -p docling --test regression`).
 
+// A test gated on a feature leaves its helpers and imports unused in a build
+// without it (`cargo test --no-default-features`, #1428); the default build,
+// which clippy lints, still reports them.
+#![cfg_attr(
+    not(all(feature = "pdf", feature = "preserve-order", feature = "ner")),
+    allow(dead_code, unused_imports)
+)]
+
 mod afp;
 mod asciidoc_upstream;
 mod calendar;
@@ -73,6 +81,7 @@ mod pandoc;
 mod partial_text_layer;
 mod pdf_repairs;
 mod picture_alt_text;
+#[cfg(feature = "pdf")]
 mod picture_ocr;
 mod plain_text;
 mod plugins;
@@ -93,11 +102,13 @@ mod svg;
 mod table_as_picture;
 mod table_edits;
 mod tesseract;
+#[cfg(feature = "pdf")]
 mod textline_orientation;
 mod utf8_mutation;
 mod vector_text_ocr;
 mod vlm;
 mod vtt_export;
+#[cfg(feature = "pdf")]
 mod warm_pipeline;
 mod word6;
 mod xlsx_number_formats;

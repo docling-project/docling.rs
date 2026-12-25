@@ -204,13 +204,17 @@ fn nameless_and_misnamed_files_convert_by_content() {
     let source = SourceDocument::from_file(&bin).unwrap();
     assert_eq!(source.format, InputFormat::Pdf);
     assert_eq!(source.extension.as_deref(), Some("bin"));
-    let md = DocumentConverter::new()
-        .text_layer_only(true)
-        .convert(source)
-        .unwrap()
-        .document
-        .export_to_markdown();
-    assert!(md.contains("quick brown fox"), "{md}");
+    // Detection is the same in every build; converting it takes a PDF reader.
+    #[cfg(any(feature = "pdf", feature = "pdf-text"))]
+    {
+        let md = DocumentConverter::new()
+            .text_layer_only(true)
+            .convert(source)
+            .unwrap()
+            .document
+            .export_to_markdown();
+        assert!(md.contains("quick brown fox"), "{md}");
+    }
 
     // Nameless bytes with no media type: the same route.
     let bytes = std::fs::read(&pdf).unwrap();

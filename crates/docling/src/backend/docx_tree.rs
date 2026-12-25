@@ -3118,11 +3118,15 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        let pos = |k: &str| keys.iter().position(|x| *x == k).unwrap();
-        assert!(
-            pos("prov") < pos("comments") && pos("comments") < pos("orig"),
-            "{keys:?}"
-        );
+        // docling's field order only with `preserve-order` (#970); without it
+        // the map is key-sorted.
+        if cfg!(feature = "preserve-order") {
+            let pos = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+            assert!(
+                pos("prov") < pos("comments") && pos("comments") < pos("orig"),
+                "{keys:?}"
+            );
+        }
         assert_eq!(
             annotated["comments"][0]["$ref"],
             format!("#/groups/{}", tree.bucket_index(group))

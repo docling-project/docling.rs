@@ -83,6 +83,8 @@ cargo clippy --all-targets  <same -p list>          # keep it warning-free
 cargo fmt --all
 cargo check -p docling --no-default-features --features pdf-text \
   --target wasm32-unknown-unknown --locked           # the wasm CI gate
+cargo test -p docling --no-default-features --features metafile --lib \
+  -- stream:: metafile::                             # streaming + EMF/WMF without `pdf` (#1429)
 (cd crates/docling-py && cargo check)               # pyo3 binding (outside the workspace)
 cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # the pdfium oracle tests (need .pdfium/lib)
 ```
@@ -97,6 +99,12 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   leaves the previous test binary behind as a differently-hashed
   `target/debug/deps/<crate>-<hash>` (500–650 MB each for the ML crates); only
   the newest hash per stem is live, the rest is the first thing to delete.
+- A test that needs a cargo feature says so (#1428): `#[cfg(feature = "pdf")]`
+  on the test (`convert_streaming`, `Pipeline`, `WarmPipeline`, a rasterized
+  metafile), `preserve-order` around a JSON field-order assertion, and
+  `required-features` on a `[[test]]` target that cannot build without one.
+  CI's `no-default-features` job runs `cargo test --no-default-features` for
+  `docling-core` and `docling` to hold it.
 - Tests run with CWD = the crate dir, but shared fixtures and runtime assets
   live at the **repo root**. Resolve fixtures via
   `Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")` and gate asset-needing

@@ -4219,9 +4219,7 @@ fn fnv1a(s: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "preserve-order")]
     use crate::ImageMode;
-    #[cfg(feature = "preserve-order")]
     use crate::PictureImage;
     use crate::{CaptionParent, ContentLayer, DoclingDocument, Node, Table};
     use serde_json::Value;
@@ -4288,7 +4286,6 @@ mod tests {
         assert_eq!(data["grid"][0].as_array().unwrap().len(), 2);
     }
 
-    #[cfg(feature = "preserve-order")]
     fn doc_with_image() -> DoclingDocument {
         let mut doc = DoclingDocument::new("t");
         doc.push(Node::Picture {
@@ -4810,11 +4807,18 @@ mod tests {
         let mut streamed = Vec::new();
         doc.write_json_pretty_with_images(&mut streamed, &[], ImageMode::Placeholder)
             .unwrap();
-        assert_eq!(streamed, serde_json::to_vec_pretty(&v).unwrap());
         let mut kept = Vec::new();
         doc.write_json_pretty_with_images(&mut kept, &[], ImageMode::Embedded)
             .unwrap();
-        assert_eq!(kept, serde_json::to_vec_pretty(&full).unwrap());
+        // Byte for byte only with `preserve-order` (#970): the writer streams
+        // docling's field order, a `Value` without the feature is key-sorted.
+        #[cfg(feature = "preserve-order")]
+        {
+            assert_eq!(streamed, serde_json::to_vec_pretty(&v).unwrap());
+            assert_eq!(kept, serde_json::to_vec_pretty(&full).unwrap());
+        }
+        assert_eq!(serde_json::from_slice::<Value>(&streamed).unwrap(), v);
+        assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap(), full);
     }
 
     #[test]
@@ -6048,9 +6052,14 @@ mod tests {
         assert_eq!(t["text"], "Medication_Guides");
         assert_eq!(t["hyperlink"], "https://example.com/mg");
         assert_eq!(t["level"], 1);
-        let keys: Vec<&str> = t.as_object().unwrap().keys().map(|k| k.as_str()).collect();
-        let pos = |k| keys.iter().position(|x| *x == k).unwrap();
-        assert!(pos("text") < pos("hyperlink") && pos("hyperlink") < pos("level"));
+        // The field order is docling's only with `preserve-order` (#970);
+        // without it the map is key-sorted.
+        #[cfg(feature = "preserve-order")]
+        {
+            let keys: Vec<&str> = t.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+            let pos = |k| keys.iter().position(|x| *x == k).unwrap();
+            assert!(pos("text") < pos("hyperlink") && pos("hyperlink") < pos("level"));
+        }
         assert!(doc
             .export_to_markdown()
             .starts_with("## [Medication\\_Guides](https://example.com/mg)\n"));

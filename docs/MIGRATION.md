@@ -2549,7 +2549,9 @@ an item tree — where the JSON, HTML, Pandoc and DocLang exports read the
 tree's copy of the table, and used to keep printing the old text — the
 changed cell texts are written into that copy when one of them runs; an
 edited rich cell (a list, several paragraphs, a picture) becomes the plain
-cell of the new text in both.
+cell of the new text in both. A box set with `set_cell_bbox` is carried
+over the same way (#1427) and shows in the JSON's `table_cells`, the cell's
+span and header roles unchanged.
 
 **Content layers** (#499, #599). The HTML and Markdown exports render the
 `body` layer by default, so page headers and footers (`furniture`),
@@ -3637,6 +3639,18 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   renderer, no model) without `ort` / `docling-onnx` in the dependency graph:
   `docling-pdf = { default-features = false, features = ["render"] }`. `ml`
   (the default) implies it. docling has no counterpart.
+- **Streaming and metafile pictures without the `pdf` feature** (#1429) —
+  `convert_streaming` / `convert_streaming_images` /
+  `convert_streaming_with_options` and `MarkdownStream` are in every build of
+  `docling`, where they used to exist only with `pdf`: a
+  `default-features = false` build (the declarative converters, the set that
+  compiles for wasm) streams through the same iterator — buffered, one chunk
+  and the tail, since only the PDF page pipeline emits incrementally; on a
+  target without threads the conversion runs at the stream's first read. The
+  EMF / WMF rasterizer (`metafile.rs`, #536) is the new `metafile` feature
+  (resvg alone), which `pdf` implies: `default-features = false, features =
+  ["metafile"]` keeps those pictures, and without it they are placeholders as
+  before. The default build is unchanged.
 - **`docling-rag`** — documents → chunking → embeddings → vector search,
   with swappable embedders (Ollama/Gemini/local ONNX), stores
   (SQLite+sqlite-vec / PostgreSQL+pgvector), LLM, sources and queues, plus an

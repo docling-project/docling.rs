@@ -188,3 +188,119 @@ fn looking_at_the_tables_leaves_the_exports_alone() {
     assert_eq!(doc.tables_mut().count(), 1);
     assert_eq!(before, exports(&doc));
 }
+
+/// The table cells of a document's JSON, with every `bbox` taken out and
+/// returned apart: `(table, start row, start column) → [l, t, r, b]`.
+fn take_cell_boxes(json: &mut serde_json::Value) -> Vec<((usize, usize, usize), [f64; 4])> {
+    fn take(cell: &mut serde_json::Value) -> Option<((usize, usize), [f64; 4])> {
+        let cell = cell.as_object_mut()?;
+        let bbox = cell.remove("bbox")?;
+        let at = |key: &str| cell[key].as_u64().expect(key) as usize;
+        let side = |key: &str| bbox[key].as_f64().expect(key);
+        Some((
+            (at("start_row_offset_idx"), at("start_col_offset_idx")),
+            ["l", "t", "r", "b"].map(side),
+        ))
+    }
+    let mut out = Vec::new();
+    for (t, table) in json["tables"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let data = &mut table["data"];
+        for cell in data["table_cells"].as_array_mut().unwrap() {
+            out.extend(take(cell).map(|((r, c), b)| ((t, r, c), b)));
+        }
+        // The grid repeats each cell at every position it covers.
+        for cell in data["grid"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .flat_map(|row| row.as_array_mut().unwrap())
+        {
+            take(cell);
+        }
+    }
+    out
+}
+
+/// A box set on a cell through `tables_mut()` (`Table::set_cell_bbox`,
+/// #1427) is in the JSON of a tree-backed document — the one export that
+/// writes a cell's geometry, and one that reads the tree's copy of the
+/// table. Nothing else moves: the tree's table keeps the spans and header
+/// roles its structure overlay says, which a bare `set_cell_bbox` on a table
+/// without first-class cells would have flattened to 1×1 body cells.
+#[test]
+fn a_cell_box_set_on_a_tree_backed_document_is_in_its_json() {
+    let html = "<p>Before.</p><table><tr><td>other</td></tr></table>\
+                <table><tr><th colspan=\"2\">Wide head</th><th>Head</th></tr>\
+                <tr><th>row</th><td rowspan=\"2\">tall</td><td>x</td></tr>\
+                <tr><th>row2</th><td>y</td></tr></table>";
+    let docx = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/docx/sources/word_tables.docx");
+    let docs = [
+        ("html", convert("boxes.html", InputFormat::Html, html), 1),
+        (
+            "docx",
+            DocumentConverter::new()
+                .convert(SourceDocument::from_file(&docx).expect("the fixture"))
+                .expect("conversion")
+                .document,
+            0,
+        ),
+    ];
+    for (name, mut doc, which) in docs {
+        assert!(doc.tree.is_some(), "{name}");
+        let before = exports(&doc);
+        let mut json_before: serde_json::Value =
+            serde_json::from_str(&doc.export_to_json()).unwrap();
+        assert!(
+            take_cell_boxes(&mut json_before).is_empty(),
+            "{name}: no geometry yet"
+        );
+
+        let table = doc.tables_mut().nth(which).expect("the table");
+        // Two cells, the second through a position its span covers.
+        assert!(table.set_cell_bbox(0, 0, [10.0, 20.0, 110.0, 40.0]));
+        let last = (table.rows.len() - 1, table.rows[0].len() - 1);
+        assert!(table.set_cell_bbox(last.0, last.1, [1.5, 2.5, 3.5, 4.5]));
+        let anchor = table
+            .cell_at(last.0, last.1)
+            .map_or(last, |c| (c.start_row, c.start_col));
+
+        let mut json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let boxes = take_cell_boxes(&mut json);
+        assert_eq!(
+            boxes,
+            [
+                ((which, 0, 0), [10.0, 20.0, 110.0, 40.0]),
+                ((which, anchor.0, anchor.1), [1.5, 2.5, 3.5, 4.5]),
+            ],
+            "{name}"
+        );
+        assert_eq!(json, json_before, "{name}: only the boxes were added");
+        for ((kind, was), (_, now)) in before.iter().zip(exports(&doc)) {
+            if *kind != "json" {
+                assert_eq!(*was, now, "{name} {kind}");
+            }
+        }
+
+        // A box replaced, and the cell's text fixed in the same pass.
+        let table = doc.tables_mut().nth(which).unwrap();
+        assert!(table.set_cell_bbox(0, 0, [11.0, 21.0, 111.0, 41.0]));
+        assert!(table.set_cell_text(0, 0, "ZZBOXEDZZ"));
+        let out = doc.export_to_json();
+        let mut json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let boxes = take_cell_boxes(&mut json);
+        assert_eq!(
+            boxes[0],
+            ((which, 0, 0), [11.0, 21.0, 111.0, 41.0]),
+            "{name}"
+        );
+        assert_eq!(boxes.len(), 2, "{name}");
+        assert!(out.contains("ZZBOXEDZZ"), "{name}");
+        assert!(doc.export_to_markdown().contains("ZZBOXEDZZ"), "{name}");
+    }
+}

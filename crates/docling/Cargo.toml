@@ -34,8 +34,14 @@ preserve-order = ["docling-core/preserve-order"]
 # PDF/image/METS-GBS ML pipeline (the pure-Rust renderer + ONNX Runtime via
 # docling-pdf). resvg rides along so SVG input (#212) can rasterize into the
 # same image pipeline; the non-ML SVG path (direct <text> extraction) needs
-# no deps.
-pdf = ["dep:docling-pdf", "docling-pdf/ml", "docling-pdf/cid-collections", "docling-pdf/glyph-list", "dep:resvg"]
+# no deps. Implies `metafile`: the full build renders EMF / WMF pictures.
+pdf = ["dep:docling-pdf", "docling-pdf/ml", "docling-pdf/cid-collections", "docling-pdf/glyph-list", "dep:resvg", "metafile"]
+# EMF / WMF pictures of the office formats (DOC, DOCX, PPT, RTF, XLS…)
+# rendered to PNG (`backend/metafile.rs`, #536) — resvg alone, no ML stack,
+# so a `default-features = false` build can keep those pictures (#1429);
+# without it they stay image-less placeholders. Pure Rust; text is drawn in
+# the host's fonts, of which a wasm target has none.
+metafile = ["dep:resvg"]
 # pdfium as an opt-in renderer (`DOCLING_RS_RENDERER=pdfium`, docling's
 # pypdfium2 chain) and the last resort for a file lopdf cannot read — off by
 # default; forwards to docling-pdf's `pdfium` feature.
@@ -100,9 +106,9 @@ headless_chrome = { version = "1.0", optional = true }
 # O_EXCL temp file with an unpredictable name for the browser pre-render page
 # (avoids a predictable /tmp path a local attacker could pre-plant a symlink at).
 tempfile = { version = "3", optional = true }
-docling-asr = { path = "../docling-asr", version = "=2.117.4", optional = true }
-docling-core = { path = "../docling-core", version = "=2.117.4", default-features = false }
-docling-pdf = { path = "../docling-pdf", version = "=2.117.4", optional = true, default-features = false }
+docling-asr = { path = "../docling-asr", version = "=2.119.1", optional = true }
+docling-core = { path = "../docling-core", version = "=2.119.1", default-features = false }
+docling-pdf = { path = "../docling-pdf", version = "=2.119.1", optional = true, default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
 # EXIF of JPEG/PNG/TIFF/WebP/HEIF inputs for the document metadata (#679);
 # pure Rust, no image decoding.
@@ -114,9 +120,11 @@ quick-xml = "0.41"
 # slides) — see the profile in the module docs of `backend/xlsx.rs`.
 rayon = "1.10"
 regex = "1.11"
-# SVG → PNG rasterization for the image ML pipeline (#212). Pure Rust
-# (usvg + tiny-skia); gated behind `pdf` since without ML the raster has
-# no consumer — the wasm/pdf-text SVG path extracts <text> directly.
+# SVG → PNG rasterization for the image ML pipeline (#212) and for the
+# office formats' EMF / WMF pictures (`metafile`, #1429). Pure Rust
+# (usvg + tiny-skia); the SVG-input raster is gated behind `pdf` since
+# without ML it has no consumer — the wasm/pdf-text SVG path extracts
+# <text> directly.
 # 0.48 brought the harfrust/skrifa font stack (font-types 0.12.2+, rustc
 # 1.89+), which the 1.88 MSRV once pinned out; the floor is 1.92 since #598.
 resvg = { version = "0.48", optional = true }
@@ -184,6 +192,10 @@ name = "register_backend"
 path = "examples/register_backend.rs"
 test = true
 
+# `required-features` (#1428): a target that cannot build or pass without a
+# feature names it, so `cargo test --no-default-features` skips it instead of
+# failing to compile. `suite` builds in every configuration — its modules and
+# tests carry their own `cfg`s.
 [[test]]
 name = "suite"
 path = "tests/suite/main.rs"
@@ -199,18 +211,26 @@ path = "tests/no_ocr.rs"
 [[test]]
 name = "pages"
 path = "tests/pages.rs"
+# The page window, OCR modes and streaming of the PDF pipeline.
+required-features = ["pdf"]
 
 [[test]]
 name = "picture_description"
 path = "tests/picture_description.rs"
+# `docling::vlm`.
+required-features = ["vlm"]
 
 [[test]]
 name = "textline_orientation_no_model"
 path = "tests/textline_orientation_no_model.rs"
+# `docling::Pipeline`.
+required-features = ["pdf"]
 
 [[test]]
 name = "ocr_unavailable"
 path = "tests/ocr_unavailable.rs"
+# `WarmPipeline`.
+required-features = ["pdf"]
 
 [[test]]
 name = "youtube"
@@ -219,6 +239,9 @@ path = "tests/youtube.rs"
 [[test]]
 name = "regression"
 path = "tests/regression.rs"
+# Every format's expected output: the streaming API (`pdf`) and docling's
+# JSON field order (`preserve-order`).
+required-features = ["pdf", "preserve-order"]
 
 [dev-dependencies]
 # Builds the crafted OLE2 containers of the `.xls` DoS regression tests

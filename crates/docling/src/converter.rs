@@ -265,9 +265,7 @@ use crate::progress::{
 };
 use crate::result::{ConversionResult, ConversionStatus};
 use crate::source::SourceDocument;
-#[cfg(feature = "pdf")]
 use crate::stream::MarkdownStream;
-#[cfg(feature = "pdf")]
 use docling_core::{ImageMode, MarkdownExportOptions};
 
 /// Routes a [`SourceDocument`] to the backend for its format and returns a
@@ -3101,7 +3099,11 @@ impl DocumentConverter {
     /// Streaming is Markdown-only — JSON needs the whole node tree, so there is no
     /// streaming JSON. The conversion runs on a background thread; dropping the
     /// returned [`MarkdownStream`] cancels it.
-    #[cfg(feature = "pdf")]
+    ///
+    /// In every build (#1429): without the `pdf` feature there is no page
+    /// pipeline to stream, and each input takes the buffered producer. On a
+    /// target without threads (`wasm32-unknown-unknown`) the conversion runs
+    /// on the caller's thread, at the first read of the stream.
     pub fn convert_streaming(
         &self,
         source: SourceDocument,
@@ -3118,7 +3120,6 @@ impl DocumentConverter {
     /// holds ~one page of images at a time instead of all of them until
     /// export. The chunks and files match the buffered
     /// `export_to_markdown_with_images(ImageMode::Referenced, ..)` output.
-    #[cfg(feature = "pdf")]
     pub fn convert_streaming_images(
         &self,
         source: SourceDocument,
@@ -3140,7 +3141,6 @@ impl DocumentConverter {
     /// go under `options.artifacts_dir` (not the converter's
     /// [`artifacts_dir`](Self::artifacts_dir)). The concatenated chunks match
     /// the buffered `export_to_markdown_with_options(options)` byte-for-byte.
-    #[cfg(feature = "pdf")]
     pub fn convert_streaming_with_options(
         &self,
         source: SourceDocument,
@@ -3155,17 +3155,27 @@ impl DocumentConverter {
         Ok(crate::stream::spawn(self.clone(), source, options.clone()))
     }
 
-    /// Whether the heading-hierarchy stage (#302) is enabled — the streaming
-    /// front-end buffers PDF conversions when it is (the stage needs the whole
-    /// assembled document, and streamed output must stay byte-identical to
-    /// buffered output).
+    /// Whether the script-position stage (#1005) is enabled — it runs on the
+    /// assembled items too, so the streaming front-end buffers for it as well.
     #[cfg(feature = "pdf")]
     pub(crate) fn script_positions_enabled(&self) -> bool {
         self.script_positions
     }
 
+    /// Whether the heading-hierarchy stage (#302) is enabled — the streaming
+    /// front-end buffers PDF conversions when it is (the stage needs the whole
+    /// assembled document, and streamed output must stay byte-identical to
+    /// buffered output).
+    #[cfg(feature = "pdf")]
     pub(crate) fn heading_hierarchy_enabled(&self) -> bool {
         self.heading_hierarchy
+    }
+
+    /// What the buffered half of a stream needs off the converter beyond the
+    /// document it builds: `(strict, picture_alt_text)`, the two Markdown
+    /// switches the streamer takes that are not carried on the document.
+    pub(crate) fn stream_markdown_style(&self) -> (bool, bool) {
+        (self.strict, self.picture_alt_text)
     }
 
     /// Streaming internals ([`crate::stream`]) read the producer's settings
