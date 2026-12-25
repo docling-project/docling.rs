@@ -308,7 +308,8 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
         Some(tree) => {
             // The page map still comes from the flat stream's markers (a
             // PPTX slide's EMU size): the tree holds items, not pages.
-            for n in &doc.nodes {
+            // Read without lowering nodes still owed to the tree (#1426).
+            for n in doc.page_marker_nodes() {
                 if let Node::PageInfo {
                     page_no,
                     width,
@@ -336,7 +337,7 @@ fn build_parts(doc: &DoclingDocument, note_keys: bool) -> Parts {
             tree.wrap_misplaced_list_items();
             b.write_tree(&tree).into_iter().map(Child::json).collect()
         }
-        None => b.walk_into(&doc.nodes, "#/body"),
+        None => b.walk_into(doc.nodes(), "#/body"),
     };
     b.link_comments();
     b.link_script_runs();
@@ -4560,9 +4561,13 @@ mod tests {
     /// item inside it carries the layer too.
     #[test]
     fn a_layered_group_stamps_its_whole_subtree() {
-        let doc = DoclingDocument {
-            name: "s".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "s".into(),
+
+                ..DoclingDocument::new("s")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Group {
                     label: "sheet".into(),
                     name: Some("Sheet1".into()),
@@ -4579,8 +4584,8 @@ mod tests {
                         text: "hidden".into(),
                     }],
                 },
-            ],
-            ..DoclingDocument::new("s")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["groups"][0]["label"], "sheet");
@@ -5403,9 +5408,13 @@ mod tests {
     /// item's ref to each target.
     #[test]
     fn a_comment_section_can_be_referenced_by_its_note_text() {
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Commented {
                     comments: vec![0],
                     inner: Box::new(Node::Paragraph {
@@ -5418,8 +5427,8 @@ mod tests {
                     refs_note_text: true,
                     grouped: true,
                 },
-            ],
-            ..DoclingDocument::new("c")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["groups"][0]["name"], "comment-Sheet1-A1");
@@ -5436,10 +5445,14 @@ mod tests {
             refs_note_text: true,
             grouped: true,
         };
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![note("[author: A]: first"), note("[author: B]: reply")],
-            ..DoclingDocument::new("c")
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![note("[author: A]: first"), note("[author: B]: reply")]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         assert_eq!(v["body"]["children"].as_array().unwrap().len(), 1);
@@ -5452,9 +5465,13 @@ mod tests {
     #[test]
     #[cfg(feature = "preserve-order")] // field-order assertions (#970)
     fn comment_sections_link_back_to_their_items() {
-        let doc = DoclingDocument {
-            name: "c".into(),
-            nodes: vec![
+        let doc = {
+            let mut lit_doc = DoclingDocument {
+                name: "c".into(),
+
+                ..DoclingDocument::new("c")
+            };
+            lit_doc.set_nodes(vec![
                 Node::Commented {
                     comments: vec![0],
                     inner: Box::new(Node::Paragraph {
@@ -5470,8 +5487,8 @@ mod tests {
                     refs_note_text: false,
                     grouped: true,
                 },
-            ],
-            ..DoclingDocument::new("c")
+            ]);
+            lit_doc
         };
         let v = crate::json::to_json(&doc);
         // The group is the comment section; its only child is the notes text.

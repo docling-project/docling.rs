@@ -192,7 +192,7 @@ impl HierarchicalChunker {
             stopped: false,
             sink: &mut sink,
         };
-        w.walk(&doc.nodes);
+        w.walk(doc.nodes());
     }
 }
 

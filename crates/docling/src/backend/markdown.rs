@@ -1477,12 +1477,13 @@ impl MarkdownBackend {
             } else {
                 TreeFlavor::Markdown
             };
-            let lowered = doc
+            let reads = doc
                 .tree
                 .as_ref()
-                .and_then(|tree| super::tree_lower::nodes(tree, flavor));
-            if let Some(nodes) = lowered {
-                doc.nodes = nodes;
+                .is_some_and(|tree| super::tree_lower::reads(tree, flavor));
+            if reads {
+                // Owed, not built: a conversion to JSON never lowers them.
+                super::lower::lower_tree(&mut doc, flavor);
                 return Ok(doc);
             }
         }
@@ -1490,7 +1491,7 @@ impl MarkdownBackend {
         // above does not pay for a parse it has no use for.
         let events = flat_events(text, opts);
         let mut i = 0;
-        self.parse_blocks(&events, &mut i, &mut doc.nodes, 0, Stop::Eof, 0, images);
+        self.parse_blocks(&events, &mut i, doc.nodes_mut(), 0, Stop::Eof, 0, images);
         Ok(doc)
     }
 }
@@ -2660,7 +2661,7 @@ mod tests {
                 .as_ref()
                 .is_some_and(|t| t.flavor == TreeFlavor::Markdown)
             {
-                assert_eq!(flat.nodes, tree.nodes, "{md:?}");
+                assert_eq!(flat.nodes(), tree.nodes(), "{md:?}");
                 continue;
             }
             one_walk += 1;
@@ -2787,7 +2788,7 @@ mod tests {
             md.contains("[site](https://e.org) and [dir](./docs/)"),
             "{md}"
         );
-        let language = doc.nodes.iter().find_map(|n| match n {
+        let language = doc.nodes().iter().find_map(|n| match n {
             Node::Code { language, .. } => language.as_deref(),
             _ => None,
         });
@@ -2832,7 +2833,7 @@ mod tests {
                   ## Synthèse de $\\mathrm{NH_3}$\n";
         let doc = convert(md);
         let texts: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Paragraph { text } | Node::Heading { text, .. } => Some(text.clone()),
@@ -3224,7 +3225,7 @@ mod tests {
              $$ a + b $$\n\n- item with $$c$$ inside\n",
         );
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -3260,7 +3261,7 @@ mod tests {
                    \\[ E = mc^2 \\]\n";
         let doc = convert(src);
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -3337,7 +3338,7 @@ mod tests {
         ];
         let doc = convert(src);
         let nodes: Vec<String> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => format!("P:{text}"),
@@ -3395,7 +3396,7 @@ mod tests {
     fn lone_code_span_becomes_code_block_in_legacy() {
         let doc = convert("`&amp; &lt;`\n");
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Code {
                 language: None,
                 text: "& <".into(),

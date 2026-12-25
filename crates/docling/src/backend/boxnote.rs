@@ -106,8 +106,7 @@ impl DeclarativeBackend for BoxNoteBackend {
         let mut doc = DoclingDocument::new(name);
         doc.tree = Some(tree);
         doc.layer_items = true;
-        doc.nodes = super::lower::nodes_of(&mut doc)
-            .ok_or_else(|| fail("the note's item tree could not be read back"))?;
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Docling);
         Ok(doc)
     }
 }

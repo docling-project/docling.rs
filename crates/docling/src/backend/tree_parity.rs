@@ -119,6 +119,14 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
         .convert(source)
         .ok()?
         .document;
+    // A conversion owes a tree-backed document its nodes: nothing on the
+    // way — the backend, the picture pass, the finishing pass — may build
+    // them, or a JSON export pays for a list it never reads (#1426).
+    assert!(
+        doc.tree.is_none() || doc.nodes_deferred(),
+        "{}: the conversion built the nodes of a document with an item tree",
+        doc.name
+    );
     // `TREE_PARITY_FLAVOR=office|html|docling`: lower in a flavor other
     // than the tree's own, to see which one a backend's nodes are closest
     // to before switching it.
@@ -132,10 +140,10 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
     };
     let flat = exports(&doc);
     let flat_nodes = std::env::var_os("TREE_PARITY_DUMP")
-        .map(|_| format!("{:#?}", doc.nodes))
+        .map(|_| format!("{:#?}", doc.nodes()))
         .unwrap_or_default();
     let mut twin = doc;
-    twin.nodes = lowered;
+    twin.set_nodes(lowered);
     // What the converter's finishing pass did to the flat tables.
     twin.derive_table_cells();
     let tree = exports(&twin);
@@ -147,7 +155,7 @@ fn differing(key: &str, path: &Path) -> Option<Vec<&'static str>> {
         let _ = std::fs::write(format!("{}.flat-nodes", stem.display()), flat_nodes);
         let _ = std::fs::write(
             format!("{}.tree-nodes", stem.display()),
-            format!("{:#?}", twin.nodes),
+            format!("{:#?}", twin.nodes()),
         );
     }
     Some(

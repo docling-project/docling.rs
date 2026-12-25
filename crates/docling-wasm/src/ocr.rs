@@ -113,7 +113,7 @@ pub async fn ocr_image(
         }
     }
     let mut doc = DoclingDocument::new("image");
-    doc.nodes.extend(
+    doc.nodes_mut().extend(
         texts
             .into_iter()
             .map(|t| t.trim().to_string())

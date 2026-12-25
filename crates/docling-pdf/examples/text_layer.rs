@@ -75,9 +75,9 @@ fn main() {
             let md = doc.export_to_markdown();
             eprintln!(
                 "3. convert_text_layer: {} node(s), {} chars — {}",
-                doc.nodes.len(),
+                doc.nodes().len(),
                 md.len(),
-                if doc.nodes.is_empty() {
+                if doc.nodes().is_empty() {
                     "EMPTY: a browser build would fall back to OCR here"
                 } else {
                     "the browser would use this directly (no OCR)"

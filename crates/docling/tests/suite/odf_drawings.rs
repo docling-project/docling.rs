@@ -85,7 +85,7 @@ fn outline(nodes: &[Node], out: &mut Vec<String>) {
 
 fn items(document: &DoclingDocument) -> Vec<String> {
     let mut out = Vec::new();
-    outline(&document.nodes, &mut out);
+    outline(document.nodes(), &mut out);
     out
 }
 

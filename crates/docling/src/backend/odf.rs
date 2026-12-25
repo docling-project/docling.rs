@@ -332,15 +332,12 @@ pub(crate) fn convert_odf(
                     let comments = annotations(office);
                     styles.comment_slots = comment_slots(&comments);
                     let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                    let mut tree =
-                        super::odf_tree::build_text(office, &styles, &comments, &furniture);
-                    lower_into(&mut doc, &mut tree);
+                    let tree = super::odf_tree::build_text(office, &styles, &comments, &furniture);
                     built = Some(tree);
                 }
                 "spreadsheet" => {
                     let comments = annotations(office);
-                    let mut tree = super::odf_tree::build_spreadsheet(office, &styles, &comments);
-                    lower_into(&mut doc, &mut tree);
+                    let tree = super::odf_tree::build_spreadsheet(office, &styles, &comments);
                     built = Some(tree);
                 }
                 // A drawing (`.odg`, #1390) holds the same `<draw:page>`s as a
@@ -348,8 +345,7 @@ pub(crate) fn convert_odf(
                 // (placeholder classes, notes, transitions): its pages read
                 // as slides. docling has no OpenDocument drawing reader.
                 "presentation" | "drawing" => {
-                    let mut tree = super::odf_tree::build_presentation(office, &styles);
-                    lower_into(&mut doc, &mut tree);
+                    let tree = super::odf_tree::build_presentation(office, &styles);
                     built = Some(tree);
                 }
                 _ => continue,
@@ -363,29 +359,25 @@ pub(crate) fn convert_odf(
             // document's, `office:class="drawing"`, too).
             let class = attr(content_dom.root_element(), "class");
             if class == Some("presentation") || body.children().any(|c| c.has_tag_name("page")) {
-                let mut tree = super::odf_tree::build_presentation(body, &styles);
-                lower_into(&mut doc, &mut tree);
+                let tree = super::odf_tree::build_presentation(body, &styles);
                 built = Some(tree);
             } else if class == Some("spreadsheet") {
                 let comments = annotations(body);
-                let mut tree = super::odf_tree::build_spreadsheet(body, &styles, &comments);
-                lower_into(&mut doc, &mut tree);
+                let tree = super::odf_tree::build_spreadsheet(body, &styles, &comments);
                 built = Some(tree);
             } else {
                 let comments = annotations(body);
                 styles.comment_slots = comment_slots(&comments);
                 let furniture = master_page_parts(&content_dom, styles_dom.as_ref());
-                let mut tree = super::odf_tree::build_text(body, &styles, &comments, &furniture);
-                lower_into(&mut doc, &mut tree);
+                let tree = super::odf_tree::build_text(body, &styles, &comments, &furniture);
                 built = Some(tree);
             }
         }
         if let Some(built) = built {
             // A spreadsheet's sheets are pages of the JSON, sized like
-            // docling's `_find_page_size`; the markers feed the export's
-            // `pages` map. The lowering has left them among the nodes
-            // already, each ahead of its page's first item; after a flat
-            // walk they close the list.
+            // docling's `_find_page_size`: the markers are the page list —
+            // what the export's `pages` map and the lowering read — and the
+            // nodes are owed to the tree.
             for (page_no, width, height) in built.pages {
                 doc.push(Node::PageInfo {
                     page_no,
@@ -394,27 +386,10 @@ pub(crate) fn convert_odf(
                 });
             }
             doc.tree = Some(built.tree);
+            super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Office);
         }
         Ok(doc)
     }
-}
-
-/// The nodes of a container the tree was built for: lowered from it (#1426,
-/// [`super::tree_lower`]). The page markers the lowering leaves among the
-/// nodes are the tree's pages, so `built` hands them over.
-fn lower_into(doc: &mut DoclingDocument, built: &mut super::odf_tree::Built) {
-    use docling_core::tree::TreeFlavor;
-    built.tree.flavor = TreeFlavor::Office;
-    let pages: Vec<(usize, f32, f32)> = built
-        .pages
-        .drain(..)
-        .map(|(page_no, width, height)| (page_no, width as f32, height as f32))
-        .collect();
-    doc.nodes.extend(super::lower::lowered(
-        &built.tree,
-        TreeFlavor::Office,
-        &pages,
-    ));
 }
 
 /// Whether an element is a list container: ODF's `<text:list>` or OpenOffice
@@ -1430,7 +1405,7 @@ fn wrap_last_commented(doc: &mut DoclingDocument, slots: Vec<usize>) {
     if slots.is_empty() {
         return;
     }
-    if let Some(last) = doc.nodes.last_mut() {
+    if let Some(last) = doc.nodes_mut().last_mut() {
         let inner = std::mem::replace(last, Node::PageBreak);
         *last = Node::Commented {
             comments: slots,
@@ -1786,7 +1761,7 @@ fn handle_block(
     // docling#5497: a hidden paragraph or heading (its style's
     // `text:display="none"`) is kept, like a hidden section, on the
     // invisible layer — its pictures and text boxes with it.
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     handle_shown_block(el, styles, doc, list_level, counters);
     if hides_text(styles, el) {
         hide_nodes_from(doc, start);
@@ -1873,7 +1848,7 @@ fn handle_shown_block(
             // section's own consecutive lists (`_add_odf_children`) and
             // handles nested sections. A hidden section's blocks go to the
             // invisible layer (#753).
-            let start = doc.nodes.len();
+            let start = doc.nodes().len();
             walk_blocks(el.children().filter(XmlNode::is_element), styles, doc);
             if section_is_hidden(el) {
                 hide_nodes_from(doc, start);
@@ -2630,7 +2605,7 @@ fn cell_blocks_of(tc: XmlNode, styles: &Styles, styled_rich: bool) -> Vec<Node> 
     }
     let mut sub = DoclingDocument::new("");
     walk_blocks(tc.children().filter(XmlNode::is_element), styles, &mut sub);
-    sub.nodes
+    sub.into_nodes()
 }
 
 /// Whether a cell must render as rich block content — docling's
@@ -2817,7 +2792,7 @@ fn rich_cell_markdown(tc: XmlNode, styles: &Styles) -> String {
 /// (footnote bodies) keep it. A hidden section, slide or sheet is kept,
 /// out of the default exports (#753).
 fn hide_nodes_from(doc: &mut DoclingDocument, start: usize) {
-    for node in &mut doc.nodes[start..] {
+    for node in &mut doc.nodes_mut()[start..] {
         match node {
             Node::Furniture { .. } => {}
             Node::ListItem { layer, .. } => {
@@ -3390,7 +3365,7 @@ mod tests {
         emit_sheet_regions(&cells, &mut doc);
         assert!(t.elapsed().as_secs() < 5);
         let tables = doc
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| matches!(n, Node::Table(_)))
             .count();
@@ -3495,9 +3470,9 @@ mod tests {
     /// nodes — the one walk there is.
     fn walk_text(text: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
         let comments = annotations(text);
-        let mut built = crate::backend::odf_tree::build_text(text, styles, &comments, &[]);
-        lower_into(doc, &mut built);
+        let built = crate::backend::odf_tree::build_text(text, styles, &comments, &[]);
         doc.tree = Some(built.tree);
+        crate::backend::lower::lower_tree(doc, docling_core::tree::TreeFlavor::Office);
     }
 
     /// #1426: what the conversion says where the flat walk, which built the
@@ -3848,7 +3823,7 @@ mod tests {
             doc.export_to_markdown(),
             "Intro.\n\nContents\n\nChapter One\t1\n\n## Chapter One\n\n| Cell   |\n|--------|\n\nOutro.\n"
         );
-        assert!(doc.nodes.iter().any(|n| matches!(
+        assert!(doc.nodes().iter().any(|n| matches!(
             n,
             Node::Furniture {
                 layer: docling_core::ContentLayer::Invisible,
@@ -4043,7 +4018,7 @@ mod tests {
         let mut doc = DoclingDocument::new("t");
         walk_text(body, &styles, &mut doc);
         let items: Vec<(u64, u8, &str)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::ListItem {

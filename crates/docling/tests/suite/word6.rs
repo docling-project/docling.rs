@@ -25,7 +25,7 @@ fn convert(format: &str, name: &str) -> DoclingDocument {
 /// `page header` / `page footer` sections (#697, the DOCX backend's shape)
 /// and the labelled note texts.
 fn furniture(doc: &DoclingDocument) -> Vec<(String, String)> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .flat_map(|n| match n {
             Node::Group {
@@ -47,7 +47,7 @@ fn furniture(doc: &DoclingDocument) -> Vec<(String, String)> {
 }
 
 fn tables(doc: &DoclingDocument) -> Vec<(usize, usize)> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Table(t) => Some((t.rows.len(), t.rows.first().map_or(0, |r| r.len()))),
@@ -96,7 +96,7 @@ fn word95_structures_match_the_docx_twin() {
     assert_eq!(md, docx.export_to_markdown());
     assert_eq!(tables(&doc), vec![(4, 2), (2, 1), (2, 1)]);
     let headings: Vec<(u8, &str)> = doc
-        .nodes
+        .nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Heading { level, text } => Some((*level, text.as_str())),

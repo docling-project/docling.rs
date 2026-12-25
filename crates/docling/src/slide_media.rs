@@ -154,7 +154,7 @@ fn keep_input_media(doc: &mut DoclingDocument, source: &SourceDocument, data: Ar
     if let Some(Node::TrackItem {
         audio, video: v, ..
     }) = doc
-        .nodes
+        .nodes_mut()
         .iter_mut()
         .find(|n| matches!(n, Node::TrackItem { .. }))
     {
@@ -192,6 +192,9 @@ fn process_tracks(
     opts: &MediaOptions,
     errors: &mut Vec<ErrorItem>,
 ) {
+    // The nodes while the document still holds its tree: nodes owed to it
+    // (#1426) are lowered here, before the tree steps aside below.
+    doc.nodes_mut();
     let Some(mut tree) = doc.tree.take() else {
         return;
     };
@@ -199,7 +202,7 @@ fn process_tracks(
         .filter(|&i| !tree.items[i].deleted && matches!(tree.items[i].kind, TreeKind::Track { .. }))
         .collect();
     let mut flat = Vec::new();
-    flat_tracks(&mut doc.nodes, &mut flat);
+    flat_tracks(doc.nodes_mut(), &mut flat);
     if flat.len() != track_ids.len() {
         docling_core::debug_log!(
             "media: {} tracks in the item tree, {} in the nodes; the Markdown keeps no transcript",
@@ -460,7 +463,7 @@ fn convert(
     match converted {
         Ok(media_doc) => Some(
             media_doc
-                .nodes
+                .into_nodes()
                 .into_iter()
                 .flat_map(|n| match n {
                     Node::TrackItem { children, .. } => children,

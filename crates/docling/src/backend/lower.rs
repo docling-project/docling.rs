@@ -39,6 +39,7 @@ use docling_core::{DoclingDocument, Node, PictureImage};
 /// walk of the tree ([`super::tree_lower`] — a Markdown document's own tree
 /// with Markdown's markup kept, any other as the docling-JSON reader reads
 /// it), or through the JSON for a tree that walk does not read.
+#[cfg(test)]
 pub(crate) fn nodes_of(doc: &mut DoclingDocument) -> Option<Vec<Node>> {
     match walked(doc) {
         Some(nodes) => Some(nodes),
@@ -48,17 +49,19 @@ pub(crate) fn nodes_of(doc: &mut DoclingDocument) -> Option<Vec<Node>> {
 
 /// [`nodes_of`] by the walk of the tree alone: `None` for a tree it does
 /// not read.
+#[cfg(test)]
 pub(crate) fn walked(doc: &DoclingDocument) -> Option<Vec<Node>> {
     walked_as(doc, doc.tree.as_ref()?.flavor)
 }
 
 /// [`walked`] in a flavor of the caller's choosing.
+#[cfg(test)]
 pub(crate) fn walked_as(
     doc: &DoclingDocument,
     flavor: docling_core::tree::TreeFlavor,
 ) -> Option<Vec<Node>> {
     let tree = doc.tree.as_ref()?;
-    super::tree_lower::nodes_paged(tree, flavor, &pages_of(&doc.nodes))
+    super::tree_lower::nodes_paged(tree, flavor, &pages_of(doc.page_marker_nodes()))
 }
 
 /// The nodes a backend's tree lowers to, whatever the tree: by the walk in
@@ -74,7 +77,7 @@ pub(crate) fn lowered(
     }
     let mut doc = DoclingDocument::new("");
     for &(page_no, width, height) in pages {
-        doc.nodes.push(Node::PageInfo {
+        doc.nodes_mut().push(Node::PageInfo {
             page_no,
             width,
             height,
@@ -84,17 +87,25 @@ pub(crate) fn lowered(
     nodes_through_json(&mut doc).unwrap_or_default()
 }
 
-/// The nodes of a backend that builds only its tree: the tree's lowering
-/// in `flavor`. What `doc.nodes` holds on entry is the page list — the
-/// [`Node::PageInfo`] markers of a paged document, which the tree, holding
-/// items and not pages, does not carry.
+/// The nodes of a backend that builds only its tree: owed to the tree, in
+/// `flavor` ([`DoclingDocument::defer_nodes`]) — lowered the first time an
+/// export reads them, never when only the tree's exports (JSON, HTML,
+/// Pandoc, DocLang) are written: the nodes of a 7 MB page are 40 MB a JSON
+/// conversion built and dropped. What `doc`'s nodes hold on entry is the
+/// page list — the [`Node::PageInfo`] markers of a paged document, which
+/// the tree, holding items and not pages, does not carry.
 pub(crate) fn lower_tree(doc: &mut DoclingDocument, flavor: docling_core::tree::TreeFlavor) {
     let Some(tree) = doc.tree.as_mut() else {
         return;
     };
     tree.flavor = flavor;
-    let pages = pages_of(&doc.nodes);
-    doc.nodes = lowered(tree, flavor, &pages);
+    doc.defer_nodes(owed);
+}
+
+/// The lowering a document owes its nodes to: its tree's, in the tree's
+/// flavor, over the page list the backend left.
+fn owed(tree: &docling_core::tree::ItemTree, pages: &[Node]) -> Vec<Node> {
+    lowered(tree, tree.flavor, &pages_of(pages))
 }
 
 /// The pages a document's flat nodes mark ([`Node::PageInfo`]), in order:
@@ -138,5 +149,73 @@ pub(crate) fn nodes_through_json(doc: &mut DoclingDocument) -> Option<Vec<Node>>
             *image = restore.next().flatten();
         }
     }
-    lowered.ok().map(|lowered| lowered.nodes)
+    lowered.ok().map(DoclingDocument::into_nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DocumentConverter, InputFormat, SourceDocument};
+
+    /// #1426: a conversion that built a tree owes its nodes. The tree's
+    /// exports — JSON, HTML, Pandoc, DocLang — are written without lowering
+    /// them; the first export that reads nodes lowers them, once, to what
+    /// an eager lowering gives.
+    #[test]
+    fn a_tree_backed_document_owes_its_nodes_until_an_export_reads_them() {
+        let html = "<html><body><h1>T</h1><p>a <b>b</b> c</p><ul><li>one</li></ul>\
+            <table><tr><th>h</th></tr><tr><td>x</td></tr></table></body></html>";
+        let adoc = "= T\n\nA paragraph.\n\n* one\n* two\n";
+        let cases = [
+            ("t.html", InputFormat::Html, html),
+            ("t.md", InputFormat::Md, "# T\n\na **b** c\n\n- one\n"),
+            ("t.adoc", InputFormat::Asciidoc, adoc),
+        ];
+        for (name, format, text) in cases {
+            let source = SourceDocument::from_bytes(name, format, text.as_bytes().to_vec());
+            let doc = DocumentConverter::new()
+                .convert(source)
+                .expect("converts")
+                .document;
+            assert!(doc.tree.is_some(), "{name}");
+            assert!(
+                doc.nodes_deferred(),
+                "{name}: the conversion lowered the nodes"
+            );
+            let json = doc.export_to_json();
+            let _ = doc.export_to_html();
+            let _ = doc.export_to_pandoc_json();
+            let _ = doc.export_to_doclang();
+            assert!(
+                doc.nodes_deferred(),
+                "{name}: an export of the tree lowered the nodes"
+            );
+            let markdown = doc.export_to_markdown();
+            assert!(!doc.nodes_deferred(), "{name}");
+            assert!(markdown.contains('T'), "{name}: {markdown}");
+            // Lowered once: the same list on every read, and the list an
+            // eager lowering of the same tree gives.
+            // (…with the cells the converter's finishing pass derives for
+            // every table, asked for while the nodes were still owed.)
+            let tree = doc.tree.as_ref().expect("a tree");
+            let mut eager = doc.clone();
+            eager.set_nodes(super::lowered(tree, tree.flavor, &[]));
+            eager.derive_table_cells();
+            assert_eq!(doc.nodes(), eager.nodes(), "{name}");
+            assert_eq!(doc.export_to_json(), json, "{name}");
+            // A copy is the same document, whichever of the two has read
+            // its nodes; changing the nodes makes them the copy's own.
+            let source = SourceDocument::from_bytes(name, format, text.as_bytes().to_vec());
+            let mut fresh = DocumentConverter::new()
+                .convert(source)
+                .expect("converts")
+                .document;
+            assert!(fresh.nodes_deferred() && fresh == doc, "{name}");
+            fresh.nodes_mut().clear();
+            assert!(
+                !fresh.nodes_deferred() && fresh.nodes().is_empty(),
+                "{name}"
+            );
+            assert!(fresh != doc, "{name}");
+        }
+    }
 }

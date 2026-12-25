@@ -38,7 +38,7 @@ fn data_uri(bytes: &[u8]) -> String {
 
 /// `(has image bytes, (width, height))` per flat picture node, in order.
 fn pictures(doc: &docling_core::DoclingDocument) -> Vec<Option<(u32, u32)>> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Picture { image, .. } => Some(image.as_ref().map(|i| (i.width, i.height))),
@@ -255,10 +255,10 @@ fn markdown_data_images_resolve_under_embedded() {
     // (#1346), a placeholder under this tier.
     assert_eq!(pictures(&doc), [Some((24, 16)), Some((16, 24)), None]);
     assert!(matches!(
-        &doc.nodes[2],
+        &doc.nodes()[2],
         Node::Picture { caption: Some(c), .. } if c == "Red box"
     ));
-    assert!(matches!(&doc.nodes[3], Node::Paragraph { text } if text == "A red box"));
+    assert!(matches!(&doc.nodes()[3], Node::Paragraph { text } if text == "A red box"));
     let json = json_pictures(&doc);
     assert_eq!(json.iter().filter(|(has, _)| *has).count(), 2, "{json:?}");
     assert!(json.iter().any(|(_, s)| *s == Some((24, 16))));
@@ -288,7 +288,7 @@ fn eml_cid_images_resolve_in_body_order() {
         .document;
     assert_eq!(pictures(&doc), [Some((24, 16)), Some((16, 24))]);
     let texts: Vec<&str> = doc
-        .nodes
+        .nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Heading { text, .. } | Node::Paragraph { text } => Some(text.as_str()),
@@ -298,22 +298,22 @@ fn eml_cid_images_resolve_in_body_order() {
     assert_eq!(texts[0], "Two inline pictures");
     assert!(texts.contains(&"Report"), "{texts:?}");
     let red = doc
-        .nodes
+        .nodes()
         .iter()
         .position(|n| matches!(n, Node::Picture { image: Some(i), .. } if i.width == 24))
         .unwrap();
     let blue = doc
-        .nodes
+        .nodes()
         .iter()
         .position(|n| matches!(n, Node::Picture { image: Some(i), .. } if i.width == 16))
         .unwrap();
     let first = doc
-        .nodes
+        .nodes()
         .iter()
         .position(|n| matches!(n, Node::Paragraph { text } if text.contains("First the red")))
         .unwrap();
     let then = doc
-        .nodes
+        .nodes()
         .iter()
         .position(|n| matches!(n, Node::Paragraph { text } if text.contains("Then the blue")))
         .unwrap();
@@ -326,7 +326,7 @@ fn eml_cid_images_resolve_in_body_order() {
         .document;
     assert!(pictures(&plain).is_empty());
     assert!(plain
-        .nodes
+        .nodes()
         .iter()
         .any(|n| matches!(n, Node::Paragraph { text } if text.contains("First the red box"))));
 }
@@ -344,10 +344,10 @@ fn msg_cid_images_resolve_in_body_order() {
         .document;
     assert_eq!(pictures(&doc), [Some((24, 16)), Some((16, 24))]);
     assert!(
-        matches!(&doc.nodes[0], Node::Heading { text, .. } if text == "Two inline pictures in a msg")
+        matches!(&doc.nodes()[0], Node::Heading { text, .. } if text == "Two inline pictures in a msg")
     );
     assert!(doc
-        .nodes
+        .nodes()
         .iter()
         .any(|n| matches!(n, Node::Heading { text, .. } if text == "Quarterly figures")));
 
@@ -357,7 +357,7 @@ fn msg_cid_images_resolve_in_body_order() {
         .document;
     assert!(pictures(&plain).is_empty());
     assert!(plain
-        .nodes
+        .nodes()
         .iter()
         .any(|n| matches!(n, Node::Paragraph { text } if text == "Red first:")));
 }

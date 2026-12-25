@@ -258,7 +258,7 @@ mod tests {
         // The Page-Header block is furniture — absent from Markdown.
         assert!(!md.contains("Optimized Table Tokenization"), "{md}");
         assert!(
-            doc.nodes.iter().any(|n| matches!(
+            doc.nodes().iter().any(|n| matches!(
                 n,
                 Node::Located { inner, .. } if matches!(**inner, Node::Table(_))
             )),
@@ -271,7 +271,7 @@ mod tests {
     fn multiblock_fixture_keeps_pictures() {
         let content = include_str!("../../tests/data/chandra/chandra_multiblock.html");
         let doc = parse(content);
-        assert!(doc.nodes.iter().any(|n| matches!(
+        assert!(doc.nodes().iter().any(|n| matches!(
             n,
             Node::Located { inner, .. } if matches!(**inner, Node::Picture { .. })
         )));
@@ -293,7 +293,7 @@ mod tests {
         let content = include_str!("../../tests/data/chandra/chandra_form_table.html");
         let doc = parse(content);
         let tables = doc
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| {
                 matches!(

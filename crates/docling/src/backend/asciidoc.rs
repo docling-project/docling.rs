@@ -2273,7 +2273,7 @@ mod tests {
         std::fs::write(&src, "= T\n\nimage::a.png[Alt]\n").unwrap();
 
         let picture = |doc: DoclingDocument| {
-            doc.nodes
+            doc.into_nodes()
                 .into_iter()
                 .find_map(|n| match n {
                     docling_core::Node::Picture { image, .. } => Some(image),

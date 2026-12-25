@@ -35,7 +35,7 @@ fn a_spent_budget_is_a_partial_success_with_a_timeout_error() {
         e.error_message
     );
     // Nothing fit the budget: the document is the pages processed — none.
-    assert!(result.document.nodes.is_empty());
+    assert!(result.document.nodes().is_empty());
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn an_ample_budget_converts_the_whole_document() {
         .expect("convert");
     assert_eq!(result.status, ConversionStatus::Success);
     assert!(result.errors.is_empty());
-    assert_eq!(result.document.nodes.len(), whole.nodes.len());
+    assert_eq!(result.document.nodes().len(), whole.nodes().len());
 }
 
 /// The streaming conversion emits the pages that fit and ends with
@@ -129,7 +129,7 @@ mod cancel {
         p.set_cancel(None);
         let whole = p.convert_outcome(&bytes, None, "doc").expect("convert");
         assert!(!whole.completion.timed_out());
-        assert!(!whole.document.nodes.is_empty());
+        assert!(!whole.document.nodes().is_empty());
     }
 
     /// Cancelled mid-walk (from the progress hook, after the first page):

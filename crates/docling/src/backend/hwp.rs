@@ -202,7 +202,7 @@ fn emit(items: Vec<Item>, doc: &mut DoclingDocument) {
                 numbers.truncate(level + 1);
                 numbers.resize(level + 1, 0);
                 numbers[level] += 1;
-                let first = !matches!(doc.nodes.last(), Some(Node::ListItem { .. }));
+                let first = !matches!(doc.nodes().last(), Some(Node::ListItem { .. }));
                 doc.push(Node::ListItem {
                     ordered,
                     number: numbers[level] as u64,
@@ -612,7 +612,7 @@ fn hwp5(bytes: &[u8], doc: &mut DoclingDocument) -> Result<(), ConversionError> 
     }
     let furniture = std::mem::take(&mut walker.furniture);
     emit(items, doc);
-    doc.nodes.extend(furniture);
+    doc.nodes_mut().extend(furniture);
     Ok(())
 }
 
@@ -990,7 +990,7 @@ fn hwpx(
     }
     let furniture = std::mem::take(&mut walker.furniture);
     emit(items, doc);
-    doc.nodes.extend(furniture);
+    doc.nodes_mut().extend(furniture);
     Ok(())
 }
 
@@ -1394,19 +1394,19 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(matches!(&doc.nodes[0], Node::Heading { level: 1, text } if text == "Title"));
+        assert!(matches!(&doc.nodes()[0], Node::Heading { level: 1, text } if text == "Title"));
         assert!(
-            matches!(&doc.nodes[1], Node::InlineGroup { md_text, .. } if md_text == "plain **bold**")
+            matches!(&doc.nodes()[1], Node::InlineGroup { md_text, .. } if md_text == "plain **bold**")
         );
         assert!(
-            matches!(&doc.nodes[2], Node::ListItem { text, ordered: false, .. } if text == "item")
+            matches!(&doc.nodes()[2], Node::ListItem { text, ordered: false, .. } if text == "item")
         );
-        let Node::Table(t) = &doc.nodes[3] else {
-            panic!("no table: {:?}", doc.nodes[3]);
+        let Node::Table(t) = &doc.nodes()[3] else {
+            panic!("no table: {:?}", doc.nodes()[3]);
         };
         assert_eq!(t.rows, vec![vec!["a", "a"], vec!["b", "c"]]);
         assert!(matches!(
-            &doc.nodes[4],
+            &doc.nodes()[4],
             Node::FurnitureText { label, text } if label == "footnote" && text == "a note"
         ));
     }
@@ -1415,7 +1415,7 @@ mod tests {
     fn hwpx_tracked_changes_follow_the_policy() {
         let body = r#"<hp:p><hp:run><hp:t>keep<hp:deleteBegin Id="1"/> gone<hp:deleteEnd Id="1"/>
             <hp:insertBegin Id="2"/>new<hp:insertEnd Id="2"/></hp:t></hp:run></hp:p>"#;
-        let text = |doc: DoclingDocument| match &doc.nodes[0] {
+        let text = |doc: DoclingDocument| match &doc.nodes()[0] {
             Node::Paragraph { text } => text.clone(),
             other => panic!("{other:?}"),
         };

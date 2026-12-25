@@ -562,7 +562,7 @@ mod tests {
     }
 
     fn pictures(doc: &DoclingDocument) -> Vec<Option<&PictureImage>> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { image, .. } => Some(image.as_ref()),
@@ -590,7 +590,7 @@ mod tests {
         assert!(markdown.contains("[a link](https://example.com/details)"));
         assert!(markdown.contains("- One") && markdown.contains("- Two"));
         let tables: Vec<&docling_core::Table> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Table(t) => Some(t),

@@ -24,7 +24,7 @@ fn markdown(text: &str) -> SourceDocument {
 /// `(width, height)` of each flat picture node's image, `None` for a
 /// placeholder.
 fn pictures(doc: &docling_core::DoclingDocument) -> Vec<Option<(u32, u32)>> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Picture { image, .. } => Some(image.as_ref().map(|i| (i.width, i.height))),
@@ -205,7 +205,7 @@ fn inline_and_table_cell_images_resolve_a_supplied_asset() {
         .unwrap();
     let doc = DocumentConverter::new().convert(source).unwrap().document;
     let mut pics = Vec::new();
-    all_pictures(&doc.nodes, &mut pics);
+    all_pictures(doc.nodes(), &mut pics);
     assert_eq!(pics, [Some((1, 1)); 3]);
 
     let md = doc.export_to_markdown();
@@ -235,13 +235,13 @@ fn inline_and_table_cell_images_without_an_asset_are_placeholders() {
         .unwrap()
         .document;
     let mut pics = Vec::new();
-    all_pictures(&doc.nodes, &mut pics);
+    all_pictures(doc.nodes(), &mut pics);
     assert_eq!(pics, [None; 3]);
     let source = markdown(MIXED)
         .with_asset("media/other.png", tiny_png())
         .unwrap();
     let doc = DocumentConverter::new().convert(source).unwrap().document;
     let mut pics = Vec::new();
-    all_pictures(&doc.nodes, &mut pics);
+    all_pictures(doc.nodes(), &mut pics);
     assert_eq!(pics, [None; 3]);
 }

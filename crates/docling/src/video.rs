@@ -138,7 +138,7 @@ pub fn convert_video(
     }
     nodes.extend(frames.map(|(_, node)| node));
     // docling#4752: the frames and the transcript go in one track.
-    doc.nodes.extend(docling_asr::track_nodes(nodes));
+    doc.nodes_mut().extend(docling_asr::track_nodes(nodes));
     Ok(doc)
 }
 
@@ -1040,8 +1040,8 @@ mod tests {
         )
         .unwrap();
         // docling#4752: frames and transcript are one track's children.
-        let [Node::TrackItem { children, .. }] = doc.nodes.as_slice() else {
-            panic!("expected one track, got {:?}", doc.nodes);
+        let [Node::TrackItem { children, .. }] = doc.nodes() else {
+            panic!("expected one track, got {:?}", doc.nodes());
         };
         let mut pictures = 0;
         let mut paragraphs = 0;
@@ -1111,8 +1111,8 @@ mod tests {
             &mut |_| {},
         )
         .unwrap();
-        let [Node::TrackItem { children, .. }] = doc.nodes.as_slice() else {
-            panic!("expected one track, got {:?}", doc.nodes);
+        let [Node::TrackItem { children, .. }] = doc.nodes() else {
+            panic!("expected one track, got {:?}", doc.nodes());
         };
         assert!(!children.is_empty());
         assert!(children.iter().all(|n| matches!(

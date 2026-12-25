@@ -372,6 +372,26 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `backend/lower.rs` did at first, a large Markdown file cost 5× its
   conversion), provenance and pages included (`nodes_paged`: the page list
   rides on the flat nodes' `PageInfo` markers, not on the tree).
+  The nodes are **owed, not built**: `lower::lower_tree` only records the
+  lowering (`DoclingDocument::defer_nodes`), and `doc.nodes()` runs it the
+  first time an export reads them — never for JSON / HTML / Pandoc /
+  DocLang, which read the tree (a 7 MB page's node list is 33 MB).
+  `nodes` is not a field: `nodes()` reads, `nodes_mut()` lowers what is
+  owed and makes the list the document's own, `set_nodes` / `take_nodes`
+  / `into_nodes` move it. Four rules follow: nothing between the backend
+  and the export may touch the nodes of a tree-backed document
+  (`tree_parity.rs` asserts every fixture is still owed after
+  `convert`; the picture strip and `derive_table_cells` step aside and
+  are applied when the nodes are lowered); read the nodes **before**
+  taking or dropping `doc.tree` (`vlm.rs`, `slide_media.rs` — a debug
+  assertion catches the other order); a backend that defers must know
+  up front that the walk reads its tree (`tree_lower::reads`), since its
+  flat walk cannot run later; and the lowering runs **after** `convert`
+  returned, on whatever thread exports — state the conversion keeps on
+  its thread is gone by then, so `defer_nodes` takes it down and
+  `NodeStore::lower_now` puts it back (the Markdown formatting fallback,
+  `fallback::with_fallback`; anything new the lowering reads the same
+  way).
   `ItemTree::flavor` says what the nodes keep beyond docling's model:
   `Docling` is the reader exactly (Box Note; `tree_parity.rs`'s
   `the_tree_walk_lowers_to_what_the_json_reader_reads` holds the walk to

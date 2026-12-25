@@ -2329,7 +2329,7 @@ mod tests {
                 .convert(&src)
                 .unwrap();
             let mut n = 0;
-            for node in &doc.nodes {
+            for node in doc.nodes() {
                 if let docling_core::Node::Picture {
                     image: Some(img), ..
                 } = node
@@ -2386,7 +2386,7 @@ mod tests {
     }
 
     fn svg_pictures(doc: &docling_core::DoclingDocument) -> Vec<&PictureImage> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .filter_map(|n| match n {
                 docling_core::Node::Picture {

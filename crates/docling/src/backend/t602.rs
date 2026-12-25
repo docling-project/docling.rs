@@ -232,7 +232,7 @@ fn emit_block(block: Vec<Line>, doc: &mut DoclingDocument) {
             Node::InlineGroup { md_text, .. } => md_text,
             _ => return,
         };
-        let first = !matches!(doc.nodes.last(), Some(Node::ListItem { .. }));
+        let first = !matches!(doc.nodes().last(), Some(Node::ListItem { .. }));
         doc.push(Node::ListItem {
             ordered: false,
             number: 0,
@@ -283,7 +283,7 @@ mod tests {
     use super::*;
 
     fn paras(doc: &DoclingDocument) -> Vec<String> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => text.clone(),
@@ -311,15 +311,15 @@ mod tests {
             "t",
         );
         assert!(
-            matches!(&doc.nodes[0], Node::Code { text, .. } if text == "\u{250c}\u{2500}\u{2510}\n\u{2502}x\u{2502}\n\u{2514}\u{2500}\u{2518}"),
+            matches!(&doc.nodes()[0], Node::Code { text, .. } if text == "\u{250c}\u{2500}\u{2510}\n\u{2502}x\u{2502}\n\u{2514}\u{2500}\u{2518}"),
             "{:?}",
-            doc.nodes[0]
+            doc.nodes()[0]
         );
         assert!(
-            matches!(&doc.nodes[1], Node::ListItem { text, first_in_list: true, .. } if text == "one")
+            matches!(&doc.nodes()[1], Node::ListItem { text, first_in_list: true, .. } if text == "one")
         );
         assert!(
-            matches!(&doc.nodes[2], Node::ListItem { text, first_in_list: false, .. } if text == "two more")
+            matches!(&doc.nodes()[2], Node::ListItem { text, first_in_list: false, .. } if text == "two more")
         );
         // `@CT 1`: Latin-2 (CP852).
         let doc = convert(b"@CT 1\r\nP\xfd\xa1li\xe7 \xa7lu\x9cou\x9fk\xec\r\n", "t");

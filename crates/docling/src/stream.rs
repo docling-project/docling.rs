@@ -458,7 +458,7 @@ fn run_buffered(
         doc.metadata_output.front_matter().then_some(&doc.metadata),
         options,
     );
-    let chunk = streamer.push(&doc.nodes, &doc.links);
+    let chunk = streamer.push(doc.nodes(), &doc.links);
     if let Err(e) = write_artifacts(streamer.take_artifacts()) {
         let _ = tx.send(Err(e));
         return;

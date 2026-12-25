@@ -649,7 +649,7 @@ fn convert(d: &[u8], name: &str) -> Result<DoclingDocument, ConversionError> {
             doc.push(Node::PageBreak);
         }
     }
-    doc.nodes.extend(furniture);
+    doc.nodes_mut().extend(furniture);
     Ok(doc)
 }
 

@@ -58,7 +58,7 @@ fn rows(rows: &[&[&str]]) -> Vec<Vec<String>> {
 fn reporter_workbook_matches_the_pr() {
     let doc = convert("xlsx", "xlsx_number_formats_min.xlsx");
     assert_eq!(
-        tables(&doc.nodes),
+        tables(doc.nodes()),
         vec![rows(&[
             &["label", "value", "number_format"],
             &["percent 0.0%", "15.0%", "0.0%"],
@@ -78,7 +78,7 @@ fn reporter_workbook_matches_the_pr() {
 fn reporter_xls_reads_biff_formats() {
     let doc = convert("xls", "xlsx_number_formats_min.xls");
     assert_eq!(
-        tables(&doc.nodes),
+        tables(doc.nodes()),
         vec![rows(&[
             &["label", "value", "number_format"],
             &["percent 0.0%", "15.0%", "0.0%"],
@@ -98,7 +98,7 @@ fn reporter_xls_reads_biff_formats() {
 #[test]
 fn order_and_review_sheets_match_the_pr() {
     let doc = convert("xlsx", "xlsx_number_formats.xlsx");
-    let found = tables(&doc.nodes);
+    let found = tables(doc.nodes());
     assert_eq!(found.len(), 2, "{found:?}");
     assert_eq!(
         found[0],
@@ -171,7 +171,7 @@ fn order_and_review_sheets_match_the_pr() {
 fn the_1904_epoch_is_honoured() {
     let doc = convert("xlsx", "xlsx_number_formats_1904.xlsx");
     assert_eq!(
-        tables(&doc.nodes),
+        tables(doc.nodes()),
         vec![rows(&[
             &["Label", "Value"],
             &["Month", "Feb-25"],

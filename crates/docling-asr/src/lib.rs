@@ -130,7 +130,7 @@ pub fn convert_audio_with_options(
 ) -> Result<DoclingDocument, AsrError> {
     let segments = transcribe_with_options(bytes, name, model, lang)?;
     let mut doc = DoclingDocument::new(name);
-    doc.nodes
+    doc.nodes_mut()
         .extend(track_nodes(segments.iter().map(segment_node).collect()));
     Ok(doc)
 }

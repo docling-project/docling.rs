@@ -451,14 +451,14 @@ pub fn convert_vlm_result(
         let mut doc = assemble_pages(&source.name, &fragments, true, |text| {
             docling_core::doctags::parse_pages([text])
         });
-        rescale_located(&mut doc.nodes);
+        rescale_located(doc.nodes_mut());
         doc
     } else {
         assemble_pages(&source.name, &fragments, false, |text| {
             parse_doclang_fragments(&source.name, &[text.to_string()])
         })
     };
-    if doc.nodes.is_empty() {
+    if doc.nodes().is_empty() {
         // Some request succeeded, so this is a content problem, not a
         // transport one: the model answered with nothing our reader keeps.
         // An empty stdout with exit 0 buried that; say it loudly instead.
@@ -526,14 +526,17 @@ fn assemble_pages(
     let mut all_trees = !pages.is_empty();
     for (i, page) in pages.iter().enumerate() {
         if i > 0 && page_breaks {
-            doc.nodes.push(Node::PageBreak);
+            doc.nodes_mut().push(Node::PageBreak);
         }
-        doc.nodes.push(Node::PageInfo {
+        doc.nodes_mut().push(Node::PageInfo {
             page_no: page.page_no,
             width: page.width,
             height: page.height,
         });
         let mut part = parse(&page.text);
+        // The nodes first: a part that owes them to its tree (#1426) can
+        // only lower them while it still holds it.
+        let part_nodes = part.take_nodes();
         match part.tree.take() {
             Some(mut t) if all_trees => {
                 place_tree_on_page(&mut t, page);
@@ -545,8 +548,8 @@ fn assemble_pages(
             }
             _ => all_trees = false,
         }
-        doc.nodes.extend(
-            part.nodes
+        doc.nodes_mut().extend(
+            part_nodes
                 .into_iter()
                 .filter(|n| !matches!(n, Node::PageInfo { .. })),
         );

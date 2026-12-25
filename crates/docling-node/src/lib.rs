@@ -1814,7 +1814,7 @@ impl DocumentConverter {
                 if doc.metadata_output.front_matter() {
                     streamer = streamer.with_metadata(&doc.metadata);
                 }
-                for chunk in [streamer.push(&doc.nodes, &doc.links), streamer.finish()] {
+                for chunk in [streamer.push(doc.nodes(), &doc.links), streamer.finish()] {
                     if !chunk.is_empty() {
                         callback.call(Ok(Some(chunk)), ThreadsafeFunctionCallMode::NonBlocking);
                     }
@@ -2343,7 +2343,7 @@ fn stream_pipeline(
             }
         }
         InputFormat::Image => match pipe.convert_image(&source.bytes, &source.name) {
-            Ok(doc) => emit_chunk(streamer.push(&doc.nodes, &doc.links)),
+            Ok(doc) => emit_chunk(streamer.push(doc.nodes(), &doc.links)),
             Err(e) => return fail(convert_err(e)),
         },
         other => {

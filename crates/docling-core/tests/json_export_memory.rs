@@ -52,14 +52,14 @@ static ALLOC: PerThread = PerThread;
 fn long_document(pages: usize, per_page: usize) -> DoclingDocument {
     let mut doc = DoclingDocument::new("long");
     for p in 1..=pages {
-        doc.nodes.push(Node::PageInfo {
+        doc.nodes_mut().push(Node::PageInfo {
             page_no: p,
             width: 612.0,
             height: 792.0,
         });
         for i in 0..per_page {
             let (x, y) = ((i % 10) as f32 * 50.0, (i / 10) as f32 * 12.0);
-            doc.nodes.push(Node::Prov {
+            doc.nodes_mut().push(Node::Prov {
                 page_no: p,
                 bbox: [x, y, x + 40.0, y + 9.0],
                 charspan: [0, 6],
@@ -129,12 +129,12 @@ fn write_json_writes_the_value_without_building_it() {
 fn write_json_matches_the_value_off_the_compact_path() {
     use docling_core::tree::TreeTrack;
     let mut doc = DoclingDocument::new("mixed");
-    doc.nodes.push(Node::PageInfo {
+    doc.nodes_mut().push(Node::PageInfo {
         page_no: 1,
         width: 612.0,
         height: 792.0,
     });
-    doc.nodes.push(Node::Track {
+    doc.nodes_mut().push(Node::Track {
         track: TreeTrack {
             start_time: 0.0,
             end_time: 1.5,
@@ -153,17 +153,17 @@ fn write_json_matches_the_value_off_the_compact_path() {
             }),
         }),
     });
-    doc.nodes.push(Node::Located {
+    doc.nodes_mut().push(Node::Located {
         location: [10, 10, 200, 20],
         inner: Box::new(Node::Paragraph {
             text: "a \\_b &amp; c".into(),
         }),
     });
-    doc.nodes.push(Node::Heading {
+    doc.nodes_mut().push(Node::Heading {
         level: 2,
         text: "Heading".into(),
     });
-    doc.nodes.push(Node::Paragraph {
+    doc.nodes_mut().push(Node::Paragraph {
         text: "unlocated".into(),
     });
 
@@ -223,7 +223,7 @@ fn cell(
 #[test]
 fn write_json_matches_the_value_for_tables() {
     let mut doc = DoclingDocument::new("tables");
-    doc.nodes.push(Node::PageInfo {
+    doc.nodes_mut().push(Node::PageInfo {
         page_no: 1,
         width: 612.0,
         height: 792.0,
@@ -249,7 +249,7 @@ fn write_json_matches_the_value_for_tables() {
         ]),
         ..Table::default()
     };
-    doc.nodes.push(Node::Prov {
+    doc.nodes_mut().push(Node::Prov {
         page_no: 1,
         bbox: [10.0, 20.0, 700.0, 60.0],
         charspan: [0, 0],
@@ -258,7 +258,7 @@ fn write_json_matches_the_value_for_tables() {
         inner: Box::new(Node::Table(first_class)),
     });
     // The dense-rows path: a horizontal span through the OTSL overlay.
-    doc.nodes.push(Node::Table(Table {
+    doc.nodes_mut().push(Node::Table(Table {
         rows: vec![
             vec!["x".into(), "x".into(), "y".into()],
             vec!["1".into(), "2".into(), "3".into()],
@@ -316,7 +316,7 @@ fn write_json_matches_the_value_for_tables() {
 fn write_json_keeps_table_cells_typed() {
     let (rows, cols) = (2_000, 16);
     let mut doc = DoclingDocument::new("sheet");
-    doc.nodes.push(Node::Table(Table {
+    doc.nodes_mut().push(Node::Table(Table {
         rows: (0..rows)
             .map(|r| (0..cols).map(|c| format!("{}", r * cols + c)).collect())
             .collect(),

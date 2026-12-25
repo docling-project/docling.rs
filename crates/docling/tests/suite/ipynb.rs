@@ -27,7 +27,7 @@ fn convert(rel: &str) -> docling::ConversionResult {
 
 /// `(language, text)` of every code item, in order.
 fn code_items(doc: &docling_core::DoclingDocument) -> Vec<(Option<String>, String)> {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Code { language, text, .. } => Some((language.clone(), text.clone())),
@@ -37,7 +37,7 @@ fn code_items(doc: &docling_core::DoclingDocument) -> Vec<(Option<String>, Strin
 }
 
 fn pictures(doc: &docling_core::DoclingDocument) -> usize {
-    doc.nodes
+    doc.nodes()
         .iter()
         .filter(|n| matches!(n, Node::Picture { .. }))
         .count()
@@ -104,7 +104,7 @@ fn text_outputs_keep_streams_results_and_pictures() {
     // Plots: five `image/png` outputs, read as pictures with their bytes
     // under the `embedded` tier the notebook's own outputs get.
     let quiz = convert_with("milk_quiz.ipynb", IpynbOutputs::Text);
-    assert_eq!(pictures(&quiz.document), 5, "{:?}", quiz.document.nodes);
+    assert_eq!(pictures(&quiz.document), 5, "{:?}", quiz.document.nodes());
     let (html, _) = quiz
         .document
         .export_to_html_with_images(docling::ImageMode::Embedded, "artifacts");
@@ -162,14 +162,14 @@ fn display_formulas_become_formula_items() {
     let r = convert("cross_entropy_notes.ipynb");
     let formulas: Vec<&str> = r
         .document
-        .nodes
+        .nodes()
         .iter()
         .filter_map(|n| match n {
             Node::Formula { latex, .. } => Some(latex.as_str()),
             _ => None,
         })
         .collect();
-    assert_eq!(formulas.len(), 2, "{:?}", r.document.nodes);
+    assert_eq!(formulas.len(), 2, "{:?}", r.document.nodes());
     assert!(
         formulas[0].starts_with("H(y) = \\sum_i y_i"),
         "{}",

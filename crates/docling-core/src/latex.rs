@@ -138,7 +138,7 @@ const INDENT: usize = 2;
 /// Serialize `doc` to a complete LaTeX document. No trailing newline — the
 /// upstream CLI writes the serializer's text verbatim into `<stem>.tex`.
 pub fn to_latex(doc: &DoclingDocument) -> String {
-    let parts = render_nodes(&doc.nodes, 1, false);
+    let parts = render_nodes(doc.nodes(), 1, false);
     let mut body = parts.join("\n\n");
 
     // Hoist the first `\title{…}` into the preamble, drop every such
@@ -1289,7 +1289,7 @@ mod tests {
         // The PDF pipeline bakes a covered footnote's link as `[text](url)`
         // inside a located paragraph.
         let mut doc = DoclingDocument::new("t");
-        doc.nodes.push(Node::Located {
+        doc.nodes_mut().push(Node::Located {
             location: [0, 0, 10, 10],
             inner: Box::new(Node::Paragraph {
                 text: "[www.magenta.at/faq](https://www.magenta.at/faq)".into(),

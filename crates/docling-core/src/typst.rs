@@ -85,7 +85,7 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
         pic_index: 0,
         artifacts: Vec::new(),
     };
-    let body = render_nodes(&mut ctx, &doc.nodes, 0).join("\n\n");
+    let body = render_nodes(&mut ctx, doc.nodes(), 0).join("\n\n");
     let body = if body.is_empty() {
         body
     } else {
@@ -2148,7 +2148,7 @@ mod tests {
 
     fn doc(nodes: Vec<Node>) -> DoclingDocument {
         let mut d = DoclingDocument::new("t");
-        d.nodes = nodes;
+        d.set_nodes(nodes);
         d
     }
 

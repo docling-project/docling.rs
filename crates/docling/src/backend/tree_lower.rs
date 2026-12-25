@@ -84,8 +84,64 @@ const MAX_DEPTH: usize = 256;
 /// The nodes `tree` lowers to; `None` when it holds something this walk
 /// does not read (or, for [`Flavor::Markdown`], is not a Markdown
 /// document's own tree).
+#[cfg(test)]
 pub(super) fn nodes(tree: &ItemTree, flavor: Flavor) -> Option<Vec<Node>> {
     nodes_paged(tree, flavor, &[])
+}
+
+/// Whether [`nodes`] reads `tree` in `flavor` — its answer without the
+/// walk, for a backend that defers its nodes and must know now whether to
+/// take its flat walk instead.
+pub(super) fn reads(tree: &ItemTree, flavor: Flavor) -> bool {
+    if tree.body.iter().any(|&id| id >= tree.items.len()) {
+        return false;
+    }
+    match flavor {
+        Flavor::Markdown => {
+            tree.flavor == Flavor::Markdown
+                && tree.inline_whitespace
+                && readable_markdown(tree)
+                && markdown_cells_read(tree)
+        }
+        Flavor::Docling | Flavor::Backend | Flavor::Html | Flavor::Office => readable(tree, flavor),
+    }
+}
+
+/// Whether every rich cell of a Markdown tree is one `markdown_cell`
+/// reads — runs, pictures and inline groups of them: the one thing the
+/// Markdown walk finds out only on the way.
+fn markdown_cells_read(tree: &ItemTree) -> bool {
+    fn read(tree: &ItemTree, id: usize, depth: usize) -> bool {
+        let Some(item) = tree.items.get(id) else {
+            return false;
+        };
+        match &item.kind {
+            TreeKind::Text { .. } | TreeKind::Code { .. } | TreeKind::Picture { .. } => true,
+            TreeKind::Group { label, .. } if label == "inline" && depth < MAX_DEPTH => {
+                live_children(tree, item).all(|c| read(tree, c, depth + 1))
+            }
+            _ => false,
+        }
+    }
+    fn live_children<'t>(
+        tree: &'t ItemTree,
+        item: &'t TreeItem,
+    ) -> impl Iterator<Item = usize> + 't {
+        item.children
+            .iter()
+            .copied()
+            .filter(|&c| tree.items.get(c).is_some_and(|i| !i.deleted))
+    }
+    tree.items.iter().filter(|i| !i.deleted).all(|item| {
+        let TreeKind::Table { rich_cells, .. } = &item.kind else {
+            return true;
+        };
+        rich_cells.iter().all(|&(_, _, group)| {
+            tree.items
+                .get(group)
+                .is_some_and(|g| live_children(tree, g).all(|c| read(tree, c, 0)))
+        })
+    })
 }
 
 /// [`nodes`] of a tree whose items sit on pages: `pages` is the document's
@@ -2206,7 +2262,7 @@ impl<'a> Lowering<'a> {
         sub.walk(group, 0);
         self.unreadable |= sub.unreadable;
         let mut doc = DoclingDocument::new("cell");
-        doc.nodes = sub.nodes;
+        doc.set_nodes(sub.nodes);
         if self.structured() {
             // In-cell rendering: a heading inside the cell is plain text
             // (docling-core#540); the table serializer flattens the lines.

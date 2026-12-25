@@ -70,8 +70,12 @@ fn a_page_window_does_not_pay_for_the_whole_document() {
             .unwrap()
     });
     eprintln!("whole document: peak {full_peak} B; one-page window: peak {one_peak} B");
-    assert!(full.nodes.len() > PAGES * 200, "{} nodes", full.nodes.len());
-    assert!(!one.nodes.is_empty() && one.nodes.len() * 10 < full.nodes.len());
+    assert!(
+        full.nodes().len() > PAGES * 200,
+        "{} nodes",
+        full.nodes().len()
+    );
+    assert!(!one.nodes().is_empty() && one.nodes().len() * 10 < full.nodes().len());
     // A one-page window costs the document load plus one page; it used to
     // cost every page's cells (≈ the whole conversion's peak).
     assert!(
@@ -89,7 +93,7 @@ fn the_whole_document_peak_is_its_output_plus_one_page() {
     // What the returned document itself holds.
     let output = (CUR.with(Cell::get) - start).max(1) as usize;
     eprintln!("peak {peak} B, output {output} B");
-    assert!(doc.nodes.len() > PAGES * 200);
+    assert!(doc.nodes().len() > PAGES * 200);
     // Peak = the output + the loaded file + one page's parse state. Holding
     // every page's cells — each with its per-glyph buffer — put it at ~4×.
     assert!(
@@ -114,6 +118,6 @@ fn page_windows_keep_the_vestigial_and_range_verdicts() {
     let vestigial = synthetic_pdf::dense_table_pdf(3, 0, 0);
     for window in [None, Some((2, 2)), Some((9, 9))] {
         let doc = docling_pdf::convert_text_layer_pages(&vestigial, "t.pdf", window).unwrap();
-        assert!(doc.nodes.is_empty(), "{window:?}");
+        assert!(doc.nodes().is_empty(), "{window:?}");
     }
 }

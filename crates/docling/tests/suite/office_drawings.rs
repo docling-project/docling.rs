@@ -182,7 +182,7 @@ fn payloads(nodes: &[Node], svgs: &mut Vec<String>, code: &mut Vec<String>) {
 
 fn items(document: &DoclingDocument) -> Vec<String> {
     let mut out = Vec::new();
-    outline(&document.nodes, &mut out);
+    outline(document.nodes(), &mut out);
     out
 }
 
@@ -229,7 +229,7 @@ fn render_drawings_draws_each_drawing() {
     );
     let mut svgs = Vec::new();
     let mut code = Vec::new();
-    payloads(&document.nodes, &mut svgs, &mut code);
+    payloads(document.nodes(), &mut svgs, &mut code);
     assert_eq!(svgs.len(), 3);
     // The theme's accent colour, the deck's 14 pt default text size.
     assert!(svgs[0].contains(r##"fill="#ED7D31""##), "{}", svgs[0]);

@@ -5904,7 +5904,7 @@ mod tests {
             "{children:?}"
         );
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let md = doc.export_to_markdown();
         assert!(md.contains("axis label"), "{md}");
         assert!(!md.contains("in-figure callout"), "{md}");
@@ -6545,18 +6545,18 @@ mod tests {
                 }
             }
             let mut doc = docling_core::DoclingDocument::new("t");
-            doc.nodes = nodes;
+            doc.set_nodes(nodes);
             doc
         };
 
         let doc = convert(None);
         assert!(
-            doc.nodes.iter().any(|n| matches!(
+            doc.nodes().iter().any(|n| matches!(
                 n,
                 Node::Formula { latex, orig: o, location: Some(_) } if latex.is_empty() && o == orig
             )),
             "{:?}",
-            doc.nodes
+            doc.nodes()
         );
         assert_eq!(
             doc.export_to_markdown().trim(),
@@ -6702,7 +6702,7 @@ mod tests {
             assert!(table.caption_location.is_some());
 
             let mut doc = docling_core::DoclingDocument::new("t");
-            doc.nodes = nodes;
+            doc.set_nodes(nodes);
             let md = doc.export_to_markdown();
             assert_eq!(
                 md.trim(),
@@ -6740,7 +6740,7 @@ mod tests {
             None,
         );
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let md = doc.export_to_markdown();
         assert!(md.contains("Factors") && md.contains(caption_text), "{md}");
     }
@@ -6839,7 +6839,7 @@ mod tests {
         let n = regions.len();
         let (nodes, _) = super::assemble_page(&page, regions, &vec![None; n], &vec![None; n], None);
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let md = doc.export_to_markdown();
         for line in [
             "- [See FDA website at:](https://www.fda.gov/media/128446/download)",
@@ -6925,7 +6925,7 @@ mod tests {
             "the heading link supersedes its anchors: {links:?}"
         );
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let md = doc.export_to_markdown();
         for line in [
             "## [· Medication Guides:](https://www.fda.gov/drugs/drug-safety-and-availability/medication-guides)",
@@ -7196,7 +7196,7 @@ mod tests {
         let n = regions.len();
         let (nodes, _) = super::assemble_page(&page, regions, &vec![None; n], &vec![None; n], None);
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let json = doc.export_to_json_value();
         assert_eq!(json["tables"][0]["label"], "document_index", "{json}");
         let caption = json["texts"]
@@ -7534,7 +7534,7 @@ mod tests {
             assert!(dclx.as_ref().is_some_and(|d| d.marker.is_some()), "{n:?}");
         }
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         let md = doc.export_to_markdown();
         for line in [
             "- (1) Human annotation",
@@ -7558,18 +7558,20 @@ mod tests {
     fn json_list_items_carry_the_marker_split() {
         let loc = [0, 0, 100, 10];
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = [
-            "[21] Peng Zhang",
-            "a) Option",
-            "3. Third",
-            "· Bullet",
-            "Plain <item>",
-            "•Glued",
-        ]
-        .iter()
-        .enumerate()
-        .map(|(i, t)| super::list_item_node(t, loc, i == 0))
-        .collect();
+        doc.set_nodes(
+            [
+                "[21] Peng Zhang",
+                "a) Option",
+                "3. Third",
+                "· Bullet",
+                "Plain <item>",
+                "•Glued",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| super::list_item_node(t, loc, i == 0))
+            .collect(),
+        );
         let json = doc.export_to_json_value();
         let got: Vec<(&str, &str, &str, bool)> = json["texts"]
             .as_array()
@@ -7920,7 +7922,7 @@ mod tests {
         assert_stream_eq_under(&nodes, &[5], Continuations::AcrossPages);
 
         let mut doc = docling_core::DoclingDocument::new("t");
-        doc.nodes = merged.clone();
+        doc.set_nodes(merged.clone());
         let json = doc.export_to_json_value();
         let item = &json["texts"][0];
         assert_eq!(item["text"], text);
@@ -7957,10 +7959,12 @@ mod tests {
         // The Markdown reads the markers as nothing; DocLang writes the
         // paragraph as a thread of its three boxes (#1207).
         let mut plain = docling_core::DoclingDocument::new("t");
-        plain.nodes = merged
-            .into_iter()
-            .filter(|n| !matches!(n, Node::ProvContinuation { .. }))
-            .collect();
+        plain.set_nodes(
+            merged
+                .into_iter()
+                .filter(|n| !matches!(n, Node::ProvContinuation { .. }))
+                .collect(),
+        );
         assert_eq!(doc.export_to_markdown(), plain.export_to_markdown());
         let doclang = doc.export_to_doclang();
         assert_eq!(doclang.matches("<thread thread_id=\"1\"/>").count(), 3);

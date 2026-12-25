@@ -425,8 +425,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 fn panic_of(source: SourceDocument) -> Option<String> {
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // The result does not matter — an error is a fine answer to a
-        // mutant — only that there is one.
-        let _ = DocumentConverter::new().convert(source);
+        // mutant — only that there is one. The nodes are read: a document
+        // with an item tree owes them until then (#1426), and the lowering
+        // is a parser's worth of code that must not panic either.
+        if let Ok(result) = DocumentConverter::new().convert(source) {
+            let _ = result.document.nodes().len();
+        }
     }));
     outcome.err().map(|payload| {
         payload

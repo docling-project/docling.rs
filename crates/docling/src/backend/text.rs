@@ -102,7 +102,7 @@ pub fn code_document(source: &SourceDocument, language: &str, text: &str) -> Doc
     let mut doc = DoclingDocument::new(source.name.clone());
     let text = text.strip_suffix('\n').unwrap_or(text);
     if !text.trim().is_empty() {
-        doc.nodes.push(Node::Code {
+        doc.nodes_mut().push(Node::Code {
             language: Some(language.to_string()),
             text: text.to_string(),
             orig: None,
@@ -120,7 +120,7 @@ pub fn paragraphs_document(source: &SourceDocument, text: &str) -> DoclingDocume
     let mut block: Vec<&str> = Vec::new();
     let flush = |block: &mut Vec<&str>, doc: &mut DoclingDocument| {
         if !block.is_empty() {
-            doc.nodes.push(Node::Paragraph {
+            doc.nodes_mut().push(Node::Paragraph {
                 text: block.join("\n"),
             });
             block.clear();

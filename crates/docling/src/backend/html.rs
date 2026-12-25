@@ -176,18 +176,14 @@ pub(crate) fn convert_html_opts(
     // A page nested past the depth cap is read as flat text and has no tree
     // — its DOM is never walked; the notice says so (#912).
     if !nesting_estimate_within(html, max_dom_depth()) {
-        doc.notices.extend(flatten_unparsed(html, &mut doc.nodes));
+        let notices = flatten_unparsed(html, doc.nodes_mut());
+        doc.notices.extend(notices);
         return doc;
     }
     let parsed = parse_html_document(html);
     if !within_depth_limit(document_root(&parsed), MAX_DOM_DEPTH) {
-        doc.notices.extend(append_parsed(
-            &parsed,
-            &mut doc.nodes,
-            images,
-            infer_furniture,
-            add_title,
-        ));
+        let notices = append_parsed(&parsed, doc.nodes_mut(), images, infer_furniture, add_title);
+        doc.notices.extend(notices);
         return doc;
     }
     // One walk (#1426): docling's item tree — a call-for-call port of
@@ -196,10 +192,9 @@ pub(crate) fn convert_html_opts(
     // read lowered from it ([`super::tree_lower`]), so the two descriptions
     // of the page cannot drift apart.
     prefetch_images(&parsed, images);
-    let mut tree = super::html_tree::build_tree(&parsed, images, infer_furniture, add_title);
-    tree.flavor = TreeFlavor::Html;
-    doc.nodes = super::lower::lowered(&tree, TreeFlavor::Html, &[]);
+    let tree = super::html_tree::build_tree(&parsed, images, infer_furniture, add_title);
     doc.tree = Some(tree);
+    super::lower::lower_tree(&mut doc, TreeFlavor::Html);
     doc
 }
 
@@ -215,7 +210,7 @@ pub(crate) fn convert_html_flat(
     add_title: bool,
 ) -> DoclingDocument {
     let mut doc = DoclingDocument::new(name);
-    let flattened = append_fragment_with(html, &mut doc.nodes, images, infer_furniture, add_title);
+    let flattened = append_fragment_with(html, doc.nodes_mut(), images, infer_furniture, add_title);
     doc.notices.extend(flattened);
     doc
 }
@@ -3205,7 +3200,7 @@ fn render_cell(cell: ElementRef) -> (String, Vec<Node>) {
     // Images inside table cells stay placeholders (they fold into cell text).
     walk_block(cell, &mut nodes, 0, raw, &NoFetch);
     let mut doc = DoclingDocument::new("");
-    doc.nodes = nodes;
+    doc.set_nodes(nodes);
     // In-cell rendering: a heading inside the cell is plain text
     // (docling-core#540).
     let text = doc.export_to_table_cell_markdown().trim().to_string();
@@ -3903,7 +3898,7 @@ mod tests {
                 assert_eq!(of(slot), (false, true), "{table}");
             }
             // The flat table's structure carries the same flags.
-            let Some(Node::Table(t)) = doc.nodes.iter().find(|n| matches!(n, Node::Table(_)))
+            let Some(Node::Table(t)) = doc.nodes().iter().find(|n| matches!(n, Node::Table(_)))
             else {
                 panic!("no table");
             };
@@ -4311,7 +4306,7 @@ mod tests {
             "<table><tr><td colspan=\"0\">a</td><td rowspan=\"0\">b</td><td colspan=\"2px\">c</td></tr>\
              <tr><td>d</td><td>e</td><td>f</td><td>g</td></tr></table>",
         );
-        let Some(Node::Table(t)) = doc.nodes.iter().find(|n| matches!(n, Node::Table(_))) else {
+        let Some(Node::Table(t)) = doc.nodes().iter().find(|n| matches!(n, Node::Table(_))) else {
             panic!("a table");
         };
         assert_eq!(
@@ -4337,7 +4332,7 @@ mod tests {
              <tr><td>February</td><td>$150</td></tr>\
              </table>",
         );
-        let Some(Node::Table(t)) = doc.nodes.iter().find(|n| matches!(n, Node::Table(_))) else {
+        let Some(Node::Table(t)) = doc.nodes().iter().find(|n| matches!(n, Node::Table(_))) else {
             panic!("a table");
         };
         let st = t.structure.as_ref().expect("structure");
@@ -4371,7 +4366,7 @@ mod tests {
         let doc = convert(
             "<table><tr><th>Rate</th><td>5%</td></tr><tr><th>Term</th><td>3y</td></tr></table>",
         );
-        let Some(Node::Table(t)) = doc.nodes.iter().find(|n| matches!(n, Node::Table(_))) else {
+        let Some(Node::Table(t)) = doc.nodes().iter().find(|n| matches!(n, Node::Table(_))) else {
             panic!("a table");
         };
         let st = t.structure.as_ref().expect("structure");
@@ -4439,7 +4434,7 @@ mod tests {
             </body></html>"#,
         );
         let mut tables = 0;
-        for n in &doc.nodes {
+        for n in doc.nodes() {
             match n {
                 Node::Table(t) => {
                     tables += 1;
@@ -4463,7 +4458,7 @@ mod tests {
             }
         }
         assert_eq!(tables, 1);
-        assert!(doc.nodes.iter().any(|n| matches!(
+        assert!(doc.nodes().iter().any(|n| matches!(
             n,
             Node::Caption { text, href: Some(h) } if text == "Mallard" && h == "/w/M"
         )));
@@ -4489,7 +4484,7 @@ mod tests {
                <table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table></body></html>"#,
         );
         let tables = doc
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| matches!(n, Node::Table(_)))
             .count();
@@ -4613,8 +4608,8 @@ mod tests {
     fn one_walk_and_flat(html: &str) -> (DoclingDocument, DoclingDocument) {
         let mut one = convert_html("t", html, &NoFetch);
         let mut flat = one.clone();
-        flat.nodes.clear();
-        append_fragment(html, &mut flat.nodes, &NoFetch);
+        flat.nodes_mut().clear();
+        append_fragment(html, flat.nodes_mut(), &NoFetch);
         one.derive_table_cells();
         flat.derive_table_cells();
         (one, flat)
@@ -4780,7 +4775,7 @@ mod tests {
              </a>",
         );
         let captions: Vec<(Option<String>, Option<String>)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture {
@@ -4841,7 +4836,7 @@ mod tests {
              <tr><td>b</td></tr></table></td></tr></table></td><td>Z</td></tr></table>",
         );
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),
@@ -4867,7 +4862,7 @@ mod tests {
             "<a href=\"https://www.example.com\"><img src=\"x.png\" alt=\"Clickable\"></a>             <figure><img src=\"y.png\" alt=\"Cap\">               <figcaption>An example <a href=\"#caption\">caption</a> here.</figcaption>             </figure>             <figure><img src=\"z.png\" alt=\"Cap\">               <figcaption><a href=\"#whole\">Linked caption</a></figcaption>             </figure>",
         );
         let hrefs: Vec<_> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture {
@@ -4904,7 +4899,7 @@ mod tests {
             "<table>               <tr><td>plain</td><td><ul><li>a</li><li>b</li></ul></td></tr>               <tr><td><h2>A</h2><p>text</p></td><td>x</td></tr>             </table>",
         );
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),
@@ -4934,7 +4929,7 @@ mod tests {
         // A table with no rich cell keeps `cell_blocks: None` (docx/odf rule).
         let doc = convert("<table><tr><td>a</td><td>b</td></tr></table>");
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),
@@ -5055,7 +5050,7 @@ mod tests {
     fn code_block_with_language() {
         let doc = convert("<pre><code class=\"language-rust\">let x = 1;</code></pre>");
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Code {
                 language: Some("rust".into()),
                 text: "let x = 1;".into(),
@@ -5091,7 +5086,10 @@ mod tests {
 
         // The bare backend leaves every image a placeholder (default behaviour).
         let plain = convert(&html);
-        assert!(matches!(plain.nodes[0], Node::Picture { image: None, .. }));
+        assert!(matches!(
+            plain.nodes()[0],
+            Node::Picture { image: None, .. }
+        ));
 
         // With a resolver the data: URI is decoded and embedded.
         let doc = convert_html(
@@ -5103,7 +5101,7 @@ mod tests {
                 crate::backend::images::ImagePolicy::new(crate::ImageSources::Embedded),
             ),
         );
-        match &doc.nodes[0] {
+        match &doc.nodes()[0] {
             Node::Picture {
                 image: Some(img),
                 caption,

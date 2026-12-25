@@ -151,10 +151,9 @@ impl DeclarativeBackend for DocxBackend {
         // flat nodes Markdown / LaTeX / Typst / the chunkers read are
         // lowered from it ([`super::tree_lower`]), so the two descriptions
         // cannot drift apart. There is no second walk.
-        let mut tree = super::docx_tree::build_tree(&mut pkg, body, &ctx, &comments, &xml_notes);
-        tree.flavor = docling_core::tree::TreeFlavor::Office;
-        doc.nodes = super::lower::lowered(&tree, docling_core::tree::TreeFlavor::Office, &[]);
+        let tree = super::docx_tree::build_tree(&mut pkg, body, &ctx, &comments, &xml_notes);
         doc.tree = Some(tree);
+        super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Office);
         Ok(doc)
     }
 }
@@ -2655,7 +2654,7 @@ mod tests {
                 .expect("converts")
         };
         let flags = |doc: &docling_core::DoclingDocument| -> Vec<(String, bool)> {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .filter_map(|n| match n {
                     Node::ListItem {

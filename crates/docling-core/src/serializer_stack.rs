@@ -203,7 +203,7 @@ mod tests {
             }];
         }
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = node;
+        doc.set_nodes(node);
         doc
     }
 

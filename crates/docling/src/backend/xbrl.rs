@@ -103,7 +103,7 @@ pub(crate) fn convert_xbrl(
     let mut doc = DoclingDocument::new(&source.name);
     // Each text block's item tree, merged at the end the way docling's
     // `concatenate` merges the block documents into the title document.
-    let mut blocks: Vec<Option<ItemTree>> = Vec::new();
+    let mut blocks: Vec<DoclingDocument> = Vec::new();
 
     // The title: the last non-empty value of each dei fact, joined as written
     // (docling strips the ends only); the file name when there is none.
@@ -126,11 +126,6 @@ pub(crate) fn convert_xbrl(
     if title.is_empty() {
         title = source.name.clone();
     }
-    doc.push(Node::Heading {
-        level: 1,
-        text: escape_text(&title),
-    });
-
     // The text blocks, in fact order.
     for fact in facts {
         let value = fact.value.as_str();
@@ -148,30 +143,38 @@ pub(crate) fn convert_xbrl(
             None => local.ends_with("TextBlock") || html.starts_with('<'),
         };
         if is_text_block {
-            let block = super::html::convert_html_with("text_block", &html, &NoFetch, false);
-            doc.nodes.extend(block.nodes);
-            blocks.push(block.tree);
+            blocks.push(super::html::convert_html_with(
+                "text_block",
+                &html,
+                &NoFetch,
+                false,
+            ));
         }
     }
 
-    let graph = graph.inspect(|(cells, links)| {
-        doc.push(Node::KeyValueGraph {
-            cells: cells.clone(),
-            links: links.clone(),
-        });
-    });
-    // A block too deep for the DOM walk has no tree: then the JSON, like the
-    // other exports, comes from the flat nodes.
-    if blocks.iter().all(Option::is_some) {
-        // The document is the assembled tree; its nodes are the tree's
-        // lowering (#1426), as each block's were its own tree's.
+    if blocks.iter().all(|block| block.tree.is_some()) {
+        // The document is the assembled tree; its nodes are owed to it
+        // (#1426) — the blocks' own, owed to their trees, are never built.
         doc.tree = Some(assemble_tree(
             title,
-            blocks.into_iter().flatten().collect(),
+            blocks.into_iter().filter_map(|block| block.tree).collect(),
             graph,
         ));
-        doc.nodes.clear();
         super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Html);
+    } else {
+        // A block too deep for the DOM walk has no tree: then the JSON,
+        // like the other exports, comes from the flat nodes — the title,
+        // each block's, the fact graph.
+        doc.push(Node::Heading {
+            level: 1,
+            text: escape_text(&title),
+        });
+        for block in blocks {
+            doc.nodes_mut().extend(block.into_nodes());
+        }
+        if let Some((cells, links)) = graph {
+            doc.push(Node::KeyValueGraph { cells, links });
+        }
     }
     Ok(doc)
 }

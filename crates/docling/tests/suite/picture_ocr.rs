@@ -129,7 +129,7 @@ fn class_filter_gates_on_the_top_prediction() {
     let mut pipeline = docling_pdf::Pipeline::new().unwrap();
     let doc = convert(DocumentConverter::new());
     let shot = doc
-        .nodes
+        .nodes()
         .iter()
         .find_map(|n| match n {
             docling_core::Node::Picture {
@@ -207,7 +207,7 @@ fn dropping_the_images_keeps_the_text() {
     assert!(doc.export_to_markdown().contains(LINE_1));
     // The flat nodes lost their payload too.
     assert!(doc
-        .nodes
+        .nodes()
         .iter()
         .all(|n| !matches!(n, docling_core::Node::Picture { image: Some(_), .. })));
 }

@@ -565,7 +565,11 @@ pub(crate) fn convert_generic(source: &SourceDocument) -> Result<DoclingDocument
     };
     walk_generic(dom.root_element(), &mut out);
     let mut doc = DoclingDocument::new(&source.name);
-    doc.nodes = super::lower::lowered(&out.tree, docling_core::tree::TreeFlavor::Backend, &[]);
+    doc.set_nodes(super::lower::lowered(
+        &out.tree,
+        docling_core::tree::TreeFlavor::Backend,
+        &[],
+    ));
     Ok(doc)
 }
 
@@ -2599,7 +2603,7 @@ a=b
         );
         assert!(md.contains("A. S. de\u{a0}Castro"), "{md}");
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Formula { latex, .. } if latex.starts_with("\\begin"))));
     }
@@ -2933,7 +2937,7 @@ Sectioned.
         let src = SourceDocument::from_bytes("p", InputFormat::XmlJats, xml.as_bytes().to_vec());
         let doc = JatsBackend::default().convert(&src).unwrap();
         let items: Vec<(String, u8)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::ListItem { text, level, .. } => Some((text.clone(), *level)),
@@ -3048,7 +3052,7 @@ Sectioned.
     }
 
     fn picture_images(doc: &DoclingDocument) -> Vec<Option<&docling_core::PictureImage>> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { image, .. } => Some(image.as_ref()),
@@ -3082,7 +3086,7 @@ Sectioned.
         let img = pics[0].expect("embedded");
         assert_eq!(size_and_pixel(img), ((7, 5), [255, 0, 0]));
         assert_eq!(img.mimetype, "image/png");
-        let caption = doc.nodes.iter().find_map(|n| match n {
+        let caption = doc.nodes().iter().find_map(|n| match n {
             Node::Picture { caption, .. } => caption.clone(),
             _ => None,
         });
@@ -3771,7 +3775,7 @@ Sectioned.
             </tbody></table></table-wrap>"#,
         );
         let table = doc
-            .nodes
+            .nodes()
             .iter()
             .find_map(|n| match n {
                 Node::Table(t) => Some(t),

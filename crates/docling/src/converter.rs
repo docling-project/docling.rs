@@ -18,7 +18,11 @@ use crate::backend::{
 /// only their payload goes, so the JSON writes no `image` and Markdown's
 /// embedded mode prints the placeholder.
 fn strip_picture_images(document: &mut docling_core::DoclingDocument) {
-    strip_picture_images_in(&mut document.nodes);
+    // Nodes still owed to the tree (#1426) are lowered from the stripped
+    // tree when something reads them: nothing to strip yet.
+    if !document.nodes_deferred() {
+        strip_picture_images_in(document.nodes_mut());
+    }
     if let Some(tree) = document.tree.as_mut() {
         for item in tree.items.iter_mut() {
             if let docling_core::tree::TreeKind::Picture { image, .. } = &mut item.kind {
@@ -1018,8 +1022,8 @@ impl DocumentConverter {
                     .map_err(|e| ConversionError::with_source("djvu", e))?;
                 // An image is its own page 1; the DjVu page keeps its number so
                 // a `--pages` window's JSON `pages` matches the text-layer path.
-                docling_pdf::assemble::stamp_page_no(&mut page.nodes, *page_no);
-                doc.nodes.extend(page.nodes);
+                docling_pdf::assemble::stamp_page_no(page.nodes_mut(), *page_no);
+                doc.nodes_mut().extend(page.take_nodes());
                 doc.links.extend(page.links);
             }
             return Ok(doc);
@@ -2217,7 +2221,7 @@ impl DocumentConverter {
         }
         if let Some(img) = whole {
             if let Some(description) = described(&img) {
-                document.nodes.push(Node::Picture {
+                document.nodes_mut().push(Node::Picture {
                     caption: None,
                     caption_href: None,
                     image: self.keep_picture_images.then_some(img),
@@ -3911,7 +3915,7 @@ fn undescribed(description: &Option<docling_core::PictureDescription>) -> bool {
 /// text still leaves one — markers and page breaks are not content.
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 fn has_content(doc: &docling_core::DoclingDocument) -> bool {
-    doc.nodes.iter().any(|n| {
+    doc.nodes().iter().any(|n| {
         !matches!(
             n,
             docling_core::Node::PageInfo { .. } | docling_core::Node::PageBreak

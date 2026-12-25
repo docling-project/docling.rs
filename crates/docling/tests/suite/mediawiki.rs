@@ -154,7 +154,7 @@ fn mediawiki_preserves_structure() {
             assert!(md.contains("[[literal]]"), "{name}: {md}");
             assert!(!md.contains("Box"), "{name}: {md}");
             let table = doc
-                .nodes
+                .nodes()
                 .iter()
                 .find_map(|n| match n {
                     docling_core::Node::Table(t) => Some(t),
@@ -331,7 +331,7 @@ Lead {{lang|fr|bonjour}} and {{convert|12|km|mi}}.
         "{md}"
     );
     assert!(doc
-        .nodes
+        .nodes()
         .iter()
         .any(|n| matches!(n, docling_core::Node::Table(_))));
 }
@@ -596,7 +596,7 @@ fn mediawiki_preserves_pitch_class_vectors_in_tables() {
     );
     let doc = convert_string(&converter(options()), &source);
     let tables: Vec<&docling_core::Table> = doc
-        .nodes
+        .nodes()
         .iter()
         .filter_map(|n| match n {
             docling_core::Node::Table(t) => Some(t),

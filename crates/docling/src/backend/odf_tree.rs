@@ -2596,7 +2596,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Year", "120"]
         );
-        let page = doc.nodes.iter().find_map(|n| match n {
+        let page = doc.nodes().iter().find_map(|n| match n {
             Node::PageInfo {
                 page_no,
                 width,

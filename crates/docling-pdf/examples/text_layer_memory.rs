@@ -84,5 +84,5 @@ fn main() {
     });
     let json = stage("json", || doc.export_to_json_value());
     let texts = json["texts"].as_array().map_or(0, Vec::len);
-    eprintln!("{} nodes, {texts} text items", doc.nodes.len());
+    eprintln!("{} nodes, {texts} text items", doc.nodes().len());
 }

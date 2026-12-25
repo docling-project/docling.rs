@@ -476,16 +476,16 @@ impl DocumentConverter {
         };
         for item in self.convert_archive(reader)? {
             match item.outcome {
-                ArchiveOutcome::Converted(result) => {
+                ArchiveOutcome::Converted(mut result) => {
                     merged.converted += 1;
-                    merged.document.nodes.push(Node::Heading {
+                    merged.document.nodes_mut().push(Node::Heading {
                         level: 2,
                         text: item.path.clone(),
                     });
-                    merged.document.nodes.extend(
+                    merged.document.nodes_mut().extend(
                         result
                             .document
-                            .nodes
+                            .take_nodes()
                             .into_iter()
                             .filter(|n| !matches!(n, Node::PageInfo { .. })),
                     );

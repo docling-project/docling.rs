@@ -643,20 +643,20 @@ fn enter_page(
         return false;
     }
     if page_no == g.cur_page {
-        g.breaks.item_on(page_no, &mut doc.nodes);
+        g.breaks.item_on(page_no, doc.nodes_mut());
         return true;
     }
     let Some(&(width, height)) = g.pages.get(&page_no) else {
         return false;
     };
-    if list_item && matches!(doc.nodes.last(), Some(Node::ListItem { .. })) {
+    if list_item && matches!(doc.nodes().last(), Some(Node::ListItem { .. })) {
         return false;
     }
     // docling-core's `_iterate_items` yields a page break between two items
     // on different pages (DocLang's `<page_break/>`; Markdown's placeholder,
     // which absorbs the marker pair into one). Not before the first item —
     // and, for an item inside a group, after the group ([`PageBreaks`]).
-    g.breaks.item_on(page_no, &mut doc.nodes);
+    g.breaks.item_on(page_no, doc.nodes_mut());
     g.cur_page = page_no;
     g.seen_pages.insert(page_no);
     doc.push(Node::PageInfo {
@@ -738,7 +738,7 @@ impl PageBreaks {
 /// the location grid for DocLang (`Node::Located`, inside — its serializer
 /// renders the node it wraps directly).
 fn wrap_prov(doc: &mut DoclingDocument, index: usize, prov: &Prov, grid: Option<[u16; 4]>) {
-    let inner = std::mem::replace(&mut doc.nodes[index], Node::PageBreak);
+    let inner = std::mem::replace(&mut doc.nodes_mut()[index], Node::PageBreak);
     let inner = match grid {
         Some(location) => Node::Located {
             location,
@@ -746,7 +746,7 @@ fn wrap_prov(doc: &mut DoclingDocument, index: usize, prov: &Prov, grid: Option<
         },
         None => inner,
     };
-    doc.nodes[index] = Node::Prov {
+    doc.nodes_mut()[index] = Node::Prov {
         page_no: prov.page_no,
         bbox: prov.bbox,
         charspan: prov.charspan,
@@ -836,7 +836,7 @@ fn walk_inner(
     // Markdown and the chunks leave it out as docling's do. The layer is the
     // item's own (docling-core's `iterate_items`): children are judged alone.
     let layer = hidden_layer(item);
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     if kind.starts_with("#/texts/") {
         // A heading without text of its own over an inline group alone —
         // docling-core's shape for a heading whose runs carry links or
@@ -922,11 +922,11 @@ fn walk_inner(
                 .then(|| grid_location(p, g))
                 .flatten()
         });
-        let start = doc.nodes.len();
+        let start = doc.nodes().len();
         for c in item["children"].as_array().into_iter().flatten() {
             walk(c, root, level, doc, g);
         }
-        let children = doc.nodes.split_off(start);
+        let children = doc.nodes_mut().split_off(start);
         doc.push(Node::TrackItem {
             caption: caption_of(item, root),
             cover: None,
@@ -957,7 +957,7 @@ fn move_to_layer(doc: &mut DoclingDocument, start: usize, layer: Option<ContentL
     let Some(layer) = layer else {
         return;
     };
-    for node in &mut doc.nodes[start..] {
+    for node in &mut doc.nodes_mut()[start..] {
         if matches!(
             node,
             Node::PageInfo { .. } | Node::ProvContinuation { .. } | Node::Furniture { .. }
@@ -1012,20 +1012,20 @@ fn with_prov(
     };
     let list_item = item["label"].as_str() == Some("list_item");
     let on_page = enter_page(prov.page_no, list_item, doc, g);
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     let grid = on_page.then(|| grid_location(&prov, g)).flatten();
     push(doc, grid);
-    if doc.nodes.len() > start && !matches!(doc.nodes[start], Node::ListItem { .. }) {
+    if doc.nodes().len() > start && !matches!(doc.nodes()[start], Node::ListItem { .. }) {
         wrap_prov(doc, start, &prov, grid);
     }
 }
 
 fn text_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, g: &mut WalkGuard) {
-    let start = doc.nodes.len();
+    let start = doc.nodes().len();
     with_prov(item, doc, g, |doc, location| {
         text_node(item, root, level, doc, location)
     });
-    if doc.nodes.len() > start && item["label"].as_str() != Some("list_item") {
+    if doc.nodes().len() > start && item["label"].as_str() != Some("list_item") {
         push_continuations(item, doc, g);
     }
 }
@@ -1250,7 +1250,7 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
             for c in children {
                 walk(c, root, level, doc, g);
             }
-            g.breaks.close(&mut doc.nodes);
+            g.breaks.close(doc.nodes_mut());
         }
     }
 }
@@ -1427,7 +1427,7 @@ fn list_group(
         // back: a marker between it and its parent item would cut the
         // nesting.
         let continues = !first
-            || matches!(doc.nodes.last(), Some(Node::ListItem { level: l, .. }) if *l < level);
+            || matches!(doc.nodes().last(), Some(Node::ListItem { level: l, .. }) if *l < level);
         let location = prov_of(item)
             .filter(|p| enter_page(p.page_no, continues, doc, g))
             .and_then(|p| grid_location(&p, g));
@@ -2490,7 +2490,7 @@ mod tests {
             ))
             .unwrap();
         let parents: Vec<CaptionParent> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Picture { caption_parent, .. } => Some(*caption_parent),
@@ -2550,7 +2550,7 @@ mod tests {
             )
         };
         let picture_of = |doc: &DoclingDocument| {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .find_map(|n| match n {
                     Node::Picture {
@@ -2645,7 +2645,7 @@ mod tests {
             )
         };
         let image_of = |doc: &DoclingDocument| {
-            doc.nodes
+            doc.nodes()
                 .iter()
                 .find_map(|n| match n {
                     Node::Picture { image, .. } => image.clone(),
@@ -2699,7 +2699,7 @@ mod tests {
             .convert(&SourceDocument::from_file(dir.join("t.json")).unwrap())
             .unwrap();
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Picture { image: None, .. })));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3305,7 +3305,7 @@ mod tests {
         v["tables"][0]["label"] = "document_index".into();
         let reloaded = convert(&v.to_string());
         assert!(matches!(
-            reloaded.nodes.iter().find(|n| matches!(n, Node::Table(_))),
+            reloaded.nodes().iter().find(|n| matches!(n, Node::Table(_))),
             Some(Node::Table(t)) if t.document_index
         ));
         let out: Value = serde_json::from_str(&reloaded.export_to_json()).unwrap();
@@ -3528,7 +3528,7 @@ mod tests {
         let png = r##","image":{"mimetype":"image/png","dpi":72,"size":{"width":1.0,"height":1.0},"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}"##;
         let doc = convert(&json(png));
         assert!(doc
-            .nodes
+            .nodes()
             .iter()
             .any(|n| matches!(n, Node::Picture { image: Some(_), .. })));
     }

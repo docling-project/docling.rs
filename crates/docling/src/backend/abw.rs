@@ -475,7 +475,7 @@ mod tests {
             <cell props="left-attach:2; right-attach:3; top-attach:1; bot-attach:2"><p>c</p></cell>
         </table></section></abiword>"#;
         let doc = convert(xml);
-        let Node::Table(t) = &doc.nodes[0] else {
+        let Node::Table(t) = &doc.nodes()[0] else {
             panic!("table expected");
         };
         assert_eq!(

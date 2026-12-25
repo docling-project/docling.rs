@@ -257,7 +257,7 @@ pub fn to_markdown_with_options(
 ) -> (String, Vec<(String, Vec<u8>)>) {
     let mut ctx = Ctx::new(doc, strict, options);
     let mut blocks: Vec<String> = Vec::new();
-    render(&doc.nodes, &mut blocks, &mut ctx);
+    render(doc.nodes(), &mut blocks, &mut ctx);
     let mut body = blocks.join("\n\n");
     // Strict mode only: turn recovered source hyperlinks into Markdown links.
     // docling's standard pipeline drops them, so doing this in legacy mode would
@@ -313,7 +313,7 @@ pub fn to_markdown_table_cell(doc: &DoclingDocument, strict: bool) -> String {
     // over the document root only.
     ctx.page_break = None;
     let mut blocks: Vec<String> = Vec::new();
-    render(&doc.nodes, &mut blocks, &mut ctx);
+    render(doc.nodes(), &mut blocks, &mut ctx);
     blocks.join("\n\n")
 }
 
@@ -2170,14 +2170,14 @@ mod tests {
             location: None,
         };
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = vec![
+        doc.set_nodes(vec![
             formula("E = mc^2", "E = mc 2"),
             formula("", "E = mc 2"),
             formula("", ""),
             Node::Paragraph {
                 text: "After.".into(),
             },
-        ];
+        ]);
         assert_eq!(
             doc.export_to_markdown().trim(),
             "$$E = mc^2$$\n\n<!-- formula-not-decoded -->\n\nAfter."
@@ -2488,7 +2488,7 @@ mod tests {
 
     fn list_md(nodes: Vec<Node>) -> String {
         let mut doc = DoclingDocument::new("t");
-        doc.nodes = nodes;
+        doc.set_nodes(nodes);
         doc.export_to_markdown()
     }
 
@@ -2933,14 +2933,14 @@ mod tests {
             } else {
                 &[]
             };
-            got.push_str(&streamer.push(&doc.nodes[start..end], links));
+            got.push_str(&streamer.push(&doc.nodes()[start..end], links));
             // Referenced mode: drain per push, as a real caller writing files
             // page by page would — numbering must continue across drains.
             got_artifacts.extend(streamer.take_artifacts());
             start = end;
         }
         got.push_str(&streamer.push(
-            &doc.nodes[start..],
+            &doc.nodes()[start..],
             if start == 0 {
                 doc.links.as_slice()
             } else {
@@ -3475,7 +3475,7 @@ mod tests {
             });
             let md = doc.export_to_markdown();
             let mut s = MarkdownStreamer::new(false, ImageMode::Placeholder, false);
-            let mut streamed = s.push(&doc.nodes, &[]);
+            let mut streamed = s.push(doc.nodes(), &[]);
             streamed.push_str(&s.finish());
             assert_eq!(streamed, md);
             md
@@ -3638,12 +3638,12 @@ mod tests {
             assert_eq!(md, expected, "page break {placeholder:?}");
             // The streamer agrees at every chunking, one node per push
             // included — an all-empty push still owes the next page break.
-            for size in 1..=doc.nodes.len() {
+            for size in 1..=doc.nodes().len() {
                 let mut streamer = MarkdownStreamer::new(false, ImageMode::Placeholder, false)
                     .with_export_options(&options)
                     .with_page_break_placeholder(placeholder.map(Into::into));
                 let mut out = String::new();
-                for chunk in doc.nodes.chunks(size) {
+                for chunk in doc.nodes().chunks(size) {
                     out.push_str(&streamer.push(chunk, &[]));
                 }
                 out.push_str(&streamer.finish());
@@ -3678,7 +3678,7 @@ mod tests {
         let mut streamer = MarkdownStreamer::new(false, ImageMode::Placeholder, false)
             .with_export_options(&options);
         let mut out = String::new();
-        for chunk in doc.nodes.chunks(2) {
+        for chunk in doc.nodes().chunks(2) {
             out.push_str(&streamer.push(chunk, &[]));
         }
         out.push_str(&streamer.finish());
@@ -3778,7 +3778,7 @@ mod tests {
         let mut streamer = MarkdownStreamer::new(false, ImageMode::Placeholder, false)
             .with_export_options(&options);
         let mut out = String::new();
-        for chunk in doc.nodes.chunks(3) {
+        for chunk in doc.nodes().chunks(3) {
             out.push_str(&streamer.push(chunk, &[]));
         }
         out.push_str(&streamer.finish());

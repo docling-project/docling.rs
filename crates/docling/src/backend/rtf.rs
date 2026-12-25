@@ -671,7 +671,7 @@ impl<'a> Parser<'a> {
         nested.codepage = self.codepage;
         nested.run(&mut tmp);
         let result = tmp
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::Paragraph { text } | Node::Heading { text, .. } => Some(text.as_str()),
@@ -1413,7 +1413,7 @@ mod tests {
     fn paragraphs_and_inline_formatting() {
         let doc = convert(r"{\rtf1\ansi Plain {\b bold} and \i slanted\i0  text.\par}");
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Paragraph {
                 text: "Plain **bold** and *slanted* text.".into()
             }]
@@ -1428,7 +1428,7 @@ mod tests {
         // docling's mapping: "heading 1" renders as ## (level 2), outline
         // level 1 (= Heading 2) as ### (level 3).
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![
                 Node::Heading {
                     level: 2,
@@ -1450,12 +1450,12 @@ mod tests {
         let doc = convert(
             r"{\rtf1\ansi\trowd\intbl a\cell b\cell\row \trowd\intbl 1\cell 2\cell\row \pard After\par}",
         );
-        let Node::Table(t) = &doc.nodes[0] else {
-            panic!("expected a table, got {:?}", doc.nodes)
+        let Node::Table(t) = &doc.nodes()[0] else {
+            panic!("expected a table, got {:?}", doc.nodes())
         };
         assert_eq!(t.rows, vec![vec!["a", "b"], vec!["1", "2"]]);
         assert_eq!(
-            doc.nodes[1],
+            doc.nodes()[1],
             Node::Paragraph {
                 text: "After".into()
             }
@@ -1468,17 +1468,17 @@ mod tests {
             r"{\rtf1\ansi\pard{\listtext \'b7\tab}First\par\pard{\listtext \'b7\tab}Second\par\pard{\listtext 1.\tab}Num\par}",
         );
         assert!(matches!(
-            &doc.nodes[0],
+            &doc.nodes()[0],
             Node::ListItem { ordered: false, first_in_list: true, text, .. } if text == "First"
         ));
         assert!(matches!(
-            &doc.nodes[1],
+            &doc.nodes()[1],
             Node::ListItem { ordered: false, first_in_list: false, text, .. } if text == "Second"
         ));
         // #385: without `\ls`, a marker-kind flip between top-level items is
         // the list boundary — a numbered item after bullets opens a new list.
         assert!(matches!(
-            &doc.nodes[2],
+            &doc.nodes()[2],
             Node::ListItem { ordered: true, number: 1, first_in_list: true, text, .. } if text == "Num"
         ));
     }
@@ -1518,7 +1518,7 @@ mod tests {
             r"\pard\ls2\ilvl0{\listtext 1.\tab}Other\par}",
         ));
         let flags: Vec<(&str, bool)> = doc
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|n| match n {
                 Node::ListItem {
@@ -1548,7 +1548,7 @@ mod tests {
             r"{\rtf1\ansi\ansicpg1252 caf\'e9 \u1055\'3f\u1088\'3f\u1080\'3f\u1074\'3f\u1077\'3f\u1090\'3f\par}",
         );
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Paragraph {
                 text: "café Привет".into()
             }]
@@ -1561,7 +1561,7 @@ mod tests {
             r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}{\info{\title secret}}{\*\generator Word}Visible\par}",
         );
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Paragraph {
                 text: "Visible".into()
             }]
@@ -1574,7 +1574,7 @@ mod tests {
             r#"{\rtf1\ansi{\field{\*\fldinst HYPERLINK "http://x"}{\fldrslt docling.rs}} rules\par}"#,
         );
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Paragraph {
                 text: "[docling.rs](http://x) rules".into()
             }]
@@ -1591,9 +1591,9 @@ mod tests {
         let doc = convert(&rtf);
         let Node::Picture {
             image: Some(img), ..
-        } = &doc.nodes[0]
+        } = &doc.nodes()[0]
         else {
-            panic!("expected a picture, got {:?}", doc.nodes)
+            panic!("expected a picture, got {:?}", doc.nodes())
         };
         assert_eq!(img.mimetype, "image/png");
         assert_eq!((img.width, img.height), (1, 1));
@@ -1617,9 +1617,9 @@ mod tests {
         let doc = convert(&rtf);
         let Node::Picture {
             image: Some(img), ..
-        } = &doc.nodes[0]
+        } = &doc.nodes()[0]
         else {
-            panic!("expected a picture, got {:?}", doc.nodes)
+            panic!("expected a picture, got {:?}", doc.nodes())
         };
         assert_eq!(
             (img.mimetype.as_str(), img.width, img.height),
@@ -1630,7 +1630,7 @@ mod tests {
             r"{{\rtf1\ansi{{\*\shppict{{\pict\wmetafile8 {hex}}}}}{{\nonshppict{{\pict\wmetafile8 {hex}}}}}\par}}"
         );
         let pictures = convert(&rtf)
-            .nodes
+            .nodes()
             .iter()
             .filter(|n| matches!(n, Node::Picture { .. }))
             .count();
@@ -1650,7 +1650,7 @@ mod tests {
             r"\par}"
         ));
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![Node::Paragraph {
                 text: "Synthetic equation:  $E=mc^{2}$".into()
             }]
@@ -1669,7 +1669,7 @@ mod tests {
             r"\par}"
         ));
         assert_eq!(
-            doc.nodes,
+            doc.nodes(),
             vec![
                 Node::Formula {
                     latex: r"\sum_{k=0}^{n}\frac{1}{k}".into(),
@@ -1693,7 +1693,7 @@ mod tests {
         let doc = convert(&format!(
             r"{{\rtf1\ansi{{\mmath {{\*\shppict{{\pict\pngblip {png}}}}}}}\par}}"
         ));
-        assert!(matches!(doc.nodes.as_slice(), [Node::Picture { .. }]));
+        assert!(matches!(doc.nodes(), [Node::Picture { .. }]));
     }
 
     #[test]

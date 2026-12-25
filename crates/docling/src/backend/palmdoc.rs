@@ -343,7 +343,7 @@ mod tests {
     }
 
     fn texts(doc: &DoclingDocument) -> Vec<String> {
-        doc.nodes
+        doc.nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => text.clone(),
@@ -403,6 +403,6 @@ mod tests {
         let err = convert(pdb("P", b"Data", b"Plkr", &[vec![0; 8]])).unwrap_err();
         assert!(err.to_string().contains("Plucker"), "{err}");
         let doc = convert(b"HEADER    PROTEIN\nATOM      1  N   MET A   1\n".to_vec()).unwrap();
-        assert!(!doc.nodes.is_empty());
+        assert!(!doc.nodes().is_empty());
     }
 }

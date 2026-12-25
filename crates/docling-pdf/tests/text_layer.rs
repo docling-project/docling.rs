@@ -94,7 +94,7 @@ fn scanned_pdf_yields_empty_document() {
     )
     .unwrap();
     let doc = docling_pdf::convert_text_layer(&scan, "scan.pdf").expect("no error");
-    assert!(doc.nodes.is_empty());
+    assert!(doc.nodes().is_empty());
     // (Bytes no reader opens are an error, not an empty document:
     // `lib.rs`'s `text_layer_path_reports_an_unreadable_file`.)
 }

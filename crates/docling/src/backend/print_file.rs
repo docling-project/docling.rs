@@ -51,7 +51,7 @@ impl DeclarativeBackend for PrnBackend {
         };
         let mut doc = DoclingDocument::new(&source.name);
         for (i, page) in text.split('\u{c}').enumerate() {
-            if i > 0 && !doc.nodes.is_empty() && !page.trim().is_empty() {
+            if i > 0 && !doc.nodes().is_empty() && !page.trim().is_empty() {
                 doc.push(Node::PageBreak);
             }
             page_nodes(page, &mut doc);
@@ -283,15 +283,15 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(&doc.nodes[0], Node::Paragraph { text } if text == "Quarterly report for the board")
+            matches!(&doc.nodes()[0], Node::Paragraph { text } if text == "Quarterly report for the board")
         );
         assert!(
-            matches!(&doc.nodes[1], Node::Code { text, .. } if text == "Item      Q1     Q2\nApples    10     12\nPears      3      4"),
+            matches!(&doc.nodes()[1], Node::Code { text, .. } if text == "Item      Q1     Q2\nApples    10     12\nPears      3      4"),
             "{:?}",
-            doc.nodes[1]
+            doc.nodes()[1]
         );
-        assert!(matches!(doc.nodes[2], Node::PageBreak));
-        assert!(matches!(&doc.nodes[3], Node::Paragraph { text } if text == "Page two text"));
+        assert!(matches!(doc.nodes()[2], Node::PageBreak));
+        assert!(matches!(&doc.nodes()[3], Node::Paragraph { text } if text == "Page two text"));
     }
 
     #[test]
@@ -306,7 +306,7 @@ mod tests {
         stream.extend_from_slice(b"Twice\rTwice\r\n\x1bK\x02\x00\xff\xffend\r\n");
         let doc = convert(&stream).unwrap();
         let text: Vec<&str> = doc
-            .nodes
+            .nodes()
             .iter()
             .map(|n| match n {
                 Node::Paragraph { text } => text.as_str(),

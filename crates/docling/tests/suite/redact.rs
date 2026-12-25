@@ -283,7 +283,7 @@ fn embedded_picture_box_out() {
     }
     let rel = "data/docx/sources/pii_sample_picture.docx";
     let picture = |doc: &docling_core::DoclingDocument| -> Option<Vec<u8>> {
-        doc.nodes.iter().find_map(|n| match n {
+        doc.nodes().iter().find_map(|n| match n {
             docling_core::Node::Picture { image, .. } => {
                 Some(image.as_ref().map(|i| i.data.clone()))
             }

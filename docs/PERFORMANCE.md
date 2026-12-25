@@ -930,6 +930,28 @@ docling-JSON reader reads — provenance and pages, footnotes and tracks
 included — so the lowering through the JSON (`backend/lower.rs`) is the
 reference the walk is tested against, and no conversion's path.
 
+**The nodes are owed, not built** (#1426). With every backend's nodes a walk
+of its tree, a conversion no longer lowers them: `DoclingDocument::nodes()`
+does, the first time an export reads them. JSON, HTML, Pandoc and DocLang
+read the tree and never ask, so a conversion to one of them skips the walk
+and never holds the list. On a synthetic 6.5 MB Markdown file and a 7.1 MB
+HTML page (9 000 sections of a heading, a paragraph, a list and a table;
+peak RSS of the CLI, debug build — the absolute numbers are a debug
+build's, the difference is the node list):
+
+| Input → export | nodes built at conversion | nodes owed |
+| --- | --- | --- |
+| Markdown → JSON | 510 MB, 9.4 s | 478 MB, 8.9 s |
+| Markdown → HTML | 511 MB, 10.2 s | 478 MB, 9.7 s |
+| HTML → JSON | 602 MB, 5.8 s | 568 MB, 5.5 s |
+| HTML → HTML | 602 MB, 6.3 s | 567 MB, 6.1 s |
+| either → Markdown | 232 / 264 MB | the same — the export reads them |
+
+The list is about five times the source's size in memory (33 MB for the
+7 MB page). An export that reads nodes — Markdown, LaTeX, Typst, plain
+text, the chunkers — costs what it did; removing the list for those too
+means writers that read the tree, which is the next step, not this one.
+
 For the PDF/image ML pipeline, `scripts/test/profile_pdf.sh` runs the release
 binary over the PDF corpus with `DOCLING_RS_TIMING=1` and sums the pipeline's
 per-stage wall-clock (`crates/docling-pdf/src/timing.rs`) into one table. On
