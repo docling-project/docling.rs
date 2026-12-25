@@ -3515,6 +3515,15 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 
 ## 6. Extensions
 
+- **A panicking backend is an error, not a crash** (#1433) —
+  `DocumentConverter::convert` catches a panic at its boundary and returns
+  `ConversionError::Panic` with the message (the backtrace still goes to
+  stderr), the `document_completed` event reports `failure`, and the
+  caller's thread and mutexes survive. Python: the primed PDF pipeline's
+  lock is recovered after a panic (it used to raise `PanicException`, a
+  `BaseException`, on every later PDF call), and a worker panic raises
+  `ConversionError` with its message. docling itself is Python and raises;
+  this is the Rust equivalent of an ordinary exception.
 - **Layout-free OCR recognition** (#939) — `docling_pdf::OcrModel` (with
   `RecognizedLine`) is public: `recognize_det_boxes(&img, &boxes)` reads the
   lines `ocr_det::DetModel::detect` found, `recognize_crops(&crops)` reads
