@@ -145,8 +145,6 @@ pub(crate) fn emit(
             tree: &mut tree,
             group,
             page_no,
-            size: (width, height),
-            nodes: Vec::new(),
         };
         for (item, geometry) in drawn {
             match item {
@@ -158,13 +156,6 @@ pub(crate) fn emit(
                 Drawn::Picture(p) => out.add_picture(&p, geometry),
             }
         }
-        let children = out.nodes;
-        doc.push(Node::Group {
-            label: "sheet".into(),
-            name: Some(name),
-            layer: None,
-            children,
-        });
         // `_add_sheet_comment`: each sticky note under a `comment_section` of
         // its own in the notes layer, with who left it and when.
         for (position, comment) in sheet.comments.iter().enumerate() {
@@ -193,20 +184,11 @@ pub(crate) fn emit(
                 Some(ContentLayer::Notes),
                 text_kind("text", &text),
             );
-            doc.push(Node::CommentSection {
-                name: format!("comment-{}-{}", sheet.name, position + 1),
-                text: super::markdown::escape_text(&text),
-                refs_note_text: true,
-                grouped: true,
-            });
-        }
-        if ix > 0 {
-            doc.push(Node::PageBreak);
         }
     }
     doc.tree = Some(tree);
     // The nodes every other export reads are the tree's (#1426).
-    super::lower::adopt(doc, docling_core::tree::TreeFlavor::Backend);
+    super::lower::lower_tree(doc, docling_core::tree::TreeFlavor::Backend);
 }
 
 /// `_sheet_extent`: how far a sheet's contents reach, from its top left.
@@ -242,8 +224,6 @@ struct SheetOut<'t> {
     tree: &'t mut ItemTree,
     group: usize,
     page_no: usize,
-    size: (f64, f64),
-    nodes: Vec<Node>,
 }
 
 impl SheetOut<'_> {
@@ -260,36 +240,6 @@ impl SheetOut<'_> {
         }
     }
 
-    /// The DocLang `<location>` of a drawable on the 0–511 grid of the sheet.
-    fn location(&self, g: &Geometry) -> [u16; 4] {
-        let (w, h) = self.size;
-        let grid = |v: f64, extent: f64| -> u16 {
-            if extent <= 0.0 {
-                return 0;
-            }
-            (v / extent * 511.0).round().clamp(0.0, 511.0) as u16
-        };
-        [
-            grid(g.left, w),
-            grid(g.top, h),
-            grid(g.left + g.width, w),
-            grid(g.top + g.height, h),
-        ]
-    }
-
-    fn push(&mut self, node: Node, geometry: Option<&Geometry>) {
-        match geometry {
-            Some(g) => {
-                let location = self.location(g);
-                self.nodes.push(Node::Located {
-                    location,
-                    inner: Box::new(node),
-                })
-            }
-            None => self.nodes.push(node),
-        }
-    }
-
     /// `_add_sheet_table`. `ordinal` is docling's `len(doc.tables)` once the
     /// table is added, which names its rich-cell groups.
     fn add_table(&mut self, t: SheetTable, ordinal: usize) {
@@ -303,12 +253,12 @@ impl SheetOut<'_> {
             })
             .into_iter()
             .collect();
-        let mut table = grid(&t);
+        let table = grid(&t);
         let id = self.tree.add_with_prov(
             Some(self.group),
             None,
             TreeKind::Table {
-                table: table.clone(),
+                table,
                 rich_cells: Vec::new(),
                 captions,
                 footnotes: Vec::new(),
@@ -319,7 +269,6 @@ impl SheetOut<'_> {
         // table holds the cell's text and its picture, both in the frame of
         // the table.
         let mut rich = Vec::new();
-        let mut blocks: Vec<Vec<Vec<Node>>> = vec![vec![Vec::new(); t.num_cols]; t.num_rows];
         for cell in t.cells.iter().filter(|c| c.picture.is_some()) {
             let group = self.tree.add(
                 Some(id),
@@ -329,14 +278,10 @@ impl SheetOut<'_> {
                     name: format!("rich_cell_group_{ordinal}_{}_{}", cell.col, cell.row),
                 },
             );
-            let mut cell_nodes = Vec::new();
             if !cell.text.is_empty() {
                 let p = self.prov(geometry.as_ref(), &cell.text);
                 self.tree
                     .add_with_prov(Some(group), None, text_kind("text", &cell.text), p);
-                cell_nodes.push(Node::Paragraph {
-                    text: super::markdown::escape_text(&cell.text),
-                });
             }
             let image = cell.picture.as_ref().and_then(picture_image);
             self.tree.add_with_prov(
@@ -345,37 +290,11 @@ impl SheetOut<'_> {
                 picture_kind(image.clone(), Vec::new(), None, None),
                 prov.clone(),
             );
-            cell_nodes.push(picture_node(image));
             rich.push((cell.row, cell.col, group));
-            if let Some(slot) = blocks.get_mut(cell.row).and_then(|r| r.get_mut(cell.col)) {
-                *slot = cell_nodes;
-            }
-            if let Some(slot) = table
-                .rows
-                .get_mut(cell.row)
-                .and_then(|r| r.get_mut(cell.col))
-            {
-                *slot = if cell.text.is_empty() {
-                    "<!-- image -->".to_string()
-                } else {
-                    format!("{}  <!-- image -->", cell.text)
-                };
-            }
         }
-        if !rich.is_empty() {
-            table.cell_blocks = Some(blocks);
-        }
-        if let TreeKind::Table {
-            rich_cells,
-            table: tree_table,
-            ..
-        } = &mut self.tree.items[id].kind
-        {
+        if let TreeKind::Table { rich_cells, .. } = &mut self.tree.items[id].kind {
             *rich_cells = rich;
-            tree_table.cell_blocks = table.cell_blocks.clone();
         }
-        table.caption = (!t.name.is_empty()).then(|| super::markdown::escape_text(&t.name));
-        self.push(Node::Table(table), geometry.as_ref());
     }
 
     /// `_add_chart`: a picture classified by the chart's kind, carrying its
@@ -399,15 +318,6 @@ impl SheetOut<'_> {
             picture_kind(None, caption, Some(chart.label.clone()), table.clone()),
             prov,
         );
-        self.push(
-            Node::Chart {
-                kind: chart.label,
-                table: table.unwrap_or_default(),
-                caption: chart.title,
-                location: None,
-            },
-            geometry.as_ref(),
-        );
     }
 
     /// `_add_picture`.
@@ -420,7 +330,6 @@ impl SheetOut<'_> {
             picture_kind(image.clone(), Vec::new(), None, None),
             prov,
         );
-        self.push(picture_node(image), geometry.as_ref());
     }
 }
 
@@ -446,18 +355,6 @@ fn picture_kind(
         confidence: None,
         chart,
         dpi: None,
-    }
-}
-
-fn picture_node(image: Option<docling_core::PictureImage>) -> Node {
-    Node::Picture {
-        caption: None,
-        caption_href: None,
-        image,
-        classification: None,
-        description: None,
-        caption_parent: Default::default(),
-        caption_location: None,
     }
 }
 

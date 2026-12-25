@@ -1,6 +1,6 @@
 # Fixtures whose flat nodes and item tree print differently (#1426), with the
 # node-reading exports that differ — see src/backend/tree_parity.rs.
-# 26 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
+# 18 of 280 tree-bearing fixtures. Regenerate: DOCLING_RS_REGEN=1.
 asciidoc/asciidoc_02.asciidoc	tex,typst,chunks
 asciidoc/asciidoc_05.asciidoc	tex,typst,chunks
 doclang/docx_checkboxes.docx.dclx	tex,chunks
@@ -12,17 +12,9 @@ doclang/powerpoint_sample.pptx.dclx	doclang
 doclang/unit_test_formatting.docx.dclx	layers
 doclang/xlsx_01.xlsx.dclx	doclang
 doclang/xlsx_comments.xlsx.dclx	doclang
-iwork/two_sheets.numbers	typst,doclang
 md/data_uri_images.md	md,strict,layers,text,tex,typst,chunks
 md/escaped_characters.md	md,strict,layers,text,tex,typst,chunks
 md/signature_stamp_01.md	md,strict,layers,text,tex,typst,chunks
-numbers/numbers_2013.numbers	typst,doclang
-numbers/numbers_cell_fills.numbers	doclang
-numbers/numbers_cell_pictures.numbers	doclang
-numbers/numbers_cell_pictures_repeated.numbers	doclang
-numbers/numbers_cell_pictures_styled.numbers	typst,doclang
-numbers/numbers_iwork09.numbers	typst,doclang
-numbers/numbers_iwork09_charts.numbers	typst,doclang
 pptx/powerpoint_sample.pptx	typst
 pptx/smartart_no_drawing.pptx	md,strict,layers
 xbrl/grve_10q_htm.xml	md,strict,layers,text,tex,typst,chunks
