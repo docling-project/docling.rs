@@ -494,7 +494,13 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   headers and tokens and fails on a panic — it runs with the suite (4 rounds);
   `DOCLING_RS_FUZZ_ROUNDS=60 cargo test -p docling --test suite utf8_mutation`
   after touching a parser (`DOCLING_RS_FUZZ_ONLY`, `DOCLING_RS_FUZZ_DUMP` to
-  look at a failure).
+  look at a failure; `fuzz.yml` runs 60 weekly). The sites are held too
+  (#1441): CI's lint job counts `clippy::string_slice` per file of
+  docling-core + docling (`--lib`) against `scripts/ci/string_slice_baseline.tsv`
+  in both directions — a new slice fails until it is `.get(a..b)` /
+  `as_bytes()` or the baseline is raised with a reason, a removed one until
+  the baseline is lowered (`scripts/ci/string_slice_ratchet.py --write`,
+  `--toolchain 1.96.0` for CI's clippy).
 - An encrypted input raises the typed `docling_core::EncryptionError` on the
   error's `source()` chain (#636: `ConversionError::encrypted[_with_message]`,
   `PdfError::Encrypted`; read with `ConversionError::encryption()`) — never
