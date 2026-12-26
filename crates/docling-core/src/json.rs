@@ -4302,13 +4302,6 @@ fn overlaid_runs(md_text: &str, runs: &[crate::InlineRun]) -> Option<Vec<crate::
     Some(out)
 }
 
-/// A flat table cell's text as the JSON writes it — the Markdown escaping
-/// and hard breaks of [`crate::Table::rows`] taken off — which is how an
-/// item tree's table keeps its cells in the first place.
-pub(crate) fn plain_cell_text(s: &str) -> String {
-    unescape_text(&crate::markdown::strip_hard_breaks(s))
-}
-
 /// Reverse [`crate`]'s Markdown text escaping (HTML entities + `\_`).
 fn unescape_text(s: &str) -> String {
     s.replace("&lt;", "<")
