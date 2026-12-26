@@ -612,26 +612,6 @@ impl WarmPipeline {
         }
         Ok(slot)
     }
-
-    /// [`lease`](Self::lease) without waiting: `None` while another
-    /// conversion holds the pipeline. A converter's own pipeline (#1430) is
-    /// leased this way, so conversions running in parallel on one converter
-    /// (or its clones) never queue behind each other — the one that finds it
-    /// busy loads a pipeline of its own for the call, as before #1430.
-    fn try_lease(
-        &self,
-        switches: PipelineSwitches,
-    ) -> Option<Result<std::sync::MutexGuard<'_, WarmSlot>, docling_pdf::PdfError>> {
-        match self.slot.try_lock() {
-            Ok(slot) => drop(slot),
-            Err(std::sync::TryLockError::Poisoned(_)) => {}
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        }
-        // Free a moment ago: `lease` takes it (recovering a poisoned slot
-        // the way it does). A conversion that slipped in between makes this
-        // one wait for it instead — rare, and still correct.
-        Some(self.lease(switches))
-    }
 }
 
 #[cfg(feature = "pdf")]
@@ -976,8 +956,8 @@ impl DocumentConverter {
     /// clones share them — until it is dropped, like docling's
     /// `DocumentConverter`, which caches its pipeline: a loop over PDFs on
     /// one converter pays the model load once. A conversion that finds the
-    /// pipeline busy (another thread converting on the same converter)
-    /// loads one of its own for the call rather than wait.
+    /// pipeline busy (another thread converting on the same converter or one
+    /// of its clones) waits for it rather than loading a second model set.
     ///
     /// `false` restores the per-conversion load: nothing stays resident
     /// between calls, for a long-lived converter that converts a PDF rarely
@@ -995,9 +975,11 @@ impl DocumentConverter {
 
     /// The configured ML pipeline for one conversion: the
     /// [`warm`](Self::warm_pipeline) one this converter was lent, else its
-    /// own ([`reuse_pipeline`](Self::reuse_pipeline), #1430), else — off,
-    /// or busy — a fresh one (models load per call). All are configured by
-    /// the same setters, so the warm path cannot drift from the cold one.
+    /// own ([`reuse_pipeline`](Self::reuse_pipeline), #1430), else — reuse
+    /// off — a fresh one (models load per call). Both warm handles are
+    /// leased by waiting on their lock, so contention never builds an extra
+    /// model set. All are configured by the same setters, so the warm path
+    /// cannot drift from the cold one.
     #[cfg(feature = "pdf")]
     pub(crate) fn ml_pipeline<'r>(
         &self,
@@ -1011,10 +993,7 @@ impl DocumentConverter {
         let switches = PipelineSwitches::of(self);
         let mut lease = match (&self.warm, &self.own_pipeline) {
             (Some(warm), _) => PipelineLease::Warm(warm.lease(switches)?),
-            (None, Some(own)) => match own.try_lease(switches) {
-                Some(slot) => PipelineLease::Warm(slot?),
-                None => PipelineLease::Fresh(Box::new(switches.build()?)),
-            },
+            (None, Some(own)) => PipelineLease::Warm(own.lease(switches)?),
             (None, None) => PipelineLease::Fresh(Box::new(switches.build()?)),
         };
         self.configure_pipeline(&mut lease, reporter.page_hook());
@@ -4453,8 +4432,8 @@ mod tests {
 
     /// #1430: a converter keeps the pipeline its first PDF/image conversion
     /// loaded and its clones share it; `reuse_pipeline(false)` loads per
-    /// call; a conversion that finds the pipeline busy builds its own
-    /// instead of waiting for it.
+    /// call; a conversion that finds the pipeline busy waits for the warm
+    /// lease rather than loading a second model set.
     #[cfg(feature = "pdf")]
     #[test]
     fn a_converter_keeps_its_own_pipeline() {
@@ -4464,26 +4443,52 @@ mod tests {
                 .as_ref()
                 .and_then(|w| w.slot.lock().unwrap().as_ref().map(|(s, _)| *s))
         };
-        let converter = DocumentConverter::new();
+        let converter = DocumentConverter::new().text_layer_only(true);
         assert_eq!(built(&converter), None, "nothing loads before a PDF");
         drop(converter.ml_pipeline(&reporter).unwrap());
-        let full = PipelineSwitches::of(&converter);
-        assert_eq!(built(&converter), Some(full), "kept after the call");
+        let switches = PipelineSwitches::of(&converter);
+        assert_eq!(built(&converter), Some(switches), "kept after the call");
         // A clone (what `convert_streaming` runs on) shares it.
         let clone = converter.clone();
         assert!(std::sync::Arc::ptr_eq(
             &clone.own_pipeline.as_ref().unwrap().slot,
             &converter.own_pipeline.as_ref().unwrap().slot,
         ));
-        // Busy: the second conversion gets a fresh pipeline, no deadlock,
-        // and the held one is untouched.
+        // Busy: a second conversion on a clone blocks on the warm lease and
+        // then gets the very same warm pipeline, never a `Fresh` one.
         let held = converter.ml_pipeline(&reporter).unwrap();
         assert!(matches!(held.lease, PipelineLease::Warm(_)));
-        let other = clone.ml_pipeline(&reporter).unwrap();
-        assert!(matches!(other.lease, PipelineLease::Fresh(_)));
-        drop((held, other));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let thread_reporter = std::sync::Arc::clone(&reporter);
+        let handle = std::thread::spawn(move || {
+            let _ = acquired_tx.send(());
+            let other = clone.ml_pipeline(&thread_reporter).unwrap();
+            let is_warm = matches!(other.lease, PipelineLease::Warm(_));
+            let _ = tx.send(is_warm);
+        });
+        acquired_rx.recv().unwrap();
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "a contending lease waits on the warm pipeline instead of building fresh"
+        );
+        drop(held);
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the contending lease completes once the pipeline frees"),
+            "the contending conversion leased the warm pipeline"
+        );
+        handle.join().unwrap();
+        assert_eq!(
+            built(&converter),
+            Some(switches),
+            "the model set was not rebuilt"
+        );
         // Opted out: per-call pipelines, nothing kept.
-        let cold = DocumentConverter::new().reuse_pipeline(false);
+        let cold = DocumentConverter::new()
+            .text_layer_only(true)
+            .reuse_pipeline(false);
         assert!(cold.own_pipeline.is_none());
         let lease = cold.ml_pipeline(&reporter).unwrap();
         assert!(matches!(lease.lease, PipelineLease::Fresh(_)));
