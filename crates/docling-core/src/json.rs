@@ -389,7 +389,21 @@ fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -
             let mut page = serde_json::Map::new();
             page.insert("size".into(), json!({ "width": width, "height": height }));
             if let Some(img) = doc.page_images.get(n) {
-                page.insert("image".into(), image_ref_json(img));
+                let mut image = image_ref_json(img);
+                if let Some(&[w_int, h_int]) = doc.tree.as_ref().and_then(|t| {
+                    t.exact_integer_page_image_sizes
+                        .iter()
+                        .find(|&&(p, _)| p == *n)
+                        .map(|(_, f)| f)
+                }) {
+                    if w_int {
+                        image["size"]["width"] = json!(img.width);
+                    }
+                    if h_int {
+                        image["size"]["height"] = json!(img.height);
+                    }
+                }
+                page.insert("image".into(), image);
             }
             page.insert("page_no".into(), json!(n));
             (n.to_string(), Value::Object(page))
@@ -2407,6 +2421,28 @@ impl Builder {
                         // it (python-pptx does); the default 72 otherwise.
                         if let (Some(dpi), Some(img)) = (dpi, self.pictures[idx].get_mut("image")) {
                             img["dpi"] = json!(dpi);
+                        }
+                        // Integer `image.size` tokens from a docling JSON
+                        // read-back stay integers on the way out.
+                        if let Some(&[w_int, h_int]) = tree
+                            .exact_integer_image_sizes
+                            .iter()
+                            .find(|&&(i, _)| i == id)
+                            .map(|(_, f)| f)
+                        {
+                            if let (Some(pic), Some(size)) = (
+                                image.as_ref(),
+                                self.pictures[idx]
+                                    .get_mut("image")
+                                    .and_then(|i| i.get_mut("size")),
+                            ) {
+                                if w_int {
+                                    size["width"] = json!(pic.width);
+                                }
+                                if h_int {
+                                    size["height"] = json!(pic.height);
+                                }
+                            }
                         }
                     }
                     r

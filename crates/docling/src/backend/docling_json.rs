@@ -47,8 +47,29 @@ impl DeclarativeBackend for DoclingJsonBackend {
             source.path.as_deref().and_then(std::path::Path::parent),
         )?;
         match read_as_tree(&root, &source.name) {
-            Some(doc) => Ok(doc),
-            None => read_prepared(&root, &source.name, Vec::new()),
+            Ok(doc) => Ok(doc),
+            Err(reason) => {
+                // The exact tree refused the file (a key or item kind it has
+                // no place for); the flat walk reads what it can. Say so on
+                // the document rather than dropping the difference silently.
+                let message = format!(
+                    "docling-JSON exact tree read-back fell back to flat compatibility mode: {reason}"
+                );
+                docling_core::warning!("docling: warning: {message}");
+                let mut doc = read_prepared(&root, &source.name, Vec::new())?;
+                doc.notices.push(docling_core::Notice {
+                    // `NoticeKind` has no generic compatibility-fallback
+                    // variant and is matched exhaustively outside this crate;
+                    // `DepthLimit` maps to a `document_backend` reader notice
+                    // and the message carries the real reason.
+                    kind: docling_core::NoticeKind::DepthLimit {
+                        variable: "docling_json_tree",
+                        limit: 0,
+                    },
+                    message,
+                });
+                Ok(doc)
+            }
         }
     }
 }
@@ -139,19 +160,20 @@ fn document_of(root: &Value, fallback_name: &str) -> DoclingDocument {
 /// owed to a walk of that tree in the flavor that *is* this reader
 /// ([`TreeFlavor::Docling`](docling_core::tree::TreeFlavor::Docling)). The
 /// JSON export of the result is the file's items again, where the flat
-/// walk writes back only what the nodes hold. `None` when the tree has no
-/// place for something in the file — a key of a newer schema, an item
-/// kind we do not model — and the flat walk reads it as before.
-fn read_as_tree(root: &Value, fallback_name: &str) -> Option<DoclingDocument> {
-    let built = docling_core::tree_json::tree_from_json(root).ok()?;
+/// walk writes back only what the nodes hold. `Err` with the reason when
+/// the tree has no place for something in the file — a key of a newer
+/// schema, an item kind we do not model — and the flat walk reads it as
+/// before.
+fn read_as_tree(root: &Value, fallback_name: &str) -> Result<DoclingDocument, String> {
+    let built = docling_core::tree_json::tree_from_json(root)?;
     // Pages without an item on them are still pages, and only the flat
     // walk's markers say so to the exports that read the tree alone.
     if built.tree.items.is_empty() {
-        return None;
+        return Err("the tree holds no items".into());
     }
     // A walk that would detour through the tree's JSON gains nothing here.
     if !super::tree_lower::reads(&built.tree, docling_core::tree::TreeFlavor::Docling) {
-        return None;
+        return Err("a tree the walk does not read".into());
     }
     let mut doc = document_of(root, fallback_name);
     for &(page_no, width, height) in &built.pages {
@@ -164,7 +186,7 @@ fn read_as_tree(root: &Value, fallback_name: &str) -> Option<DoclingDocument> {
     doc.tree = Some(built.tree);
     doc.page_images.extend(built.page_images);
     super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Docling);
-    Some(doc)
+    Ok(doc)
 }
 
 /// Both readings of one file, for the test that holds the tree's lowering
@@ -176,11 +198,10 @@ pub(crate) fn read_both_ways(
     base: Option<&std::path::Path>,
 ) -> Result<(Result<DoclingDocument, String>, DoclingDocument), ConversionError> {
     prepare(&mut root, base)?;
-    let tree = match docling_core::tree_json::tree_from_json(&root) {
-        Err(why) => Err(why),
-        Ok(_) => read_as_tree(&root, name).ok_or_else(|| "a tree the walk does not read".into()),
-    };
-    Ok((tree, read_prepared(&root, name, Vec::new())?))
+    Ok((
+        read_as_tree(&root, name),
+        read_prepared(&root, name, Vec::new())?,
+    ))
 }
 
 fn read_prepared(
@@ -2154,6 +2175,185 @@ fn caption_group<'a>(caption: &Value, root: &'a Value) -> Option<&'a Value> {
 mod tests {
     use super::*;
     use crate::format::InputFormat;
+
+    fn minimal_json(text_items: &str, body_refs: &str, furniture_refs: &str) -> serde_json::Value {
+        serde_json::json!({
+            "schema_name": "DoclingDocument",
+            "version": "1.12.0",
+            "name": "sample.json",
+            "body": {
+                "self_ref": "#/body",
+                "children": body_refs.split(',').filter(|s| !s.is_empty())
+                    .map(|r| serde_json::json!({ "$ref": r })).collect::<Vec<_>>(),
+                "content_layer": "body",
+                "name": "_root_",
+                "label": "unspecified"
+            },
+            "furniture": {
+                "self_ref": "#/furniture",
+                "children": furniture_refs.split(',').filter(|s| !s.is_empty())
+                    .map(|r| serde_json::json!({ "$ref": r })).collect::<Vec<_>>(),
+                "content_layer": "furniture",
+                "name": "_root_",
+                "label": "unspecified"
+            },
+            "groups": [],
+            "texts": serde_json::from_str::<Vec<serde_json::Value>>(text_items).unwrap(),
+            "pictures": [],
+            "tables": [],
+            "key_value_items": [],
+            "form_items": [],
+            "pages": {
+                "1": {
+                    "size": { "width": 595, "height": 842 },
+                    "page_no": 1
+                }
+            }
+        })
+    }
+
+    fn text_item(n: usize, parent: &str, layer: &str, label: &str, text: &str) -> String {
+        serde_json::json!({
+            "self_ref": format!("#/texts/{n}"),
+            "parent": { "$ref": parent },
+            "children": [],
+            "content_layer": layer,
+            "label": label,
+            "text": text,
+            "orig": text,
+            "prov": [{
+                "page_no": 1,
+                "bbox": { "l": 10, "t": 800, "r": 100, "b": 790, "coord_origin": "TOPLEFT" },
+                "charspan": [0, text.len()]
+            }]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn integer_sizes_and_boxes_read_into_the_exact_tree() {
+        let root = minimal_json(
+            &format!("[{}]", text_item(0, "#/body", "body", "text", "Hello")),
+            "#/texts/0",
+            "",
+        );
+        assert_eq!(
+            docling_core::tree_json::tree_from_json(&root)
+                .expect("integer sizes and boxes are numbers")
+                .pages,
+            vec![(1, 595.0, 842.0)]
+        );
+        let doc = read_as_tree(&root, "sample.json").expect("reads as a tree");
+        assert!(doc.notices.is_empty());
+        let json = doc.export_to_json_value();
+        assert_eq!(json["pages"]["1"]["size"]["width"].as_f64(), Some(595.0));
+        assert_eq!(json["pages"]["1"]["size"]["height"].as_f64(), Some(842.0));
+        let bbox = &json["texts"][0]["prov"][0]["bbox"];
+        for (k, v) in [("l", 10.0), ("t", 800.0), ("r", 100.0), ("b", 790.0)] {
+            assert_eq!(bbox[k].as_f64(), Some(v), "{k}");
+        }
+        assert_eq!(json["texts"][0]["text"], "Hello");
+    }
+
+    #[test]
+    fn furniture_root_items_read_into_the_tree_without_fallback() {
+        let root = minimal_json(
+            &format!(
+                "[{},{}]",
+                text_item(0, "#/body", "body", "text", "Body words"),
+                text_item(
+                    1,
+                    "#/furniture",
+                    "furniture",
+                    "page_header",
+                    "Running header"
+                )
+            ),
+            "#/texts/0",
+            "#/texts/1",
+        );
+        let built = docling_core::tree_json::tree_from_json(&root).expect("furniture reads");
+        let header = built
+            .tree
+            .items
+            .iter()
+            .find(|i| matches!(&i.kind, TreeKind::Text { text, .. } if text == "Running header"))
+            .expect("the furniture text item");
+        assert_eq!(header.layer, Some(ContentLayer::Furniture));
+        assert_eq!(header.parent, None);
+
+        let doc = read_as_tree(&root, "f.json").expect("reads as a tree with furniture");
+        assert!(doc.notices.is_empty());
+        let json = doc.export_to_json_value();
+        let texts = json["texts"].as_array().unwrap();
+        let header_json = texts
+            .iter()
+            .find(|t| t["text"] == "Running header")
+            .expect("furniture item in JSON");
+        assert_eq!(header_json["content_layer"], "furniture");
+        assert!(json.to_string().contains("Running header"));
+
+        let via_backend = DoclingJsonBackend
+            .convert(&SourceDocument::from_bytes(
+                "f.json",
+                InputFormat::JsonDocling,
+                root.to_string().into_bytes(),
+            ))
+            .expect("converts");
+        assert!(via_backend.notices.is_empty(), "{:?}", via_backend.notices);
+        assert!(via_backend.export_to_json().contains("Running header"));
+    }
+
+    #[test]
+    fn a_refused_tree_records_a_notice_with_the_reason_on_fallback() {
+        // Non-empty `form_items`: the tree writer cannot write form items.
+        let mut forms = minimal_json(
+            &format!("[{}]", text_item(0, "#/body", "body", "text", "Hello form")),
+            "#/texts/0",
+            "",
+        );
+        forms["form_items"] = serde_json::json!([{ "self_ref": "#/form_items/0" }]);
+        let doc = DoclingJsonBackend
+            .convert(&SourceDocument::from_bytes(
+                "form.json",
+                InputFormat::JsonDocling,
+                forms.to_string().into_bytes(),
+            ))
+            .expect("flat fallback still reads the document");
+        assert!(
+            doc.notices.iter().any(|n| {
+                n.message.contains("form_items") && n.message.contains("compatibility mode")
+            }),
+            "a Notice names the form_items reason: {:?}",
+            doc.notices
+        );
+        assert!(doc.export_to_markdown().contains("Hello form"));
+
+        // An unknown key on an item: refused with the key named.
+        let mut keyed = minimal_json(
+            &format!("[{}]", text_item(0, "#/body", "body", "text", "Keyed text")),
+            "#/texts/0",
+            "",
+        );
+        keyed["texts"][0]["brand_new_field"] = serde_json::json!(3);
+        assert!(read_as_tree(&keyed, "k.json").is_err());
+        let doc = DoclingJsonBackend
+            .convert(&SourceDocument::from_bytes(
+                "keyed.json",
+                InputFormat::JsonDocling,
+                keyed.to_string().into_bytes(),
+            ))
+            .expect("flat fallback reads keyed text");
+        assert!(
+            doc.notices
+                .iter()
+                .any(|n| n.message.contains("brand_new_field")
+                    && n.message.contains("compatibility mode")),
+            "a Notice names the unknown key: {:?}",
+            doc.notices
+        );
+        assert!(doc.export_to_markdown().contains("Keyed text"));
+    }
 
     /// #1426, found by lowering a Markdown tree through this reader: an
     /// inline `code` run lost its formatting and its link on the way back,

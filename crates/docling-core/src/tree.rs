@@ -691,6 +691,15 @@ pub struct ItemTree {
     /// either. The JSON export writes these for the pages they name.
     #[doc(hidden)]
     pub exact_page_sizes: Vec<(usize, [f64; 2])>,
+    /// Picture items whose source JSON wrote `image.size` sides as integers
+    /// (`60` rather than `60.0`): `(tree item index, [width, height])` flags
+    /// for the sides to write back as integers on JSON read-back.
+    #[doc(hidden)]
+    pub exact_integer_image_sizes: Vec<(usize, [bool; 2])>,
+    /// As `exact_integer_image_sizes`, for `pages[n].image.size` by page
+    /// number.
+    #[doc(hidden)]
+    pub exact_integer_page_image_sizes: Vec<(usize, [bool; 2])>,
 }
 
 impl ItemTree {

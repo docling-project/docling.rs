@@ -9,7 +9,8 @@
 //! exports that read the tree (JSON, HTML, Pandoc, DocLang) read it there.
 //!
 //! The contract is the round trip: **what this reads, the writer writes
-//! back** — `write(read(json)) == json`, held on every JSON fixture by
+//! back** — `write(read(json)) == json` (up to the canonical placement of
+//! furniture-root items among `body` on the furniture layer), held on every JSON fixture by
 //! `tree_parity.rs`. The reader is therefore strict: a key or a shape the
 //! tree has no place for is an error naming it ([`tree_from_json`] returns
 //! `Err`), never something dropped on the way, and the caller keeps the
@@ -45,12 +46,6 @@ pub fn tree_from_json(root: &Value) -> Res<JsonTree> {
     };
     if !bucket("form_items").is_empty() {
         return Err("`form_items` items".into());
-    }
-    let furniture = root
-        .pointer("/furniture/children")
-        .and_then(Value::as_array);
-    if furniture.is_some_and(|c| !c.is_empty()) {
-        return Err("items under `furniture`".into());
     }
     // A field region is one tree item: its field items, and their marker /
     // key / value texts, are written from it and are not items of their own.
@@ -164,8 +159,30 @@ pub fn tree_from_json(root: &Value) -> Res<JsonTree> {
             .as_object()
             .ok_or_else(|| format!("an item of `{name}` that is not an object"))?;
         tree.items.push(reader.item(name, obj)?);
+        if name == "pictures" {
+            if let Some(size) = obj.get("image").and_then(|i| i.get("size")) {
+                let flags = int_size_flags(size);
+                if flags != [false, false] {
+                    tree.exact_integer_image_sizes
+                        .push((tree.items.len() - 1, flags));
+                }
+            }
+        }
     }
     tree.body = reader.refs(root.pointer("/body/children"), "body")?;
+    // Items under the separate `furniture` root are root items on the
+    // furniture layer (`content_layer` is read on each item below); they join
+    // `body` after the body children — the canonical placement `write_tree`
+    // gives furniture-layer root items — and keep their own content, layer
+    // and provenance. A furniture item listed twice fails the single-listing
+    // check just below.
+    if root.get("furniture").is_some() {
+        let furniture_refs = root
+            .pointer("/furniture/children")
+            .ok_or_else(|| "furniture: no list of references".to_string())?;
+        tree.body
+            .extend(reader.refs(Some(furniture_refs), "furniture")?);
+    }
     // Every item hangs where its parent lists it.
     let mut listed = vec![0usize; tree.items.len()];
     for &child in tree
@@ -205,7 +222,6 @@ pub fn tree_from_json(root: &Value) -> Res<JsonTree> {
             let size = |k: &str| {
                 page.get("size")
                     .and_then(|s| s.get(k))
-                    .filter(|v| v.is_f64())
                     .and_then(Value::as_f64)
                     .filter(|v| v.is_finite())
             };
@@ -220,6 +236,12 @@ pub fn tree_from_json(root: &Value) -> Res<JsonTree> {
                 return Err(format!("page `{key}`: its size"));
             }
             if let Some(image) = page.get("image") {
+                if let Some(size) = image.get("size") {
+                    let flags = int_size_flags(size);
+                    if flags != [false, false] {
+                        tree.exact_integer_page_image_sizes.push((no, flags));
+                    }
+                }
                 page_images.push((no, image_ref(image, &format!("page `{key}`"))?));
             }
         }
@@ -320,7 +342,7 @@ impl Reader<'_> {
     fn item(&self, bucket: &str, obj: &serde_json::Map<String, Value>) -> Res<TreeItem> {
         let what = text_of(obj, "self_ref", bucket)?;
         let parent = match obj.pointer_str("/parent/$ref") {
-            Some("#/body") => None,
+            Some("#/body" | "#/furniture") => None,
             Some(r) => Some(
                 *self
                     .ids
@@ -1015,14 +1037,13 @@ fn prov(p: &Value, what: &str) -> Res<TreeProv> {
         .and_then(Value::as_object)
         .filter(|b| b.len() == 5)
         .ok_or_else(bad)?;
-    // Written back as it is read (`ItemTree::exact_boxes`), as a float: an
-    // integer would come back as one.
+    // Written back as it is read (`ItemTree::exact_boxes`), as a float;
+    // an integer coordinate is a float too.
     let side = |k: &str| {
         bbox.get(k)
-            .filter(|v| v.is_f64())
             .and_then(Value::as_f64)
             .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("{what}: a box side that is not a float"))
+            .ok_or_else(|| format!("{what}: a box side that is not a number"))
     };
     let bottom_left = match bbox.get("coord_origin").and_then(Value::as_str) {
         Some("BOTTOMLEFT") => true,
@@ -1090,6 +1111,15 @@ fn track(source: &Value, what: &str) -> Res<TreeTrack> {
     })
 }
 
+/// Which of `size`'s `width` / `height` are integer JSON numbers rather
+/// than floats, so an exact read-back writes them back with their own token.
+fn int_size_flags(size: &Value) -> [bool; 2] {
+    [
+        size.get("width").is_some_and(|v| v.is_i64() || v.is_u64()),
+        size.get("height").is_some_and(|v| v.is_i64() || v.is_u64()),
+    ]
+}
+
 /// docling's `ImageRef` with its bytes inline, as the writer writes it.
 fn image_ref(image: &Value, what: &str) -> Res<PictureImage> {
     let bad = || format!("{what}: `image`");
@@ -1102,8 +1132,7 @@ fn image_ref(image: &Value, what: &str) -> Res<PictureImage> {
     let size = |k: &str| {
         obj.get("size")
             .and_then(|s| s.get(k))
-            // Written as a float (`60.0`): an integer would come back as one.
-            .filter(|v| v.is_f64())
+            // Written as a float (`60.0`); an integer size is read too.
             .and_then(Value::as_f64)
             .filter(|v| v.fract() == 0.0 && *v >= 0.0)
             .ok_or_else(bad)
