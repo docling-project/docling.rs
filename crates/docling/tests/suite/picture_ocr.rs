@@ -256,6 +256,7 @@ fn missing_model_warns_and_succeeds() {
 /// cut whose two sides hash alike for the de-duplication (#647). `None`
 /// when this ffmpeg cannot draw text, or the ASR models are missing (a
 /// silent clip still goes through the ASR entry point).
+#[cfg(feature = "asr")]
 fn text_clip(dir: &std::path::Path, seconds: u32) -> Option<(PathBuf, Option<&'static str>)> {
     let preset = [None, Some("parakeet_tdt_0.6b_v3")]
         .into_iter()
