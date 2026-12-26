@@ -333,6 +333,16 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
             docling::InputFormat::Md,
             b"\\[x <http://a/![>](javascript:alert(1))\n",
         ),
+        (
+            "md_formula.md",
+            docling::InputFormat::Md,
+            b"$$[x](javascript:alert(1))$$\n",
+        ),
+        (
+            "latex_formula.tex",
+            docling::InputFormat::Latex,
+            b"\\documentclass{article}\\begin{document}$$[x](javascript:alert(1))$$\\end{document}",
+        ),
     ];
 
     let converter = DocumentConverter::new();
@@ -350,8 +360,8 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
         assert_eq!(streamed, md, "streamer diverged for {name}");
     }
 
-    // Markdown neutralizes the link, plain text strips link markup without
-    // inserting backslashes, and JSON keeps the raw text.
+    // Markdown neutralizes the link, while plain text and JSON keep the
+    // literal text unchanged (without inserting backslashes).
     let source = SourceDocument::from_bytes(
         "plain.eml",
         docling::InputFormat::Email,
@@ -362,9 +372,9 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
     assert!(md.contains("[click]\\(javascript:alert(1))"), "{md}");
     assert_no_unsafe_markdown_links(&md);
     let plain = doc.export_to_text();
-    assert!(plain.contains("click"), "{plain}");
+    assert!(plain.contains("[click](javascript:alert(1))"), "{plain}");
     assert!(!plain.contains("]\\("), "{plain}");
     let json = doc.export_to_json();
-    assert!(json.contains("javascript:alert(1)"), "{json}");
+    assert!(json.contains("[click](javascript:alert(1))"), "{json}");
     assert!(!json.contains("]\\\\("), "{json}");
 }

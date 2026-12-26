@@ -158,13 +158,13 @@ HTML, and an HTML `href` is attribute-escaped. The JSON export keeps the raw
 `hyperlink` string, as docling's model does — a consumer rendering the JSON
 applies its own policy. Markdown export also neutralizes literal CommonMark
 inline links (`]\(`), block-level link reference definitions (`]\:`), and §6.5
-autolinks (`\<scheme:…>`) with non-allowlisted schemes in prose and Markdown
-table cells (a deliberate divergence from upstream `docling-core`; non-SVG
-`data:image/` images, single-line code spans, fenced code blocks, plain text,
-and JSON are unchanged). This pass does not cover code blocks (`Node::Code`),
-formulas (`Node::Formula`), raw HTML in table cells or CSV where `<` is not
-escaped (e.g., `<a href="javascript:…">`), or renderer-specific extensions
-such as definition lists or wikilinks.
+autolinks (`\<scheme:…>`) with non-allowlisted schemes in prose, Markdown
+table cells, and display formulas (`Node::Formula`) (a deliberate divergence
+from upstream `docling-core`; non-SVG `data:image/` images, single-line code
+spans, fenced code blocks, plain text, and JSON are unchanged). This pass does
+not cover code blocks (`Node::Code`), raw HTML in table cells or CSV where `<`
+is not escaped (e.g., `<a href="javascript:…">`), or renderer-specific
+extensions such as definition lists or wikilinks.
 
 ### Hostile inputs
 

@@ -156,15 +156,17 @@ impl Ctx {
     }
 
     /// Push a rendered prose block, neutralizing any literal unsafe Markdown
-    /// hyperlink syntax unless this is the plain-text export.
+    /// hyperlink syntax unless this is the plain-text export or an internal
+    /// export preserving literal marks for a caller backend.
     fn push_prose(&self, blocks: &mut Vec<String>, text: String) {
-        if self.plain {
+        if self.plain || crate::fallback::is_keeping_literals() {
             blocks.push(text);
         } else {
+            let resolved = crate::fallback::literals_as_text(&text);
             let neutralized = if self.in_table_cell {
-                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&text)
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&resolved)
             } else {
-                crate::hyperlink::neutralize_unsafe_markdown_links(&text)
+                crate::hyperlink::neutralize_unsafe_markdown_links(&resolved)
             };
             match neutralized {
                 std::borrow::Cow::Borrowed(_) => blocks.push(text),
@@ -176,13 +178,14 @@ impl Ctx {
     /// Like [`Self::push_prose`], for list runs whose folded code blocks may
     /// be indented 4+ columns after a blank line.
     fn push_list(&self, blocks: &mut Vec<String>, text: String) {
-        if self.plain {
+        if self.plain || crate::fallback::is_keeping_literals() {
             blocks.push(text);
         } else {
+            let resolved = crate::fallback::literals_as_text(&text);
             let neutralized = if self.in_table_cell {
-                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&text)
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&resolved)
             } else {
-                crate::hyperlink::neutralize_unsafe_markdown_links_in_list(&text)
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_list(&resolved)
             };
             match neutralized {
                 std::borrow::Cow::Borrowed(_) => blocks.push(text),
@@ -1616,7 +1619,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         // when it has neither.
         Node::Formula { latex, orig, .. } => {
             if !latex.is_empty() {
-                blocks.push(format!("$${latex}$$"));
+                ctx.push_prose(blocks, format!("$${latex}$$"));
             } else if !orig.is_empty() {
                 blocks.push(FORMULA_NOT_DECODED.to_string());
             }
@@ -2109,7 +2112,7 @@ fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
                     cell,
                     crate::FormattingFallback::Html,
                 ));
-                if plain {
+                if plain || crate::fallback::is_keeping_literals() {
                     rendered
                 } else {
                     match crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&rendered) {
