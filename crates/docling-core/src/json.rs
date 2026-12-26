@@ -3170,6 +3170,17 @@ impl Builder {
             return None;
         }
         let runs = crate::doclang::markdown_text_runs(text);
+        // Plain node text can contain literal `[label](uri)` brackets (an
+        // e-mail or text body): re-parsing must never synthesize an unsafe
+        // `javascript:`/`data:` hyperlink run from them. Leave `None` so the
+        // item keeps its exact original string as plain text.
+        if runs.iter().any(|r| {
+            r.hyperlink
+                .as_deref()
+                .is_some_and(|url| !crate::hyperlink::is_safe_hyperlink(url))
+        }) {
+            return None;
+        }
         runs.iter()
             .any(|r| r.bold || r.italic || r.code || r.hyperlink.is_some())
             .then_some(runs)
@@ -6311,5 +6322,65 @@ mod tests {
             dclx.contains("E = mc<superscript>2</superscript>"),
             "{dclx}"
         );
+    }
+
+    /// Plain text containing `[label](unsafe-uri)` (e.g. a plain-text e-mail
+    /// body) must not gain fabricated `hyperlink` fields when re-parsed into
+    /// runs for JSON; Markdown literal-link neutralization itself is #1468's
+    /// (`markdown.rs` / `hyperlink.rs`).
+    #[test]
+    fn plain_text_unsafe_links_are_not_rewritten_into_json_hyperlink_runs() {
+        for text in [
+            "Hello [click](javascript:alert(1)) end.",
+            "Before [x](data:text/html;base64,PHNjcmlwdD4=) after",
+            "Before [x](VBScript:msgbox(1)) after",
+        ] {
+            for item_structure in [false, true] {
+                let mut d = crate::DoclingDocument::new("plain.eml");
+                d.item_structure = item_structure;
+                d.push(crate::Node::Paragraph {
+                    text: text.to_string(),
+                });
+                let is_unsafe = |t: &Value| {
+                    t.get("hyperlink").and_then(Value::as_str).is_some_and(|h| {
+                        let h = h.to_ascii_lowercase();
+                        h.starts_with("javascript:")
+                            || h.starts_with("data:")
+                            || h.starts_with("vbscript:")
+                    })
+                };
+                for json in [super::to_json(&d), super::to_json_every_layer(&d)] {
+                    let texts = json["texts"].as_array().unwrap();
+                    assert!(
+                        texts.iter().all(|t| !is_unsafe(t)),
+                        "no unsafe hyperlink run: {json}"
+                    );
+                    if item_structure {
+                        assert!(
+                            texts
+                                .iter()
+                                .all(|t| t.get("hyperlink").is_none_or(Value::is_null)),
+                            "no item gained a hyperlink: {json}"
+                        );
+                        assert!(
+                            texts.iter().any(|t| t["text"] == text),
+                            "original text stays verbatim on one plain item: {json}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // A safe inline link in derived-tree text still becomes a link run.
+        let mut safe = crate::DoclingDocument::new("safe");
+        safe.push(crate::Node::Paragraph {
+            text: "See [site](https://example.org) now".into(),
+        });
+        let v = super::to_json_every_layer(&safe);
+        assert!(v["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["hyperlink"] == "https://example.org"));
     }
 }
