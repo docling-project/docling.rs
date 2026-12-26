@@ -157,6 +157,20 @@ pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borro
     neutralize_inner(text, false)
 }
 
+fn push_slice<R>(buf: &mut String, text: &str, range: R)
+where
+    R: std::slice::SliceIndex<str, Output = str>,
+{
+    if let Some(seg) = text.get(range) {
+        buf.push_str(seg);
+    } else {
+        debug_assert!(
+            false,
+            "hyperlink sanitizer sliced at non-UTF-8 or out-of-bounds offset"
+        );
+    }
+}
+
 fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
 
@@ -303,10 +317,10 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
                 let next = bytes.get(i + 1).copied();
                 if next == Some(b'(')
                     && top.is_none_or(|br| !br.is_image)
-                    && dest_has_unsafe_scheme(&text[i + 2..], false).is_some()
+                    && dest_has_unsafe_scheme(&bytes[i + 2..], false).is_some()
                 {
                     let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
-                    buf.push_str(&text[copied..i + 1]);
+                    push_slice(buf, text, copied..i + 1);
                     buf.push_str("\\(");
                     i += 2;
                     copied = i;
@@ -315,10 +329,10 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
                 if check_ref_defs
                     && next == Some(b':')
                     && top.is_some_and(|br| !br.is_image && br.at_line_start)
-                    && ref_def_has_unsafe_scheme(&text[i + 2..])
+                    && ref_def_has_unsafe_scheme(&bytes[i + 2..])
                 {
                     let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
-                    buf.push_str(&text[copied..i + 1]);
+                    push_slice(buf, text, copied..i + 1);
                     buf.push_str("\\:");
                     i += 2;
                     copied = i;
@@ -328,9 +342,9 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
             }
             b'<' => {
                 line_allows_ref_def = false;
-                if unsafe_uri_autolink(&text[i..]) {
+                if unsafe_uri_autolink(&bytes[i..]) {
                     let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
-                    buf.push_str(&text[copied..i]);
+                    push_slice(buf, text, copied..i);
                     buf.push_str("\\<");
                     i += 1;
                     copied = i;
@@ -348,7 +362,7 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
     match out {
         None => Cow::Borrowed(text),
         Some(mut buf) => {
-            buf.push_str(&text[copied..]);
+            push_slice(&mut buf, text, copied..);
             Cow::Owned(buf)
         }
     }
@@ -534,8 +548,7 @@ fn is_closing_fence(content: &[u8], fch: u8, flen: usize) -> bool {
 /// single pass (no double-decoding: `&amp;` produces `&` and ends the scheme).
 /// Because any non-scheme byte (including `]`, `(`, `/`, `?`, `#`) stops the
 /// scan immediately, callers together visit every byte `O(1)` times.
-fn dest_has_unsafe_scheme(after_open: &str, is_ref_def: bool) -> Option<(usize, bool)> {
-    let bytes = after_open.as_bytes();
+fn dest_has_unsafe_scheme(bytes: &[u8], is_ref_def: bool) -> Option<(usize, bool)> {
     let mut i = 0usize;
     let mut saw_newline = false;
     while i < bytes.len() {
@@ -566,15 +579,12 @@ fn dest_has_unsafe_scheme(after_open: &str, is_ref_def: bool) -> Option<(usize, 
             b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
                 (bytes[i + 1] as char, 2, false)
             }
-            b'&' => match decode_scheme_entity(&after_open[i..]) {
+            b'&' => match decode_scheme_entity(&bytes[i..]) {
                 Some((c, n)) => (c, n, true),
                 None => ('&', 1, false),
             },
-            b => {
-                let len = utf8_len(b).min(bytes.len() - i);
-                let c = after_open[i..i + len].chars().next()?;
-                (c, len, false)
-            }
+            b if b < 0x80 => (b as char, 1, false),
+            _ => return None,
         };
         i += step;
 
@@ -591,7 +601,9 @@ fn dest_has_unsafe_scheme(after_open: &str, is_ref_def: bool) -> Option<(usize, 
             if scheme.len() <= 1 {
                 return None;
             }
-            let safe = SAFE_HYPERLINK_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str());
+            let safe = SAFE_HYPERLINK_SCHEMES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&scheme));
             return (!safe).then_some((i, in_angle));
         }
         let valid = if scheme.is_empty() {
@@ -608,13 +620,12 @@ fn dest_has_unsafe_scheme(after_open: &str, is_ref_def: bool) -> Option<(usize, 
     None
 }
 
-/// Check whether `after_colon` (the slice immediately after `]:`) is a
+/// Check whether `bytes` (the slice immediately after `]:`) is a
 /// CommonMark link reference definition whose destination uses an unsafe scheme.
-fn ref_def_has_unsafe_scheme(after_colon: &str) -> bool {
-    let Some((after_scheme, in_angle)) = dest_has_unsafe_scheme(after_colon, true) else {
+fn ref_def_has_unsafe_scheme(bytes: &[u8]) -> bool {
+    let Some((after_scheme, in_angle)) = dest_has_unsafe_scheme(bytes, true) else {
         return false;
     };
-    let bytes = after_colon.as_bytes();
     let mut i = after_scheme;
     if in_angle {
         let mut closed = false;
@@ -650,46 +661,45 @@ fn ref_def_has_unsafe_scheme(after_colon: &str) -> bool {
 /// Decode a single HTML character reference that could participate in a URI
 /// scheme name (`&#ddd;`, `&#xhhh;`, and the relevant named entities).
 /// `&amp;` returns `'&'` so callers never double-decode.
-fn decode_scheme_entity(s: &str) -> Option<(char, usize)> {
-    let rest = s.strip_prefix('&')?;
-    let semi = rest.as_bytes().iter().take(13).position(|&b| b == b';')?;
+fn decode_scheme_entity(bytes: &[u8]) -> Option<(char, usize)> {
+    let rest = bytes.strip_prefix(b"&")?;
+    let semi = rest.iter().take(13).position(|&b| b == b';')?;
     if semi == 0 {
         return None;
     }
     let ent = &rest[..semi];
     let total = semi + 2;
-    if let Some(num) = ent.strip_prefix('#') {
-        let val = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-            if hex.is_empty() || hex.len() > 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if let Some(num) = ent.strip_prefix(b"#") {
+        let val = if let Some(hex) = num.strip_prefix(b"x").or_else(|| num.strip_prefix(b"X")) {
+            if hex.is_empty() || hex.len() > 6 || !hex.iter().all(u8::is_ascii_hexdigit) {
                 return None;
             }
-            u32::from_str_radix(hex, 16).ok()?
+            u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?
         } else {
-            if num.is_empty() || num.len() > 7 || !num.bytes().all(|b| b.is_ascii_digit()) {
+            if num.is_empty() || num.len() > 7 || !num.iter().all(u8::is_ascii_digit) {
                 return None;
             }
-            num.parse::<u32>().ok()?
+            std::str::from_utf8(num).ok()?.parse::<u32>().ok()?
         };
         let ch = char::from_u32(val)?;
         return Some((ch, total));
     }
     let ch = match ent {
-        "colon" => ':',
-        "Tab" | "tab" => '\t',
-        "NewLine" => '\n',
-        "plus" => '+',
-        "period" => '.',
-        "hyphen" | "dash" => '-',
-        "amp" => '&',
+        b"colon" => ':',
+        b"Tab" | b"tab" => '\t',
+        b"NewLine" => '\n',
+        b"plus" => '+',
+        b"period" => '.',
+        b"hyphen" | b"dash" => '-',
+        b"amp" => '&',
         _ => return None,
     };
     Some((ch, total))
 }
 
-/// Whether `s` starts with a CommonMark §6.5 URI autolink `<scheme:rest>`
+/// Whether `bytes` starts with a CommonMark §6.5 URI autolink `<scheme:rest>`
 /// whose scheme is rejected by [`is_safe_hyperlink`].
-fn unsafe_uri_autolink(s: &str) -> bool {
-    let bytes = s.as_bytes();
+fn unsafe_uri_autolink(bytes: &[u8]) -> bool {
     if bytes.first() != Some(&b'<') {
         return false;
     }
@@ -715,8 +725,9 @@ fn unsafe_uri_autolink(s: &str) -> bool {
     while j < bytes.len() {
         let b = bytes[j];
         if b == b'>' {
-            let scheme = &s[1..i];
-            return !SAFE_HYPERLINK_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str());
+            return !SAFE_HYPERLINK_SCHEMES
+                .iter()
+                .any(|s| s.as_bytes().eq_ignore_ascii_case(&bytes[1..i]));
         }
         if b <= 0x20 || b == 0x7f || b == b'<' {
             return false;

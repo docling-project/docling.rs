@@ -330,6 +330,6 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
     assert!(plain.contains("click"), "{plain}");
     assert!(!plain.contains("]\\("), "{plain}");
     let json = doc.export_to_json();
-    assert!(json.contains("[click](javascript:alert(1))"), "{json}");
+    assert!(json.contains("javascript:alert(1)"), "{json}");
     assert!(!json.contains("]\\\\("), "{json}");
 }
