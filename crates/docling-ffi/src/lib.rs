@@ -138,7 +138,7 @@ impl ProgressBridge {
 /// released with [`docling_pipeline_free`]. The models load on the first
 /// PDF/image conversion and stay until the handle is freed; each call's
 /// options are still its own (`options_json`), and a change of model set
-/// (`no_ocr`, `do_table_structure`, the enrichments, …) reloads them.
+/// (`no_ocr`, `no_table_former`, the enrichments, …) reloads them.
 /// Conversions on one handle from several threads take turns.
 pub struct DoclingPipeline {
     warm: docling::WarmPipeline,
@@ -302,18 +302,22 @@ pub unsafe extern "C" fn docling_convert_with_progress(
 }
 
 /// A new, empty [`DoclingPipeline`] (#1430); nothing loads until its first
-/// PDF/image conversion. Never NULL; release it with
+/// PDF/image conversion. Returns NULL if handle creation fails (a panic is
+/// caught rather than crossing the C boundary); release it with
 /// [`docling_pipeline_free`].
 #[no_mangle]
 pub extern "C" fn docling_pipeline_new() -> *mut DoclingPipeline {
-    Box::into_raw(Box::new(DoclingPipeline {
-        warm: docling::WarmPipeline::new(),
+    catch_unwind(AssertUnwindSafe(|| {
+        Box::into_raw(Box::new(DoclingPipeline {
+            warm: docling::WarmPipeline::new(),
+        }))
     }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Release a pipeline and the models it holds. NULL is a no-op; freeing the
 /// same pointer twice, or while a conversion on it is running, is undefined
-/// behavior.
+/// behavior. A panic while dropping is caught, never unwound into C.
 ///
 /// # Safety
 ///
@@ -321,9 +325,11 @@ pub extern "C" fn docling_pipeline_new() -> *mut DoclingPipeline {
 /// that has not already been freed, with no conversion running on it.
 #[no_mangle]
 pub unsafe extern "C" fn docling_pipeline_free(pipeline: *mut DoclingPipeline) {
-    if !pipeline.is_null() {
-        drop(Box::from_raw(pipeline));
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !pipeline.is_null() {
+            drop(Box::from_raw(pipeline));
+        }
+    }));
 }
 
 /// [`docling_convert_with_progress`] on `pipeline`'s loaded models (#1430):
@@ -677,6 +683,32 @@ mod tests {
             assert!(output_string(r).contains("# Title"));
             docling_result_free(r);
             docling_pipeline_free(p);
+            docling_pipeline_free(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn no_table_former_option_parses_and_python_spelling_is_unknown() {
+        let opts = parse_options(r#"{"no_table_former": true}"#).expect("no_table_former parses");
+        assert_eq!(opts.convert.no_table_former, Some(true));
+
+        let err = parse_options(r#"{"do_table_structure": true}"#)
+            .err()
+            .expect("do_table_structure is not a wire key");
+        assert!(err.contains("do_table_structure"), "{err}");
+    }
+
+    #[test]
+    fn pipeline_new_and_free_are_panic_safe_and_handle_null() {
+        let p1 = docling_pipeline_new();
+        let p2 = docling_pipeline_new();
+        assert!(!p1.is_null());
+        assert!(!p2.is_null());
+        assert_ne!(p1, p2);
+        unsafe {
+            // Distinct handles freed once each, plus a NULL no-op.
+            docling_pipeline_free(p1);
+            docling_pipeline_free(p2);
             docling_pipeline_free(std::ptr::null_mut());
         }
     }
