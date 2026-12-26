@@ -298,6 +298,41 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
             docling::InputFormat::Html,
             b"<p>[click]</p><p>[click]: javascript:alert(1)</p>",
         ),
+        (
+            "list_backticks.html",
+            docling::InputFormat::Html,
+            b"<ul><li>a ` b</li><li>[x](javascript:alert(1)) `</li></ul>",
+        ),
+        (
+            "br_backticks.html",
+            docling::InputFormat::Html,
+            b"<p>a ` b<br># [x](javascript:alert(1)) `</p>",
+        ),
+        (
+            "mail_backticks.eml",
+            docling::InputFormat::Email,
+            b"From: a@b.example\r\n\r\na ` b\n# [x](javascript:alert(1)) `\r\n",
+        ),
+        (
+            "md_list_backticks.md",
+            docling::InputFormat::Md,
+            b"- a \\` b\n- \\[x](javascript:alert(1)) \\`\n",
+        ),
+        (
+            "mail_indented_fence.eml",
+            docling::InputFormat::Email,
+            b"From: a@b.example\r\n\r\ntext\n    ```\n    [x](javascript:alert(1))\r\n",
+        ),
+        (
+            "table_autolink_bang.html",
+            docling::InputFormat::Html,
+            b"<table><tr><td>[x &lt;http://a/![&gt;](javascript:alert(1))</td></tr></table>",
+        ),
+        (
+            "md_autolink_bang.md",
+            docling::InputFormat::Md,
+            b"\\[x <http://a/![>](javascript:alert(1))\n",
+        ),
     ];
 
     let converter = DocumentConverter::new();
