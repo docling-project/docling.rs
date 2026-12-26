@@ -250,24 +250,25 @@ fn break_markers(text: &str) -> Vec<(String, usize, usize)> {
     const OPEN: &str = "#_#_DOCLING_DOC_PAGE_BREAK_";
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find(OPEN) {
-        let tail = &rest[at + OPEN.len()..];
+    // No index into the text: it is the document's own words around our
+    // markers, so every cut is `split_once` / `get` / `strip_prefix`.
+    while let Some((_, tail)) = rest.split_once(OPEN) {
         let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
         let a = digits(tail);
         let parsed = (|| {
-            let after = tail.get(a..)?.strip_prefix('_')?;
+            let (prev, after) = (tail.get(..a)?, tail.get(a..)?.strip_prefix('_')?);
             let b = digits(after);
-            let _ = after.get(b..)?.strip_prefix("_#_#")?;
-            let (prev, next) = (tail.get(..a)?.parse().ok()?, after.get(..b)?.parse().ok()?);
-            Some((a + 1 + b + 4, prev, next))
+            let (next, end) = (after.get(..b)?, after.get(b..)?.strip_prefix("_#_#")?);
+            // The marker as it stands in the text, digit for digit.
+            let marker = format!("{OPEN}{prev}_{next}_#_#");
+            Some((marker, prev.parse().ok()?, next.parse().ok()?, end))
         })();
         match parsed {
-            Some((len, prev, next)) if a > 0 => {
-                let end = at + OPEN.len() + len;
-                out.push((rest[at..end].to_string(), prev, next));
-                rest = &rest[end..];
+            Some((marker, prev, next, end)) => {
+                out.push((marker, prev, next));
+                rest = end;
             }
-            _ => rest = &rest[at + OPEN.len()..],
+            None => rest = tail,
         }
     }
     out
