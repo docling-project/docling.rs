@@ -389,7 +389,21 @@ fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -
             let mut page = serde_json::Map::new();
             page.insert("size".into(), json!({ "width": width, "height": height }));
             if let Some(img) = doc.page_images.get(n) {
-                page.insert("image".into(), image_ref_json(img));
+                let mut image = image_ref_json(img);
+                if let Some(&[w_int, h_int]) = doc.tree.as_ref().and_then(|t| {
+                    t.exact_integer_page_image_sizes
+                        .iter()
+                        .find(|&&(p, _)| p == *n)
+                        .map(|(_, f)| f)
+                }) {
+                    if w_int {
+                        image["size"]["width"] = json!(img.width);
+                    }
+                    if h_int {
+                        image["size"]["height"] = json!(img.height);
+                    }
+                }
+                page.insert("image".into(), image);
             }
             page.insert("page_no".into(), json!(n));
             (n.to_string(), Value::Object(page))
@@ -2408,6 +2422,28 @@ impl Builder {
                         if let (Some(dpi), Some(img)) = (dpi, self.pictures[idx].get_mut("image")) {
                             img["dpi"] = json!(dpi);
                         }
+                        // Integer `image.size` tokens from a docling JSON
+                        // read-back stay integers on the way out.
+                        if let Some(&[w_int, h_int]) = tree
+                            .exact_integer_image_sizes
+                            .iter()
+                            .find(|&&(i, _)| i == id)
+                            .map(|(_, f)| f)
+                        {
+                            if let (Some(pic), Some(size)) = (
+                                image.as_ref(),
+                                self.pictures[idx]
+                                    .get_mut("image")
+                                    .and_then(|i| i.get_mut("size")),
+                            ) {
+                                if w_int {
+                                    size["width"] = json!(pic.width);
+                                }
+                                if h_int {
+                                    size["height"] = json!(pic.height);
+                                }
+                            }
+                        }
                     }
                     r
                 }
@@ -3134,6 +3170,17 @@ impl Builder {
             return None;
         }
         let runs = crate::doclang::markdown_text_runs(text);
+        // Plain node text can contain literal `[label](uri)` brackets (an
+        // e-mail or text body): re-parsing must never synthesize an unsafe
+        // `javascript:`/`data:` hyperlink run from them. Leave `None` so the
+        // item keeps its exact original string as plain text.
+        if runs.iter().any(|r| {
+            r.hyperlink
+                .as_deref()
+                .is_some_and(|url| !crate::hyperlink::is_safe_hyperlink(url))
+        }) {
+            return None;
+        }
         runs.iter()
             .any(|r| r.bold || r.italic || r.code || r.hyperlink.is_some())
             .then_some(runs)
@@ -4255,13 +4302,6 @@ fn overlaid_runs(md_text: &str, runs: &[crate::InlineRun]) -> Option<Vec<crate::
         }
     }
     Some(out)
-}
-
-/// A flat table cell's text as the JSON writes it — the Markdown escaping
-/// and hard breaks of [`crate::Table::rows`] taken off — which is how an
-/// item tree's table keeps its cells in the first place.
-pub(crate) fn plain_cell_text(s: &str) -> String {
-    unescape_text(&crate::markdown::strip_hard_breaks(s))
 }
 
 /// Reverse [`crate`]'s Markdown text escaping (HTML entities + `\_`).
@@ -6277,5 +6317,65 @@ mod tests {
             dclx.contains("E = mc<superscript>2</superscript>"),
             "{dclx}"
         );
+    }
+
+    /// Plain text containing `[label](unsafe-uri)` (e.g. a plain-text e-mail
+    /// body) must not gain fabricated `hyperlink` fields when re-parsed into
+    /// runs for JSON; Markdown literal-link neutralization itself is #1468's
+    /// (`markdown.rs` / `hyperlink.rs`).
+    #[test]
+    fn plain_text_unsafe_links_are_not_rewritten_into_json_hyperlink_runs() {
+        for text in [
+            "Hello [click](javascript:alert(1)) end.",
+            "Before [x](data:text/html;base64,PHNjcmlwdD4=) after",
+            "Before [x](VBScript:msgbox(1)) after",
+        ] {
+            for item_structure in [false, true] {
+                let mut d = crate::DoclingDocument::new("plain.eml");
+                d.item_structure = item_structure;
+                d.push(crate::Node::Paragraph {
+                    text: text.to_string(),
+                });
+                let is_unsafe = |t: &Value| {
+                    t.get("hyperlink").and_then(Value::as_str).is_some_and(|h| {
+                        let h = h.to_ascii_lowercase();
+                        h.starts_with("javascript:")
+                            || h.starts_with("data:")
+                            || h.starts_with("vbscript:")
+                    })
+                };
+                for json in [super::to_json(&d), super::to_json_every_layer(&d)] {
+                    let texts = json["texts"].as_array().unwrap();
+                    assert!(
+                        texts.iter().all(|t| !is_unsafe(t)),
+                        "no unsafe hyperlink run: {json}"
+                    );
+                    if item_structure {
+                        assert!(
+                            texts
+                                .iter()
+                                .all(|t| t.get("hyperlink").is_none_or(Value::is_null)),
+                            "no item gained a hyperlink: {json}"
+                        );
+                        assert!(
+                            texts.iter().any(|t| t["text"] == text),
+                            "original text stays verbatim on one plain item: {json}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // A safe inline link in derived-tree text still becomes a link run.
+        let mut safe = crate::DoclingDocument::new("safe");
+        safe.push(crate::Node::Paragraph {
+            text: "See [site](https://example.org) now".into(),
+        });
+        let v = super::to_json_every_layer(&safe);
+        assert!(v["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["hyperlink"] == "https://example.org"));
     }
 }

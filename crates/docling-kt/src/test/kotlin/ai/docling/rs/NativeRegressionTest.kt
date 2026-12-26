@@ -160,6 +160,19 @@ class NativeRegressionTest {
     }
 
     @Test
+    fun `repeated conversions on one handle match fixtures and close cleanly`() {
+        val shared = Docling.load()
+        val pdf = corpusFile("pdf/sources/base14_fonts.pdf")
+        val options = convertOptions { textLayerOnly = TextLayerOnly.ON }
+        val first = shared.convertBlocking(pdf, options).text
+        assertTrue(first.isNotBlank())
+        repeat(3) { assertEquals(first, shared.convertBlocking(pdf, options).text) }
+        shared.close()
+        shared.close()
+        assertFailsWith<IllegalStateException> { shared.convertBlocking(DocumentSource.of("a.md", "# Hi".toByteArray())) }
+    }
+
+    @Test
     fun `parallel conversions do not mix`() = runBlocking {
         val shared = Docling.load(maxConcurrentConversions = 8)
         val outputs = List(200) { i ->

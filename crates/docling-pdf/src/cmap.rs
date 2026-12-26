@@ -16,7 +16,6 @@ use std::collections::HashMap;
 
 use lopdf::{Dictionary, Document, Object, Stream};
 
-use crate::limits::BoundedStream as _;
 use crate::textparse::PredefinedCMap;
 
 /// A codespace range: the code length and, per byte, its low and high bound
@@ -27,6 +26,29 @@ type Range = (usize, [u8; 4], [u8; 4]);
 /// How deep a `/UseCMap` chain is followed: Adobe's own chains are two long,
 /// and a stream that names itself must not recurse.
 const MAX_CHAIN: usize = 8;
+
+/// The most an embedded CMap stream may decode to: 32 MiB. Real CMaps are a
+/// few kilobytes to a few megabytes; a stream past this is treated as
+/// undecodable (`Identity-H`), as any CMap that fails to decode is — never
+/// an error that fails the document.
+const MAX_CMAP_STREAM_BYTES: usize = 32 << 20;
+
+/// The most tokens one CMap body is tokenized into: 2 000 000. Past the cap
+/// tokenizing stops and keeps what fit: an unterminated trailing tuple is
+/// skipped by the parser's lookahead guards and entries in the unparsed tail
+/// simply stay unmapped — graceful degradation, consistent with the crate's
+/// other PDF resource caps (never a panic, never a whole-file error).
+const MAX_CMAP_TOKENS: usize = 2_000_000;
+
+/// The most `begincidrange` entries kept from one CMap: CIDs are 16-bit
+/// (ISO 32000-1, 9.7.4), so 65 536 non-overlapping ranges already cover every
+/// possible code of a four-byte codespace. Later ranges past the cap are
+/// ignored (an unmapped code falls back to the parent / `.notdef`).
+const MAX_CMAP_RANGES: usize = 65_536;
+
+/// The most `begincodespacerange` entries kept from one CMap; later entries
+/// are ignored, and the kept ones stay sorted shortest byte length first.
+const MAX_CMAP_CODESPACES: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct CMap {
@@ -130,10 +152,15 @@ impl CMap {
     }
 
     fn from_stream_at(doc: &Document, stream: &Stream, depth: usize) -> CMap {
-        let Ok(data) = stream.decoded() else {
-            return CMap::identity_h();
+        // Decode and tokenize inside a block so both the decoded bytes and
+        // the token vector are dropped before a `/UseCMap` parent stream is
+        // decoded and parsed (up to `MAX_CHAIN` deep).
+        let mut c = {
+            let Ok(data) = stream.decompressed_content_with_limit(MAX_CMAP_STREAM_BYTES) else {
+                return CMap::identity_h();
+            };
+            CMap::parse(&data)
         };
-        let mut c = CMap::parse(&data);
         let d = &stream.dict;
         if c.parent.is_none() && depth < MAX_CHAIN {
             let parent = match entry(doc, d, b"UseCMap") {
@@ -162,17 +189,21 @@ impl CMap {
 
     /// Parse the body of an embedded CMap stream.
     pub fn parse(data: &[u8]) -> CMap {
+        let toks = tokenize(data);
+        Self::parse_tokens(&toks)
+    }
+
+    fn parse_tokens(toks: &[Tok]) -> CMap {
         let mut c = CMap::empty();
         // The code length the first mapping implies, for a CMap that
         // declares no codespace and has no parent to take one from.
         let mut implied: Option<usize> = None;
-        let toks = tokenize(data);
         let mut i = 0;
         while i < toks.len() {
             match &toks[i] {
                 Tok::Kw(k) if k == "begincodespacerange" => {
                     i += 1;
-                    while i + 1 < toks.len() {
+                    while i + 1 < toks.len() && c.codespace.len() < MAX_CMAP_CODESPACES {
                         match (&toks[i], &toks[i + 1]) {
                             (Tok::Hex(lo), Tok::Hex(hi)) => {
                                 let n = lo.len().clamp(1, 4);
@@ -186,7 +217,7 @@ impl CMap {
                 }
                 Tok::Kw(k) if k == "begincidrange" => {
                     i += 1;
-                    while i + 2 < toks.len() {
+                    while i + 2 < toks.len() && c.ranges.len() < MAX_CMAP_RANGES {
                         match (&toks[i], &toks[i + 1], &toks[i + 2]) {
                             (Tok::Hex(lo), Tok::Hex(hi), Tok::Num(cid)) => {
                                 c.ranges.push((be(lo), be(hi), *cid as u32));
@@ -240,10 +271,41 @@ impl CMap {
         // Shortest byte length first, so a one-byte range wins over a
         // two-byte one that happens to contain the same leading byte.
         c.codespace.sort_by_key(|r| r.0);
+        c.normalize_ranges();
         if let Some(parent) = c.parent.take() {
             c.set_parent(*parent);
         }
         c
+    }
+
+    /// Put `ranges` into disjoint, ascending-`lo` intervals for binary
+    /// search. PDF expects `cidrange` codes to be disjoint (9.7.4); on a
+    /// hostile or broken overlap the rule is deterministic:
+    /// - sort stably by `lo` (ties keep declaration order), keep only the
+    ///   first-declared range for each `lo`;
+    /// - clamp an overlapping `hi` to `next.lo - 1` of the next range.
+    ///
+    /// Every kept interval then starts strictly after the previous one and
+    /// ends strictly before it, so binary search needs no overlap handling.
+    fn normalize_ranges(&mut self) {
+        self.ranges.sort_by_key(|&(lo, _, _)| lo);
+        let mut write = 0;
+        for read in 0..self.ranges.len() {
+            if write > 0 && self.ranges[write - 1].0 == self.ranges[read].0 {
+                continue;
+            }
+            self.ranges.swap(write, read);
+            write += 1;
+        }
+        self.ranges.truncate(write);
+        for i in 0..self.ranges.len().saturating_sub(1) {
+            let next_lo = self.ranges[i + 1].0;
+            if self.ranges[i].1 >= next_lo {
+                // `next_lo > self.ranges[i].0` (strictly ascending `lo`), so
+                // `next_lo >= 1` and the clamped range stays non-empty.
+                self.ranges[i].1 = next_lo - 1;
+            }
+        }
     }
 
     fn set_parent(&mut self, parent: CMap) {
@@ -305,8 +367,13 @@ impl CMap {
         if let Some(c) = self.single.get(&code) {
             return Some(*c);
         }
-        for &(lo, hi, cid) in &self.ranges {
-            if code >= lo && code <= hi {
+        // Disjoint intervals with ascending `lo` (`normalize_ranges`):
+        // find the last range starting at or before `code` and check `hi`.
+        let idx = self.ranges.partition_point(|&(lo, _, _)| lo <= code);
+        if idx > 0 {
+            let (lo, hi, cid) = self.ranges[idx - 1];
+            if code <= hi {
+                // `code >= lo` holds by `partition_point`, so no underflow.
                 return Some(cid.saturating_add(code - lo));
             }
         }
@@ -387,9 +454,13 @@ enum Tok {
 }
 
 fn tokenize(data: &[u8]) -> Vec<Tok> {
+    tokenize_capped(data, MAX_CMAP_TOKENS)
+}
+
+fn tokenize_capped(data: &[u8], cap: usize) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i < data.len() {
+    while i < data.len() && out.len() < cap {
         let b = data[i];
         match b {
             b'%' => {
@@ -558,5 +629,215 @@ mod tests {
         assert_eq!(child.split(b"\x41\x93\xfa"), vec![(0x41, 1), (0x93fa, 2)]);
         assert_eq!(child.cid(0x41), 3284);
         assert_eq!(child.cid(0x42), c.cid(0x42));
+    }
+
+    #[test]
+    fn binary_search_matches_expected_across_thousands_of_ranges() {
+        let n: u32 = 20_000;
+        let mut src =
+            String::from("1 begincodespacerange <00000000> <ffffffff> endcodespacerange\n");
+        src.push_str(&format!("{n} begincidrange\n"));
+        // Emit in a permuted (non-sorted) declaration order; 7919 is coprime
+        // with 20 000, so `k * 7919 % n` visits every index once.
+        for k in 0..n {
+            let i = (k * 7919) % n;
+            let lo = 100 + i * 3;
+            src.push_str(&format!("<{lo:04x}> <{:04x}> {}\n", lo + 1, 1000 + i));
+        }
+        src.push_str("endcidrange\n");
+        let c = CMap::parse(src.as_bytes());
+        assert_eq!(c.ranges.len(), n as usize);
+
+        for i in 0..n {
+            let lo = 100 + i * 3;
+            assert_eq!(c.mapped_cid(lo), Some(1000 + i), "first code of range {i}");
+            assert_eq!(
+                c.mapped_cid(lo + 1),
+                Some(1001 + i),
+                "last code of range {i}"
+            );
+            if i + 1 < n {
+                assert_eq!(c.mapped_cid(lo + 2), None, "gap after range {i}");
+            }
+        }
+        assert_eq!(c.mapped_cid(99), None, "below the first range");
+        assert_eq!(c.mapped_cid(100 + n * 3), None, "above the last range");
+
+        // CID offset arithmetic saturates rather than wrapping.
+        let sat = CMap::parse(b"1 begincidrange <ffe0> <ffff> 4294967280 endcidrange");
+        assert_eq!(sat.mapped_cid(0xffe0), Some(4_294_967_280));
+        assert_eq!(sat.mapped_cid(0xffff), Some(u32::MAX));
+    }
+
+    /// Overlap policy (documented on `normalize_ranges`): stable sort by
+    /// `lo`, first-declared kept for duplicate `lo`, an overlapping `hi`
+    /// clamped to `next.lo - 1`.
+    #[test]
+    fn overlapping_ranges_have_deterministic_disjoint_precedence() {
+        let c =
+            CMap::parse(b"3 begincidrange <10> <1f> 100 <10> <18> 500 <25> <35> 200 endcidrange");
+        // Duplicate `lo` 0x10: the first-declared range (`<10> <1f>`, cid 100)
+        // is kept intact; the duplicate is dropped.
+        assert_eq!(c.mapped_cid(0x10), Some(100));
+        assert_eq!(c.mapped_cid(0x19), Some(100 + 9));
+        assert_eq!(c.mapped_cid(0x1f), Some(100 + 15));
+        // `0x20..0x24` is unmapped (gap between the kept ranges), and
+        // `0x25` starts the next range cleanly.
+        assert_eq!(c.mapped_cid(0x24), None);
+        assert_eq!(c.mapped_cid(0x25), Some(200));
+
+        // Overlap across distinct `lo`s: sorted by `lo`, `hi` of the earlier
+        // range is clamped to `next.lo - 1`, so intervals never overlap.
+        let c = CMap::parse(b"2 begincidrange <20> <2f> 100 <25> <35> 200 endcidrange");
+        assert_eq!(c.mapped_cid(0x24), Some(104));
+        assert_eq!(c.mapped_cid(0x25), Some(200));
+        assert_eq!(c.mapped_cid(0x2e), Some(200 + 9));
+
+        // Declared high-to-low still sorts into ascending disjoint `lo`.
+        let c = CMap::parse(b"2 begincidrange <30> <3f> 100 <20> <35> 200 endcidrange");
+        assert_eq!(c.mapped_cid(0x2f), Some(200 + 15));
+        assert_eq!(c.mapped_cid(0x30), Some(100));
+    }
+
+    #[test]
+    fn entry_and_token_caps_degrade_cleanly_without_panicking() {
+        // Range list past `MAX_CMAP_RANGES`.
+        let mut src = String::from("begincidrange\n");
+        for i in 0..(MAX_CMAP_RANGES + 100) {
+            src.push_str(&format!("<{i:04x}> <{i:04x}> {i}\n"));
+        }
+        src.push_str("endcidrange\n");
+        let c = CMap::parse(src.as_bytes());
+        assert_eq!(c.ranges.len(), MAX_CMAP_RANGES);
+        assert_eq!(c.mapped_cid(0), Some(0));
+        assert_eq!(
+            c.mapped_cid((MAX_CMAP_RANGES - 1) as u32),
+            Some((MAX_CMAP_RANGES - 1) as u32)
+        );
+        // One past the cap was never parsed.
+        assert_eq!(c.mapped_cid(MAX_CMAP_RANGES as u32), None);
+
+        // Codespace list past `MAX_CMAP_CODESPACES`.
+        let mut cs = String::from("begincodespacerange\n");
+        for _ in 0..(MAX_CMAP_CODESPACES + 50) {
+            cs.push_str("<00> <ff>\n");
+        }
+        cs.push_str("endcodespacerange\n");
+        let c = CMap::parse(cs.as_bytes());
+        assert_eq!(c.codespace.len(), MAX_CMAP_CODESPACES);
+
+        // Token cap helper stops at `cap` tokens.
+        let toks = tokenize_capped(b"1 2 3 4 5 6 7 8 9 10", 7);
+        assert_eq!(toks.len(), 7);
+
+        // A token stream cut off mid-tuple (as a `MAX_CMAP_TOKENS` cut can
+        // leave it) keeps the complete leading entries and ignores the
+        // partial tail without panicking.
+        let src = b"3 begincidchar <01> 10 <02> 20 <03> 30 endcidchar";
+        let full = tokenize(src);
+        for cut in 0..full.len() {
+            let partial = CMap::parse_tokens(&full[..cut]);
+            assert_eq!(partial.mapped_cid(1).is_some(), cut >= 4);
+            assert_eq!(partial.mapped_cid(2).is_some(), cut >= 6);
+            assert_eq!(partial.mapped_cid(3).is_some(), cut >= 8);
+        }
+    }
+
+    #[test]
+    fn use_cmap_stream_chain_deeper_than_max_terminates() {
+        let mut doc = Document::with_version("1.7");
+        let mut next: Option<Object> = None;
+        for depth in 0..(MAX_CHAIN + 6) {
+            let body = format!("1 begincidchar <{depth:02x}> {} endcidchar", 10 + depth);
+            let mut dict = lopdf::dictionary! {};
+            if let Some(parent) = next.take() {
+                dict.set("UseCMap", parent);
+            }
+            next = Some(Object::Reference(
+                doc.add_object(Stream::new(dict, body.into_bytes())),
+            ));
+        }
+        // `/UseCMap` on a single self-referencing stream also terminates.
+        let self_id = doc.new_object_id();
+        let self_stream = Stream::new(
+            lopdf::dictionary! { "UseCMap" => self_id },
+            b"1 begincidchar <01> 7 endcidchar".to_vec(),
+        );
+        doc.objects.insert(self_id, Object::Stream(self_stream));
+
+        let root = match next {
+            Some(Object::Reference(id)) => match doc.get_object(id).unwrap() {
+                Object::Stream(s) => s,
+                _ => panic!("expected stream"),
+            },
+            _ => unreachable!(),
+        };
+        let c = CMap::from_stream(&doc, root);
+        let outer_depth = (MAX_CHAIN + 5) as u32;
+        assert_eq!(
+            c.mapped_cid(outer_depth),
+            Some(10 + outer_depth),
+            "outermost mapping wins"
+        );
+        assert_eq!(
+            c.mapped_cid(0),
+            None,
+            "leaf past MAX_CHAIN links is not followed"
+        );
+        let mut links = 0;
+        let mut cur = &c;
+        while let Some(p) = &cur.parent {
+            links += 1;
+            cur = p;
+        }
+        assert_eq!(links, MAX_CHAIN, "chain depth capped at MAX_CHAIN links");
+
+        let self_ref = match doc.get_object(self_id).unwrap() {
+            Object::Stream(s) => s,
+            _ => panic!("expected self-referencing stream"),
+        };
+        let self_cmap = CMap::from_stream(&doc, self_ref);
+        assert_eq!(self_cmap.mapped_cid(1), Some(7), "own mapping survives");
+        assert_eq!(parent_chain_len(&self_cmap), MAX_CHAIN);
+    }
+
+    #[test]
+    fn embedded_cmap_stream_decode_is_bounded_by_stream_bytes() {
+        use std::io::Write as _;
+
+        // A valid small Flate CMap decodes and maps normally through `from_stream`.
+        let body = b"1 begincidchar <0041> 42 endcidchar";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(1));
+        enc.write_all(body).unwrap();
+        let compressed = enc.finish().unwrap();
+        let small = Stream::new(lopdf::dictionary! { "Filter" => "FlateDecode" }, compressed);
+        let doc = Document::with_version("1.7");
+        assert_eq!(CMap::from_stream(&doc, &small).mapped_cid(0x41), Some(42));
+
+        // A tiny Flate bomb that inflates past `MAX_CMAP_STREAM_BYTES` is
+        // rejected before parsing and degrades to `Identity-H`.
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(1));
+        let chunk = vec![0u8; 1 << 20];
+        for _ in 0..(MAX_CMAP_STREAM_BYTES >> 20) + 1 {
+            enc.write_all(&chunk).unwrap();
+        }
+        let bomb = Stream::new(
+            lopdf::dictionary! { "Filter" => "FlateDecode" },
+            enc.finish().unwrap(),
+        );
+        let c = CMap::from_stream(&doc, &bomb);
+        assert!(c.identity);
+        assert!(c.ranges.is_empty() && c.single.is_empty());
+        assert_eq!(c.cid(0x1234), 0x1234);
+    }
+
+    fn parent_chain_len(c: &CMap) -> usize {
+        let mut n = 0;
+        let mut cur = c;
+        while let Some(p) = &cur.parent {
+            n += 1;
+            cur = p;
+        }
+        n
     }
 }

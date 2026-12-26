@@ -280,6 +280,14 @@ pub struct Interp<'a> {
     /// Off-screen buffers being drawn into, and their bytes.
     offscreen: usize,
     offscreen_bytes: usize,
+    /// Byte budget for active off-screen buffers plus retained off-screen /
+    /// mask caches (`OFFSCREEN_BUDGET` in production; lowered directly by
+    /// unit tests — never an env var).
+    offscreen_budget: usize,
+    /// Resident off-screen/cached bytes owned by an enclosing interpreter
+    /// (set on pattern-cell interpreters, which share the page's nesting and
+    /// byte budget while keeping their own caches local and short-lived).
+    offscreen_base_bytes: usize,
     /// The off-screen work done so far ([`OFFSCREEN_WORK`]).
     offscreen_work: f64,
     /// Transparent group buffers ready for reuse: a group clears the box it
@@ -363,6 +371,8 @@ impl<'a> Interp<'a> {
             transparency: transparency_enabled(),
             offscreen: 0,
             offscreen_bytes: 0,
+            offscreen_budget: OFFSCREEN_BUDGET,
+            offscreen_base_bytes: 0,
             offscreen_work: 0.0,
             spare_buffers: Vec::new(),
             soft_masks: Vec::new(),
@@ -1120,8 +1130,94 @@ impl<'a> Interp<'a> {
                 self.soft_masks.remove(0);
             }
             self.soft_masks.push((key, out.clone()));
+            self.trim_mask_caches_to_budget();
         }
         Some(out)
+    }
+
+    /// Bytes of bitmaps retained in the off-screen caches (`spare_buffers`,
+    /// `soft_masks`, `masked_clips`).
+    ///
+    /// Accounting choice: conservative sum per cache slot, with no `Rc`
+    /// pointer deduplication — a mask also held as a `masked_clips` input or
+    /// by a live `GState` is counted once per slot that holds it, and masks
+    /// held only by `GState`s or `rect_masks` / `shape_masks` are outside this
+    /// accounting. Over-counting errs on the safe side (a cache holding a
+    /// shared `Rc` never pins more unique memory than its slots' sum), and
+    /// active off-screen buffers are counted separately in `offscreen_bytes`.
+    fn cached_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for p in &self.spare_buffers {
+            total = total.saturating_add(p.data().len());
+        }
+        for (_, m) in &self.soft_masks {
+            total = total.saturating_add(m.data().len());
+        }
+        for (s, c, product) in &self.masked_clips {
+            total = total.saturating_add(s.data().len());
+            if let Some(c) = c {
+                total = total.saturating_add(c.data().len());
+            }
+            total = total.saturating_add(product.data().len());
+        }
+        total
+    }
+
+    /// Active off-screen buffers plus cached bitmap bytes (and, on a nested
+    /// pattern-cell interpreter, the parent's resident bytes counted as a
+    /// floor so the child's caches share the page's budget).
+    fn offscreen_resident_bytes(&self) -> usize {
+        self.offscreen_bytes
+            .saturating_add(self.offscreen_base_bytes)
+            .saturating_add(self.cached_bytes())
+    }
+
+    fn fits_budget(&self, extra_bytes: usize) -> bool {
+        self.offscreen_resident_bytes().saturating_add(extra_bytes) <= self.offscreen_budget
+    }
+
+    /// Evict cached bitmaps until `extra_bytes` more bytes fit under
+    /// `offscreen_budget`, or the caches are empty. Order: `spare_buffers`
+    /// first (cheapest to rebuild — only clearing a region), then the oldest
+    /// `soft_masks` and `masked_clips` (FIFO). Dropping a cache slot only
+    /// drops one `Rc` reference: a caller still holding its own `Rc<Mask>`
+    /// keeps a valid mask (and the memory it pins stays outside the cache's
+    /// accounting until the caller lets it go — the safe direction). Returns
+    /// whether `extra_bytes` now fits.
+    fn evict_for_budget(&mut self, extra_bytes: usize) -> bool {
+        if self.fits_budget(extra_bytes) {
+            return true;
+        }
+        self.spare_buffers.clear();
+        if self.fits_budget(extra_bytes) {
+            return true;
+        }
+        while !self.soft_masks.is_empty() && !self.fits_budget(extra_bytes) {
+            self.soft_masks.remove(0);
+        }
+        while !self.masked_clips.is_empty() && !self.fits_budget(extra_bytes) {
+            self.masked_clips.remove(0);
+        }
+        self.fits_budget(extra_bytes)
+    }
+
+    /// Keep a freshly-inserted mask cache entry inside `offscreen_budget` by
+    /// evicting oldest cached masks (and, only if masks alone were not enough,
+    /// spare buffers). A single entry larger than the budget is evicted by
+    /// the same loop; the caller still gets its `Rc<Mask>`.
+    fn trim_mask_caches_to_budget(&mut self) {
+        if self.fits_budget(0) {
+            return;
+        }
+        while !self.soft_masks.is_empty() && !self.fits_budget(0) {
+            self.soft_masks.remove(0);
+        }
+        while !self.masked_clips.is_empty() && !self.fits_budget(0) {
+            self.masked_clips.remove(0);
+        }
+        if !self.fits_budget(0) {
+            self.spare_buffers.clear();
+        }
     }
 
     /// A transparent canvas-sized buffer to draw a group or a mask into, if
@@ -1130,9 +1226,14 @@ impl<'a> Interp<'a> {
         let bytes = self.canvas.width() as usize * self.canvas.height() as usize * 4;
         if depth >= MAX_DEPTH
             || self.offscreen >= MAX_OFFSCREEN
-            || self.offscreen_bytes + bytes > OFFSCREEN_BUDGET
             || self.offscreen_work >= OFFSCREEN_WORK
         {
+            return None;
+        }
+        // Popping a `spare_buffers` entry only moves bytes already counted in
+        // `cached_bytes()` into `offscreen_bytes` — resident total is
+        // unchanged. Only a fresh allocation needs cache eviction first.
+        if self.spare_buffers.is_empty() && !self.evict_for_budget(bytes) {
             return None;
         }
         self.spare_buffers
@@ -1160,7 +1261,7 @@ impl<'a> Interp<'a> {
     /// Take a group buffer back: the device box it was drawn into cleared,
     /// so it is transparent all over again.
     fn recycle_buffer(&mut self, mut buffer: Pixmap, drawn: Box2) {
-        if self.spare_buffers.len() >= MAX_OFFSCREEN {
+        if self.spare_buffers.len() >= MAX_OFFSCREEN || !self.fits_budget(buffer.data().len()) {
             return;
         }
         let (w, h) = (buffer.width() as usize, buffer.height() as usize);
@@ -1300,6 +1401,7 @@ impl<'a> Interp<'a> {
         }
         self.masked_clips
             .push((soft.clone(), clip, product.clone()));
+        self.trim_mask_caches_to_budget();
         Some(product)
     }
 
@@ -2468,9 +2570,13 @@ impl<'a> Interp<'a> {
             bitmap_hint: self.bitmap_hint,
             transparency: self.transparency,
             // The cell's buffers count against the page's nesting, bytes
-            // and work.
+            // (including the page's currently retained caches, as a floor)
+            // and work; the cell's own caches are local to this interpreter
+            // and dropped with it at the end of the tile.
             offscreen: self.offscreen,
             offscreen_bytes: self.offscreen_bytes,
+            offscreen_budget: self.offscreen_budget,
+            offscreen_base_bytes: self.offscreen_resident_bytes(),
             offscreen_work: self.offscreen_work,
             spare_buffers: Vec::new(),
             soft_masks: Vec::new(),
@@ -2734,5 +2840,126 @@ impl<'a> BitReader<'a> {
 
     fn align(&mut self) {
         self.pos = self.pos.div_ceil(8) * 8;
+    }
+}
+
+#[cfg(test)]
+mod offscreen_budget_tests {
+    use super::{
+        Box2, Interp, Mask, Shared, SoftMaskKey, MASK_CACHE, MAX_OFFSCREEN, OFFSCREEN_BUDGET,
+        OFFSCREEN_WORK,
+    };
+    use lopdf::Document;
+    use std::rc::Rc;
+
+    #[test]
+    fn production_budget_and_cache_defaults_are_unchanged() {
+        assert_eq!(OFFSCREEN_BUDGET, 256 << 20);
+        assert_eq!(MAX_OFFSCREEN, 4);
+        assert_eq!(MASK_CACHE, 8);
+        assert_eq!(OFFSCREEN_WORK, 64.0);
+        let doc = Document::new();
+        let interp = Interp::new(&doc, 64, 64, Rc::new(Shared::default()), 1.0).unwrap();
+        assert_eq!(interp.offscreen_budget, OFFSCREEN_BUDGET);
+        assert_eq!(interp.offscreen_base_bytes, 0);
+        assert_eq!(interp.cached_bytes(), 0);
+        assert_eq!(interp.offscreen_resident_bytes(), 0);
+    }
+
+    #[test]
+    fn eviction_and_recycle_keep_resident_bytes_within_small_budget() {
+        let doc = Document::new();
+        // 32x32 canvas: a spare/active Pixmap is 4096 B, a Mask is 1024 B.
+        let mut interp = Interp::new(&doc, 32, 32, Rc::new(Shared::default()), 1.0).unwrap();
+        interp.offscreen_budget = 20_480; // five full-canvas RGBA buffers
+
+        for round in 0..300u32 {
+            if let Some(buffer) = interp.offscreen_buffer(0) {
+                let _ = interp.draw_offscreen(buffer, |interp| {
+                    // Paint nothing into the canvas, just exercise caches and
+                    // nested off-screen allocations while active bytes are live.
+                    let key: SoftMaskKey = ((round.wrapping_add(1), 0), [0; 6], false);
+                    interp
+                        .soft_masks
+                        .push((key, Rc::new(Mask::new(32, 32).unwrap())));
+                    interp.trim_mask_caches_to_budget();
+                    if round % 3 == 0 {
+                        let mut st = interp.initial_state(interp.base);
+                        st.soft_mask = Some(Rc::new(Mask::new(32, 32).unwrap()));
+                        st.clip_mask = Some(Rc::new(Mask::new(32, 32).unwrap()));
+                        let _ = interp.clip_mask_for(&st, None);
+                    }
+                    if let Some(extra) = interp.offscreen_buffer(1) {
+                        let (back, _) = interp.draw_offscreen(extra, |_| ());
+                        interp.recycle_buffer(back, Box2::new(0.0, 0.0, 32.0, 32.0));
+                    }
+                    assert!(interp.offscreen_resident_bytes() <= interp.offscreen_budget);
+                });
+            }
+            assert!(interp.offscreen_resident_bytes() <= interp.offscreen_budget);
+            // Simulate a finished mask being recycled / cached again.
+            let fresh = tiny_skia::Pixmap::new(32, 32).unwrap();
+            interp.recycle_buffer(fresh, Box2::new(0.0, 0.0, 32.0, 32.0));
+            assert!(interp.offscreen_resident_bytes() <= interp.offscreen_budget);
+        }
+        assert!(interp.cached_bytes() <= interp.offscreen_budget);
+        assert!(interp.offscreen_bytes == 0);
+    }
+
+    #[test]
+    fn recycle_drops_buffer_that_would_exceed_budget_without_evicting_masks() {
+        let doc = Document::new();
+        let mut interp = Interp::new(&doc, 32, 32, Rc::new(Shared::default()), 1.0).unwrap();
+        // Room for cached masks, not for a 4096-byte spare buffer on top.
+        interp.offscreen_budget = 6_000;
+        for i in 0..5u32 {
+            interp.soft_masks.push((
+                ((i + 1, 0), [0; 6], false),
+                Rc::new(Mask::new(32, 32).unwrap()),
+            ));
+        }
+        let cached_before = interp.cached_bytes();
+        assert_eq!(cached_before, 5 * 1024);
+
+        interp.recycle_buffer(
+            tiny_skia::Pixmap::new(32, 32).unwrap(),
+            Box2::new(0.0, 0.0, 32.0, 32.0),
+        );
+        assert!(interp.spare_buffers.is_empty());
+        assert_eq!(interp.soft_masks.len(), 5);
+        assert_eq!(interp.cached_bytes(), cached_before);
+    }
+
+    #[test]
+    fn evicting_from_soft_mask_cache_leaves_callers_rc_intact() {
+        let doc = Document::new();
+        let mut interp = Interp::new(&doc, 32, 32, Rc::new(Shared::default()), 1.0).unwrap();
+        interp.offscreen_budget = 1_024; // only one 1024-byte mask fits
+
+        let mut kept = Mask::new(32, 32).unwrap();
+        kept.data_mut().fill(0xab);
+        let caller_mask = Rc::new(kept);
+        interp
+            .soft_masks
+            .push((((1, 0), [0; 6], false), caller_mask.clone()));
+        assert_eq!(Rc::strong_count(&caller_mask), 2);
+        assert_eq!(interp.cached_bytes(), 1_024);
+
+        // Pushing a second mask and trimming to budget evicts the oldest
+        // entry (`caller_mask`); the caller's handle is untouched.
+        interp
+            .soft_masks
+            .push((((2, 0), [0; 6], false), Rc::new(Mask::new(32, 32).unwrap())));
+        interp.trim_mask_caches_to_budget();
+
+        assert_eq!(interp.soft_masks.len(), 1);
+        assert_eq!(Rc::strong_count(&caller_mask), 1);
+        assert!(caller_mask.data().iter().all(|&v| v == 0xab));
+        assert!(interp.cached_bytes() <= interp.offscreen_budget);
+
+        // Evicting all cached buffers never touches a caller's `Rc` either.
+        interp.evict_for_budget(interp.offscreen_budget);
+        assert!(interp.soft_masks.is_empty() && interp.masked_clips.is_empty());
+        assert_eq!(caller_mask.data()[0], 0xab);
     }
 }

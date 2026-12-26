@@ -1222,6 +1222,16 @@ impl ConvertOptions {
             }
         }
         self.picture_description_mode()?;
+        // Picture description runs through the VLM module, compiled only
+        // with the `vlm` feature; without it `apply` would drop the request.
+        // (`OptionsError` is this validator's error type — the CLI and the
+        // other surfaces render it as their unsupported-option error.)
+        if !cfg!(feature = "vlm") && self.do_picture_description == Some(true) {
+            return Err(OptionsError::new(
+                "do_picture_description",
+                "do_picture_description is an unsupported option in this build: compiled without the `vlm` feature",
+            ));
+        }
         if self.picture_description_concurrency == Some(0) {
             return Err(OptionsError::new(
                 "picture_description_concurrency",
@@ -2132,6 +2142,47 @@ mod tests {
                 "NOT_APPLIED names {field}, which is no field"
             );
         }
+    }
+
+    #[cfg(not(feature = "vlm"))]
+    #[test]
+    fn picture_description_is_rejected_without_the_vlm_feature() {
+        let on = ConvertOptions {
+            do_picture_description: Some(true),
+            ..Default::default()
+        };
+        let err = on.validate().expect_err("rejected without `vlm`");
+        assert_eq!(err.field, "do_picture_description");
+        assert!(err.message.contains("do_picture_description"), "{err}");
+        assert!(err.message.contains("vlm"), "{err}");
+        assert!(
+            err.cli_message().contains("--picture-description")
+                || err.cli_message().contains("do-picture-description"),
+            "{}",
+            err.cli_message()
+        );
+        assert!(on.apply(DocumentConverter::new()).is_err());
+        assert!(DocumentConverter::from_options(&on).is_err());
+
+        // Explicitly off or unset is fine.
+        for value in [None, Some(false)] {
+            let off = ConvertOptions {
+                do_picture_description: value,
+                ..Default::default()
+            };
+            assert!(off.validate().is_ok());
+            assert!(off.apply(DocumentConverter::new()).is_ok());
+        }
+    }
+
+    #[cfg(feature = "vlm")]
+    #[test]
+    fn picture_description_is_accepted_with_the_vlm_feature() {
+        let on = ConvertOptions {
+            do_picture_description: Some(true),
+            ..Default::default()
+        };
+        assert!(on.validate().is_ok());
     }
 
     /// The spelling table and the struct describe the same fields, both ways

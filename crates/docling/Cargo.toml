@@ -207,6 +207,8 @@ path = "tests/image_sources.rs"
 [[test]]
 name = "no_ocr"
 path = "tests/no_ocr.rs"
+# `docling::Pipeline` (layout + TableFormer without OCR)
+required-features = ["pdf"]
 
 [[test]]
 name = "pages"
