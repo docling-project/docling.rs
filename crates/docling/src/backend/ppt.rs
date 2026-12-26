@@ -1185,7 +1185,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
         if is_title {
             nodes.push(Node::Heading {
                 level: 1,
-                text: line.to_string(),
+                text: crate::backend::markdown::literal(line),
             });
             open_lists.clear();
             continue;
@@ -1194,7 +1194,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
         let bullet = style.bullet.unwrap_or_else(|| inherited(style.indent));
         if !bullet && !numbered {
             nodes.push(Node::Paragraph {
-                text: line.to_string(),
+                text: crate::backend::markdown::literal(line),
             });
             open_lists.clear();
             continue;
@@ -1241,7 +1241,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
             ordered,
             number,
             first_in_list,
-            text: line.to_string(),
+            text: crate::backend::markdown::literal(line),
             level: depth as u8,
             marker,
             location: None,

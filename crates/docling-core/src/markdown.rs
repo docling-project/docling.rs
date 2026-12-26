@@ -174,12 +174,13 @@ impl Ctx {
     fn plain_table(&self, table: &Table) -> Table {
         let mut plain = table.clone();
         for cell in plain.rows.iter_mut().flatten() {
-            // The Markdown-fallback marks (#1205) before the widths count.
-            *cell = crate::fallback::strip_owned(std::mem::take(cell));
             if cell.contains(['*', '~', '`', '[', '\n', '<']) {
                 let text = self.drop_image_markers(&strip_hard_breaks(cell));
                 *cell = plain_inline(&text);
             }
+            // The marks (#1205) before the widths count — after the markers
+            // are read, which a literal mark is not.
+            *cell = crate::fallback::strip_owned(std::mem::take(cell));
         }
         plain
     }
@@ -661,6 +662,9 @@ fn strict_text(text: &str, strict: bool) -> String {
     if let Some(rest) = text.strip_prefix("[ ] ") {
         return format!("[ ] {}", strict_text(rest, strict));
     }
+    // The cleanup reads the text's own brackets: a literal mark
+    // (`fallback::literal`) is its character here.
+    let text = crate::fallback::literals_as_text(text);
     text.replace("\\_", "_")
         .replace(" ,", ",")
         .replace(" .", ".")

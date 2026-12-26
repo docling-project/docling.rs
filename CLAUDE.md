@@ -506,6 +506,21 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   construct a tree builder learns to build must be one `tree_lower.rs`
   reads; what docling's model has no field for rides on `TreeItem`
   (`language_hint`, `href_source`).
+- Node text is Markdown with nothing escaped but `_ & < >`, so a reader of it
+  cannot tell the source's own `*`, backtick, `[…](…)` or `~~` from a
+  marker. Where the runs are read back — the flat formats in
+  `converter.rs::structured_in_json` — the backend stores such a character
+  as a **literal mark** (`docling_core::fallback::literal`, on inside
+  `with_literals`, which the converter scopes to those formats): call
+  `markdown::escape_text` on a run's raw text *before* the markers go
+  around it (or `markdown::literal` where the paragraph is escaped later,
+  then `escape_baked`, never `escape_text`, on the baked text). Every export
+  puts the character back through `fallback::strip` / `render`; a new
+  writer that escapes for its own syntax (as LaTeX and Typst do) must map
+  the marks first, and a pass that looks at characters (direction, strict
+  cleanup) reads the text without them. `tests/suite/literal_text.rs`
+  holds it; a new flat backend added to `structured_in_json` needs a case
+  there.
 - A `str` is indexed by bytes (`&s[a..b]`, `split_at`) only where the offset
   is known to be a character boundary — it came from `find` of an ASCII
   pattern, or the bytes before it were checked to be ASCII. Otherwise

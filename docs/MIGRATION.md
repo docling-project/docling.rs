@@ -51,7 +51,7 @@ bulk of the porting under review).
 | | |
 |---|---|
 | **What** | A Rust port of docling's converter, backends, and discriminative PDF/ASR pipelines; same `convert → DoclingDocument → export_to_markdown()/json()` shape, single static binary, no Python/torch at runtime |
-| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang output 124/159 non-PDF fixtures byte-exact, 96% mean against the committed docling 2.148 archives (132/146, 99% when they were fresh; §2), a PDF's DocLang 89% against docling-core's export of docling's groundtruth JSON (`PDF_CONFORMANCE.md`); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
+| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang output 124/159 non-PDF fixtures byte-exact, 96% mean against the committed docling 2.148 archives (132/146, 99% when they were fresh; §2), a PDF's DocLang 85% against docling 2.159.2's own archives, 25 PDFs (`PDF_CONFORMANCE.md`); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
 | **Performance** | PDF ML pipeline **4.3× faster warm / 4.7× end-to-end** than Python docling at 2.3–2.6× less peak RAM (INT8 + SIMD, conformance-validated); declarative formats 20–60× warm, ~60× less RAM; XLSX sheets / PPTX slides additionally fan out over rayon (~2–3× on many-sheet/slide files, conformance byte-identical); details + methodology in [`PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md) |
 | **Models** | docling's own checkpoints, no retraining: layout heron and TableFormer are format-converted to ONNX by `scripts/install/export_layout.py` / `export_tableformer.py` (CodeFormula by `export_code_formula.py`); PP-OCRv3 and Whisper tiny ship as their upstream ONNX exports; INT8 variants are calibrated post-training quantizations (`scripts/install/quantize_models.py`) |
 | **Tracking upstream** | See [§9](#9-keeping-up-with-upstream-docling): conformance is measured against the *latest published* docling on demand, so an upstream release that changes output surfaces as a concrete per-fixture diff |
@@ -274,7 +274,7 @@ PyPI; run via `scripts/conformance/conformance.sh <fmt>`), not the committed gro
 "Exact" = byte-for-byte.
 
 Full sweep against docling **2.159.2** with docling-core **2.110.0**
-(2026-12-25, `scripts/conformance/full_conformance.py` over the corpus mirrored
+(2026-12-25, re-run 2026-12-26 with every figure unchanged; `scripts/conformance/full_conformance.py` over the corpus mirrored
 from docling 2.156, #1426 — Markdown byte-for-byte and JSON structurally,
 i.e. every key and value but `origin`/`version`, re-encoded image bytes and
 this port's documented additions (alt-text descriptions #676, rendered picture
@@ -1347,6 +1347,12 @@ converted once more as that format with a warning.
   - One step past docling: a cell that is a single formatted run keeps its formatting (a rich cell over one formatted item) where docling's DOCX backend writes the plain text (`word_tables.docx`'s bold `Header 0.0`) — the nodes say `**Header 0.0**` and the DocLang said `<bold>` before.
   - Unchanged, still written from the nodes: a document with pages (PDF, images, a sheet's boxed items, anything with a page break — the tree serializer has no provenance yet) and one whose track holds its recording.
   - `tests/data/doclang_parity.tsv` keeps the two DocLang writers' distance on record.
+- **A flat document's own `*`, backtick, brackets and `~~` are its text** (found reviewing #1468; a regression of the item-structure JSON, #1448 / #1454). Node text is Markdown — docling's, which escapes none of them — so once the JSON read the runs back out of it, the words `[click](javascript:alert(1))` in a plain-text mail were exported as the text `click` with a `hyperlink` the mail never had, `2*3*4` as `2`, an italic `3` and `4`, a title typed `*** Devoir ***` as bold italic, and `[<a>HTML</a>]` as a link whose text was `[HTML`. The plain-text, DocLang, LaTeX and Typst exports of those formats misread the same characters (the plain text of the mail was `click`).
+  - The backends of the formats exported in item structure — `.doc`, `.ppt`, RTF, AbiWord, WordPerfect, Works, StarOffice 5, T602, PalmDoc, HWP, the classic Mac word processors, Word Pro, flat Pages, feeds, e-mail (an HTML body or item included) — now store such a character as a *literal mark* (`docling_core::fallback`, the noncharacters U+FDD6–U+FDDA) before any marker goes around the run, and every export puts the character back: JSON, HTML, Pandoc, DocLang, plain text, the chunks; LaTeX and Typst escape it as that character (`~~` is two `\textasciitilde{}`, `*` is `\*` in Typst).
+  - **The Markdown is unchanged** — docling's, unescaped, as for every other format. Rendered as Markdown the mail's `[click](javascript:alert(1))` is still a link: that is the export-side question of #1468, for all formats.
+  - Real formatting is untouched, and a run's own characters stay with it: a bold `*.FNT` is the bold run `*.FNT` (it was `*` then a bold `.FNT`), a link's text `li[n]k` is whole.
+  - Moved fixtures: `w3c_news.rss`, `libreoffice_word_5.0.mcw`, `libreoffice_zak.602`, `libreoffice_cti_t602.602` (JSON / HTML / LaTeX; no Markdown).
+  - Not covered: the formats docling has a backend for. Their JSON, HTML and DocLang come from the item tree and were never affected; their plain-text, LaTeX and Typst exports still read the baked Markdown and take a literal `*x*` for emphasis (`2*3*4` → `234` in `export_to_text()`), as before.
 - #1448: the **JSON of the flat formats docling has no backend for** — `.doc`, `.ppt`, RTF, AbiWord, WordPerfect, Works, StarOffice 5, T602, PalmDoc, HWP, the classic Mac word processors, Word Pro, flat Pages, feeds — is written in docling's structure (`DoclingDocument::item_structure`), the one the DocLang above is serialized from. It was a list of Markdown strings (`"text": "**bold**"`, `"[hyperlink](https://…)"`, a cell `**Header**`); it is now what docling's DOCX backend writes for the same content:
   - a paragraph, heading, list item or caption that is one formatted or linked run carries `formatting` / `hyperlink` on the item, its `text` the bare text; one of mixed runs is an `inline` group of a text item per run (a `code` item for a code span), under an empty list item or heading where it has a role of its own — the shape of docling's `unit_test_formatting.docx.json` for the same document's RTF save (not its bytes: the RTF reader carries no underline, and a space between two formatted runs is a run of its own where python-docx leaves it on the run before);
   - a cell holding blocks or a formatted, linked or code run is a `RichTableCell` (`ref` to a `rich_cell_group_<table>_<col>_<row>` group with its items), its `text` plain;
@@ -2019,6 +2025,11 @@ sheets' picture and table `<location>`s are docling's (`xlsx_01`, `_03`,
 above is over), and three files gain the one-line alt-text `<description>`
 the DOCX and ODF ones already had (`powerpoint_with_image.pptx`,
 `xlsx_08_one_cell_anchor.xlsx`, `xlsx_emf.xlsx`).
+Re-measured 2026-12-26, after the literal marks: non-PDF unchanged, **124
+byte-exact, 96% mean** over 159. The PDF archives were regenerated with
+docling 2.159.2 (DocLang 0.11, all 25 PDFs): **85% mean at ±2 grid units**
+(81% exact), 71% against the docling 2.112 archives they replace — what is
+left is the text docling's OCR reads inside figures, `PDF_CONFORMANCE.md`.
 
 HTML rich table cells (#328) carry their block content — lists, ordered lists,
 nested tables, headings, `<pre>` runs — as `Table::cell_blocks`, so the

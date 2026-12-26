@@ -5653,8 +5653,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": " attributes on ",
-      "text": " attributes on ",
+      "orig": " attributes on [",
+      "text": " attributes on [",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -5672,8 +5672,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[HTML",
-      "text": "[HTML",
+      "orig": "HTML",
+      "text": "HTML",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -5692,8 +5692,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "] elements. This specification's primary objective is to define requirements for use with conformance checking tools used by authors (i.e., web developers). These requirements will aid authors in their development of web content, including custom interfaces and widgets, which make use of ARIA to complement or extend the features of the host language ",
-      "text": "] elements. This specification's primary objective is to define requirements for use with conformance checking tools used by authors (i.e., web developers). These requirements will aid authors in their development of web content, including custom interfaces and widgets, which make use of ARIA to complement or extend the features of the host language ",
+      "orig": "] elements. This specification's primary objective is to define requirements for use with conformance checking tools used by authors (i.e., web developers). These requirements will aid authors in their development of web content, including custom interfaces and widgets, which make use of ARIA to complement or extend the features of the host language [",
+      "text": "] elements. This specification's primary objective is to define requirements for use with conformance checking tools used by authors (i.e., web developers). These requirements will aid authors in their development of web content, including custom interfaces and widgets, which make use of ARIA to complement or extend the features of the host language [",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -5711,8 +5711,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "[HTML",
-      "text": "[HTML",
+      "orig": "HTML",
+      "text": "HTML",
       "formatting": {
         "bold": false,
         "italic": false,

@@ -293,7 +293,7 @@ fn convert_draw(d: &[u8], name: &str) -> Result<DoclingDocument, ConversionError
                     ordered: false,
                     number: 0,
                     first_in_list: std::mem::take(&mut first),
-                    text: text.to_string(),
+                    text: crate::backend::markdown::literal(text),
                     level: para.depth as u8 - 1,
                     marker: None,
                     location: None,
@@ -305,7 +305,7 @@ fn convert_draw(d: &[u8], name: &str) -> Result<DoclingDocument, ConversionError
             } else {
                 first = true;
                 doc.push(Node::Paragraph {
-                    text: text.to_string(),
+                    text: crate::backend::markdown::literal(text),
                 });
             }
         }

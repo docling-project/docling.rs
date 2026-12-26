@@ -3478,6 +3478,22 @@ impl DocumentConverter {
         source: &SourceDocument,
         reporter: &std::sync::Arc<ProgressReporter>,
     ) -> Result<ConversionResult, ConversionError> {
+        // A format whose flat node text is read back into runs for the
+        // JSON ([`structured_in_json`]): the backend stores the text's own
+        // `*`, backtick, `[` and `~~` as literal marks, so that the words
+        // `[click](javascript:alert(1))` of a plain-text mail are not
+        // exported as a hyperlink, nor `2*3*4` as an italic `3`. Scoped to
+        // this attempt: an attachment converted inside it sets its own.
+        docling_core::fallback::with_literals(structured_in_json(source.format), || {
+            self.convert_attempt(source, reporter)
+        })
+    }
+
+    fn convert_attempt(
+        &self,
+        source: &SourceDocument,
+        reporter: &std::sync::Arc<ProgressReporter>,
+    ) -> Result<ConversionResult, ConversionError> {
         // Problems a conversion survives (docling's `ConversionResult.errors`):
         // today the PDF pipeline's spent document budget (#497).
         #[cfg_attr(not(feature = "pdf"), allow(unused_mut))]
