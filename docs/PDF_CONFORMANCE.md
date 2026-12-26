@@ -549,53 +549,58 @@ the snapshots.
 
 Separate from the Markdown metric above: how close `--to dclx` gets to docling's
 DocLang archive, scored on the extracted `document.xml` against the committed
-groundtruth (`tests/data/pdf/groundtruth_dclx/*.dclx`, from published docling
-2.112.0). Run `scripts/conformance/dclx_conformance.sh pdf`; sweep the tolerance
-with `scripts/conformance/dclx_pdf_tol_sweep.sh`.
+groundtruth (`tests/data/pdf/groundtruth_dclx/*.dclx`). Run
+`scripts/conformance/dclx_conformance.sh pdf`; sweep the tolerance with
+`scripts/conformance/dclx_pdf_tol_sweep.sh`.
 
-**PDF avg similarity: 52 % exact · 63 % at the default ±2-grid-unit tolerance**
-(issue #32 target: ≥50 %). The ±2 figure is within a point of the
-*geometry-ignored* ceiling (65 %), so essentially all of the coordinate
-difference is absorbed by ±2 — a wider tolerance buys almost nothing.
+The archives were regenerated on 2026-12-26 with published docling 2.159.2
+(docling-core 2.110.0, docling-parse 7.28.0, its default pipeline with
+RapidOCR — `scripts/conformance/gen_dclx.py --force pdf`), for all 25 PDFs
+of the corpus; they are DocLang 0.11. The ones before were docling 2.112's,
+DocLang 0.7, for 16 of the PDFs.
 
-**Page breaks.** docling-core writes a `<page_break/>` before the first
-element of a later page; the PDF stream marks its pages only, and its DocLang
-wrote none until docling-core's breaks were derived from those marks
-(`doclang.rs` `PageBreaks`). Re-measured on the 16 PDFs with the docling-parse
-renderer: 33,950 → 33,914 diff lines, **68 %** average at ±2; the break count
-matches docling's on every file but `skipped_2pages` (docling's archive lacks
-the two pages it could not parse, so it has one break where our three pages
-have three), and `multi_page`'s four land after the same elements. Where a
-page footer sits before the break here and after it in docling's archive
-(2203.01017v2, +7 lines) the difference is the furniture's reading-order
-place, not the break.
+**PDF avg similarity: 81 % exact · 85 % at the default ±2-grid-unit
+tolerance · 86 % with the geometry ignored**, 25 PDFs (issue #32 target:
+≥50 %). On the 16 PDFs that had an archive before it is 84 % at ±2, where
+the old archives read 71 % (68 % before the tree's serializer, below).
 
-**The tree's serializer (#1454).** A PDF's DocLang is no longer written from
-the flat nodes: the document's JSON export is read as an item tree and
+**What is left is text inside pictures.** The structure agrees: the page
+breaks, the tables and the pictures count the same on both sides in 24 of
+the 25 files. docling's default pipeline runs OCR over a figure's
+bitmap and writes each word it reads as a text item inside the `<picture>`,
+with its location; docling.rs reads a picture's text only with the opt-in
+`--picture-ocr`, and keeps what the text layer has there:
+
+| PDF | text items inside pictures, docling | docling.rs | similarity (±2) |
+|---|---:|---:|---:|
+| `2203.01017v2` | 2,382 | 286 | 60 % |
+| `2305.03393v1` | 898 | 237 | 67 % |
+| `elsevier-00` | 268 | 0 | 75 % |
+| `picture_classification` | 47 | 0 | 57 % |
+
+Those four are the corpus's low scores but one: `table_misidentified_as_form`
+(41 %) is a layout difference — three tables and four pictures there, two
+and five here.
+
+**The tree's serializer (#1454).** A PDF's DocLang is not written from the
+flat nodes: the document's JSON export is read as an item tree and
 serialized by docling-core's `DocLangDocSerializer`, ported
 (`doclang_tree.rs`) — so it is docling-core's `export_to_doclang()` of our
 JSON, byte for byte (held on docling's own groundtruth JSON, § DocLang in
 `MIGRATION.md`). Both writers on one conversion of every corpus PDF
 (`pdf_doclang_from_nodes_and_as_exported`, scored by
-`scripts/conformance/pdf_doclang_score.py`, ±2, docling-parse renderer):
+`scripts/conformance/pdf_doclang_score.py`, ±2, docling-parse renderer),
+against docling-core 2.110's export of docling's groundtruth JSON — the
+upstream files, generated without OCR, so without the picture text above:
+the nodes' writer 11,046 lines off, 79 %; the tree serializer 2,291,
+**89 %** (18 PDFs; `2203.01017v2` 95 %, `2206.01062` 98 %, `2305.03393v1`
+96 %, `redp5110_sampled` 96 %, `multi_page` 100 %).
 
-| reference | PDFs | nodes' writer | tree serializer |
-|---|---|---|---|
-| the committed archives (docling 2.112, DocLang 0.7) | 16 | 33,839 lines, 69 % | 27,681 lines, **72 %** |
-| docling-core 2.110's export of docling's groundtruth JSON | 18 | 11,046 lines, 79 % | 2,291 lines, **89 %** |
-
-`dclx_conformance.sh pdf` (the archives, the CLI's `document.xml` with its
-picture files) reads **71 %**. The second row is the one that says how far
-the *pipeline* is from docling's: there the writer is the same on both sides,
-and what remains is layout, TableFormer and reading order (`2203.01017v2`
-95 %, `2206.01062` 98 %, `2305.03393v1` 96 %, `redp5110_sampled` 96 %,
-`multi_page` 100 %; lowest `table_misidentified_as_form` 73 %,
-`code_and_formula` 87 %). The archives are older than the serializer: they
-have no text inside a `<picture>`, which docling-core now writes with its
-locations, so `skipped_1page` and `skipped_2pages` — a page that is one
-picture full of text — score *lower* against them (71 → 56 %, 65 → 52 %)
-for writing what docling writes today. Regenerating `groundtruth_dclx` for
-the PDFs belongs to the next upstream sync.
+**Page breaks.** docling-core writes one `<page_break/>` per declared page
+crossed; the count matches docling's on every file. `skipped_1page` and
+`skipped_2pages` — a page that is one picture full of text — are 79 % and
+82 % (56 % and 52 % against the old archives, which had no text inside a
+picture).
 
 ### What the geometry tolerance is, and why it is honest
 
@@ -617,17 +622,25 @@ geometry is read from the same source file (OOXML slides/sheets) stay exact
 
 ### Per-fixture (±2)
 
-Text/list-heavy pages land high (multi_page 82 %, right_to_left_02 82 %,
-code_and_formula 81 %, 2305-pg9 78 %, right_to_left_01 75 %, amt 72 %,
-normal_4pages 71 %, redp5110 65 %, 2206 61 %); the low ones are **model-level,
-not provenance**: the big table papers (2203 51 %, 2305 52 %) diverge in
-TableFormer cell structure (2203 alone is ~19 k table-grid diff lines),
-table_mislabeled/picture_classification in layout classification, and
-skipped_1/2page (Korean) + right_to_left_03 in picture detection /
-bidi — the *same* blockers that cap the Markdown metric. The corpus average is
-bounded by these, so raising it further is a model problem, not a serialization
-one: every laid-out block kind now carries provenance, so the ±2 figure sits at
-the geometry-ignored ceiling.
+| PDF | diff lines | % | PDF | diff lines | % |
+|---|---:|---:|---|---:|---:|
+| `2203.01017v2` | 15,051 | 60 | `multi_page` | 0 | 100 |
+| `2206.01062` | 480 | 94 | `newspaper-00` | 111 | 88 |
+| `2305.03393v1-pg9` | 16 | 95 | `normal_4pages` | 179 | 86 |
+| `2305.03393v1` | 4,782 | 67 | `picture_classification` | 351 | 57 |
+| `acroform_sample` | 0 | 100 | `redp5110_sampled` | 955 | 83 |
+| `amt_handbook_sample` | 13 | 96 | `right_to_left_01` | 2 | 93 |
+| `base14_fonts` (+ 3 rotations) | 0 | 100 | `right_to_left_02` | 2 | 97 |
+| `code_and_formula` | 30 | 87 | `right_to_left_03` | 12 | 96 |
+| `docling-rs-demotion-repro` | 95 | 81 | `skipped_1page` | 123 | 79 |
+| `elsevier-00` | 2,454 | 75 | `skipped_2pages` | 276 | 82 |
+| `table_misidentified_as_form` | 601 | 41 | `table_mislabeled_as_picture` | 90 | 87 |
+
+Six files are byte-exact. The ±2 figure sits one point under the
+geometry-ignored one, so the coordinates are not what separates the two: the
+picture text is (above), then the model-level differences that cap the
+Markdown metric too — layout classification in `table_misidentified_as_form`
+and `table_mislabeled_as_picture`, reading order in the two-column papers.
 
 ## VLM pipeline conformance (#153/#311 — measured)
 

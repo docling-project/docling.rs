@@ -51,7 +51,7 @@ bulk of the porting under review).
 | | |
 |---|---|
 | **What** | A Rust port of docling's converter, backends, and discriminative PDF/ASR pipelines; same `convert → DoclingDocument → export_to_markdown()/json()` shape, single static binary, no Python/torch at runtime |
-| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang output 124/159 non-PDF fixtures byte-exact, 96% mean against the committed docling 2.148 archives (132/146, 99% when they were fresh; §2), a PDF's DocLang 89% against docling-core's export of docling's groundtruth JSON (`PDF_CONFORMANCE.md`); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
+| **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang output 124/159 non-PDF fixtures byte-exact, 96% mean against the committed docling 2.148 archives (132/146, 99% when they were fresh; §2), a PDF's DocLang 85% against docling 2.159.2's own archives, 25 PDFs (`PDF_CONFORMANCE.md`); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
 | **Performance** | PDF ML pipeline **4.3× faster warm / 4.7× end-to-end** than Python docling at 2.3–2.6× less peak RAM (INT8 + SIMD, conformance-validated); declarative formats 20–60× warm, ~60× less RAM; XLSX sheets / PPTX slides additionally fan out over rayon (~2–3× on many-sheet/slide files, conformance byte-identical); details + methodology in [`PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md) |
 | **Models** | docling's own checkpoints, no retraining: layout heron and TableFormer are format-converted to ONNX by `scripts/install/export_layout.py` / `export_tableformer.py` (CodeFormula by `export_code_formula.py`); PP-OCRv3 and Whisper tiny ship as their upstream ONNX exports; INT8 variants are calibrated post-training quantizations (`scripts/install/quantize_models.py`) |
 | **Tracking upstream** | See [§9](#9-keeping-up-with-upstream-docling): conformance is measured against the *latest published* docling on demand, so an upstream release that changes output surfaces as a concrete per-fixture diff |
@@ -274,7 +274,7 @@ PyPI; run via `scripts/conformance/conformance.sh <fmt>`), not the committed gro
 "Exact" = byte-for-byte.
 
 Full sweep against docling **2.159.2** with docling-core **2.110.0**
-(2026-12-25, `scripts/conformance/full_conformance.py` over the corpus mirrored
+(2026-12-25, re-run 2026-12-26 with every figure unchanged; `scripts/conformance/full_conformance.py` over the corpus mirrored
 from docling 2.156, #1426 — Markdown byte-for-byte and JSON structurally,
 i.e. every key and value but `origin`/`version`, re-encoded image bytes and
 this port's documented additions (alt-text descriptions #676, rendered picture
@@ -2025,6 +2025,11 @@ sheets' picture and table `<location>`s are docling's (`xlsx_01`, `_03`,
 above is over), and three files gain the one-line alt-text `<description>`
 the DOCX and ODF ones already had (`powerpoint_with_image.pptx`,
 `xlsx_08_one_cell_anchor.xlsx`, `xlsx_emf.xlsx`).
+Re-measured 2026-12-26, after the literal marks: non-PDF unchanged, **124
+byte-exact, 96% mean** over 159. The PDF archives were regenerated with
+docling 2.159.2 (DocLang 0.11, all 25 PDFs): **85% mean at ±2 grid units**
+(81% exact), 71% against the docling 2.112 archives they replace — what is
+left is the text docling's OCR reads inside figures, `PDF_CONFORMANCE.md`.
 
 HTML rich table cells (#328) carry their block content — lists, ordered lists,
 nested tables, headings, `<pre>` runs — as `Table::cell_blocks`, so the
