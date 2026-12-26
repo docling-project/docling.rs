@@ -1209,9 +1209,7 @@ fn handle_block(
                     .unwrap_or("");
                 if !text.is_empty() {
                     nodes.push(Node::Paragraph {
-                        text: super::markdown::escape_html(&super::markdown::escape_underscores(
-                            &normalize_ws(text),
-                        )),
+                        text: super::markdown::escape_text(&normalize_ws(text)),
                     });
                 }
             }
@@ -2757,7 +2755,9 @@ fn serialize_run(text: &str, fmt: Fmt, hyperlink: Option<&str>) -> String {
     } else if fmt.raw {
         text.to_string()
     } else {
-        super::markdown::escape_html(&super::markdown::escape_underscores(text))
+        // The flat walk under a mail or a feed: the text's own `*` / `[` …
+        // as literal marks (`escape_text`); a no-op for an HTML page.
+        super::markdown::escape_text(text)
     };
     if fmt.bold {
         res = format!("**{res}**");

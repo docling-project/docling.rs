@@ -3515,6 +3515,8 @@ impl ParaAccum {
     fn markdown(&self) -> String {
         let mut out = String::new();
         for (text, fmt) in &self.segments {
+            // The run's own `*` / `[` … before a marker goes around it.
+            let text = &crate::backend::markdown::literal(text);
             let link = fmt.link.and_then(|i| self.links.get(i as usize));
             if !fmt.bold && !fmt.italic && link.is_none() {
                 out.push_str(text);
@@ -3931,7 +3933,7 @@ impl NodeBuilder {
         // stay raw: docling's table serializer prints the cell text as is
         // (the DOCX backend's cells are unescaped too, so the mirrored
         // `docx_rich_tables_01` fixtures keep matching).
-        let text = escape_text(markdown.trim());
+        let text = crate::backend::markdown::escape_baked(markdown.trim());
         if plain.is_empty() {
             // Pictures anchored in an otherwise-empty paragraph are blocks of
             // their own. A blank paragraph does not break a list run

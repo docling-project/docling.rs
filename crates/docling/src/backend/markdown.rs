@@ -2403,8 +2403,29 @@ pub(crate) fn escape_html(text: &str) -> String {
 
 /// docling-core's plain-text escape: underscores then `& < >` (the same pair
 /// `serialize_run` applies). Used by backends that emit text nodes directly.
+///
+/// In a conversion whose node text is read back into runs
+/// ([`docling_core::fallback::with_literals`]) the text's own `*`, backtick,
+/// brackets and `~~` are stored as literal marks, so that no export takes them
+/// for the markers they look like; the Markdown prints them as before.
 pub(crate) fn escape_text(text: &str) -> String {
+    docling_core::fallback::literal(escape_baked(text))
+}
+
+/// [`escape_text`] for text that already holds a backend's markers (`**`,
+/// a link): the escape alone. Its own characters were given their literal
+/// marks, where they are wanted, before the markers went around them
+/// ([`literal`]).
+pub(crate) fn escape_baked(text: &str) -> String {
     escape_html(&escape_underscores(text))
+}
+
+/// A run's raw text with its own `*`, backtick, `[` and `~~` as literal
+/// marks, in a conversion that writes them
+/// ([`docling_core::fallback::with_literals`]) — for a backend that puts
+/// its markers around the run before it escapes the paragraph.
+pub(crate) fn literal(text: &str) -> String {
+    docling_core::fallback::literal(text.to_string())
 }
 
 /// Escape `_` as `\_` unless already escaped.

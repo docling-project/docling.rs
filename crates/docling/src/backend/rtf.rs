@@ -92,6 +92,9 @@ struct Run {
     /// An equation: `text` is its LaTeX, rendered `$…$` inline (or `$$…$$`
     /// when the paragraph holds nothing else).
     math: bool,
+    /// A nested field's result: Markdown already, markers and all — its
+    /// text takes no literal marks and no run is merged into it.
+    baked: bool,
 }
 
 /// The pending `\listtext`/`\pntext` marker for the paragraph being built:
@@ -412,6 +415,7 @@ impl<'a> Parser<'a> {
             italic: false,
             strike: false,
             math: true,
+            baked: false,
         }));
     }
 
@@ -698,6 +702,7 @@ impl<'a> Parser<'a> {
             italic: false,
             strike: false,
             math: false,
+            baked: true,
         });
     }
 
@@ -709,6 +714,7 @@ impl<'a> Parser<'a> {
         match self.runs.last_mut() {
             Some(run)
                 if !run.math
+                    && !run.baked
                     && run.bold == bold
                     && run.italic == italic
                     && run.strike == strike =>
@@ -721,6 +727,7 @@ impl<'a> Parser<'a> {
                 italic,
                 strike,
                 math: false,
+                baked: false,
             }),
         }
     }
@@ -750,7 +757,13 @@ impl<'a> Parser<'a> {
             }
             let lead = &run.text[..run.text.len() - run.text.trim_start().len()];
             let trail = &run.text[run.text.trim_end().len()..];
-            let mut s = trimmed.to_string();
+            // The run's own `*` / `[` … before a marker goes around it. A
+            // nested field's result is baked already (`baked`).
+            let mut s = if run.baked {
+                trimmed.to_string()
+            } else {
+                crate::backend::markdown::literal(trimmed)
+            };
             if run.bold {
                 s = format!("**{s}**");
             }

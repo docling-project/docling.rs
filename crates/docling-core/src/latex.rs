@@ -269,6 +269,14 @@ pub fn escape_latex(text: &str) -> String {
             '_' => out.push_str(r"\_"),
             '~' => out.push_str(r"\textasciitilde{}"),
             '^' => out.push_str(r"\textasciicircum{}"),
+            // A literal mark (`fallback::literal`): the character it stands
+            // for, escaped as that character is — `~~` in the source's own
+            // text is two tildes, not a non-breaking space.
+            '\u{FDD6}' => out.push('*'),
+            '\u{FDD7}' => out.push('`'),
+            '\u{FDD8}' => out.push('['),
+            '\u{FDD9}' => out.push_str(r"\textasciitilde{}"),
+            '\u{FDDA}' => out.push(']'),
             c => out.push(c),
         }
     }
