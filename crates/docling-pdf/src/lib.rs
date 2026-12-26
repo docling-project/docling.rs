@@ -446,6 +446,31 @@ pub fn convert_text_layer_pages_opts(
     pages: Option<(usize, usize)>,
     text: TextOptions,
 ) -> Result<DoclingDocument, PdfError> {
+    convert_text_layer_pages_impl(bytes, name, pages, text, false)
+}
+
+/// [`convert_text_layer_pages_opts`] without the vestigial-text-layer drop:
+/// sparse or short embedded text (a one-line PDF, a few words per page) is
+/// returned as extracted instead of being emptied so an OCR-capable caller
+/// can fall back. For callers that already know OCR is off the table (an
+/// explicit `text_layer_only` request in a text-layer-only build); `Auto` /
+/// OCR-fallback callers should keep using [`convert_text_layer_pages_opts`].
+pub fn convert_text_layer_pages_unfiltered(
+    bytes: &[u8],
+    name: &str,
+    pages: Option<(usize, usize)>,
+    text: TextOptions,
+) -> Result<DoclingDocument, PdfError> {
+    convert_text_layer_pages_impl(bytes, name, pages, text, true)
+}
+
+fn convert_text_layer_pages_impl(
+    bytes: &[u8],
+    name: &str,
+    pages: Option<(usize, usize)>,
+    text: TextOptions,
+    keep_sparse: bool,
+) -> Result<DoclingDocument, PdfError> {
     if let Some((first, last)) = pages {
         if first == 0 || last < first {
             return Err(PdfError::Pdfium(format!(
@@ -493,8 +518,9 @@ pub fn convert_text_layer_pages_opts(
     // A vestigial layer (a few typed-in form fields over scanned pages) is not
     // the document's text: return the empty document, which callers already
     // report as "no text layer" — so an OCR-capable caller falls back to OCR
-    // instead of proudly extracting thirteen characters.
-    if tally.is_vestigial() {
+    // instead of proudly extracting thirteen characters. An explicit
+    // unfiltered text-layer request keeps it.
+    if !keep_sparse && tally.is_vestigial() {
         return Ok(DoclingDocument::new(name));
     }
     if let Some((first, last)) = pages {
@@ -5851,5 +5877,150 @@ mod image_input_tests {
             (page.get_pixel(0, 0).0, page.get_pixel(1, 0).0),
             ([15; 3], [255; 3])
         );
+    }
+}
+
+#[cfg(test)]
+mod unfiltered_text_layer_tests {
+    use super::{convert_text_layer_pages_opts, convert_text_layer_pages_unfiltered, TextOptions};
+    use docling_core::Node;
+
+    /// A minimal PDF with `pages` content streams and one shared Helvetica font.
+    fn pdf_with_pages(contents: &[&str]) -> Vec<u8> {
+        let content = |text: &str| {
+            let body = if text.is_empty() {
+                String::new()
+            } else {
+                format!("BT /F1 12 Tf 20 100 Td ({text}) Tj ET\n")
+            };
+            format!("<< /Length {} >>\nstream\n{body}endstream", body.len()).into_bytes()
+        };
+        let page = |num: usize| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R \
+                 /Resources << /Font << /F1 3 0 R >> >> >>",
+                5 + 2 * num
+            )
+            .into_bytes()
+        };
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                (0..contents.len())
+                    .map(|i| format!("{} 0 R", 4 + 2 * i))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                contents.len()
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        for (i, text) in contents.iter().enumerate() {
+            objects.push(page(i));
+            objects.push(content(text));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        out
+    }
+
+    fn page_markers(doc: &docling_core::DoclingDocument) -> Vec<usize> {
+        doc.nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::PageInfo { page_no, .. } => Some(*page_no),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unfiltered_keeps_a_sparse_one_page_text_layer() {
+        let pdf = pdf_with_pages(&["Hello PDF"]);
+        let doc =
+            convert_text_layer_pages_unfiltered(&pdf, "one.pdf", None, TextOptions::default())
+                .expect("unfiltered converts");
+        assert!(doc.export_to_markdown().contains("Hello PDF"));
+        assert_eq!(page_markers(&doc), vec![1]);
+
+        // The default entry points still drop the vestigial layer so an
+        // OCR-capable caller can fall back.
+        let dropped = convert_text_layer_pages_opts(&pdf, "one.pdf", None, TextOptions::default())
+            .expect("opts converts");
+        assert!(dropped.nodes().is_empty());
+        assert_eq!(dropped.export_to_markdown(), "");
+    }
+
+    #[test]
+    fn unfiltered_keeps_both_text_pages_around_a_blank_page() {
+        let pdf = pdf_with_pages(&["First page text", "", "Third page text"]);
+        let doc =
+            convert_text_layer_pages_unfiltered(&pdf, "three.pdf", None, TextOptions::default())
+                .expect("unfiltered converts");
+        let md = doc.export_to_markdown();
+        assert!(md.contains("First page text") && md.contains("Third page text"));
+        assert_eq!(page_markers(&doc), vec![1, 2, 3]);
+
+        // A page window still validates against the real page count and
+        // stamps source page numbers.
+        let windowed = convert_text_layer_pages_unfiltered(
+            &pdf,
+            "three.pdf",
+            Some((2, 3)),
+            TextOptions::default(),
+        )
+        .expect("window 2-3 exists");
+        let wmd = windowed.export_to_markdown();
+        assert!(!wmd.contains("First page text") && wmd.contains("Third page text"));
+        assert_eq!(page_markers(&windowed), vec![2, 3]);
+
+        assert!(convert_text_layer_pages_unfiltered(
+            &pdf,
+            "three.pdf",
+            Some((4, 4)),
+            TextOptions::default(),
+        )
+        .is_err());
+
+        // Default `opts` drops all three pages' 30-character layer as vestigial.
+        let dropped =
+            convert_text_layer_pages_opts(&pdf, "three.pdf", None, TextOptions::default())
+                .expect("opts converts");
+        assert!(dropped.nodes().is_empty());
+    }
+
+    #[test]
+    fn opts_still_drops_vestigial_layers() {
+        // Three one-line pages of 21 characters: 3 lines <= 3 pages, < 32 chars.
+        let pdf = pdf_with_pages(&["one", "two", "three"]);
+        let doc =
+            convert_text_layer_pages_opts(&pdf, "vestigial.pdf", None, TextOptions::default())
+                .expect("opts converts");
+        assert!(doc.nodes().is_empty());
+        let kept = convert_text_layer_pages_unfiltered(
+            &pdf,
+            "vestigial.pdf",
+            None,
+            TextOptions::default(),
+        )
+        .expect("unfiltered converts");
+        assert!(kept.export_to_markdown().contains("three"));
     }
 }

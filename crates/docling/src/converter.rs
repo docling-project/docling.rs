@@ -612,26 +612,6 @@ impl WarmPipeline {
         }
         Ok(slot)
     }
-
-    /// [`lease`](Self::lease) without waiting: `None` while another
-    /// conversion holds the pipeline. A converter's own pipeline (#1430) is
-    /// leased this way, so conversions running in parallel on one converter
-    /// (or its clones) never queue behind each other — the one that finds it
-    /// busy loads a pipeline of its own for the call, as before #1430.
-    fn try_lease(
-        &self,
-        switches: PipelineSwitches,
-    ) -> Option<Result<std::sync::MutexGuard<'_, WarmSlot>, docling_pdf::PdfError>> {
-        match self.slot.try_lock() {
-            Ok(slot) => drop(slot),
-            Err(std::sync::TryLockError::Poisoned(_)) => {}
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        }
-        // Free a moment ago: `lease` takes it (recovering a poisoned slot
-        // the way it does). A conversion that slipped in between makes this
-        // one wait for it instead — rare, and still correct.
-        Some(self.lease(switches))
-    }
 }
 
 #[cfg(feature = "pdf")]
@@ -976,8 +956,8 @@ impl DocumentConverter {
     /// clones share them — until it is dropped, like docling's
     /// `DocumentConverter`, which caches its pipeline: a loop over PDFs on
     /// one converter pays the model load once. A conversion that finds the
-    /// pipeline busy (another thread converting on the same converter)
-    /// loads one of its own for the call rather than wait.
+    /// pipeline busy (another thread converting on the same converter or one
+    /// of its clones) waits for it rather than loading a second model set.
     ///
     /// `false` restores the per-conversion load: nothing stays resident
     /// between calls, for a long-lived converter that converts a PDF rarely
@@ -995,9 +975,11 @@ impl DocumentConverter {
 
     /// The configured ML pipeline for one conversion: the
     /// [`warm`](Self::warm_pipeline) one this converter was lent, else its
-    /// own ([`reuse_pipeline`](Self::reuse_pipeline), #1430), else — off,
-    /// or busy — a fresh one (models load per call). All are configured by
-    /// the same setters, so the warm path cannot drift from the cold one.
+    /// own ([`reuse_pipeline`](Self::reuse_pipeline), #1430), else — reuse
+    /// off — a fresh one (models load per call). Both warm handles are
+    /// leased by waiting on their lock, so contention never builds an extra
+    /// model set. All are configured by the same setters, so the warm path
+    /// cannot drift from the cold one.
     #[cfg(feature = "pdf")]
     pub(crate) fn ml_pipeline<'r>(
         &self,
@@ -1011,10 +993,7 @@ impl DocumentConverter {
         let switches = PipelineSwitches::of(self);
         let mut lease = match (&self.warm, &self.own_pipeline) {
             (Some(warm), _) => PipelineLease::Warm(warm.lease(switches)?),
-            (None, Some(own)) => match own.try_lease(switches) {
-                Some(slot) => PipelineLease::Warm(slot?),
-                None => PipelineLease::Fresh(Box::new(switches.build()?)),
-            },
+            (None, Some(own)) => PipelineLease::Warm(own.lease(switches)?),
             (None, None) => PipelineLease::Fresh(Box::new(switches.build()?)),
         };
         self.configure_pipeline(&mut lease, reporter.page_hook());
@@ -3948,12 +3927,14 @@ impl DocumentConverter {
                     .map_err(|e| ConversionError::with_source(source.format.as_str(), e))?,
                 // Without the full ML pipeline, `pdf-text` still converts a PDF's
                 // embedded text layer (pure Rust — the wasm32 path), equivalent to
-                // `--text-layer-only`: flat paragraphs, no headings/tables/pictures. A
-                // scanned PDF has no text layer, so an empty document means "this
-                // needs OCR" — say so instead of returning nothing.
+                // `--text-layer-only`: flat paragraphs, no headings/tables/pictures. The
+                // caller explicitly asked for text-layer-only extraction, so a sparse
+                // (short) layer is returned as extracted rather than dropped as
+                // vestigial; a scanned PDF has no text layer at all, so an empty
+                // document means "this needs OCR" — say so instead of returning nothing.
                 #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
                 InputFormat::Pdf => {
-                    let doc = docling_pdf::convert_text_layer_pages_opts(
+                    let mut doc = docling_pdf::convert_text_layer_pages_unfiltered(
                         &source.bytes,
                         &source.name,
                         self.page_range,
@@ -3964,6 +3945,27 @@ impl DocumentConverter {
                         return Err(ConversionError::no_text_layer_error(
                             crate::NoTextLayer::new(),
                         ));
+                    }
+                    // Text-layer page routes (#1405): the pure-Rust text-layer
+                    // walk carries no `confidence` report, which the page
+                    // reporter would read as `PageRoute::Unknown` on every
+                    // page. Score pages by whether they yielded text so a
+                    // page with text reports `TextLayer` and a blank one `None`,
+                    // as on the ML `text_layer_only` path.
+                    if doc.confidence.is_none() {
+                        let confs = crate::page_reports(&doc, InputFormat::Pdf)
+                            .into_iter()
+                            .map(|r| {
+                                (
+                                    r.page_no,
+                                    docling_core::confidence::PageConfidence {
+                                        parse_score: (r.chars > 0).then_some(1.0),
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect();
+                        doc.confidence = Some(docling_core::ConfidenceReport::from_pages(confs));
                     }
                     doc
                 }
@@ -4047,7 +4049,13 @@ impl DocumentConverter {
         // What the reader read around (#912: an HTML page past the depth
         // cap, flattened) is a problem the conversion survived — reported
         // like one, so the status and every surface's error list say so.
-        errors.extend(document.notices.iter().map(crate::ErrorItem::notice));
+        errors.extend(
+            document
+                .notices
+                .iter()
+                .filter(|n| n.is_error())
+                .map(crate::ErrorItem::notice),
+        );
         // Each page's outcome (#1405), read off the finished document; an
         // empty page is an error only when the caller asked for that.
         let pages = crate::page_reports(&document, source.format);
@@ -4200,6 +4208,120 @@ mod tests {
     }
     use super::*;
 
+    /// Minimal PDF from per-page content streams (one stream per page).
+    #[cfg(any(feature = "pdf", feature = "pdf-text"))]
+    fn pdf_with_page_streams(streams: &[&[u8]]) -> Vec<u8> {
+        let n = streams.len();
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {n} >>",
+                (0..n)
+                    .map(|i| format!("{} 0 R", 4 + i))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        for i in 0..n {
+            objects.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R \
+                     /Resources << /Font << /F1 3 0 R >> >> >>",
+                    4 + n + i
+                )
+                .into_bytes(),
+            );
+        }
+        for stream in streams {
+            let body = std::str::from_utf8(stream).unwrap();
+            objects.push(
+                format!("<< /Length {} >>\nstream\n{body}endstream", stream.len()).into_bytes(),
+            );
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        out
+    }
+
+    #[cfg(any(feature = "pdf", feature = "pdf-text"))]
+    fn convert_pdf_text_only(
+        converter: DocumentConverter,
+        pdf: Vec<u8>,
+    ) -> Result<String, ConversionError> {
+        converter
+            .text_layer_only(TextLayerOnly::On)
+            .convert(SourceDocument::from_bytes(
+                "sparse.pdf",
+                InputFormat::Pdf,
+                pdf,
+            ))
+            .map(|r| r.document.export_to_markdown())
+    }
+
+    /// A 1-page `"Hello PDF"` layer is shorter than the vestigial threshold,
+    /// but an explicit `text_layer_only(On)` asks for the text layer itself:
+    /// return the sparse text (and no ONNX models needed, even on `pdf`).
+    #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
+    #[test]
+    fn pdf_text_sparse_text_layer_only_returns_text() {
+        let pdf = pdf_with_page_streams(&[b"BT /F1 12 Tf 20 100 Td (Hello PDF) Tj ET\n"]);
+        let md =
+            convert_pdf_text_only(DocumentConverter::new(), pdf).expect("sparse text converts");
+        assert!(md.contains("Hello PDF"), "{md}");
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn pdf_sparse_text_layer_only_returns_text() {
+        let pdf = pdf_with_page_streams(&[b"BT /F1 12 Tf 20 100 Td (Hello PDF) Tj ET\n"]);
+        let md =
+            convert_pdf_text_only(DocumentConverter::new(), pdf).expect("sparse text converts");
+        assert!(md.contains("Hello PDF"), "{md}");
+    }
+
+    #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
+    #[test]
+    fn pdf_text_sparse_page_window_selects_requested_pages() {
+        let pdf = pdf_with_page_streams(&[
+            b"BT /F1 12 Tf 20 100 Td (First page text) Tj ET\n",
+            b"",
+            b"BT /F1 12 Tf 20 100 Td (Third page text) Tj ET\n",
+        ]);
+        let third = convert_pdf_text_only(DocumentConverter::new().page_range(3, 3), pdf.clone())
+            .expect("window 3-3 converts");
+        assert!(third.contains("Third page text"), "{third}");
+        assert!(!third.contains("First page text"), "{third}");
+
+        let first = convert_pdf_text_only(DocumentConverter::new().page_range(1, 1), pdf.clone())
+            .expect("window 1-1 converts");
+        assert!(first.contains("First page text"), "{first}");
+        assert!(!first.contains("Third page text"), "{first}");
+
+        // A genuinely textless PDF still gets the typed `NoTextLayer` error.
+        let blank = pdf_with_page_streams(&[b""]);
+        let err = convert_pdf_text_only(DocumentConverter::new(), blank)
+            .expect_err("a textless PDF has no text layer");
+        assert!(err.no_text_layer().is_some(), "{err}");
+    }
+
     /// #1432: the content-sniffing retry runs for a reader that refused the
     /// bytes, never for a failure past the format — a hit limit, an
     /// encrypted input or wrong password, an unsupported option, a panic.
@@ -4332,8 +4454,8 @@ mod tests {
 
     /// #1430: a converter keeps the pipeline its first PDF/image conversion
     /// loaded and its clones share it; `reuse_pipeline(false)` loads per
-    /// call; a conversion that finds the pipeline busy builds its own
-    /// instead of waiting for it.
+    /// call; a conversion that finds the pipeline busy waits for the warm
+    /// lease rather than loading a second model set.
     #[cfg(feature = "pdf")]
     #[test]
     fn a_converter_keeps_its_own_pipeline() {
@@ -4343,26 +4465,52 @@ mod tests {
                 .as_ref()
                 .and_then(|w| w.slot.lock().unwrap().as_ref().map(|(s, _)| *s))
         };
-        let converter = DocumentConverter::new();
+        let converter = DocumentConverter::new().text_layer_only(true);
         assert_eq!(built(&converter), None, "nothing loads before a PDF");
         drop(converter.ml_pipeline(&reporter).unwrap());
-        let full = PipelineSwitches::of(&converter);
-        assert_eq!(built(&converter), Some(full), "kept after the call");
+        let switches = PipelineSwitches::of(&converter);
+        assert_eq!(built(&converter), Some(switches), "kept after the call");
         // A clone (what `convert_streaming` runs on) shares it.
         let clone = converter.clone();
         assert!(std::sync::Arc::ptr_eq(
             &clone.own_pipeline.as_ref().unwrap().slot,
             &converter.own_pipeline.as_ref().unwrap().slot,
         ));
-        // Busy: the second conversion gets a fresh pipeline, no deadlock,
-        // and the held one is untouched.
+        // Busy: a second conversion on a clone blocks on the warm lease and
+        // then gets the very same warm pipeline, never a `Fresh` one.
         let held = converter.ml_pipeline(&reporter).unwrap();
         assert!(matches!(held.lease, PipelineLease::Warm(_)));
-        let other = clone.ml_pipeline(&reporter).unwrap();
-        assert!(matches!(other.lease, PipelineLease::Fresh(_)));
-        drop((held, other));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let thread_reporter = std::sync::Arc::clone(&reporter);
+        let handle = std::thread::spawn(move || {
+            let _ = acquired_tx.send(());
+            let other = clone.ml_pipeline(&thread_reporter).unwrap();
+            let is_warm = matches!(other.lease, PipelineLease::Warm(_));
+            let _ = tx.send(is_warm);
+        });
+        acquired_rx.recv().unwrap();
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "a contending lease waits on the warm pipeline instead of building fresh"
+        );
+        drop(held);
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the contending lease completes once the pipeline frees"),
+            "the contending conversion leased the warm pipeline"
+        );
+        handle.join().unwrap();
+        assert_eq!(
+            built(&converter),
+            Some(switches),
+            "the model set was not rebuilt"
+        );
         // Opted out: per-call pipelines, nothing kept.
-        let cold = DocumentConverter::new().reuse_pipeline(false);
+        let cold = DocumentConverter::new()
+            .text_layer_only(true)
+            .reuse_pipeline(false);
         assert!(cold.own_pipeline.is_none());
         let lease = cold.ml_pipeline(&reporter).unwrap();
         assert!(matches!(lease.lease, PipelineLease::Fresh(_)));

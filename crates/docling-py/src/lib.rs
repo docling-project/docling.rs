@@ -36,15 +36,6 @@ fn conversion_error(e: docling::ConversionError) -> PyErr {
     typed_error(e.encryption().cloned(), e.to_string())
 }
 
-/// [`conversion_error`] for the PDF pipeline's own error (the warm path).
-fn pdf_error(e: docling::PdfError) -> PyErr {
-    let kind = match &e {
-        docling::PdfError::Encrypted(kind) => Some(kind.clone()),
-        _ => None,
-    };
-    typed_error(kind, e.to_string())
-}
-
 fn typed_error(kind: Option<docling::EncryptionError>, message: String) -> PyErr {
     match kind {
         Some(docling::EncryptionError::NeedPassword) => PasswordRequiredError::new_err(message),
@@ -52,18 +43,6 @@ fn typed_error(kind: Option<docling::EncryptionError>, message: String) -> PyErr
         Some(_) => EncryptionError::new_err(message),
         None => ConversionError::new_err(message),
     }
-}
-
-/// The primed PDF pipeline's slot, recovered when a conversion panicked
-/// holding it (#1433): `.lock().unwrap()` turned that one panic into a
-/// `PanicException` — a `BaseException`, past `except Exception` — on every
-/// later PDF call of the converter. The pipeline sets every per-call setting
-/// before it converts (as docling-serve's recovered slot does), so it is
-/// reused as it is.
-fn lock_pipeline<T>(slot: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    slot.clear_poison();
-    guard
 }
 
 /// Run `work` on a background thread while this (Python) thread waits with the
@@ -315,59 +294,13 @@ impl docling::backend::DeclarativeBackend for PyBackend {
 
 #[pyclass(name = "DocumentConverter")]
 struct PyDocumentConverter {
+    /// The engine converter. Its own warm pipeline (`own_pipeline`, #1430)
+    /// is cached per converter and shared by its clones — PDF, image and
+    /// `convert_archive` conversions all reuse that one model cache, and
+    /// `initialize_pipeline` primes it. All options (OCR, tables,
+    /// enrichments, page window, password, …) were applied onto `inner` in
+    /// `new` and are applied per conversion by the engine.
     inner: docling::DocumentConverter,
-    /// A persistent, primed PDF pipeline once `initialize_pipeline` runs — so
-    /// PDFs reuse its warm models across `convert` calls from the first one.
-    /// Without it `inner` still keeps the pipeline its first PDF/image
-    /// conversion loaded (#1430, `DocumentConverter::reuse_pipeline`), for
-    /// images and archives too, and every per-call clone of `inner` shares
-    /// it. `Arc` so the interruptible worker threads can own a handle to it.
-    pdf_pipeline: std::sync::Arc<std::sync::Mutex<Option<docling::Pipeline>>>,
-    /// The warm `docling::Pipeline`'s switches, in its (pre-2.0) names:
-    /// `no_ocr` is `text_layer_only`, `skip_ocr` is `do_ocr=False` (#611);
-    /// `text_layer_auto` is `text_layer_only="auto"`.
-    no_ocr: bool,
-    text_layer_auto: bool,
-    skip_ocr: bool,
-    no_table_former: bool,
-    geometric_tables: bool,
-    keep_table_regions: bool,
-    no_text_panels: bool,
-    heading_hierarchy: bool,
-    script_positions: bool,
-    enrich: docling::EnrichmentOptions,
-    /// OCR knobs the warm pipeline needs at `initialize_pipeline` time (the
-    /// transient `inner` path reads them off the converter instead). Parsed /
-    /// validated in `new`, so they hold engine values, not raw strings.
-    force_full_page_ocr: bool,
-    /// OCR these pages, whatever their text layer says (#1410).
-    force_ocr_pages: Vec<(usize, usize)>,
-    /// OCR only the pages whose text layer is broken (#1006).
-    replace_broken_text_layer: bool,
-    /// Read the text inside a text-layer PDF page's pictures (#1219).
-    picture_ocr: bool,
-    ocr_lang: Option<docling::OcrLang>,
-    ocr_engine: Option<docling::OcrEngine>,
-    /// Tesseract's `-l` argument from `ocr_lang` when the engine is Tesseract.
-    tesseract_lang: Option<String>,
-    ocr_mode: Option<docling::OcrMode>,
-    ocr_scale: Option<f32>,
-    /// The PDF text layer's word-gap rule (#921); `None` = the
-    /// environment's default.
-    word_gap: Option<docling::PdfWordGap>,
-    /// Keep the PDF text layer's typographic punctuation (#921); `None` =
-    /// the environment's default.
-    keep_typography: Option<bool>,
-    /// RapidOCR's text-line orientation handling (#666); `None` = the
-    /// environment's default.
-    ocr_textline_orientation: Option<bool>,
-    /// Picture-crop scale and page images (#519/#520), for the warm pipeline.
-    images: docling::ImageOutput,
-    page_range: Option<(usize, usize)>,
-    /// docling's `document_timeout` (#497), for the warm pipeline.
-    document_timeout: Option<std::time::Duration>,
-    /// The password of an encrypted PDF (#611), for the warm pipeline.
-    password: Option<String>,
     /// `pipeline="vlm"` (#304): resolved once in `new` (a bad configuration
     /// raises there, not mid-conversion); `convert` then routes PDF/image
     /// through the remote VLM instead of the local ML stack.
@@ -917,47 +850,16 @@ impl PyDocumentConverter {
         if let Some(callback) = progress_callback {
             inner = inner.progress_callback(py_progress_callback(callback));
         }
-        Ok(Self {
-            inner,
-            pdf_pipeline: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            no_ocr: text_layer_only == Some(docling::TextLayerOnly::On),
-            text_layer_auto: text_layer_only == Some(docling::TextLayerOnly::Auto),
-            skip_ocr: !do_ocr,
-            no_table_former: !do_table_structure,
-            geometric_tables,
-            keep_table_regions,
-            no_text_panels,
-            heading_hierarchy,
-            script_positions,
-            enrich: opts.enrichments(),
-            force_full_page_ocr,
-            force_ocr_pages: opts.force_ocr_pages().map_err(value_err)?,
-            replace_broken_text_layer,
-            picture_ocr: do_picture_ocr,
-            // The typed values the warm pipeline is primed with in
-            // `initialize_pipeline` (the transient `inner` path reads the
-            // strings off the converter instead).
-            ocr_lang: opts.ocr_lang().map_err(value_err)?,
-            ocr_engine: opts.ocr_engine().map_err(value_err)?,
-            tesseract_lang: opts.tesseract_lang().map_err(value_err)?,
-            ocr_mode: opts.ocr_mode().map_err(value_err)?,
-            ocr_scale,
-            word_gap: opts.pdf_word_gap().map_err(value_err)?,
-            keep_typography: opts.pdf_keep_typography,
-            ocr_textline_orientation,
-            images: opts.image_output(),
-            page_range,
-            document_timeout: opts.document_timeout().map_err(value_err)?,
-            password,
-            vlm,
-        })
+        Ok(Self { inner, vlm })
     }
 
     /// Eagerly load the PDF/image ML models (docling's `initialize_pipeline`), so
-    /// the first PDF conversion doesn't pay the model-load cost and later ones
-    /// reuse the warm pipeline. `format` mirrors docling's arg — only `"pdf"` /
-    /// `"image"` have models, so other formats are a no-op. Uses the converter's
-    /// configured `do_ocr` / `do_table_structure`.
+    /// the first PDF or image conversion doesn't pay the model-load cost. Primes
+    /// `inner`'s own warm pipeline cache — the one PDF, image and archive
+    /// conversions all reuse — rather than a second `Pipeline` of Python's own.
+    /// `format` mirrors docling's arg — only `"pdf"` / `"image"` have models, so
+    /// other formats are a no-op. Uses the converter's configured `do_ocr` /
+    /// `do_table_structure`.
     #[pyo3(signature = (format = None))]
     fn initialize_pipeline(&self, py: Python<'_>, format: Option<String>) -> PyResult<()> {
         let is_ml = match format.as_deref() {
@@ -969,72 +871,20 @@ impl PyDocumentConverter {
         if !is_ml || self.vlm.is_some() {
             return Ok(());
         }
-        let slot = std::sync::Arc::clone(&self.pdf_pipeline);
-        let no_table_former = self.no_table_former;
-        let geometric_tables = self.geometric_tables;
-        let keep_table_regions = self.keep_table_regions;
-        let no_ocr = self.no_ocr;
-        let text_layer_auto = self.text_layer_auto;
-        let skip_ocr = self.skip_ocr;
-        let no_text_panels = self.no_text_panels;
-        let heading_hierarchy = self.heading_hierarchy;
-        let script_positions = self.script_positions;
-        let enrich = self.enrich;
-        let force_full_page_ocr = self.force_full_page_ocr;
-        let force_ocr_pages = self.force_ocr_pages.clone();
-        let replace_broken_text_layer = self.replace_broken_text_layer;
-        let picture_ocr = self.picture_ocr;
-        let ocr_lang = self.ocr_lang;
-        let ocr_engine = self.ocr_engine;
-        let tesseract_lang = self.tesseract_lang.clone();
-        let ocr_mode = self.ocr_mode;
-        let ocr_scale = self.ocr_scale;
-        let word_gap = self.word_gap;
-        let keep_typography = self.keep_typography;
-        let ocr_textline_orientation = self.ocr_textline_orientation;
-        let images = self.images;
-        let page_range = self.page_range;
-        let document_timeout = self.document_timeout;
+        // Clones share `own_pipeline` (`WarmPipeline`'s `Arc` slot). Running a
+        // tiny PDF through the engine's normal conversion path builds and caches
+        // that exact pipeline with the converter's own switches; per-call
+        // settings (page window, password) are applied per conversion anyway, so
+        // override the window here to guarantee the one warmup page is read.
+        let converter = self.inner.clone().page_range(1, usize::MAX).password(None);
         run_interruptible(py, move || {
-            let mut slot = lock_pipeline(&slot);
-            if slot.is_none() {
-                let mut pipeline = docling::Pipeline::new()
-                    .map_err(|e| ConversionError::new_err(e.to_string()))?
-                    .no_table_former(no_table_former)
-                    .geometric_tables(geometric_tables)
-                    .keep_table_regions(keep_table_regions)
-                    .no_ocr(no_ocr)
-                    .text_layer_auto(text_layer_auto)
-                    .skip_ocr(skip_ocr)
-                    .no_text_panels(no_text_panels)
-                    .heading_hierarchy(docling::HeadingHierarchyOptions::enabled(heading_hierarchy))
-                    .script_positions(script_positions)
-                    // The warm path used to drop the converter's OCR knobs and
-                    // page window on the floor (#254) — prime it with the full
-                    // option set the transient path honors.
-                    .force_full_page_ocr(force_full_page_ocr)
-                    .force_ocr_pages(force_ocr_pages)
-                    .replace_broken_text_layer(replace_broken_text_layer)
-                    .picture_ocr(picture_ocr)
-                    .ocr_lang(ocr_lang)
-                    .ocr_engine(ocr_engine)
-                    .tesseract_lang(tesseract_lang)
-                    .ocr_mode(ocr_mode)
-                    .ocr_scale(ocr_scale)
-                    .word_gap(word_gap)
-                    .keep_typography(keep_typography)
-                    .images_scale(images.scale)
-                    .generate_page_images(images.page_images)
-                    .use_embedded_picture_images(images.embedded_pictures)
-                    .pages(page_range)
-                    .document_timeout(document_timeout)
-                    .enrichments(enrich);
-                pipeline.set_ocr_textline_orientation(ocr_textline_orientation);
-                pipeline
-                    .warm_up()
-                    .map_err(|e| ConversionError::new_err(e.to_string()))?;
-                *slot = Some(pipeline);
-            }
+            let _trim = docling::memory::TrimOnDrop;
+            let pdf: &[u8] = include_bytes!("../../../tests/data/pdf/sources/base14_fonts.pdf");
+            let source =
+                SourceDocument::from_bytes("warmup.pdf", docling::InputFormat::Pdf, pdf.to_vec());
+            converter
+                .convert(source)
+                .map_err(|e| ConversionError::new_err(e.to_string()))?;
             Ok(())
         })
     }
@@ -1204,8 +1054,8 @@ impl PyDocumentConverter {
     /// unsupported type, nested archive, unsafe path, over a
     /// `DOCLING_RS_ZIP_MAX_*` limit) or failed (with the error). Raises only
     /// when the file is not a readable ZIP archive. PDFs inside go through the
-    /// converter's own cached pipeline (#1430), not the one
-    /// `initialize_pipeline` primed.
+    /// converter's own cached pipeline (#1430) — the same one `convert` and
+    /// `initialize_pipeline` use.
     fn convert_archive(
         &self,
         py: Python<'_>,
@@ -1273,10 +1123,10 @@ fn check_page_range(range: Option<(usize, usize)>) -> PyResult<Option<(usize, us
 }
 
 impl PyDocumentConverter {
-    /// Convert a prepared [`SourceDocument`], routing PDFs through the warm
-    /// pipeline when `initialize_pipeline` has primed it (otherwise `inner`,
-    /// whose own pipeline loads on the first PDF/image and is kept, #1430).
-    /// `page_range`: a per-call window overriding the constructor's (#518).
+    /// Convert a prepared [`SourceDocument`] on `inner` (whose own warm
+    /// pipeline cache PDFs, images and archives share, #1430; VLM runs on its
+    /// own path). `page_range`: a per-call window overriding the constructor's
+    /// (#518).
     fn convert_source(
         &self,
         py: Python<'_>,
@@ -1323,104 +1173,10 @@ impl PyDocumentConverter {
                 Ok(native_result(result))
             });
         }
-        if src.format == docling::InputFormat::Pdf && lock_pipeline(&self.pdf_pipeline).is_some() {
-            let slot = std::sync::Arc::clone(&self.pdf_pipeline);
-            let window = page_range.or(self.page_range);
-            let default_window = self.page_range;
-            let password = self.password.clone();
-            let converter = self.inner.clone();
-            return run_interruptible(py, move || {
-                let mut slot = lock_pipeline(&slot);
-                let pipeline = slot
-                    .as_mut()
-                    .ok_or_else(|| ConversionError::new_err("PDF pipeline not initialized"))?;
-                // The warm pipeline is shared across calls: apply this call's
-                // window and put the constructor's back afterwards. Its
-                // progress events (#783) bracket the conversion here, as
-                // `DocumentConverter::convert` would report them.
-                let reporter = std::sync::Arc::new(converter.reporter(
-                    document_index,
-                    &src.name,
-                    call_progress,
-                ));
-                reporter.document_started();
-                pipeline.set_pages(window);
-                pipeline.set_progress(reporter.page_hook());
-                // What an earlier conversion that failed half-way left (#1210).
-                let _ = pipeline.take_ocr_status();
-                let outcome = pipeline.convert_outcome(&src.bytes, password.as_deref(), &src.name);
-                pipeline.set_progress(None);
-                reporter.note_ocr_status(pipeline.take_ocr_status());
-                pipeline.set_pages(default_window);
-                // docling's PARTIAL_SUCCESS (#497): a spent budget leaves the
-                // pages done so far and says so in `errors`.
-                let mut c = match outcome {
-                    Ok(c) => c,
-                    Err(e) => {
-                        reporter.document_completed(docling::ConversionStatus::Failure);
-                        return Err(pdf_error(e));
-                    }
-                };
-                if let docling::Completion::TimedOut { pages_selected, .. } = &c.completion {
-                    reporter
-                        .fail_pages_cut_off(window.map_or(1, |(first, _)| first), *pages_selected);
-                }
-                let mut errors: Vec<docling::ErrorItem> = c
-                    .completion
-                    .message()
-                    .map(docling::ErrorItem::timeout)
-                    .into_iter()
-                    // What the pipeline ran into (#1431: a TableFormer that
-                    // failed to load), as `convert` reports it.
-                    .chain(c.document.notices.iter().map(docling::ErrorItem::notice))
-                    .collect();
-                // The picture enrichment `convert` runs (#896):
-                // `keep_picture_images=False` and the picture description.
-                converter.enrich_pictures(&mut c.document, &src, &reporter);
-                // Each page's outcome (#1405), as `convert` reports it.
-                let pages = docling::page_reports(&c.document, docling::InputFormat::Pdf);
-                if converter.fails_on_empty_pages() {
-                    let empty = pages.iter().filter(|p| p.is_empty());
-                    errors.extend(empty.map(docling::ErrorItem::empty_page));
-                }
-                reporter.document_completed(if errors.is_empty() {
-                    docling::ConversionStatus::Success
-                } else {
-                    docling::ConversionStatus::PartialSuccess
-                });
-                // The warm pipeline bypasses `DocumentConverter::convert`:
-                // the PII pass (#621) is applied here.
-                let redaction = converter
-                    .redact(&mut c.document)
-                    .map_err(conversion_error)?;
-                let (ocr_status, ocr_unavailable_reason) =
-                    ocr_status_fields(reporter.take_ocr_status());
-                Ok(PyNativeResult {
-                    ocr_status,
-                    ocr_unavailable_reason,
-                    status: if errors.is_empty() {
-                        "success"
-                    } else {
-                        "partial_success"
-                    }
-                    .to_string(),
-                    input_name: src.name,
-                    metadata_json: metadata_json(&c.document),
-                    confidence_json: confidence_json(&c.document),
-                    ocr_cells_json: ocr_cells_json(&c.document),
-                    document_json: c.document.export_to_json(),
-                    errors: error_tuples(errors),
-                    redaction: redaction_counts(redaction),
-                    // The warm pipeline bypasses `convert` (#934).
-                    pdf_repairs_json: pdf_repairs_json(
-                        converter
-                            .reports_pdf_repairs()
-                            .then(|| docling::pdf_repairs(&src.bytes)),
-                    ),
-                    pages_json: pages_json(&pages),
-                })
-            });
-        }
+        // PDF and image both run through `convert_with_progress` on `inner`:
+        // core leases `inner`'s one warm model cache (built on first use or by
+        // `initialize_pipeline`, applied with every option on every call) and
+        // runs enrichment, redaction and page/timeout reporting consistently.
         let converter = match page_range {
             Some((first, last)) => self.inner.clone().page_range(first, last),
             None => self.inner.clone(),

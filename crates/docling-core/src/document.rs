@@ -29,6 +29,17 @@ pub struct NodeStore {
     /// conversion's thread, gone by the time the nodes are lowered, so it
     /// is taken down here and put back around the lowering.
     fallback_marks: bool,
+    /// [`DoclingDocument::tables_mut`] handed out `&mut Table`s from the item
+    /// tree itself: until the next `&mut self` node access, `nodes()` builds
+    /// the flat list from that edited tree rather than from stale flat nodes.
+    table_edits_from_tree: bool,
+    /// The flat nodes built from the edited tree while `table_edits_from_tree`
+    /// holds; rebuilt on demand through `OnceLock` so `nodes(&self)` can
+    /// return a slice without touching the tree's `&mut Table` borrows.
+    tree_synced_nodes: std::sync::OnceLock<Vec<Node>>,
+    /// The derived item tree of a tree-less document (`item_tree()`), cached
+    /// until its nodes are changed.
+    item_tree_cache: std::sync::OnceLock<Option<crate::tree::ItemTree>>,
 }
 
 impl NodeStore {
@@ -268,6 +279,9 @@ pub struct TableEditBase {
     pub rows: Vec<Vec<String>>,
     /// The boxes of the first-class cells that had one, by anchor.
     pub boxes: Vec<((usize, usize), [f32; 4])>,
+    /// [`Table::cells`], so a bare [`Table::set_cell_bbox`] on a table without
+    /// first-class cells can be re-derived with its spans intact.
+    pub cells: Option<Vec<TableCell>>,
 }
 
 impl TableEditBase {
@@ -275,6 +289,7 @@ impl TableEditBase {
         Self {
             rows: table.rows.clone(),
             boxes: cell_boxes(table),
+            cells: table.cells.clone(),
         }
     }
 }
@@ -382,6 +397,11 @@ pub enum NoticeKind {
     /// geometrically). A model that is simply not installed is the
     /// supported degraded configuration and raises no notice.
     ModelUnavailable { stage: &'static str },
+    /// docling-JSON's exact item-tree read-back had no place for part of the
+    /// file (an unmodelled item kind or a key of a newer schema), so the flat
+    /// compatibility walk read it instead. The document converted — this is
+    /// recorded on the document's notices, not as a conversion error.
+    TreeReadFallback,
 }
 
 impl Notice {
@@ -425,6 +445,25 @@ impl Notice {
                  without the item tree and the source blocks"
             ),
         }
+    }
+
+    /// A [`NoticeKind::TreeReadFallback`] notice with `reason` naming what the
+    /// exact tree reader could not model.
+    pub fn tree_read_fallback(reason: impl Into<String>) -> Self {
+        Notice {
+            kind: NoticeKind::TreeReadFallback,
+            message: reason.into(),
+        }
+    }
+
+    /// Whether this notice is reported as a conversion `ErrorItem` (and marks
+    /// a conversion `partial_success`). Informational notices that describe a
+    /// whole, converted document stay on `document.notices` with `Success`.
+    pub fn is_error(&self) -> bool {
+        !matches!(
+            self.kind,
+            NoticeKind::ConvertedAsContent { .. } | NoticeKind::TreeReadFallback
+        )
     }
 }
 
@@ -2174,20 +2213,68 @@ impl DoclingDocument {
     /// its text with [`Table::set_cell_text`], then re-export — every
     /// serializer shows the edit.
     ///
-    /// These are the flat nodes' tables. A backend that also built an item
-    /// tree (HTML, DOCX, Markdown, ODF, …) has a second copy of each table
-    /// there, which the JSON, HTML, Pandoc and DocLang exports read: a cell
-    /// whose text changes here is written into that copy when one of them
-    /// runs ([`Self::tree_with_table_edits`]), so the edit is not Markdown's
-    /// alone (#1426 — it used to be, silently). What carries over is the
+    /// On a document with an item tree, the references handed out point into
+    /// `self.tree`'s own table items, so `doc.tree`, [`Self::item_tree`] and
+    /// every export all see the edited cells. The rich-cell groups and cell
+    /// boxes of edited cells are tidied up on the next export / `item_tree()`
+    /// read (or immediately on `&mut self` access through [`Self::nodes_mut`]),
+    /// and the flat nodes follow on the next read. What carries over is the
     /// cell text and a cell's box ([`Table::set_cell_bbox`], #1427); an
     /// edited rich cell (one holding a list, several paragraphs, a picture)
-    /// becomes the plain cell of that text.
+    /// becomes the plain cell of that text. A document without a tree edits
+    /// its flat nodes, from which `item_tree()` derives its tree.
     pub fn tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
-        if self.tree.is_some() && self.table_edit_base.is_none() {
-            self.table_edit_base = Some(self.tables().map(TableEditBase::of).collect());
+        // Disjoint fields split up front so both match arms yield `&mut Table`
+        // for the same lifetime without re-borrowing `self`.
+        let Self {
+            tree: tree_slot,
+            node_store,
+            table_edit_base,
+            ..
+        } = self;
+        match tree_slot.as_mut() {
+            Some(tree) => {
+                if table_edit_base.is_none() {
+                    let mut base = Vec::new();
+                    for &id in &tree.body_tables() {
+                        if let crate::tree::TreeKind::Table { table, .. } = &tree.items[id].kind {
+                            base.push(TableEditBase::of(table));
+                        }
+                    }
+                    *table_edit_base = Some(base);
+                }
+                // Invalidate any nodes lowered from the pre-edit tree; flat reads
+                // re-lower from the edited tree through `tree_with_table_edits`.
+                node_store.table_edits_from_tree = true;
+                node_store.tree_synced_nodes = std::sync::OnceLock::new();
+                node_store.item_tree_cache = std::sync::OnceLock::new();
+                let mut target = vec![false; tree.items.len()];
+                for id in tree.body_tables() {
+                    target[id] = true;
+                }
+                let tables: Vec<&mut Table> = tree
+                    .items
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| target[*i])
+                    .filter_map(|(_, item)| match &mut item.kind {
+                        crate::tree::TreeKind::Table { table, .. } => Some(table),
+                        _ => None,
+                    })
+                    .collect();
+                tables.into_iter()
+            }
+            None => {
+                // Invariant: no item tree means no lowering is owed either.
+                *table_edit_base = None;
+                node_store.table_edits_from_tree = false;
+                node_store.lower = None;
+                node_store.item_tree_cache = std::sync::OnceLock::new();
+                tables_in_mut(node_store.held.as_mut_slice())
+                    .collect::<Vec<_>>()
+                    .into_iter()
+            }
         }
-        self.node_tables_mut()
     }
 
     /// First-class cells for every top-level table that has none (#240):
@@ -2200,6 +2287,7 @@ impl DoclingDocument {
             // Nodes still owed to the tree get their cells when they are
             // lowered (#1426): nothing to derive from yet.
             self.node_store.derive_cells = true;
+            self.node_store.item_tree_cache = std::sync::OnceLock::new();
             return;
         }
         derive_cells_in(self.nodes_mut());
@@ -2207,61 +2295,60 @@ impl DoclingDocument {
 
     /// The item tree as the tree-reading exports should see it: the
     /// backend's, with the cell texts and boxes edited through
-    /// [`Self::tables_mut`] written into its tables. Borrowed when nothing
-    /// was edited.
+    /// [`Self::tables_mut`] tidied (plain cells for edited rich cells, cell
+    /// boxes derived with their spans intact). Borrowed when nothing was
+    /// edited.
     ///
-    /// A flat table is paired with the tree's by position: the top-level
-    /// tables in reading order against the tree's body tables in document
-    /// order (not those nested in another table's cell or on a non-body
-    /// layer), each taking the next one of its own shape. A table that finds
-    /// no partner keeps its edit in the flat exports only.
+    /// [`Self::tables_mut`] hands out `&mut Table`s directly out of `tree`'s
+    /// own body tables, so an edit is already in the tree's `Table` values;
+    /// here each body table is compared against the baseline taken over those
+    /// same tables by position — one table to one tree item, never a shape
+    /// cursor pairing across nested or reordered tables.
     pub fn tree_with_table_edits(&self) -> Option<std::borrow::Cow<'_, crate::tree::ItemTree>> {
         use std::borrow::Cow;
         let tree = self.tree.as_ref()?;
         let Some(base) = &self.table_edit_base else {
             return Some(Cow::Borrowed(tree));
         };
-        let shape =
-            |rows: &[Vec<String>]| (rows.len(), rows.iter().map(Vec::len).max().unwrap_or(0));
         let targets = tree.body_tables();
-        let mut next = 0;
         let mut edited: Option<crate::tree::ItemTree> = None;
-        for (table, base) in self.tables().zip(base) {
-            let before = &base.rows;
-            // The next tree table of this shape; the ones passed over are
-            // tables the flat stream nests or leaves out.
-            let partner = (next..targets.len()).find(|&i| match &tree.items[targets[i]].kind {
-                crate::tree::TreeKind::Table { table: t, .. } => shape(&t.rows) == shape(before),
-                _ => false,
-            });
-            let Some(found) = partner else { continue };
-            next = found + 1;
-            // A box set on a cell (`Table::set_cell_bbox`, #1427): the JSON,
-            // which reads the tree, is where a cell's geometry is written.
+        for (n, &target_id) in targets.iter().enumerate() {
+            let Some(before) = base.get(n) else { break };
+            let crate::tree::TreeKind::Table { table, .. } = &tree.items[target_id].kind else {
+                continue;
+            };
             let boxes = cell_boxes(table);
-            if boxes != base.boxes {
-                for &((r, c), bbox) in boxes.iter().filter(|b| !base.boxes.contains(b)) {
-                    edited
-                        .get_or_insert_with(|| tree.clone())
-                        .set_table_cell_bbox(targets[found], r, c, bbox);
+            let boxes_changed = boxes != before.boxes;
+            if table.rows == before.rows && !boxes_changed {
+                continue;
+            }
+            let work = edited.get_or_insert_with(|| tree.clone());
+            if boxes_changed {
+                if let crate::tree::TreeKind::Table {
+                    table: target_table,
+                    ..
+                } = &mut work.items[target_id].kind
+                {
+                    // Restore the baseline first-class cells before applying
+                    // box changes: a bare `Table::set_cell_bbox` on a table
+                    // without `cells` materializes 1x1 cells, flattening the
+                    // spans `set_table_cell_bbox` derives via `derive_cells`.
+                    target_table.cells = before.cells.clone();
+                    target_table.exact_cell_boxes = None;
+                }
+                for &((r, c), bbox) in boxes.iter().filter(|b| !before.boxes.contains(b)) {
+                    work.set_table_cell_bbox(target_id, r, c, bbox);
                 }
             }
-            if table.rows == *before {
+            if table.rows == before.rows {
                 continue;
             }
             for (r, row) in table.rows.iter().enumerate() {
                 for (c, text) in row.iter().enumerate() {
-                    if before.get(r).and_then(|x| x.get(c)) == Some(text) {
+                    if before.rows.get(r).and_then(|x| x.get(c)) == Some(text) {
                         continue;
                     }
-                    edited
-                        .get_or_insert_with(|| tree.clone())
-                        .set_table_cell_text(
-                            targets[found],
-                            r,
-                            c,
-                            &crate::json::plain_cell_text(text),
-                        );
+                    work.set_table_cell_text(target_id, r, c, text);
                 }
             }
         }
@@ -2271,8 +2358,37 @@ impl DoclingDocument {
         })
     }
 
-    fn node_tables_mut(&mut self) -> impl Iterator<Item = &mut Table> {
-        tables_in_mut(self.nodes_mut())
+    /// The flat nodes built from the tree with its table edits cleaned up:
+    /// lowered from that tree when the document's lowering is still linked,
+    /// else patched into the held flat list's tables in document order.
+    fn flat_nodes_from_edited_tree(&self) -> Vec<Node> {
+        let clean = self.tree_with_table_edits();
+        self.flat_nodes_for_clean_tree(clean.as_deref())
+    }
+
+    fn flat_nodes_for_clean_tree(&self, clean: Option<&crate::tree::ItemTree>) -> Vec<Node> {
+        let store = &self.node_store;
+        if let (Some(clean), Some(lower)) = (clean, store.lower) {
+            return store.lower_now(lower, clean);
+        }
+        let mut nodes = store.held.clone();
+        if let Some(clean) = clean {
+            let tree_tables: Vec<&Table> = clean
+                .body_tables()
+                .into_iter()
+                .filter_map(|id| match &clean.items[id].kind {
+                    crate::tree::TreeKind::Table { table, .. } => Some(table),
+                    _ => None,
+                })
+                .collect();
+            for (dst, src) in tables_in_mut(&mut nodes).zip(tree_tables) {
+                *dst = src.clone();
+            }
+        }
+        if store.derive_cells {
+            derive_cells_in(&mut nodes);
+        }
+        nodes
     }
 
     /// Append a node to the writers' flat stream (internal, #1454: a
@@ -2299,6 +2415,11 @@ impl DoclingDocument {
     #[doc(hidden)]
     pub fn nodes(&self) -> &[Node] {
         let store = &self.node_store;
+        if store.table_edits_from_tree {
+            return store
+                .tree_synced_nodes
+                .get_or_init(|| self.flat_nodes_from_edited_tree());
+        }
         debug_assert!(
             store.lower.is_none() || self.tree.is_some(),
             "the item tree was taken while the nodes were still owed to it"
@@ -2322,6 +2443,10 @@ impl DoclingDocument {
     #[doc(hidden)]
     pub fn for_each_node_run(&self, read: &mut dyn FnMut(&[Node])) {
         let store = &self.node_store;
+        if store.table_edits_from_tree {
+            read(self.nodes());
+            return;
+        }
         let (Some(lower), Some(tree), None) = (store.lower, &self.tree, store.lowered.get()) else {
             read(self.nodes());
             return;
@@ -2349,6 +2474,25 @@ impl DoclingDocument {
     /// tree.
     #[doc(hidden)]
     pub fn nodes_mut(&mut self) -> &mut Vec<Node> {
+        if self.node_store.table_edits_from_tree {
+            // Materialize both stores from the cleaned tree now that `&mut
+            // self` guarantees no `&mut Table` from `tables_mut` is live.
+            let clean = self
+                .tree_with_table_edits()
+                .map(std::borrow::Cow::into_owned);
+            let flat = self.flat_nodes_for_clean_tree(clean.as_ref());
+            if let Some(clean) = clean {
+                self.tree = Some(clean);
+            }
+            self.node_store.held = flat;
+            self.node_store.lower = None;
+            self.node_store.lowered = std::sync::OnceLock::new();
+            self.node_store.derive_cells = false;
+            self.table_edit_base = None;
+        }
+        self.node_store.table_edits_from_tree = false;
+        self.node_store.tree_synced_nodes = std::sync::OnceLock::new();
+        self.node_store.item_tree_cache = std::sync::OnceLock::new();
         debug_assert!(
             self.node_store.lower.is_none() || self.tree.is_some(),
             "the item tree was taken while the nodes were still owed to it"
@@ -2370,6 +2514,7 @@ impl DoclingDocument {
             held: nodes,
             ..NodeStore::default()
         };
+        self.table_edit_base = None;
     }
 
     /// Take the flat nodes out, leaving none.
@@ -2397,6 +2542,8 @@ impl DoclingDocument {
         if self.tree.is_some() {
             self.node_store.lowered = std::sync::OnceLock::new();
             self.node_store.lower = Some(lower);
+            self.node_store.table_edits_from_tree = false;
+            self.node_store.item_tree_cache = std::sync::OnceLock::new();
             self.node_store.fallback_marks = crate::fallback::active();
         }
     }
@@ -2815,9 +2962,9 @@ impl DoclingDocument {
     /// the sheets, the legacy formats — it is the tree of the document's own
     /// JSON export ([`crate::tree_json::tree_from_json`]), so that the two
     /// always agree: the JSON of this tree *is* [`Self::export_to_json`],
-    /// item for item. Borrowed in the first case, built on each call in the
-    /// second (a JSON export and a read of it) — keep the result if you
-    /// walk it more than once.
+    /// item for item. Borrowed in both cases: on a tree-less document the
+    /// tree is built once (a JSON export and a read of it) and cached until
+    /// the document's nodes change.
     ///
     /// `None` only when the export holds something the tree has no place
     /// for, which the reader refuses rather than drop; `tree_parity.rs`
@@ -2826,10 +2973,16 @@ impl DoclingDocument {
         if let Some(tree) = self.tree_with_table_edits() {
             return Some(tree);
         }
-        let json = self.export_to_json_value();
-        crate::tree_json::tree_from_json(&json)
-            .ok()
-            .map(|built| std::borrow::Cow::Owned(built.tree))
+        self.node_store
+            .item_tree_cache
+            .get_or_init(|| {
+                let json = self.export_to_json_value();
+                crate::tree_json::tree_from_json(&json)
+                    .ok()
+                    .map(|built| built.tree)
+            })
+            .as_ref()
+            .map(std::borrow::Cow::Borrowed)
     }
 
     /// The item tree of a document whose backend built none, for the DocLang
@@ -2858,6 +3011,10 @@ impl DoclingDocument {
     /// again: the price of one more export, paid by DocLang alone.
     #[doc(hidden)]
     pub fn derived_tree(&self) -> Option<crate::tree::ItemTree> {
+        self.build_derived_tree()
+    }
+
+    fn build_derived_tree(&self) -> Option<crate::tree::ItemTree> {
         if self.tree.is_some() {
             return None;
         }
@@ -3202,6 +3359,174 @@ mod table_api_tests {
         assert!(plain.set_cell_bbox(0, 1, [1.0, 2.0, 3.0, 4.0]));
         assert_eq!(plain.cell_bbox(0, 1), Some([1.0, 2.0, 3.0, 4.0]));
         assert_eq!(plain.find_cell_by_bbox([1.5, 2.5, 2.5, 3.5]), Some((0, 1)));
+    }
+
+    fn lower_test_tables(
+        tree: &crate::tree::ItemTree,
+        _pages: &[Node],
+        sink: &mut dyn FnMut(Vec<Node>),
+    ) {
+        let mut nodes = Vec::new();
+        for id in tree.body_tables() {
+            if let crate::tree::TreeKind::Table { table, .. } = &tree.items[id].kind {
+                nodes.push(Node::Table(table.clone()));
+            }
+        }
+        sink(nodes);
+    }
+
+    fn tree_doc_with_tables(deferred: bool) -> DoclingDocument {
+        use crate::tree::{ItemTree, TreeKind};
+        let mut tree = ItemTree::default();
+        for (a, b) in [("alpha1", "beta1"), ("alpha2", "beta2")] {
+            let t = Table {
+                rows: vec![vec!["h".into(), "v".into()], vec![a.into(), b.into()]],
+                ..Default::default()
+            };
+            tree.add(
+                None,
+                None,
+                TreeKind::Table {
+                    table: t,
+                    rich_cells: Vec::new(),
+                    captions: Vec::new(),
+                    footnotes: Vec::new(),
+                },
+            );
+        }
+        let mut held = Vec::new();
+        lower_test_tables(&tree, &[], &mut |mut piece| held.append(&mut piece));
+        let mut doc = DoclingDocument::new("t");
+        doc.set_nodes(held);
+        doc.tree = Some(tree);
+        if deferred {
+            doc.defer_nodes(lower_test_tables);
+        }
+        doc
+    }
+
+    fn tree_table_first_col(doc_tree: &crate::tree::ItemTree) -> Vec<String> {
+        doc_tree
+            .body_tables()
+            .into_iter()
+            .filter_map(|id| match &doc_tree.items[id].kind {
+                crate::tree::TreeKind::Table { table, .. } => {
+                    table.cell_text(1, 0).map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tables_mut_keeps_public_tree_item_tree_and_exports_in_sync() {
+        for deferred in [false, true] {
+            let mut doc = tree_doc_with_tables(deferred);
+            // Prime `nodes()` on one so the pre-edit lowering cache is warm.
+            assert_eq!(doc.tables().count(), 2);
+
+            // The `for t in doc.tables_mut()` caller shape.
+            for t in doc.tables_mut() {
+                let old = t.cell_text(1, 0).unwrap().to_string();
+                t.set_cell_text(1, 0, format!("EDITED_{old}"));
+            }
+
+            // Direct `pub tree` field read: already carries the edits.
+            let direct = tree_table_first_col(doc.tree.as_ref().unwrap());
+            assert_eq!(direct, ["EDITED_alpha1", "EDITED_alpha2"]);
+            // `item_tree()` agrees with the direct field.
+            let from_item_tree = tree_table_first_col(&doc.item_tree().unwrap());
+            assert_eq!(from_item_tree, direct);
+            // Flat node readers agree too, and stay cached on repeat reads.
+            assert_eq!(
+                doc.tables()
+                    .map(|t| t.cell_text(1, 0).unwrap())
+                    .collect::<Vec<_>>(),
+                ["EDITED_alpha1", "EDITED_alpha2"]
+            );
+            assert_eq!(
+                doc.export_to_json(),
+                doc.item_tree()
+                    .map(|t| {
+                        let mut d = doc.clone();
+                        d.tree = Some(t.into_owned());
+                        d.export_to_json()
+                    })
+                    .unwrap()
+            );
+            for out in [
+                doc.export_to_json(),
+                doc.export_to_markdown(),
+                doc.export_to_html(),
+                doc.export_to_doclang(),
+            ] {
+                assert!(
+                    out.contains("EDITED_alpha1") && out.contains("EDITED_alpha2"),
+                    "{out}"
+                );
+            }
+
+            // A second pass through `tables_mut` (partial iteration) still targets
+            // the exact table item — no shape-cursor mis-pairing.
+            doc.tables_mut()
+                .nth(1)
+                .unwrap()
+                .set_cell_text(1, 1, "SECOND_ONLY");
+            let tree_ref = doc.tree.as_ref().unwrap();
+            let second_rows: Vec<&str> = tree_ref
+                .body_tables()
+                .into_iter()
+                .map(|id| match &tree_ref.items[id].kind {
+                    crate::tree::TreeKind::Table { table, .. } => table.cell_text(1, 1).unwrap(),
+                    _ => unreachable!(),
+                })
+                .collect();
+            assert_eq!(second_rows, ["beta1", "SECOND_ONLY"]);
+            assert!(doc.export_to_json().contains("SECOND_ONLY"));
+            assert!(doc.export_to_markdown().contains("SECOND_ONLY"));
+        }
+    }
+
+    #[test]
+    fn tables_mut_after_detached_nodes_and_treeless_item_tree_cache() {
+        // Nodes detached via `nodes_mut` before `tables_mut`: flat and tree
+        // still agree on the edits, and `nodes_mut` afterwards merges them.
+        let mut doc = tree_doc_with_tables(true);
+        doc.nodes_mut();
+        assert!(doc.node_store.lower.is_none());
+        doc.tables_mut()
+            .next()
+            .unwrap()
+            .set_cell_text(1, 0, "DETACHED_EDIT");
+        assert!(doc.export_to_markdown().contains("DETACHED_EDIT"));
+        assert!(doc.export_to_json().contains("DETACHED_EDIT"));
+        assert_eq!(
+            tree_table_first_col(doc.tree.as_ref().unwrap())[0],
+            "DETACHED_EDIT"
+        );
+        doc.nodes_mut().push(Node::Paragraph {
+            text: "appended".into(),
+        });
+        assert!(doc.export_to_markdown().contains("DETACHED_EDIT"));
+        assert!(doc.export_to_json().contains("DETACHED_EDIT"));
+
+        // Tree-less document: `item_tree()` reflects table edits and caches.
+        let mut flat = DoclingDocument::new("flat");
+        flat.push(Node::Table(table()));
+        assert!(flat.tree.is_none());
+        let first = flat.item_tree().expect("derived tree");
+        assert_eq!(first.items.len(), flat.item_tree().unwrap().items.len());
+        flat.tables_mut()
+            .next()
+            .unwrap()
+            .set_cell_text(1, 1, "FLAT_EDIT");
+        let updated = flat.item_tree().expect("derived tree after edit");
+        assert!(matches!(
+            &updated.items[0].kind,
+            crate::tree::TreeKind::Table { table, .. } if table.cell_text(1, 1) == Some("FLAT_EDIT")
+        ));
+        assert!(flat.export_to_json().contains("FLAT_EDIT"));
+        assert!(flat.export_to_markdown().contains("FLAT_EDIT"));
     }
 }
 

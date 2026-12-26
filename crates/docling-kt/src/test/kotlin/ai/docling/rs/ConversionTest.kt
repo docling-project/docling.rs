@@ -16,6 +16,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -31,15 +32,20 @@ class ConversionTest {
         val freed = AtomicInteger()
         val running = AtomicInteger()
         val peak = AtomicInteger()
+        val pipelinesCreated = AtomicInteger()
+        val pipelinesFreed = AtomicInteger()
+        val onPipeline = AtomicInteger()
+        val withoutPipeline = AtomicInteger()
         var lastBytes: ByteArray? = null
         private val result = Memory(1)
+        private val handles = java.util.Collections.synchronizedList(mutableListOf<Memory>())
 
         private fun cString(bytes: ByteArray) =
             Memory(bytes.size + 1L).apply { write(0, bytes, 0, bytes.size); setByte(bytes.size.toLong(), 0) }
 
-        override fun docling_convert_with_progress(
-            bytes: ByteArray?, len: Long, filename: String, optionsJson: String,
-            callback: DoclingLibrary.ProgressCallback?, userData: Pointer?,
+        private fun convert(
+            bytes: ByteArray?,
+            callback: DoclingLibrary.ProgressCallback?,
         ): Pointer {
             peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
             lastBytes = bytes
@@ -49,6 +55,34 @@ class ConversionTest {
             running.decrementAndGet()
             open.incrementAndGet()
             return result
+        }
+
+        override fun docling_convert_with_progress(
+            bytes: ByteArray?, len: Long, filename: String, optionsJson: String,
+            callback: DoclingLibrary.ProgressCallback?, userData: Pointer?,
+        ): Pointer {
+            withoutPipeline.incrementAndGet()
+            return convert(bytes, callback)
+        }
+
+        override fun docling_pipeline_new(): Pointer? {
+            pipelinesCreated.incrementAndGet()
+            val p = Memory(16)
+            handles.add(p)
+            return p
+        }
+
+        override fun docling_pipeline_free(pipeline: Pointer?) {
+            if (pipeline != null) pipelinesFreed.incrementAndGet()
+        }
+
+        override fun docling_convert_on_pipeline(
+            pipeline: Pointer?, bytes: ByteArray?, len: Long, filename: String, optionsJson: String,
+            callback: DoclingLibrary.ProgressCallback?, userData: Pointer?,
+        ): Pointer {
+            assertNotNull(pipeline)
+            onPipeline.incrementAndGet()
+            return convert(bytes, callback)
         }
 
         override fun docling_result_output(result: Pointer): Pointer? = output?.let(::cString)
@@ -127,5 +161,41 @@ class ConversionTest {
         List(8) { async { docling.convert(source) } }.awaitAll()
         assertTrue(fake.peak.get() <= 2, "peak ${fake.peak}")
         assertEquals(8, fake.freed.get())
+    }
+
+    @Test
+    fun `conversions reuse one pipeline until close frees it`(): Unit = runBlocking {
+        val fake = FakeLibrary()
+        val docling = Docling(fake, 2)
+        assertEquals(0, fake.pipelinesCreated.get(), "handle is lazy")
+
+        docling.convertBlocking(source)
+        docling.convert(source)
+        val events = docling.convertWithProgress(source).toList()
+        assertIs<ConversionEvent.Completed>(events.last())
+
+        assertEquals(1, fake.pipelinesCreated.get(), "one handle across calls")
+        assertEquals(3, fake.onPipeline.get())
+        assertEquals(0, fake.withoutPipeline.get())
+        assertEquals(0, fake.pipelinesFreed.get(), "still open")
+
+        docling.close()
+        docling.close()
+        assertEquals(1, fake.pipelinesFreed.get(), "close is idempotent")
+        assertFailsWith<IllegalStateException> { docling.convertBlocking(source) }
+        assertFailsWith<IllegalStateException> { docling.convert(source) }
+        assertFailsWith<IllegalStateException> { docling.convertWithProgress(source).toList() }
+        assertEquals(1, fake.pipelinesFreed.get())
+    }
+
+    @Test
+    fun `a pipeline allocation failure falls back to a plain conversion`() {
+        val fake = FakeLibrary()
+        val noPipeline = object : DoclingLibrary by fake {
+            override fun docling_pipeline_new(): Pointer? = null
+        }
+        Docling(noPipeline, 1).convertBlocking(source)
+        assertEquals(1, fake.withoutPipeline.get())
+        assertEquals(0, fake.onPipeline.get())
     }
 }
