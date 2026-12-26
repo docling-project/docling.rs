@@ -43,14 +43,14 @@ pub struct RtfBackend;
 impl DeclarativeBackend for RtfBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         // RTF is 7-bit ASCII by design (non-ASCII travels as \'xx / \uN), but
-        // real files are sometimes saved with raw high bytes — treat those
-        // through the document codepage rather than failing UTF-8 validation.
-        let text: String = source.bytes.iter().map(|&b| b as char).collect();
-        if !text.trim_start().starts_with("{\\rtf") {
+        // real files are sometimes saved with raw high bytes — parse the raw
+        // bytes directly so each high byte goes through the document codepage
+        // instead of failing UTF-8 validation or double-encoding as UTF-8.
+        if !source.bytes.trim_ascii_start().starts_with(b"{\\rtf") {
             return Err(ConversionError::Parse("rtf: missing {\\rtf header".into()));
         }
         let mut doc = DoclingDocument::new(&source.name);
-        Parser::new(&text).run(&mut doc);
+        Parser::new(&source.bytes).run(&mut doc);
         Ok(doc)
     }
 }
@@ -103,9 +103,13 @@ struct Run {
 /// the DOCX backend's docling convention.
 type ListMarker = (bool, u64, String, Option<String>);
 
+/// Maximum nesting depth for recursive `\field` / `\fldrslt` parsing.
+const MAX_FIELD_DEPTH: usize = 16;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    field_depth: usize,
     stack: Vec<GroupState>,
     state: GroupState,
     codepage: u32,
@@ -147,10 +151,11 @@ struct CellDef {
 }
 
 impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(bytes: &'a [u8]) -> Self {
         Parser {
-            bytes: text.as_bytes(),
+            bytes,
             pos: 0,
+            field_depth: 0,
             stack: Vec::new(),
             state: GroupState {
                 uc: 1,
@@ -662,17 +667,17 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
-        let raw: String = self.bytes[start..self.pos]
-            .iter()
-            .map(|&b| b as char)
-            .collect();
-        let Some(inner) = extract_group(&raw, "fldrslt") else {
+        if self.state.skip || self.field_depth >= MAX_FIELD_DEPTH {
+            return;
+        }
+        let raw = &self.bytes[start..self.pos];
+        let Some(inner) = extract_group(raw, b"fldrslt") else {
             return;
         };
         let mut tmp = DoclingDocument::new("field");
-        let wrapped = format!("{{\\rtf1 {inner}}}");
-        let mut nested = Parser::new(&wrapped);
+        let mut nested = Parser::new(inner);
         nested.codepage = self.codepage;
+        nested.field_depth = self.field_depth + 1;
         nested.run(&mut tmp);
         let result = tmp
             .nodes()
@@ -689,7 +694,7 @@ impl<'a> Parser<'a> {
         // Inside a table cell docling renders a hyperlink as its plain text
         // (the DOCX backend's cell convention); body text gets the Markdown
         // link.
-        let text = match field_instruction_url(&raw) {
+        let text = match field_instruction_url(raw) {
             Some(url) if !self.state.in_table => {
                 docling_core::hyperlink::markdown_link(&result, &url)
             }
@@ -1240,60 +1245,79 @@ fn heading_level(style_name: &str) -> Option<u8> {
         .map(|n| n + 1)
 }
 
-/// The inner source of the first `{\<dest> …}` /  `{\*\<dest> …}` group inside
+/// The inner source of the first `{\<dest> …}` / `{\*\<dest> …}` group inside
 /// a raw field group, brace-balanced.
-fn extract_group(raw: &str, dest: &str) -> Option<String> {
-    let needle = format!("\\{dest}");
-    let at = raw.find(&needle)?;
-    let rest = &raw[at + needle.len()..];
-    let mut depth = 0i32;
-    let mut out = String::new();
-    let mut chars = rest.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' if matches!(chars.peek(), Some('{') | Some('}') | Some('\\')) => {
-                out.push(ch);
-                out.push(chars.next().unwrap());
+fn extract_group<'a>(raw: &'a [u8], dest: &[u8]) -> Option<&'a [u8]> {
+    let mut i = 0usize;
+    let content_start = loop {
+        let &b = raw.get(i)?;
+        if b == b'\\' {
+            let word_start = i + 1;
+            // Step over escaped backslashes so `\\fldrslt` is not matched.
+            if raw.get(word_start) == Some(&b'\\') {
+                i += 2;
+                continue;
             }
-            '{' => {
+            let end_word = word_start + dest.len();
+            if raw.get(word_start..end_word) == Some(dest)
+                && !raw.get(end_word).is_some_and(u8::is_ascii_alphabetic)
+            {
+                break if raw.get(end_word) == Some(&b' ') {
+                    end_word + 1
+                } else {
+                    end_word
+                };
+            }
+        }
+        i += 1;
+    };
+    let mut depth = 0usize;
+    let mut pos = content_start;
+    while let Some(&b) = raw.get(pos) {
+        match b {
+            b'\\' if matches!(raw.get(pos + 1), Some(b'{' | b'}' | b'\\')) => {
+                pos += 2;
+            }
+            b'{' => {
                 depth += 1;
-                out.push(ch);
+                pos += 1;
             }
-            '}' => {
+            b'}' => {
                 if depth == 0 {
                     break;
                 }
                 depth -= 1;
-                out.push(ch);
+                pos += 1;
             }
-            _ => out.push(ch),
+            _ => pos += 1,
         }
     }
-    Some(out)
+    raw.get(content_start..pos)
 }
 
 /// The URL of a `HYPERLINK "…"` field instruction, if that is what the field
 /// is (`\l` local anchors and non-HYPERLINK instructions → `None`).
-fn field_instruction_url(raw: &str) -> Option<String> {
-    let inst = extract_group(raw, "fldinst")?;
+fn field_instruction_url(raw: &[u8]) -> Option<String> {
+    let inst = extract_group(raw, b"fldinst")?;
     // Plain text of the instruction: control words stripped, groups flattened.
     let mut text = String::new();
-    let mut chars = inst.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                while chars
-                    .peek()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '-')
+    let mut i = 0usize;
+    while let Some(&b) = inst.get(i) {
+        i += 1;
+        match b {
+            b'\\' => {
+                while inst
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'-')
                 {
-                    chars.next();
+                    i += 1;
                 }
-                if chars.peek() == Some(&' ') {
-                    chars.next();
+                if inst.get(i) == Some(&b' ') {
+                    i += 1;
                 }
             }
-            '{' | '}' => {}
-            _ => text.push(c),
+            b'{' | b'}' => {}
+            _ => text.push(b as char),
         }
     }
     let rest = text.trim().strip_prefix("HYPERLINK")?.trim();
@@ -1714,5 +1738,65 @@ mod tests {
     fn rejects_non_rtf() {
         let src = SourceDocument::from_bytes("t.rtf", InputFormat::Rtf, b"not rtf at all".to_vec());
         assert!(RtfBackend.convert(&src).is_err());
+    }
+
+    #[test]
+    fn nested_unclosed_fields_with_high_bytes_do_not_explode() {
+        let mut bytes = b"{\\rtf1\\ansi\\ansicpg1252 ".to_vec();
+        for _ in 0..40 {
+            bytes.extend_from_slice(
+                br#"{\field{\*\fldinst HYPERLINK "https://example.com"}{\fldrslt "#,
+            );
+        }
+        bytes.extend(0xC0u8..=0xFFu8);
+        let src = SourceDocument::from_bytes("nested.rtf", InputFormat::Rtf, bytes);
+        assert!(RtfBackend.convert(&src).is_ok());
+    }
+
+    #[test]
+    fn nested_fields_beyond_depth_limit_do_not_overflow_stack() {
+        let mut bytes = b"{\\rtf1\\ansi ".to_vec();
+        for _ in 0..500 {
+            bytes.extend_from_slice(br"{\field{\fldrslt ");
+        }
+        bytes.extend_from_slice(b"deep");
+        for _ in 0..500 {
+            bytes.extend_from_slice(b"}}");
+        }
+        bytes.push(b'}');
+        let src = SourceDocument::from_bytes("deep_fields.rtf", InputFormat::Rtf, bytes);
+        assert!(RtfBackend.convert(&src).is_ok());
+    }
+
+    #[test]
+    fn field_inside_skipped_destination_is_ignored() {
+        let doc = convert(concat!(
+            r"{\rtf1\ansi",
+            r"{\header {\field{\*\fldinst PAGE}{\fldrslt 99}}}",
+            r#"{\field{\*\fldinst HYPERLINK "https://x"}{\fldrslt {\field{\fldrslt nested}}}}"#,
+            r"\par}"
+        ));
+        assert_eq!(
+            doc.nodes(),
+            vec![Node::Paragraph {
+                text: "[nested](https://x)".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn raw_high_byte_decoded_with_codepage() {
+        let src = SourceDocument::from_bytes(
+            "cp1252.rtf",
+            InputFormat::Rtf,
+            b"{\\rtf1\\ansi\\ansicpg1252 caf\xe9\\par}".to_vec(),
+        );
+        let doc = RtfBackend.convert(&src).unwrap();
+        assert_eq!(
+            doc.nodes(),
+            vec![Node::Paragraph {
+                text: "café".into()
+            }]
+        );
     }
 }
