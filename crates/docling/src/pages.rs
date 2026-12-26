@@ -6,8 +6,8 @@
 //! A docling.rs extension: docling's `ConversionResult` carries only the
 //! page confidence scores (`confidence.pages`), from which a caller has to
 //! infer an empty page. The report here is read off the finished
-//! [`DoclingDocument`] — the [`Node::PageInfo`] marker the PDF/image
-//! pipeline emits for every page (empty ones included) and the confidence
+//! [`DoclingDocument`] — the page record the PDF/image
+//! pipeline keeps for every page (empty ones included) and the confidence
 //! report it fills — so every path that ends with a document (the
 //! converter, the warm pipelines of the CLI batch and docling-serve, the
 //! streamed Markdown) reports the same pages the same way.

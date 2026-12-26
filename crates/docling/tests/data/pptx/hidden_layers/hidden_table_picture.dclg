@@ -17,6 +17,7 @@
     <location value="205"/>
     <location value="80"/>
     <location value="224"/>
+    <description>pixel.png</description>
     <src uri="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAJElEQVR4nO3NMQEAAAgDILV/5xljDxRgMx1XesVisVgsFosLHjCnASdq4S4eAAAAAElFTkSuQmCC"/>
   </picture>
   <text>

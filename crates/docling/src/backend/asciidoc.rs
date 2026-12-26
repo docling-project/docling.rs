@@ -1016,6 +1016,7 @@ impl Parser<'_> {
                 }
             }
             let table = Table {
+                exact_cell_boxes: None,
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,

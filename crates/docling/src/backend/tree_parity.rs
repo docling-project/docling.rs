@@ -587,6 +587,7 @@ fn json_read_into_a_tree_writes_back_the_json() {
             });
         }
         doc.tree = Some(built.tree);
+        doc.page_images.extend(built.page_images);
         let back = doc.export_to_json_value();
         for part in [
             "body",
@@ -748,6 +749,208 @@ fn a_json_file_read_as_a_tree_lowers_to_the_flat_walk() {
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
     assert!(same > 600, "only {same} JSON files read as a tree");
+}
+
+/// #1454: every document has an item tree
+/// ([`DoclingDocument::item_tree`]), and the tree's JSON is the document's —
+/// the backend's own tree, or, for a backend without one, the tree its
+/// export reads into. On every fixture that converts without the models;
+/// `JSON_TREE_REPORT=1` prints the ones that have none and why.
+#[test]
+fn every_document_has_an_item_tree_whose_json_is_its_json() {
+    use rayon::prelude::*;
+    let report = std::env::var_os("JSON_TREE_REPORT").is_some();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut fixtures = fixtures();
+    if let Some(only) = &only {
+        fixtures.retain(|(key, _)| key.contains(only.as_str()));
+    }
+    let outcomes: Vec<Option<Result<(), String>>> = fixtures
+        .par_iter()
+        .map(|(key, path)| {
+            let source = SourceDocument::from_file(path).ok()?;
+            if matches!(
+                source.format,
+                InputFormat::Pdf
+                    | InputFormat::Image
+                    | InputFormat::Audio
+                    | InputFormat::Video
+                    | InputFormat::MetsGbs
+                    | InputFormat::Djvu
+            ) {
+                return None;
+            }
+            // Without the bitmaps: `json_read_into_a_tree_writes_back_the_json`
+            // holds a picture's image through the tree on the corpus files.
+            let doc = DocumentConverter::new()
+                .keep_picture_images(false)
+                .convert(source)
+                .ok()?
+                .document;
+            let json = doc.export_to_json_value();
+            let Some(tree) = doc.item_tree() else {
+                let why = docling_core::tree_json::tree_from_json(&json)
+                    .err()
+                    .unwrap_or_default();
+                return Some(Err(format!("{key}: no item tree ({why})")));
+            };
+            let mut twin = doc.clone();
+            twin.tree = Some(tree.into_owned());
+            Some(if twin.export_to_json_value() == json {
+                Ok(())
+            } else {
+                Err(format!("{key}: the tree's JSON is not the document's"))
+            })
+        })
+        .collect();
+    let seen = outcomes.iter().flatten().count();
+    let failures: Vec<&String> = outcomes
+        .iter()
+        .flatten()
+        .filter_map(|o| o.as_ref().err())
+        .collect();
+    if report {
+        for f in &failures {
+            println!("NO-TREE {f}");
+        }
+        println!("ITEM-TREE {seen} documents, {} without", failures.len());
+    }
+    if only.is_some() {
+        return;
+    }
+    assert!(seen > 400, "only {seen} fixtures converted");
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// #1454, a measurement: the DocLang of every corpus JSON file whose items
+/// carry provenance (docling's own PDF output, ours), read as a tree —
+/// `PAGED_DUMP=<dir>` writes `<stem>.nodes.dclg` (the nodes' writer) and,
+/// where the tree's serializer covers the file, `<stem>.tree.dclg`;
+/// docling-core's `export_to_doclang()` of the same file is the reference.
+/// `PAGED_EXTRA=<dir>` adds a directory of JSON files (our own PDF output).
+#[test]
+#[ignore = "a measurement, run by hand: --ignored --nocapture"]
+fn paged_json_doclang_from_nodes_and_from_the_tree() {
+    let Some(dir) = std::env::var_os("PAGED_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let mut files = json_corpus();
+    if let Some(extra) = std::env::var_os("PAGED_EXTRA") {
+        for entry in std::fs::read_dir(extra).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                files.push(entry.path());
+            }
+        }
+    }
+    let (mut paged, mut covered) = (0, 0);
+    for path in files {
+        let key = path.to_string_lossy().replace('\\', "/");
+        let key = key.split("/tests/data/").last().unwrap_or(&key).to_string();
+        if only.as_deref().is_some_and(|o| !key.contains(o)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let has_prov = ["texts", "tables", "pictures"].iter().any(|bucket| {
+            json[bucket].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|i| i["prov"].as_array().is_some_and(|p| !p.is_empty()))
+            })
+        });
+        if !has_prov || json.get("body").is_none() {
+            continue;
+        }
+        let Ok((Ok(tree), _flat)) = super::docling_json::read_both_ways(json, "doc", path.parent())
+        else {
+            continue;
+        };
+        paged += 1;
+        let stem = key.replace('/', "__");
+        std::fs::write(
+            dir.join(format!("{stem}.src")),
+            path.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{stem}.nodes.dclg")),
+            tree.doclang_from_nodes(),
+        )
+        .unwrap();
+        if let Some(xml) = tree.doclang_from_tree() {
+            covered += 1;
+            std::fs::write(dir.join(format!("{stem}.tree.dclg")), xml).unwrap();
+        }
+    }
+    println!("PAGED {paged} files with provenance, {covered} covered by the tree serializer");
+}
+
+/// #1454, a measurement with the models: every PDF of the corpus converted
+/// once, its DocLang written by the nodes' writer (what a PDF exported
+/// before) and as it is exported now (the tree of its JSON, serialized by
+/// docling-core's port). `PDF_DOCLANG_DUMP=<dir>` writes `<name>.nodes.dclg`
+/// and `<name>.dclg`; score both against docling's archive, or against
+/// docling-core's export of docling's groundtruth JSON. Run the test binary
+/// from the repo root, where `.models/` and the docling-parse shim resolve.
+#[test]
+#[ignore = "a measurement with the models, run by hand"]
+#[cfg(feature = "pdf")]
+fn pdf_doclang_from_nodes_and_as_exported() {
+    let Some(dir) = std::env::var_os("PDF_DOCLANG_DUMP").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = std::env::var("TREE_PARITY_ONLY").ok();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/pdf/sources");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(sources)
+        .expect("the PDF corpus")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "pdf"))
+        .collect();
+    files.sort();
+    let converter = crate::DocumentConverter::new();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if only.as_deref().is_some_and(|o| !name.contains(o)) {
+            continue;
+        }
+        let Ok(result) = converter.convert(crate::SourceDocument::from_file(&path).unwrap()) else {
+            println!("PDF {name}: not converted");
+            continue;
+        };
+        let doc = result.document;
+        let nodes = doc.doclang_from_nodes();
+        let exported = doc
+            .export_to_doclang_with_images(docling_core::ImageMode::Placeholder)
+            .0;
+        println!(
+            "PDF {name}: {} lines from the nodes, {} exported{}",
+            nodes.lines().count(),
+            exported.lines().count(),
+            if doc.derived_tree().is_some() {
+                ""
+            } else {
+                " (no tree: the nodes' writer)"
+            }
+        );
+        std::fs::write(dir.join(format!("{name}.nodes.dclg")), nodes).unwrap();
+        std::fs::write(dir.join(format!("{name}.dclg")), exported).unwrap();
+    }
 }
 
 /// Where the DocLang ratchet is recorded.

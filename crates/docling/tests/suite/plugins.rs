@@ -9,19 +9,130 @@ use std::sync::Arc;
 
 use docling::backend::DeclarativeBackend;
 use docling::{BackendMatcher, ConversionError, DocumentConverter, InputFormat, SourceDocument};
+use docling_core::tree::{ItemTree, TreeKind};
 use docling_core::{DoclingDocument, Node};
 
-/// A backend that writes one paragraph naming itself and what it read.
+/// A backend that writes one paragraph naming itself and what it read —
+/// as its item tree, the documented way to build a document (#1454).
 struct Tag(&'static str);
 
 impl DeclarativeBackend for Tag {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+        let mut tree = ItemTree::default();
+        tree.add_paragraph(
+            None,
+            format!("{} read {} bytes", self.0, source.bytes.len()),
+        );
+        let mut doc = DoclingDocument::new(&source.name);
+        doc.tree = Some(tree);
+        Ok(doc)
+    }
+}
+
+/// A backend that builds a whole small document with the tree's `add_*`
+/// methods.
+struct Outline;
+
+impl DeclarativeBackend for Outline {
+    fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
+        let mut tree = ItemTree::default();
+        tree.add_title(None, "Release notes");
+        tree.add_heading(None, 1, "Added");
+        let list = tree.add_list(None);
+        tree.add_list_item(list, "Pluggable backends", None);
+        let second = tree.add_list_item(list, "An item tree", None);
+        let nested = tree.add_list(Some(second));
+        tree.add_list_item(nested, "for every format", Some("1."));
+        tree.add_code(None, "let tree = doc.item_tree();", Some("rust"));
+        tree.add_table(
+            None,
+            docling_core::Table {
+                rows: vec![
+                    vec!["Format".into(), "Tree".into()],
+                    vec!["RTF2".into(), "yes".into()],
+                ],
+                ..Default::default()
+            },
+        );
+        let mut doc = DoclingDocument::new(&source.name);
+        doc.tree = Some(tree);
+        Ok(doc)
+    }
+}
+
+/// A backend written against the flat stream, as plugins were before
+/// #1454: still converts.
+struct Flat;
+
+impl DeclarativeBackend for Flat {
+    fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let mut doc = DoclingDocument::new(&source.name);
         doc.push(Node::Paragraph {
-            text: format!("{} read {} bytes", self.0, source.bytes.len()),
+            text: "from nodes".into(),
         });
         Ok(doc)
     }
+}
+
+/// #1454: a backend that builds the item tree and nothing else gets every
+/// export — the node-reading ones from a walk of its tree — and the tree it
+/// built is the document's model.
+#[test]
+fn a_backend_that_builds_a_tree_gets_every_export() {
+    let converter = DocumentConverter::new()
+        .register_backend(
+            "outline",
+            BackendMatcher::new().extensions(["outline"]),
+            Arc::new(Outline),
+            0,
+        )
+        .register_backend(
+            "flat",
+            BackendMatcher::new().extensions(["flat"]),
+            Arc::new(Flat),
+            0,
+        );
+    let source = converter
+        .load_named_bytes("notes.outline", Vec::new(), None)
+        .unwrap();
+    let doc = converter.convert(source).expect("converts").document;
+    assert_eq!(
+        doc.export_to_markdown(),
+        "# Release notes\n\n## Added\n\n- Pluggable backends\n- An item tree\n    1. for every format\n\n\
+         ```rust\nlet tree = doc.item_tree();\n```\n\n\
+         | Format   | Tree   |\n|----------|--------|\n| RTF2     | yes    |\n"
+    );
+    let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+    assert_eq!(json["texts"][0]["label"], "title");
+    assert_eq!(json["texts"][1]["label"], "section_header");
+    assert_eq!(json["texts"][1]["level"], 1);
+    assert_eq!(json["groups"][0]["label"], "list");
+    assert_eq!(json["texts"][4]["marker"], "1.");
+    assert_eq!(json["texts"][4]["enumerated"], true);
+    assert_eq!(json["texts"][5]["code_language"], "Rust");
+    assert_eq!(json["tables"][0]["data"]["num_rows"], 2);
+    // The model is the tree the backend built.
+    let tree = doc.item_tree().expect("an item tree");
+    assert_eq!(tree.body.len(), 5);
+    assert!(matches!(
+        &tree.items[tree.body[0]].kind,
+        TreeKind::Text { label, text, .. } if label == "title" && text == "Release notes"
+    ));
+    assert!(!doc.export_to_html().is_empty());
+    assert!(doc.export_to_doclang().contains("<heading"));
+
+    // A backend written against the flat stream still converts, and has a
+    // tree too: the one its JSON reads into.
+    let source = converter
+        .load_named_bytes("old.flat", Vec::new(), None)
+        .unwrap();
+    let doc = converter.convert(source).expect("converts").document;
+    assert_eq!(doc.export_to_markdown(), "from nodes\n");
+    let tree = doc.item_tree().expect("an item tree");
+    assert!(matches!(
+        &tree.items[tree.body[0]].kind,
+        TreeKind::Text { text, .. } if text == "from nodes"
+    ));
 }
 
 /// A backend that always fails.

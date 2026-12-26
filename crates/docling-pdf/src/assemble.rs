@@ -4879,6 +4879,7 @@ pub fn assemble_page(
                 nodes.push(located(
                     loc,
                     Node::Table(Table {
+                        exact_cell_boxes: None,
                         footnotes: Vec::new(),
                         footnotes_as_runs: false,
                         rows,

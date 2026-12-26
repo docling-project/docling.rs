@@ -7,6 +7,7 @@ use crate::ImageMode;
 /// list (the [`Node::PageInfo`] markers the backend left), and where the
 /// nodes go — handed over in reading order, a piece at a time, so that a
 /// writer can read them without the whole list ever existing (#1448).
+#[doc(hidden)]
 pub type NodeLowering = fn(&crate::tree::ItemTree, &[Node], &mut dyn FnMut(Vec<Node>));
 
 /// A document's flat nodes: held, or owed to the item tree. Opaque — read
@@ -102,8 +103,21 @@ fn derive_cells_in(nodes: &mut [Node]) {
 ///
 /// This is the heart of docling: backends parse their source format into a
 /// `DoclingDocument`, and serializers turn it back into Markdown, HTML, JSON,
-/// etc. Phase 0 uses a flat sequence of [`Node`]s; the production schema will
-/// match docling-core's body-tree-with-references layout.
+/// etc.
+///
+/// **The typed model of a document is its item tree** —
+/// [`item_tree`](Self::item_tree): docling's items (texts, groups, tables,
+/// pictures, tracks) in creation order, each with its parent, children,
+/// layer and provenance, the structure the JSON export writes
+/// ([`crate::tree::ItemTree`]). A backend builds one with the tree's `add_*`
+/// methods and sets [`tree`](Self::tree); for the backends that do not
+/// (the page pipeline, the sheets, the legacy formats) `item_tree()` reads
+/// it off the export. Tables are also reachable for repair through
+/// [`tables`](Self::tables) / [`tables_mut`](Self::tables_mut).
+///
+/// Underneath there is a flat stream the Markdown-family writers read; it
+/// is an implementation detail (hidden from these docs, #1454) and may
+/// change without notice.
 #[derive(Debug, Clone)]
 pub struct DoclingDocument {
     /// Logical document name (usually the input file stem).
@@ -143,7 +157,7 @@ pub struct DoclingDocument {
     /// is written in Pandoc's own syntax; every other source keeps such text
     /// literal. Only the Pandoc export reads it.
     pub pandoc_citations: bool,
-    /// The JSON export writes a [`Node::InlineGroup`] as docling's `inline`
+    /// The JSON export writes a paragraph of mixed formatting as docling's `inline`
     /// group of text items, one per run with its `formatting` and
     /// `hyperlink` — a lone run as one formatted text item — instead of one
     /// text item over the Markdown `md_text` (#1347). Set by the backends
@@ -163,9 +177,9 @@ pub struct DoclingDocument {
     /// written from it — say `formatting: {bold: true}` where they said
     /// `"text": "**bold**"`.
     pub item_structure: bool,
-    /// The JSON export writes `invisible` and `background`
-    /// [`Node::Furniture`] nodes as items on that layer instead of leaving
-    /// them out. Set for a document read from docling JSON.
+    /// The JSON export writes `invisible` and `background` content as
+    /// items on that layer instead of leaving it out. Set for a document
+    /// read from docling JSON.
     pub layer_items: bool,
     /// What the file says about itself (#679): an EPUB's Dublin Core, an
     /// Office package's properties, a photo's EXIF, an audio file's tags —
@@ -227,6 +241,10 @@ pub struct DoclingDocument {
     /// name and media type. `None` unless the converter was asked to keep
     /// it.
     pub archive_source: Option<ArchiveSource>,
+    /// docling's `origin` of the document, when the input carried one — a
+    /// docling JSON file's own (#1454), written back by the JSON export in
+    /// place of the one it derives from the document's name.
+    pub origin: Option<DocumentOrigin>,
     /// The top-level tables — their text grids and cell boxes — as they
     /// were when [`Self::tables_mut`] was first asked for on a document with
     /// an item tree: what an edit made through it is told from, so the
@@ -291,6 +309,7 @@ impl PartialEq for DoclingDocument {
             page_images,
             notices,
             archive_source,
+            origin,
             table_edit_base,
         } = self;
         self.nodes() == other.nodes()
@@ -311,6 +330,7 @@ impl PartialEq for DoclingDocument {
             && *page_images == other.page_images
             && *notices == other.notices
             && *archive_source == other.archive_source
+            && *origin == other.origin
             && *table_edit_base == other.table_edit_base
     }
 }
@@ -406,6 +426,7 @@ impl Notice {
 
 /// A single piece of document content.
 #[derive(Debug, Clone, PartialEq)]
+#[doc(hidden)]
 pub enum Node {
     /// A heading. `level` is 1-6.
     Heading { level: u8, text: String },
@@ -857,6 +878,7 @@ pub enum Node {
 /// One run of a [`Node::ScriptText`]: a piece of the item's text at one
 /// script position, with its provenance — one entry per page it is on.
 #[derive(Debug, Clone, PartialEq)]
+#[doc(hidden)]
 pub struct ScriptRun {
     /// The run's raw text (not Markdown-escaped), its spaces included:
     /// serializers join runs with nothing.
@@ -872,6 +894,7 @@ pub struct ScriptRun {
 /// Where a [`ScriptRun`] sits on one page: docling's `ProvenanceItem` with a
 /// bottom-left-origin box.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[doc(hidden)]
 pub struct ScriptRunProv {
     /// 1-based page number.
     pub page_no: usize,
@@ -884,6 +907,7 @@ pub struct ScriptRunProv {
 /// A [`Node::ProvContinuation`] fragment's provenance as a docling-JSON
 /// input carries it (#1207): docling's `ProvenanceItem` verbatim.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[doc(hidden)]
 pub struct ContinuationProv {
     /// 1-based page number.
     pub page_no: usize,
@@ -908,6 +932,7 @@ pub enum Script {
 /// source text node). DocLang drops a [`Self::hyperlink`] target inside
 /// inline scope, keeping only the anchor text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[doc(hidden)]
 pub struct InlineRun {
     pub text: String,
     pub bold: bool,
@@ -926,7 +951,8 @@ pub struct InlineRun {
     pub hyperlink: Option<String>,
 }
 
-/// A DocLang content layer other than the default `body` (see [`Node::Furniture`]).
+/// A content layer other than the default `body` — docling's `content_layer`
+/// of an item ([`crate::tree::TreeItem::layer`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContentLayer {
     /// Page headers/footers, HTML `<title>`, site navigation/chrome.
@@ -1192,6 +1218,7 @@ impl Default for MarkdownExportOptions {
 /// (structured equations/formatting) when non-empty, else `text` re-parsed for
 /// inline markers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[doc(hidden)]
 pub struct ListItemDclx {
     pub ordered: bool,
     pub marker: Option<String>,
@@ -1205,6 +1232,7 @@ pub struct ListItemDclx {
 /// `text` left, and `enumerated` for a numbered marker of any spelling (`1.`,
 /// `[1]`, `a)`, `iv.`). Plain text, not Markdown-escaped.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[doc(hidden)]
 pub struct ListItemSplit {
     pub orig: String,
     pub marker: String,
@@ -1217,6 +1245,7 @@ impl Node {
     /// its text, wrapped as `[text](uri)` when it carries a hyperlink — or,
     /// for one with a heading `level` (#1397), the [`Node::Heading`] of that
     /// level with the linked text. Any other node is returned unchanged.
+    #[doc(hidden)]
     pub fn labeled_as_paragraph(&self) -> std::borrow::Cow<'_, Node> {
         match self {
             Node::LabeledText {
@@ -1263,6 +1292,7 @@ impl InlineRun {
 ///
 /// Markdown/JSON render the group's `md_text`, so their output is identical to
 /// emitting a `Paragraph` — the structured runs are DocLang-only.
+#[doc(hidden)]
 pub fn inline_paragraph_node(md_text: String, runs: Vec<InlineRun>, unwrapped: bool) -> Node {
     let single_plain = runs.len() <= 1 && runs.first().is_none_or(|r| r.is_plain());
     if single_plain {
@@ -1276,7 +1306,8 @@ pub fn inline_paragraph_node(md_text: String, runs: Vec<InlineRun>, unwrapped: b
     }
 }
 
-/// One entry of a [`Node::FieldRegion`]: a marker/key/value triple, any of which
+/// One entry of a form field region ([`crate::tree::TreeKind::FieldRegion`]):
+/// a marker/key/value triple, any of which
 /// may be absent. Mirrors docling's `field_item` with its `marker` / `field_key`
 /// / `field_value` child texts.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1289,7 +1320,8 @@ pub struct FieldItem {
     pub value_kind: Option<String>,
 }
 
-/// One node of a [`Node::KeyValueGraph`] — docling-core's `GraphCell`.
+/// One cell of a key-value graph ([`crate::tree::TreeKind::KeyValueGraph`]) —
+/// docling-core's `GraphCell`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphCell {
     /// docling's `GraphCellLabel` value: `key` or `value` (it also knows
@@ -1303,7 +1335,8 @@ pub struct GraphCell {
     pub orig: String,
 }
 
-/// One edge of a [`Node::KeyValueGraph`] — docling-core's `GraphLink`.
+/// One edge of a key-value graph ([`crate::tree::TreeKind::KeyValueGraph`]) —
+/// docling-core's `GraphLink`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphLink {
     /// docling's `GraphLinkLabel` value: `to_value`, `to_child`, `to_parent`
@@ -1457,7 +1490,7 @@ pub struct TableCell {
 /// group or under a section header (JATS, LaTeX, HTML, Markdown, EPUB,
 /// AsciiDoc all do). The office backends hang a chart's title caption off the
 /// chart's container (the sheet group, the slide, docx's current parent,
-/// docling#4190) — that is [`Node::Chart`]'s own path, not this choice. A
+/// docling#4190) — that is a chart's own path, not this choice. A
 /// backend that adds a new captioned item picks the variant matching
 /// upstream's `add_text` call for that format; the default is upstream's
 /// default.
@@ -1502,6 +1535,17 @@ impl MediaRef {
             .find(|(m, _)| *m == self.mimetype)
             .map_or("bin", |(_, e)| *e)
     }
+}
+
+/// docling's `DocumentOrigin`: where a document came from — its media type,
+/// docling's 64-bit hash of the source bytes, its file name, and the URI it
+/// was fetched from when there was one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentOrigin {
+    pub mimetype: String,
+    pub binary_hash: u64,
+    pub filename: String,
+    pub uri: Option<String>,
 }
 
 /// The original input a DocLang archive keeps ([`DoclingDocument::archive_source`]):
@@ -1578,6 +1622,7 @@ pub struct Table {
     /// cell token instead of the flat `rows` text. Markdown/JSON ignore this
     /// and render `rows`, so their output is unchanged. `None` (or an empty
     /// `Vec` for a given cell) → the flat text is used everywhere.
+    #[doc(hidden)]
     pub cell_blocks: Option<Vec<Vec<Vec<Node>>>>,
     /// Optional caption (docling's `TableItem.captions`): the JATS
     /// `<table-wrap>` label+caption, an HTML `<caption>`, etc. Markdown renders
@@ -1590,7 +1635,7 @@ pub struct Table {
     pub caption_parent: CaptionParent,
     /// The caption's own box on the table's page (0–511 grid) — the PDF
     /// pipeline's caption layout region, written as the caption item's
-    /// `prov` (#609); see [`Node::Picture`]'s field of the same name.
+    /// `prov` (#609), as a picture's caption has.
     pub caption_location: Option<[u16; 4]>,
     /// The table's footnotes (docling's `TableItem.footnotes`, #1009): one
     /// text each, escaped like [`Self::caption`]. Markdown prints them after
@@ -1615,6 +1660,13 @@ pub struct Table {
     /// covered positions there); JSON serializes these cells verbatim when
     /// present, and the DocLang structure overlay is derived from them.
     pub cells: Option<Vec<TableCell>>,
+    /// The cells' boxes as a docling JSON file had them, parallel to
+    /// [`Self::cells`], when [`TableCell::bbox`]'s `f32` cannot hold them
+    /// (#1454: docling writes full-precision floats, and our own two-decimal
+    /// output is not `f32` either). The JSON export writes these; a box set
+    /// through [`Self::set_cell_bbox`] replaces its entry.
+    #[doc(hidden)]
+    pub exact_cell_boxes: Option<Vec<Option<[f64; 4]>>>,
     /// The table is a table of contents — docling's `document_index` label
     /// (#1091), which the PDF layout model gives a TOC region and docling
     /// keeps on the `TableItem`. Only the JSON export (and its read-back)
@@ -1634,6 +1686,7 @@ pub(crate) const RICH_CELL: &str = "rich_cell";
 /// element, renders the blocks in place. [`Table::rows`] keeps the cell's
 /// Markdown text, its pictures as `<!-- image -->` paragraphs, and the
 /// JSON's cell text leaves those out (python-docx's `cell.text`).
+#[doc(hidden)]
 pub fn rich_cell_group(children: Vec<Node>) -> Node {
     Node::Group {
         label: "unspecified".into(),
@@ -1907,12 +1960,22 @@ impl Table {
                 })
                 .collect()
         });
-        match cells.iter_mut().find(|c| {
+        let at = cells.iter().position(|c| {
             (c.start_row..c.start_row + c.row_span).contains(&row)
                 && (c.start_col..c.start_col + c.col_span).contains(&col)
-        }) {
-            Some(cell) => {
-                cell.bbox = Some(bbox);
+        });
+        match at {
+            Some(at) => {
+                cells[at].bbox = Some(bbox);
+                // The new box is the cell's box: the file's exact one no
+                // longer is.
+                if let Some(slot) = self
+                    .exact_cell_boxes
+                    .as_mut()
+                    .and_then(|exact| exact.get_mut(at))
+                {
+                    *slot = None;
+                }
                 true
             }
             None => {
@@ -1996,6 +2059,7 @@ pub struct TableStructure {
 
 /// [`for_each_picture_in_mut`], read-only: every picture in `nodes`, however
 /// nested, for a pass that only looks (the DocLang asset digests, #898).
+#[doc(hidden)]
 pub fn for_each_picture_in<'a>(nodes: &'a [Node], f: &mut dyn FnMut(&'a Node)) {
     for node in nodes {
         match node {
@@ -2027,6 +2091,7 @@ pub fn for_each_picture_in<'a>(nodes: &'a [Node], f: &mut dyn FnMut(&'a Node)) {
 /// picture in `nodes`, however nested (groups, wrappers, table cell blocks),
 /// for a caller that holds page batches rather than a document (the
 /// streaming PDF path, #896).
+#[doc(hidden)]
 pub fn for_each_picture_in_mut(nodes: &mut [Node], f: &mut dyn FnMut(&mut Node)) {
     for node in nodes {
         match node {
@@ -2076,14 +2141,14 @@ impl DoclingDocument {
             page_images: std::collections::BTreeMap::new(),
             notices: Vec::new(),
             archive_source: None,
+            origin: None,
             table_edit_base: None,
         }
     }
 
-    /// Append a node.
     /// The document's top-level tables in reading order — the read half of
-    /// the post-extraction table API (#238). [`Node::Located`] wrappers (the
-    /// PDF pipeline attaches layout provenance that way) are looked through;
+    /// the post-extraction table API (#238). A table's layout provenance
+    /// (the PDF pipeline attaches one) is looked through;
     /// tables nested inside rich table cells (`Table::cell_blocks`) are not
     /// traversed.
     pub fn tables(&self) -> impl Iterator<Item = &Table> {
@@ -2205,6 +2270,9 @@ impl DoclingDocument {
         tables_in_mut(self.nodes_mut())
     }
 
+    /// Append a node to the writers' flat stream (internal, #1454: a
+    /// backend builds [`Self::tree`]).
+    #[doc(hidden)]
     pub fn push(&mut self, node: Node) {
         // Appending is how a backend builds its list. On a document whose
         // nodes are owed it lowers the tree first and then adds a node the
@@ -2223,6 +2291,7 @@ impl DoclingDocument {
     /// plain text and the chunkers read. On a document whose nodes are
     /// deferred ([`Self::defer_nodes`]) the first call lowers them from the
     /// item tree; every later one returns the same list.
+    #[doc(hidden)]
     pub fn nodes(&self) -> &[Node] {
         let store = &self.node_store;
         debug_assert!(
@@ -2245,6 +2314,7 @@ impl DoclingDocument {
     /// run of items and the lines glued to them) or a picture and the
     /// block after it stay together, so rendering run by run with the same
     /// state gives what rendering the whole list gives.
+    #[doc(hidden)]
     pub fn for_each_node_run(&self, read: &mut dyn FnMut(&[Node])) {
         let store = &self.node_store;
         let (Some(lower), Some(tree), None) = (store.lower, &self.tree, store.lowered.get()) else {
@@ -2272,6 +2342,7 @@ impl DoclingDocument {
     /// The flat nodes, to change. Deferred nodes are lowered first: from
     /// here on the list is the document's own and no longer follows the
     /// tree.
+    #[doc(hidden)]
     pub fn nodes_mut(&mut self) -> &mut Vec<Node> {
         debug_assert!(
             self.node_store.lower.is_none() || self.tree.is_some(),
@@ -2288,6 +2359,7 @@ impl DoclingDocument {
     }
 
     /// Replace the flat nodes; a lowering still owed is dropped.
+    #[doc(hidden)]
     pub fn set_nodes(&mut self, nodes: Vec<Node>) {
         self.node_store = NodeStore {
             held: nodes,
@@ -2296,12 +2368,14 @@ impl DoclingDocument {
     }
 
     /// Take the flat nodes out, leaving none.
+    #[doc(hidden)]
     pub fn take_nodes(&mut self) -> Vec<Node> {
         std::mem::take(self.nodes_mut())
     }
 
     /// The flat nodes, the document consumed — for a document that is a
     /// part of another one (a chapter, an attachment, a page).
+    #[doc(hidden)]
     pub fn into_nodes(mut self) -> Vec<Node> {
         self.take_nodes()
     }
@@ -2313,6 +2387,7 @@ impl DoclingDocument {
     /// [`Node::PageInfo`] markers of a paged document, which the tree does
     /// not carry. Without a tree there is nothing to lower from, and the
     /// nodes stay as they are.
+    #[doc(hidden)]
     pub fn defer_nodes(&mut self, lower: NodeLowering) {
         if self.tree.is_some() {
             self.node_store.lowered = std::sync::OnceLock::new();
@@ -2323,6 +2398,7 @@ impl DoclingDocument {
 
     /// Whether the nodes are still owed — deferred, and nothing has read
     /// them yet.
+    #[doc(hidden)]
     pub fn nodes_deferred(&self) -> bool {
         self.node_store.lower.is_some() && self.node_store.lowered.get().is_none()
     }
@@ -2330,6 +2406,7 @@ impl DoclingDocument {
     /// The nodes that say what pages the document has ([`Node::PageInfo`])
     /// without lowering anything: the page list of a document whose nodes
     /// are still owed, every node otherwise.
+    #[doc(hidden)]
     pub fn page_marker_nodes(&self) -> &[Node] {
         if self.nodes_deferred() {
             &self.node_store.held
@@ -2343,12 +2420,13 @@ impl DoclingDocument {
     /// children, the located/prov/track/comment/furniture wrappers — so an
     /// enrichment that reads the embedded images (picture OCR, #645) reaches
     /// each one. The callback gets the picture node itself.
+    #[doc(hidden)]
     pub fn for_each_picture_mut(&mut self, f: &mut dyn FnMut(&mut Node)) {
         for_each_picture_in_mut(self.nodes_mut(), f);
     }
 
     /// Change the unit the pages are measured in: every length in page units
-    /// — each [`Node::PageInfo`] size, a [`Node::Prov`] box, a first-class
+    /// — each page's size, an item's provenance box, a first-class
     /// table cell's box, a script run's box — is multiplied by `sx`
     /// horizontally and `sy` vertically, and every image's `dpi` (its pixels
     /// per inch *of the page unit*: a picture crop, a page image) is divided
@@ -2661,68 +2739,126 @@ impl DoclingDocument {
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let (xml, assets) = self
             .tree_with_table_edits()
-            .and_then(|t| crate::doclang_tree::export(&t, pictures))
+            .and_then(|t| crate::doclang_tree::export(&t, &self.declared_pages(), pictures))
             .or_else(|| {
                 self.derived_tree()
-                    .and_then(|t| crate::doclang_tree::export(&t, pictures))
+                    .and_then(|t| crate::doclang_tree::export(&t, &self.declared_pages(), pictures))
             })
             .unwrap_or_else(|| crate::doclang::render(self.nodes(), pictures));
         (crate::fallback::strip_owned(xml), assets)
     }
 
+    /// The document's pages as its JSON declares them (`pages[n].size`):
+    /// the file's own sizes for a tree read from docling JSON, else the
+    /// page markers' rounded to the two decimals of our output — what
+    /// docling-core computes an item's location against.
+    fn declared_pages(&self) -> Vec<(usize, f64, f64)> {
+        let r2 = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
+        let exact = self.tree.as_ref().map(|t| t.exact_page_sizes.as_slice());
+        self.page_marker_nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::PageInfo {
+                    page_no,
+                    width,
+                    height,
+                } => Some(
+                    exact
+                        .and_then(|sizes| sizes.iter().find(|s| s.0 == *page_no))
+                        .map_or((*page_no, r2(*width), r2(*height)), |s| {
+                            (s.0, s.1[0], s.1[1])
+                        }),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The DocLang the tree's serializer gives (pictures as placeholders),
+    /// when it covers the document's own tree — for `tree_parity.rs`'s
+    /// measurement against docling-core on paged documents.
+    #[doc(hidden)]
+    pub fn doclang_from_tree(&self) -> Option<String> {
+        let tree = self.tree_with_table_edits()?;
+        let (xml, _) = crate::doclang_tree::export(
+            &tree,
+            &self.declared_pages(),
+            crate::doclang::Pictures::Placeholder,
+        )?;
+        Some(crate::fallback::strip_owned(xml))
+    }
+
     /// The DocLang the flat nodes' own writer gives, pictures as
     /// placeholders — what a document without a tree exported before its
     /// DocLang came from [`Self::derived_tree`], and still what a paged one
-    /// (a PDF) exports. For `tree_parity.rs`, which holds the two together.
+    /// with something the tree's serializer declines exports. For
+    /// `tree_parity.rs`, which holds the two together.
     #[doc(hidden)]
     pub fn doclang_from_nodes(&self) -> String {
         let xml = crate::doclang::render(self.nodes(), crate::doclang::Pictures::Placeholder).0;
         crate::fallback::strip_owned(xml)
     }
 
-    /// The item tree of a document whose backend built none (#1448): the
-    /// tree its own JSON reads into ([`crate::tree_json`]), with every layer
-    /// and a paragraph's runs as items — docling's structure as the JSON
-    /// export derives it from the flat nodes.
+    /// The document as docling's item tree — **the typed model of a
+    /// converted document** (#1454): its items in creation order, each with
+    /// its parent, children, layer, provenance and payload
+    /// ([`crate::tree::ItemTree`]), whatever backend read it.
     ///
-    /// **Not what any export reads yet.** The DocLang of this tree is
-    /// docling-core's `export_to_doclang()` of that JSON to the byte, on
-    /// every fixture — and still the poorer document: the flat JSON bakes
-    /// Markdown into a list item's, a table cell's and a linked heading's
-    /// text (`**Phase 1** …`, `[The Go Blog](https://…)`), where the nodes'
-    /// own DocLang writes `<bold>` and `<href>`. Until the JSON says what
-    /// the nodes say, the nodes are the better source;
-    /// `tree_parity.rs`'s `doclang_parity.tsv` lists the fixtures where the
-    /// two differ and is the distance left.
+    /// A backend that builds a tree hands back its own (with the cell texts
+    /// edited through [`Self::tables_mut`] written in, see
+    /// [`Self::tree_with_table_edits`]). For any other — the page pipeline,
+    /// the sheets, the legacy formats — it is the tree of the document's own
+    /// JSON export ([`crate::tree_json::tree_from_json`]), so that the two
+    /// always agree: the JSON of this tree *is* [`Self::export_to_json`],
+    /// item for item. Borrowed in the first case, built on each call in the
+    /// second (a JSON export and a read of it) — keep the result if you
+    /// walk it more than once.
     ///
-    /// `None` when the document has a tree of its own, when it carries page
-    /// provenance (a PDF: outside the DocLang port), when a track holds its
-    /// recording (the JSON has the reference alone), or when its JSON holds
-    /// something the tree does not (the reader is strict).
+    /// `None` only when the export holds something the tree has no place
+    /// for, which the reader refuses rather than drop; `tree_parity.rs`
+    /// holds every fixture to having one.
+    pub fn item_tree(&self) -> Option<std::borrow::Cow<'_, crate::tree::ItemTree>> {
+        if let Some(tree) = self.tree_with_table_edits() {
+            return Some(tree);
+        }
+        let json = self.export_to_json_value();
+        crate::tree_json::tree_from_json(&json)
+            .ok()
+            .map(|built| std::borrow::Cow::Owned(built.tree))
+    }
+
+    /// The item tree of a document whose backend built none, for the DocLang
+    /// export (#1448, #1454) — docling's structure as the flat nodes
+    /// describe it, serialized by docling-core's port (`doclang_tree.rs`).
+    ///
+    /// - A document **with pages** (the page pipeline's PDFs and images, a
+    ///   sheet with boxed items): the tree of its JSON export
+    ///   ([`Self::item_tree`]) — the items with their provenance on the
+    ///   declared pages. Its DocLang is then docling-core's
+    ///   `export_to_doclang()` of that JSON; no Markdown is read out of a
+    ///   page's text, where a `*` is a character.
+    /// - A document **without pages**: the tree of the JSON written with
+    ///   every layer and a node's Markdown runs as items
+    ///   (`json::to_json_every_layer`), so that the tree says what the
+    ///   nodes' own DocLang writer printed (`<bold>`, `<href>`).
+    ///
+    /// `None` — the nodes' writer then serializes — when the document has
+    /// a tree of its own; when a track holds its recording (the JSON has
+    /// the reference alone, and the archive stores the recording); when it
+    /// has a page break or an item located on the page grid but declares
+    /// no page (a legacy deck, a sheet's table: the JSON has no place for
+    /// either); or when its JSON holds something the tree does not.
+    ///
+    /// The pictures travel as the JSON's `data:` URIs and are decoded
+    /// again: the price of one more export, paid by DocLang alone.
     #[doc(hidden)]
     pub fn derived_tree(&self) -> Option<crate::tree::ItemTree> {
         if self.tree.is_some() {
             return None;
         }
-        // Pages (a box, a page marker, a page break) and a track's held
-        // recording are the nodes' alone, wherever they sit.
-        fn outside(n: &Node) -> bool {
+        // A track's held recording is the nodes' alone, wherever it sits.
+        fn holds_media(n: &Node) -> bool {
             match n {
-                Node::Prov { .. }
-                | Node::Located { .. }
-                | Node::PageInfo { .. }
-                | Node::PageBreak
-                | Node::ProvContinuation { .. }
-                | Node::PageFurniture { .. } => true,
-                // A box on the item itself, in the 0–511 grid of a page the
-                // JSON does not declare.
-                Node::Table(t) => t.location.is_some() || t.caption_location.is_some(),
-                Node::ListItem { location, .. }
-                | Node::Formula { location, .. }
-                | Node::Chart { location, .. } => location.is_some(),
-                Node::Picture {
-                    caption_location, ..
-                } => caption_location.is_some(),
                 Node::TrackItem {
                     audio,
                     video,
@@ -2733,19 +2869,56 @@ impl DoclingDocument {
                         .into_iter()
                         .flatten()
                         .any(|m| m.data.is_some())
-                        || children.iter().any(outside)
+                        || children.iter().any(holds_media)
                 }
                 Node::Group { children, .. } | Node::PictureChildren(children) => {
-                    children.iter().any(outside)
+                    children.iter().any(holds_media)
                 }
                 Node::Furniture { inner, .. }
                 | Node::Commented { inner, .. }
                 | Node::Track { inner, .. }
-                | Node::ScriptText { inner, .. } => outside(inner),
+                | Node::Prov { inner, .. }
+                | Node::Located { inner, .. }
+                | Node::ScriptText { inner, .. } => holds_media(inner),
                 _ => false,
             }
         }
-        if self.nodes().iter().any(outside) {
+        // A place on a page: a box, a page break, a located item.
+        fn placed(n: &Node) -> bool {
+            match n {
+                Node::Prov { .. }
+                | Node::Located { .. }
+                | Node::PageBreak
+                | Node::ProvContinuation { .. }
+                | Node::PageFurniture { .. } => true,
+                Node::Table(t) => t.location.is_some() || t.caption_location.is_some(),
+                Node::ListItem { location, .. }
+                | Node::Formula { location, .. }
+                | Node::Chart { location, .. } => location.is_some(),
+                Node::Picture {
+                    caption_location, ..
+                } => caption_location.is_some(),
+                Node::TrackItem { children, .. }
+                | Node::Group { children, .. }
+                | Node::PictureChildren(children) => children.iter().any(placed),
+                Node::Furniture { inner, .. }
+                | Node::Commented { inner, .. }
+                | Node::Track { inner, .. }
+                | Node::ScriptText { inner, .. } => placed(inner),
+                _ => false,
+            }
+        }
+        let nodes = self.nodes();
+        if nodes.iter().any(holds_media) {
+            return None;
+        }
+        let pages = nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }));
+        if pages {
+            // The export's own tree: its items on its declared pages.
+            let json = self.export_to_json_value();
+            return crate::tree_json::tree_from_json(&json).ok().map(|b| b.tree);
+        }
+        if nodes.iter().any(placed) {
             return None;
         }
         // Page furniture included: the flat JSON export leaves it out, a

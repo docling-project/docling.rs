@@ -3,9 +3,9 @@
   "version": "1.12.0",
   "name": "min_caption_and_heading_inline",
   "origin": {
-    "mimetype": "text/plain",
-    "binary_hash": 18184813201974854667,
-    "filename": "min_caption_and_heading_inline"
+    "mimetype": "text/html",
+    "binary_hash": 123456789,
+    "filename": "min_caption_and_heading_inline.json"
   },
   "furniture": {
     "self_ref": "#/furniture",

@@ -410,16 +410,36 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   that looks ahead across nodes in a new way needs that rule taught;
   `tree_parity.rs::an_export_from_owed_nodes_is_the_export_from_the_list`
   holds every writer to the list at one node a piece.
+  The **public model is the tree** (#1454): `DoclingDocument::item_tree()`
+  is the backend's tree or the tree of the document's own JSON export
+  (`tree_parity.rs` holds every model-free fixture to having one whose
+  JSON is the export). The node API (`Node`, `nodes()`, `push`,
+  `MarkdownStreamer`, …) is `#[doc(hidden)]` — internal, between the tree
+  walk and the Markdown-family writers — so a new public item must not
+  mention `Node` in its signature or its docs (`cargo doc --no-deps -p
+  docling-core -p docling -p docling-pdf`, then grep the pages). A plugin
+  backend builds an `ItemTree` (`add_title`, `add_paragraph`, …) and sets
+  `doc.tree`; `convert` lowers it (`lower::lower_tree`, `Backend` flavor)
+  when the backend left no nodes.
   A document **without** a tree gets one for DocLang (#1448):
   `DoclingDocument::derived_tree` reads the nodes into the tree docling
   would have (`json.rs`'s derive mode, `Builder::every_layer`: all layers,
   Markdown runs as items, rich cells) and `doclang_tree.rs` serializes it —
-  docling-core's `export_to_doclang()` of that JSON to the byte. Paged
-  documents (PDF, boxed sheet items, page breaks) and tracks holding media
-  keep the nodes' writer (`doclang.rs`). The *exported* JSON is that
+  docling-core's `export_to_doclang()` of that JSON to the byte. A paged
+  document (PDF, image, boxed sheet) derives the tree of its *export*
+  JSON instead (no Markdown read out of page text), and `doclang_tree.rs`
+  writes its provenance (#1454: location tokens, page breaks per declared
+  page, threads for a paragraph / list / table over several boxes,
+  footnotes placed by layout) — measure a change there with
+  `PAGED_DUMP=<dir> cargo test -p docling --lib paged_json_doclang --
+  --ignored` and docling-core's export of the same JSON; the small
+  fixtures in `tests/data/doclang/paged/` (built by
+  `scripts/conformance/gen_doclang_paged_fixtures.py`) hold it in CI.
+  The nodes' writer (`doclang.rs`) keeps a track holding media, page
+  breaks or located items without declared pages, form field regions. The *exported* JSON is that
   structure too for the flat formats docling has no backend for
   (`DoclingDocument::item_structure`, set per format by
-  `converter.rs::structured_in_json`: `.doc`, RTF, feeds, HWP, …) and the
+  `converter.rs::structured_in_json`: `.doc`, RTF, feeds, e-mail, HWP, …) and the
   flat one for CSV / XLSX / the page pipeline, where it is held to
   docling's; `tests/data/doclang_parity.tsv` is the
   ratchet between the two DocLang writers (`DOCLING_RS_REGEN=1`,

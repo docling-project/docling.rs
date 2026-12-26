@@ -139,6 +139,7 @@ pub fn convert_audio_with_options(
 /// ASR and video pipelines add every timed item to one `TrackItem`, made
 /// with the first of them (docling-core#940, schema 1.12). Without a timed
 /// item (a silent file) there is no track, and the nodes stay as they are.
+#[doc(hidden)]
 pub fn track_nodes(nodes: Vec<Node>) -> Vec<Node> {
     if nodes.iter().any(|n| matches!(n, Node::Track { .. })) {
         vec![Node::TrackItem {
@@ -163,6 +164,7 @@ const ZERO_DURATION_SEGMENT_EPS: f64 = 0.001;
 /// the item's `source` and `--to vtt` turns into a cue. As docling's ASR
 /// pipeline does, a blank segment gets no track (no cue) and a zero-duration
 /// one ends [`ZERO_DURATION_SEGMENT_EPS`] after its start.
+#[doc(hidden)]
 pub fn segment_node(seg: &Segment) -> Node {
     let paragraph = Node::Paragraph {
         text: format!(

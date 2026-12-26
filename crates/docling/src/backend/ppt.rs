@@ -652,9 +652,8 @@ enum ShapeItem {
         anchor: Option<Anchor>,
         text: ShapeText,
     },
-    Table {
-        table: Table,
-    },
+    /// Boxed: a table is several times the size of a text shape.
+    Table { table: Box<Table> },
 }
 
 /// Extract a slide's drawing items: find the OfficeArtDgContainer, walk its
@@ -772,7 +771,9 @@ fn group_items(group_body: &[u8], out: &mut Vec<ShapeItem>, depth: usize) {
         }
     }
     if let Some(table) = grid_table(&cells) {
-        out.push(ShapeItem::Table { table });
+        out.push(ShapeItem::Table {
+            table: Box::new(table),
+        });
     } else {
         out.extend(by_position(children));
     }
@@ -951,6 +952,7 @@ fn grid_table(cells: &[(Anchor, ShapeText)]) -> Option<Table> {
         }
     });
     Some(Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -1024,7 +1026,7 @@ fn assemble_slide(
     let mut nodes = Vec::new();
     for item in shapes {
         match item {
-            ShapeItem::Table { table } => nodes.push(Node::Table(table)),
+            ShapeItem::Table { table } => nodes.push(Node::Table(*table)),
             ShapeItem::Text { text, .. } => {
                 let (is_title, text_type, content, styles, autonums) = match text.outline_ref {
                     Some(ix) => match blocks.get_mut(ix as usize) {

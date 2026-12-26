@@ -152,3 +152,43 @@ fn ballot_box_glyphs_set_checkbox_state_and_leave_the_label() {
         "{md}"
     );
 }
+
+/// #1454: a page-pipeline document has an item tree too
+/// (`DoclingDocument::item_tree`) — the tree its JSON export reads into —
+/// and that tree writes the export back, boxes included: the items' boxes
+/// (two decimals, which no `f32` holds) and the table cells', clamped to
+/// the page. The sample has a table, a picture with children and a
+/// checkbox list on two pages.
+#[cfg(feature = "pdf")]
+#[test]
+fn a_pdf_document_has_an_item_tree_whose_json_is_its_json() {
+    if !layout_ready() {
+        eprintln!("skipping: the layout model is not present");
+        return;
+    }
+    let path = repo_root().join("crates/docling/tests/fixtures/prov/issue609_sample.pdf");
+    let doc = DocumentConverter::new()
+        .no_ocr(true)
+        .convert(SourceDocument::from_file(&path).expect("fixture"))
+        .expect("conversion")
+        .document;
+    assert!(
+        doc.tree.is_none(),
+        "the page pipeline builds no tree of its own"
+    );
+    let json = doc.export_to_json_value();
+    let tree = doc.item_tree().expect("an item tree");
+    assert!(
+        tree.items.iter().any(|i| i.prov.is_some()),
+        "the items keep their provenance"
+    );
+    let tables = tree
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, docling_core::tree::TreeKind::Table { .. }))
+        .count();
+    assert_eq!(tables, json["tables"].as_array().map_or(0, Vec::len));
+    let mut twin = doc.clone();
+    twin.tree = Some(tree.into_owned());
+    assert_eq!(twin.export_to_json_value(), json);
+}

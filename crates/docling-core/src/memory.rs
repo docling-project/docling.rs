@@ -62,7 +62,7 @@ pub fn pin_mmap_threshold() {
 /// scope (`let _trim = TrimOnDrop;`), the trim runs however the scope ends —
 /// return, early `?`, panic unwinding — after the buffers declared in it are
 /// gone. The bindings put one at every entry point that converts (#871:
-/// Node's `Pipeline.convertAsync` path had no trim, and RSS between
+/// the Node.js `Pipeline.convertAsync` path had no trim, and RSS between
 /// documents climbed 950 → 1,566 MiB over five PDFs).
 #[must_use = "bind it for the scope (`let _trim = TrimOnDrop;`); `let _ =` drops it at once"]
 pub struct TrimOnDrop;

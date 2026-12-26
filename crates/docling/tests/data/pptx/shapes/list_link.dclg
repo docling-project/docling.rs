@@ -1,18 +1,22 @@
 <doclang version="0.10">
   <list>
     <ldiv/>
-    <href uri="https://example.com/points"/>
-    <location value="26"/>
-    <location value="119"/>
-    <location value="486"/>
-    <location value="457"/>
-    First point
+    <text>
+      <href uri="https://example.com/points"/>
+      <location value="26"/>
+      <location value="119"/>
+      <location value="486"/>
+      <location value="457"/>
+      First point
+    </text>
     <ldiv/>
-    <href uri="https://example.com/points"/>
-    <location value="26"/>
-    <location value="119"/>
-    <location value="486"/>
-    <location value="457"/>
-    Second point
+    <text>
+      <href uri="https://example.com/points"/>
+      <location value="26"/>
+      <location value="119"/>
+      <location value="486"/>
+      <location value="457"/>
+      Second point
+    </text>
   </list>
 </doclang>

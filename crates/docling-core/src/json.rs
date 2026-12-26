@@ -152,21 +152,22 @@ fn clamp_boxes_to_pages(b: &mut Builder) {
     if b.pages.is_empty() {
         return;
     }
+    let exact = b.exact_boxes;
     // A map, not a scan per box: that was items × pages on long documents.
     let sizes = page_sizes(&b.pages);
     for item in &mut b.texts {
         match item {
-            Item::Text(t) => t.prov.clamp(&sizes),
+            Item::Text(t) => t.prov.clamp(&sizes, exact),
             Item::Json(v) => {
-                clamp_item(v, &sizes);
+                clamp_item(v, &sizes, exact);
             }
         }
     }
     for item in b.pictures.iter_mut().chain(b.key_value_items.iter_mut()) {
-        clamp_item(item, &sizes);
+        clamp_item(item, &sizes, exact);
     }
     for t in &mut b.tables {
-        if let Some(size) = clamp_item(&mut t.item, &sizes) {
+        if let Some(size) = clamp_item(&mut t.item, &sizes, exact) {
             t.data.clamp(size);
         }
     }
@@ -174,7 +175,7 @@ fn clamp_boxes_to_pages(b: &mut Builder) {
 
 /// Clamp `item`'s `prov` boxes; returns the size of the page when the item
 /// sits on exactly one known page — a table's cells are clamped to it.
-fn clamp_item(item: &mut Value, sizes: &PageSizes) -> Option<(f64, f64)> {
+fn clamp_item(item: &mut Value, sizes: &PageSizes, exact: bool) -> Option<(f64, f64)> {
     let size = |page_no: &Value| -> Option<(f64, f64)> {
         let n = page_no.as_u64()? as usize;
         sizes.get(&n).copied()
@@ -182,7 +183,7 @@ fn clamp_item(item: &mut Value, sizes: &PageSizes) -> Option<(f64, f64)> {
     let clamp_bbox = |bbox: &mut Value, (w, h): (f64, f64)| {
         for (key, hi) in [("l", w), ("r", w), ("t", h), ("b", h)] {
             if let Some(v) = bbox.get(key).and_then(Value::as_f64) {
-                bbox[key] = json!(round2(v.clamp(0.0, hi.max(0.0))));
+                bbox[key] = json!(clamped(v, hi, exact));
             }
         }
     };
@@ -322,6 +323,7 @@ fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -
     // flat nodes are for the other serializers.
     let body = match &doc.tree {
         Some(tree) => {
+            b.exact_boxes = tree.exact_boxes;
             // The page map still comes from the flat stream's markers (a
             // PPTX slide's EMU size): the tree holds items, not pages.
             // Read without lowering nodes still owed to the tree (#1426).
@@ -373,10 +375,19 @@ fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -
         .iter()
         .map(|(n, w, h)| {
             let r2 = |v: f64| (v * 100.0).round() / 100.0;
+            // A tree read from docling JSON has the file's own sizes: the
+            // document's `f32` cannot say whether `841.89` or the `f32`
+            // nearest to it was written.
+            let exact = doc
+                .tree
+                .as_ref()
+                .and_then(|t| t.exact_page_sizes.iter().find(|p| p.0 == *n))
+                .map(|p| p.1);
+            let [width, height] = exact.unwrap_or([r2(*w), r2(*h)]);
             // docling-core's `PageItem` field order: size, image, page_no
             // (#520 — the image only when page images were generated).
             let mut page = serde_json::Map::new();
-            page.insert("size".into(), json!({ "width": r2(*w), "height": r2(*h) }));
+            page.insert("size".into(), json!({ "width": width, "height": height }));
             if let Some(img) = doc.page_images.get(n) {
                 page.insert("image".into(), image_ref_json(img));
             }
@@ -394,11 +405,26 @@ fn build_parts_with(doc: &DoclingDocument, note_keys: bool, every_layer: bool) -
         metadata: (doc.metadata_output.in_json() || note_keys)
             .then(|| doc.metadata.to_json())
             .filter(|m| m.as_object().is_some_and(|o| !o.is_empty())),
-        origin: json!({
-            "mimetype": "text/plain",
-            "binary_hash": fnv1a(&doc.name),
-            "filename": doc.name,
-        }),
+        origin: match &doc.origin {
+            // The input's own origin (a docling JSON file's), `uri` only
+            // when it had one — docling leaves a `None` out.
+            Some(origin) => {
+                let mut o = json!({
+                    "mimetype": origin.mimetype,
+                    "binary_hash": origin.binary_hash,
+                    "filename": origin.filename,
+                });
+                if let Some(uri) = &origin.uri {
+                    o["uri"] = json!(uri);
+                }
+                o
+            }
+            None => json!({
+                "mimetype": "text/plain",
+                "binary_hash": fnv1a(&doc.name),
+                "filename": doc.name,
+            }),
+        },
         furniture: json!({
             "self_ref": "#/furniture",
             "children": [],
@@ -865,6 +891,9 @@ enum GridSlot {
 /// it, so a table costs its cells rather than a map per cell and per slot.
 /// Shared by table items and a chart picture's `meta.tabular_chart.chart_data`.
 pub(crate) struct TableData {
+    /// The cell boxes are the file's own ([`Table::exact_cell_boxes`]): the
+    /// page clamp rounds only one it moved.
+    exact: bool,
     cells: Vec<GridCell>,
     num_rows: usize,
     num_cols: usize,
@@ -1040,12 +1069,13 @@ impl TableData {
     /// docling's page clamp ([`clamp_boxes_to_pages`]) on every cell box —
     /// once per cell: the grid's copies are the same cells.
     fn clamp(&mut self, (w, h): (f64, f64)) {
+        let exact = self.exact;
         for bbox in self.cells.iter_mut().filter_map(|c| c.bbox.as_mut()) {
             for (v, hi) in bbox.iter_mut().zip([w, h, w, h]) {
                 // A non-finite coordinate is `null` in the JSON, which the
                 // clamp leaves alone.
                 if v.is_finite() {
-                    *v = round2(v.clamp(0.0, hi.max(0.0)));
+                    *v = clamped(*v, hi, exact);
                 }
             }
         }
@@ -1272,8 +1302,12 @@ fn table_data_with(t: &Table, raw: bool) -> TableData {
         // A position no cell covers is docling's empty filler cell.
         grid = vec![GridSlot::Filler; num_rows * num_cols];
         cells.reserve(first_class.len());
-        for c in first_class {
+        for (n, c) in first_class.iter().enumerate() {
             let idx = cells.len();
+            let exact_box = t
+                .exact_cell_boxes
+                .as_ref()
+                .and_then(|boxes| boxes.get(n).copied().flatten());
             cells.push(GridCell {
                 row_span: c.row_span,
                 col_span: c.col_span,
@@ -1285,7 +1319,7 @@ fn table_data_with(t: &Table, raw: bool) -> TableData {
                 column_header: c.column_header,
                 row_header: c.row_header,
                 row_section: c.row_section,
-                bbox: c.bbox.map(widen),
+                bbox: exact_box.or(c.bbox.map(widen)),
                 cell_ref: None,
             });
             for r in c.start_row..(c.start_row + c.row_span).min(num_rows) {
@@ -1364,6 +1398,7 @@ fn table_data_with(t: &Table, raw: bool) -> TableData {
         }
     }
     TableData {
+        exact: t.exact_cell_boxes.is_some(),
         cells,
         num_rows,
         num_cols,
@@ -1423,14 +1458,14 @@ impl ProvSlot {
     }
 
     /// docling's page clamp ([`clamp_boxes_to_pages`]) on the typed box.
-    fn clamp(&mut self, sizes: &PageSizes) {
+    fn clamp(&mut self, sizes: &PageSizes, exact: bool) {
         if let ProvSlot::One { page_no, bbox, .. } = self {
             if let Some(&(w, h)) = sizes.get(page_no) {
                 for (v, hi) in bbox.iter_mut().zip([w, h, w, h]) {
                     // A non-finite coordinate is `null` in the JSON, which the
                     // clamp leaves alone.
                     if v.is_finite() {
-                        *v = round2(v.clamp(0.0, hi.max(0.0)));
+                        *v = clamped(*v, hi, exact);
                     }
                 }
             }
@@ -1620,6 +1655,19 @@ impl serde::Serialize for Child {
     }
 }
 
+/// A coordinate clamped to `[0, hi]` — docling-core's page clamp — and
+/// rounded to our two decimals; with `exact` (a box read from docling JSON,
+/// which docling writes unrounded) only a coordinate the clamp moved is
+/// rounded, so a file's own digits come back.
+fn clamped(v: f64, hi: f64, exact: bool) -> f64 {
+    let c = v.clamp(0.0, hi.max(0.0));
+    if exact && c == v {
+        v
+    } else {
+        round2(c)
+    }
+}
+
 pub(crate) fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -1634,6 +1682,11 @@ struct Builder {
     inline_run_items: bool,
     /// [`DoclingDocument::layer_items`].
     layer_items: bool,
+    /// The item tree's boxes are written as they are
+    /// ([`ItemTree::exact_boxes`](crate::tree::ItemTree::exact_boxes)): no
+    /// rounding to our two decimals, and the page clamp rounds only a box it
+    /// moved.
+    exact_boxes: bool,
     /// Write the furniture-layer [`Node::Furniture`] items too, each on its
     /// layer — for a tree derived from the nodes ([`to_json_every_layer`]).
     /// The export proper keeps page furniture out of a flat document's
@@ -1747,6 +1800,9 @@ impl Builder {
     /// covers the caption text where the chart's is `[0, 0]`).
     fn prov_slot(&self, char_len: usize, span_over_text: bool) -> ProvSlot {
         let r2 = round2;
+        // A tree read from docling JSON keeps the file's digits.
+        let exact = self.exact_boxes;
+        let keep = move |v: f64| if exact { v } else { round2(v) };
         if let Some(ExactProv {
             page_no,
             bbox: [l, t, r, b],
@@ -1761,7 +1817,7 @@ impl Builder {
             };
             return ProvSlot::One {
                 page_no,
-                bbox: [r2(l), r2(t), r2(r), r2(b)],
+                bbox: [keep(l), keep(t), keep(r), keep(b)],
                 bottom_left,
                 charspan,
             };
@@ -2316,6 +2372,13 @@ impl Builder {
                         }
                         meta = Some(Value::Object(merged));
                     }
+                    // A classified picture (the enrichment's predictions,
+                    // [`TreeItem::classes`]) is written as the flat path
+                    // writes one: every prediction, and the annotation that
+                    // mirrors them, ahead of the description's.
+                    if !item.classes.is_empty() {
+                        meta = picture_meta(Some(&item.classes), description.as_ref());
+                    }
                     // The source of a picture no engine rendered (a LaTeX
                     // `tikzpicture`): `PictureMeta.code`.
                     if let Some((text, language)) = &item.code_meta {
@@ -2396,8 +2459,9 @@ impl Builder {
                     .and_then(|v| v.get_mut("prov"))
                     .and_then(Value::as_array_mut)
                 {
+                    let exact = tree.exact_boxes;
                     for p in &item.more_prov {
-                        let r2 = round2;
+                        let r2 = move |v: f64| if exact { v } else { round2(v) };
                         let [l, t, r, b] = p.bbox;
                         let slot = ProvSlot::One {
                             page_no: p.page_no,
@@ -4370,6 +4434,7 @@ mod tests {
             vec!["a".to_string(), "b".into(), "c".into()],
         ];
         doc.push(Node::Table(crate::Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,
@@ -4862,6 +4927,7 @@ mod tests {
             layer: None,
         });
         doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["A".into(), "B".into()]],

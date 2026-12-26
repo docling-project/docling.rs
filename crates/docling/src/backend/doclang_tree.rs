@@ -2270,6 +2270,7 @@ fn is_simple_virtual_text(nodes: &[XmlNode]) -> bool {
 
 fn empty_table() -> Table {
     Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows: Vec::new(),
@@ -2299,6 +2300,7 @@ pub(super) fn table_from_cells(cells: Vec<TableCell>, num_rows: usize, num_cols:
         }
     }
     Table {
+        exact_cell_boxes: None,
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,

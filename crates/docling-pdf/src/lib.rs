@@ -23,6 +23,7 @@ mod adobe_glyph_list;
 // Reading-order assembly. Public under `ocr-prep` so the browser pipeline can
 // reuse the geometric table reconstruction and its reliability gate (#157).
 #[cfg(feature = "ocr-prep")]
+#[doc(hidden)]
 pub mod assemble;
 #[cfg(not(feature = "ocr-prep"))]
 mod assemble;
@@ -4587,6 +4588,10 @@ impl Pipeline {
     /// `emit` runs on the calling thread (never a worker), so it needn't be `Send`
     /// and its backpressure throttles the whole pipeline. Returning `Err` from
     /// `emit` aborts the conversion with that error.
+    ///
+    /// The batches are the writers' internal stream: what a caller wants is
+    /// `DocumentConverter::convert_streaming`, which hands back Markdown.
+    #[doc(hidden)]
     pub fn convert_streaming<F>(
         &mut self,
         bytes: &[u8],
@@ -4606,6 +4611,7 @@ impl Pipeline {
     /// [`document_timeout`](Self::document_timeout) stops the walk, the pages
     /// finished so far are emitted (the tail included) and the outcome is
     /// `TimedOut` — never an error.
+    #[doc(hidden)]
     pub fn convert_streaming_outcome<F>(
         &mut self,
         bytes: &[u8],

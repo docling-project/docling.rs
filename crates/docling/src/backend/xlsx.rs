@@ -1603,6 +1603,7 @@ pub(crate) fn find_tables(
                 });
                 tables.push(FoundTable {
                     table: Table {
+                        exact_cell_boxes: None,
                         footnotes: Vec::new(),
                         footnotes_as_runs: false,
                         rows,

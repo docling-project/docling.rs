@@ -6,7 +6,7 @@
 //!
 //! Like [`crate::html`] and [`crate::latex`] this walks the *JSON* document
 //! model ([`export_to_json_value`](crate::DoclingDocument::export_to_json_value))
-//! rather than the flat [`Node`](crate::Node) stream: the JSON export already
+//! rather than the flat stream the Markdown writer reads: the JSON export already
 //! carries docling's item structure for every backend — the backend-built
 //! item tree where one exists (HTML, DOCX: heading nesting, inline groups of
 //! formatted runs, rich table cells), docling's generic grouping rules
@@ -87,7 +87,7 @@ pub enum HeadingDepth {
     /// docling's convention, the default: `Header 1` is the document title
     /// and a `section_header` of level *n* is `Header (n+1)` (capped at 6),
     /// the depth docling's Markdown and HTML serializers give it (`##` for
-    /// level 1). The flat `Node::Heading` round trip relies on it — a
+    /// level 1). The Markdown round trip relies on it — a
     /// level-2 heading is stored as a level-1 `section_header` and comes
     /// back as `Header 2` — as do consumers of docling's JSON, so it is not
     /// changed under them.

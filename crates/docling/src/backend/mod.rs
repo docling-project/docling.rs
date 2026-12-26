@@ -74,7 +74,7 @@ mod keynote_xml;
 mod latex;
 mod latex_walker;
 mod lotus;
-mod lower;
+pub(crate) mod lower;
 pub(crate) mod lwp;
 pub(crate) mod macwp;
 pub(crate) mod markdown;

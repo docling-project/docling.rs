@@ -1,0 +1,44 @@
+<doclang version="0.11">
+  <table>
+    <thread thread_id="1"/>
+    <location value="43"/>
+    <location value="256"/>
+    <location value="469"/>
+    <location value="499"/>
+    <ched/>
+    r0c0
+    <ched/>
+    r0c1
+    <nl/>
+    <fcel/>
+    r1c0
+    <fcel/>
+    r1c1
+    <nl/>
+  </table>
+  <page_break/>
+  <table>
+    <thread thread_id="1"/>
+    <location value="43"/>
+    <location value="26"/>
+    <location value="469"/>
+    <location value="192"/>
+    <fcel/>
+    r2c0
+    <fcel/>
+    r2c1
+    <nl/>
+    <fcel/>
+    r3c0
+    <fcel/>
+    r3c1
+    <nl/>
+  </table>
+  <text>
+    <location value="43"/>
+    <location value="218"/>
+    <location value="469"/>
+    <location value="230"/>
+    After the table.
+  </text>
+</doclang>

@@ -55,10 +55,10 @@ pub use doclang_xml::doclang_apply_reading_rules;
 pub use document::{
     for_each_picture_in, for_each_picture_in_mut, inline_paragraph_node, media_type_of,
     rich_cell_group, ArchiveSource, CaptionParent, ContentLayer, ContentLayers, ContinuationProv,
-    DoclingDocument, FieldItem, GraphCell, GraphLink, HtmlExportOptions, InlineRun, ListItemDclx,
-    ListItemSplit, MarkdownExportOptions, MediaRef, Node, NodeLowering, Notice, NoticeKind,
-    PictureClass, PictureDescription, PictureImage, Script, ScriptRun, ScriptRunProv, Table,
-    TableCell, TableStructure, MEDIA_EXTENSIONS,
+    DoclingDocument, DocumentOrigin, FieldItem, GraphCell, GraphLink, HtmlExportOptions, InlineRun,
+    ListItemDclx, ListItemSplit, MarkdownExportOptions, MediaRef, Node, NodeLowering, Notice,
+    NoticeKind, PictureClass, PictureDescription, PictureImage, Script, ScriptRun, ScriptRunProv,
+    Table, TableCell, TableStructure, MEDIA_EXTENSIONS,
 };
 pub use encryption::EncryptionError;
 pub use fallback::FormattingFallback;

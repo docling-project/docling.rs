@@ -9,6 +9,7 @@
 use docling_core::{DoclingDocument, Node};
 
 /// One assembled page: its nodes and `(anchor, href)` hyperlink pairs.
+#[doc(hidden)]
 pub type AssembledPage = (Vec<Node>, Vec<(String, String)>);
 
 use crate::layout::{label_threshold, Region};

@@ -2710,6 +2710,7 @@ impl Converter {
         let grid = table_grid(&cells, &vec![vec![String::new(); num_cols]; num_rows]);
         Some(ParsedTable {
             table: Table {
+                exact_cell_boxes: None,
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows: grid,
