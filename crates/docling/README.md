@@ -31,7 +31,7 @@ crates do on each other, and upgrade on purpose:
 
 ```toml
 [dependencies]
-docling = "=2.121.0"   # the release you tested
+docling = "=2.x.y"   # the exact release you tested, not "2"
 ```
 
 What keeps those upgrades cheap: the public types that grow with the
