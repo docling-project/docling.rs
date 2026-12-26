@@ -2105,6 +2105,19 @@ docling's pydantic model silently drops), and peer merging. Token counts are
 byte-compatible with `transformers` (HF `tokenizers` with MiniLM's fixed-length
 padding disabled).
 
+**Divergence (line-based splitter probe order):** To avoid quadratic splitting
+on large newline-free triplet tables, `line_chunk_text` /
+`split_by_token_limit_in_range` operate on `&str` slices and use exponential
+galloping from a running byte-length hint followed by a bounded bisect, rather
+than docling's full-remainder tokenization and bisect from `len / 2`. Output is
+identical to docling's bisect for monotone tokenizers and unchanged across the
+committed chunk corpus; for non-monotone WordPiece/BPE tokenizers (where a
+mid-word prefix can count as more tokens than the full word) on a table that
+exceeds `max_tokens`, probing different prefixes can shift a split boundary by
+a word. Every emitted chunk still stays within budget, reassembles losslessly
+(modulo the carried-over `\n` prefix), and breaks at spaces whenever a space
+is available.
+
 On the large-document benchmark (`wiki_duck.html`, 89 hierarchical / 115 hybrid
 groundtruth chunks) **100% / 100% of docling's chunk records were reproduced
 identically** (order-aligned; 89 / 90 and 79 / 116 against the docling
