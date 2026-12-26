@@ -463,7 +463,9 @@ Every conversion knob is one serializable struct, `docling::ConvertOptions`,
 filled the same way by every surface ([`docs/OPTIONS.md`](./docs/OPTIONS.md)).
 The [library guide](./crates/docling/README.md) covers the output formats,
 error handling, chunking, image extraction, streaming, OCR, the PDF switches,
-the remote VLM pipeline and registering your own backends (#680).
+the remote VLM pipeline and registering your own backends (#680). `2.x` is a
+rolling series — a minor release may change the Rust API — so pin an exact
+version (`docling = "=2.x.y"`); the guide says what is held stable.
 
 ## HTTP conversion API — `docling-rs serve`
 

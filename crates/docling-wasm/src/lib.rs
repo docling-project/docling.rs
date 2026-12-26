@@ -86,11 +86,10 @@ fn positional_request(
     Request {
         to: to.map(str::to_owned),
         images: images.map(str::to_owned),
-        convert: ConvertOptions {
-            pages: max_pages.filter(|&n| n > 0).map(|n| format!("1-{n}")),
-            page_break_placeholder: page_break_placeholder.map(str::to_owned),
-            ..ConvertOptions::default()
-        },
+        convert: ConvertOptions::with(|o| {
+            o.pages = max_pages.filter(|&n| n > 0).map(|n| format!("1-{n}"));
+            o.page_break_placeholder = page_break_placeholder.map(str::to_owned);
+        }),
     }
 }
 

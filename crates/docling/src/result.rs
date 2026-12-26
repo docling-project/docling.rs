@@ -125,6 +125,7 @@ impl ErrorItem {
 /// exactly when `status` is [`ConversionStatus::PartialSuccess`] — a spent
 /// document budget, or a VLM page that failed or came back cut off.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConversionResult {
     pub document: DoclingDocument,
     pub status: ConversionStatus,

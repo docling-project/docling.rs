@@ -433,14 +433,13 @@ fn invalid_custom_pattern_is_an_error() {
 #[test]
 fn allow_patterns_and_terms_through_convert_options() {
     use docling::ConvertOptions;
-    let opts = ConvertOptions {
-        redact_pii: Some(true),
-        redact_allow_patterns: Some(r"\+1 \(555\) \d{3}-\d{4}".into()),
-        redact_allow_terms: Some("john.doe@example.com, Angela Merkel".into()),
-        redact_deny_terms: Some("Project Falcon".into()),
-        redact_ner_min_score: Some(0.5),
-        ..Default::default()
-    };
+    let opts = ConvertOptions::with(|o| {
+        o.redact_pii = Some(true);
+        o.redact_allow_patterns = Some(r"\+1 \(555\) \d{3}-\d{4}".into());
+        o.redact_allow_terms = Some("john.doe@example.com, Angela Merkel".into());
+        o.redact_deny_terms = Some("Project Falcon".into());
+        o.redact_ner_min_score = Some(0.5);
+    });
     let r = opts.redaction().unwrap().expect("on");
     assert_eq!(
         r.allow_patterns,
@@ -471,17 +470,15 @@ fn allow_patterns_and_terms_through_convert_options() {
         "{md}"
     );
 
-    let bad = ConvertOptions {
-        redact_pii: Some(true),
-        redact_allow_patterns: Some("(".into()),
-        ..Default::default()
-    };
+    let bad = ConvertOptions::with(|o| {
+        o.redact_pii = Some(true);
+        o.redact_allow_patterns = Some("(".into());
+    });
     let e = bad.validate().unwrap_err().to_string();
     assert!(e.contains("redact_allow_patterns"), "{e}");
-    let score = ConvertOptions {
-        redact_ner_min_score: Some(1.5),
-        ..Default::default()
-    };
+    let score = ConvertOptions::with(|o| {
+        o.redact_ner_min_score = Some(1.5);
+    });
     let e = score.validate().unwrap_err().to_string();
     assert!(e.contains("redact_ner_min_score"), "{e}");
 }

@@ -317,18 +317,16 @@ fn json_round_trip_streaming_and_the_option() {
         .collect();
     assert_eq!(streamed, buffered);
 
-    let bad = ConvertOptions {
-        metadata: Some("yaml".into()),
-        ..Default::default()
-    };
+    let bad = ConvertOptions::with(|o| {
+        o.metadata = Some("yaml".into());
+    });
     assert_eq!(
         bad.validate().unwrap_err().cli_message(),
         "--metadata must be one of none, json, frontmatter; got \"yaml\""
     );
-    let ok = ConvertOptions {
-        metadata: Some("Front-Matter".into()),
-        ..Default::default()
-    };
+    let ok = ConvertOptions::with(|o| {
+        o.metadata = Some("Front-Matter".into());
+    });
     assert_eq!(
         ok.metadata_output().unwrap(),
         Some(MetadataOutput::Frontmatter)

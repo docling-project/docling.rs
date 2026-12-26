@@ -1393,11 +1393,10 @@ mod tests {
             uri: "pdf/sources/2206.01062.pdf".into(),
             to: "json".into(),
             images: ImageMode::Placeholder,
-            options: ConvertOptions {
-                text_layer_only: Some(docling::TextLayerOnly::On),
-                pages: pages.map(str::to_string),
-                ..Default::default()
-            },
+            options: ConvertOptions::with(|o| {
+                o.text_layer_only = Some(docling::TextLayerOnly::On);
+                o.pages = pages.map(str::to_string);
+            }),
         };
         for pages in [Some("2-3"), None, Some("1-1"), None] {
             let cold = convert(&state(&fixtures(), false), &request(pages)).unwrap();

@@ -119,6 +119,7 @@ fn derive_cells_in(nodes: &mut [Node]) {
 /// is an implementation detail (hidden from these docs, #1454) and may
 /// change without notice.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DoclingDocument {
     /// Logical document name (usually the input file stem).
     pub name: String,
@@ -128,7 +129,9 @@ pub struct DoclingDocument {
     /// (#1426, [`Self::defer_nodes`]): the JSON, HTML, Pandoc and DocLang
     /// exports read the tree and never ask. The field is public only so
     /// that `DoclingDocument { name, ..DoclingDocument::new(n) }` keeps
-    /// working outside this module; its type is opaque.
+    /// working in this crate's other modules; its type is opaque. (Another
+    /// crate starts from [`Self::new`] and assigns: the struct is
+    /// `#[non_exhaustive]`, #1437.)
     #[doc(hidden)]
     pub node_store: NodeStore,
     /// Default Markdown export mode for [`Self::export_to_markdown`]. `false`
@@ -427,6 +430,7 @@ impl Notice {
 /// A single piece of document content.
 #[derive(Debug, Clone, PartialEq)]
 #[doc(hidden)]
+#[non_exhaustive]
 pub enum Node {
     /// A heading. `level` is 1-6.
     Heading { level: u8, text: String },

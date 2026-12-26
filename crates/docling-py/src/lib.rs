@@ -794,99 +794,98 @@ impl PyDocumentConverter {
         // the CLI, docling-serve and the Node bindings. Markdown flavour
         // (`strict`) and the page-break text are chosen at export time on
         // this surface, so they stay unset.
-        let opts = docling::ConvertOptions {
-            fetch_images: Some(fetch_images),
-            image_sources,
-            image_hosts,
-            max_image_bytes,
-            max_images,
-            max_image_total_mb,
-            min_image_bytes,
-            list_attachments: Some(list_attachments),
-            parse_calendar_invitations: Some(parse_calendar_invitations),
-            skip_empty_cells: Some(skip_empty_cells),
-            compact_tables: Some(compact_tables),
-            picture_alt_text: Some(picture_alt_text),
-            ebcdic_layout,
-            encoding,
-            ipynb_outputs,
-            mediawiki_references,
-            mediawiki_preserve_bold,
-            mediawiki_preserve_italic,
-            metadata,
-            track_changes,
-            extract_diagrams,
-            render_drawings,
-            use_outline_level_for_headings: Some(use_outline_level_for_headings),
-            use_web_browser: Some(use_web_browser),
-            xbrl_taxonomy: xbrl_taxonomy.map(|p| p.to_string_lossy().into_owned()),
-            asr_model,
-            asr_lang,
-            video_frames,
-            video_scene_threshold,
-            video_frame_max_side,
-            video_frame_dedupe,
-            pages: page_range.map(|(first, last)| format!("{first}-{last}")),
-            document_timeout,
-            text_layer_only,
-            no_ocr: Some(!do_ocr),
-            password: password.clone(),
-            force_full_page_ocr: Some(force_full_page_ocr),
-            force_ocr_pages,
-            replace_broken_text_layer: Some(replace_broken_text_layer),
-            no_table_former: Some(!do_table_structure),
-            geometric_tables: Some(geometric_tables),
-            keep_table_regions: Some(keep_table_regions),
-            no_text_panels: Some(no_text_panels),
-            heading_hierarchy: Some(heading_hierarchy),
-            script_positions: Some(script_positions),
-            ocr_engine,
-            ocr_lang,
-            ocr_mode,
-            ocr_scale,
-            pdf_word_gap,
-            pdf_keep_typography,
-            pdf_report_repairs,
-            fail_on_empty_pages,
-            ocr_textline_orientation,
-            images_scale,
-            page_images: Some(generate_page_images),
-            use_embedded_picture_images: Some(use_embedded_picture_images),
-            do_picture_classification: Some(do_picture_classification),
-            do_code_enrichment: Some(do_code_enrichment),
-            do_formula_enrichment: Some(do_formula_enrichment),
-            do_picture_ocr: Some(do_picture_ocr),
-            picture_ocr_classes,
-            picture_ocr_min_side,
-            picture_ocr_scale,
-            keep_picture_images: Some(keep_picture_images),
-            convert_media: Some(do_media_conversion),
-            keep_media: Some(keep_media),
-            keep_source: Some(keep_source),
-            do_picture_description: Some(do_picture_description),
-            picture_description_endpoint,
-            picture_description_model,
-            picture_description_api_key,
-            picture_description_prompt,
-            picture_description_mode,
-            picture_description_concurrency,
-            redact_pii: Some(redact_pii),
-            redact_mode,
-            redact_kinds,
-            redact_pattern,
-            redact_images,
-            redact_allow_terms,
-            redact_deny_terms,
-            redact_allow_patterns,
-            redact_ner_min_score,
-            pipeline,
-            vlm_endpoint,
-            vlm_model,
-            vlm_api_key,
-            vlm_prompt,
-            vlm_max_tokens,
-            ..docling::ConvertOptions::default()
-        };
+        let opts = docling::ConvertOptions::with(|o| {
+            o.fetch_images = Some(fetch_images);
+            o.image_sources = image_sources;
+            o.image_hosts = image_hosts;
+            o.max_image_bytes = max_image_bytes;
+            o.max_images = max_images;
+            o.max_image_total_mb = max_image_total_mb;
+            o.min_image_bytes = min_image_bytes;
+            o.list_attachments = Some(list_attachments);
+            o.parse_calendar_invitations = Some(parse_calendar_invitations);
+            o.skip_empty_cells = Some(skip_empty_cells);
+            o.compact_tables = Some(compact_tables);
+            o.picture_alt_text = Some(picture_alt_text);
+            o.ebcdic_layout = ebcdic_layout;
+            o.encoding = encoding;
+            o.ipynb_outputs = ipynb_outputs;
+            o.mediawiki_references = mediawiki_references;
+            o.mediawiki_preserve_bold = mediawiki_preserve_bold;
+            o.mediawiki_preserve_italic = mediawiki_preserve_italic;
+            o.metadata = metadata;
+            o.track_changes = track_changes;
+            o.extract_diagrams = extract_diagrams;
+            o.render_drawings = render_drawings;
+            o.use_outline_level_for_headings = Some(use_outline_level_for_headings);
+            o.use_web_browser = Some(use_web_browser);
+            o.xbrl_taxonomy = xbrl_taxonomy.map(|p| p.to_string_lossy().into_owned());
+            o.asr_model = asr_model;
+            o.asr_lang = asr_lang;
+            o.video_frames = video_frames;
+            o.video_scene_threshold = video_scene_threshold;
+            o.video_frame_max_side = video_frame_max_side;
+            o.video_frame_dedupe = video_frame_dedupe;
+            o.pages = page_range.map(|(first, last)| format!("{first}-{last}"));
+            o.document_timeout = document_timeout;
+            o.text_layer_only = text_layer_only;
+            o.no_ocr = Some(!do_ocr);
+            o.password = password.clone();
+            o.force_full_page_ocr = Some(force_full_page_ocr);
+            o.force_ocr_pages = force_ocr_pages;
+            o.replace_broken_text_layer = Some(replace_broken_text_layer);
+            o.no_table_former = Some(!do_table_structure);
+            o.geometric_tables = Some(geometric_tables);
+            o.keep_table_regions = Some(keep_table_regions);
+            o.no_text_panels = Some(no_text_panels);
+            o.heading_hierarchy = Some(heading_hierarchy);
+            o.script_positions = Some(script_positions);
+            o.ocr_engine = ocr_engine;
+            o.ocr_lang = ocr_lang;
+            o.ocr_mode = ocr_mode;
+            o.ocr_scale = ocr_scale;
+            o.pdf_word_gap = pdf_word_gap;
+            o.pdf_keep_typography = pdf_keep_typography;
+            o.pdf_report_repairs = pdf_report_repairs;
+            o.fail_on_empty_pages = fail_on_empty_pages;
+            o.ocr_textline_orientation = ocr_textline_orientation;
+            o.images_scale = images_scale;
+            o.page_images = Some(generate_page_images);
+            o.use_embedded_picture_images = Some(use_embedded_picture_images);
+            o.do_picture_classification = Some(do_picture_classification);
+            o.do_code_enrichment = Some(do_code_enrichment);
+            o.do_formula_enrichment = Some(do_formula_enrichment);
+            o.do_picture_ocr = Some(do_picture_ocr);
+            o.picture_ocr_classes = picture_ocr_classes;
+            o.picture_ocr_min_side = picture_ocr_min_side;
+            o.picture_ocr_scale = picture_ocr_scale;
+            o.keep_picture_images = Some(keep_picture_images);
+            o.convert_media = Some(do_media_conversion);
+            o.keep_media = Some(keep_media);
+            o.keep_source = Some(keep_source);
+            o.do_picture_description = Some(do_picture_description);
+            o.picture_description_endpoint = picture_description_endpoint;
+            o.picture_description_model = picture_description_model;
+            o.picture_description_api_key = picture_description_api_key;
+            o.picture_description_prompt = picture_description_prompt;
+            o.picture_description_mode = picture_description_mode;
+            o.picture_description_concurrency = picture_description_concurrency;
+            o.redact_pii = Some(redact_pii);
+            o.redact_mode = redact_mode;
+            o.redact_kinds = redact_kinds;
+            o.redact_pattern = redact_pattern;
+            o.redact_images = redact_images;
+            o.redact_allow_terms = redact_allow_terms;
+            o.redact_deny_terms = redact_deny_terms;
+            o.redact_allow_patterns = redact_allow_patterns;
+            o.redact_ner_min_score = redact_ner_min_score;
+            o.pipeline = pipeline;
+            o.vlm_endpoint = vlm_endpoint;
+            o.vlm_model = vlm_model;
+            o.vlm_api_key = vlm_api_key;
+            o.vlm_prompt = vlm_prompt;
+            o.vlm_max_tokens = vlm_max_tokens;
+        });
         // A rejected option is a `ValueError` at construction, not a
         // mid-conversion failure.
         let value_err = |e: docling::OptionsError| PyValueError::new_err(e.to_string());
