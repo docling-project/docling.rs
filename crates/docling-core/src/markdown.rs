@@ -173,6 +173,24 @@ impl Ctx {
         }
     }
 
+    /// Like [`Self::push_prose`], for list runs whose folded code blocks may
+    /// be indented 4+ columns after a blank line.
+    fn push_list(&self, blocks: &mut Vec<String>, text: String) {
+        if self.plain {
+            blocks.push(text);
+        } else {
+            let neutralized = if self.in_table_cell {
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&text)
+            } else {
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_list(&text)
+            };
+            match neutralized {
+                std::borrow::Cow::Borrowed(_) => blocks.push(text),
+                std::borrow::Cow::Owned(s) => blocks.push(s),
+            }
+        }
+    }
+
     /// docling-core's `_md_line_breaks` for the Markdown export; the plain
     /// export's `PlainTextTextSerializer` keeps the text's own newlines.
     fn breaks(&self, text: &str) -> String {
@@ -1270,7 +1288,7 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
     // A run consisting only of furniture (content-layer-filtered) items yields no
     // lines; pushing an empty block here would surface as a stray blank line.
     if !lines.is_empty() {
-        ctx.push_prose(blocks, lines.join("\n"));
+        ctx.push_list(blocks, lines.join("\n"));
     }
 }
 

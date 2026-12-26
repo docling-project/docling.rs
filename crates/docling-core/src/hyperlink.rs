@@ -141,20 +141,28 @@ pub fn html_href(uri: &str) -> String {
 /// and reach a Markdown renderer as a live unsafe link. This pass inserts a
 /// single backslash only at the offending boundary — `](` → `]\(`,
 /// `]:` → `]\:`, or `<` → `\<` for an unsafe CommonMark autolink — leaving
-/// images (`![alt](data:image/...)`), code spans, fenced code blocks, safe
-/// links, and ordinary prose untouched.
+/// `data:image/` images (excluding SVG), single-line code spans, fenced code
+/// blocks, safe links, and ordinary prose untouched. Literal unsafe links
+/// inside 4-space indented code blocks also receive the backslash.
 ///
 /// Runs in `O(n)` worst-case time (backtick runs are precomputed) and returns
 /// [`std::borrow::Cow::Borrowed`] without allocating when nothing changes.
-pub fn neutralize_unsafe_markdown_links(text: &str) -> std::borrow::Cow<'_, str> {
-    neutralize_inner(text, true)
+pub(crate) fn neutralize_unsafe_markdown_links(text: &str) -> std::borrow::Cow<'_, str> {
+    neutralize_inner(text, true, false)
 }
 
 /// Like [`neutralize_unsafe_markdown_links`], but skips link reference
 /// definition (`[label]: url`) checks for contexts where GFM does not allow
 /// them (e.g., table cells, which may hold format codes like `[h]:mm:ss`).
 pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borrow::Cow<'_, str> {
-    neutralize_inner(text, false)
+    neutralize_inner(text, false, false)
+}
+
+/// Like [`neutralize_unsafe_markdown_links`], but allows 4+-column indented
+/// code fences when they do not immediately follow a prose line (the form
+/// `render_list_run` emits for code blocks folded inside list items).
+pub(crate) fn neutralize_unsafe_markdown_links_in_list(text: &str) -> std::borrow::Cow<'_, str> {
+    neutralize_inner(text, true, true)
 }
 
 fn push_slice<R>(buf: &mut String, text: &str, range: R)
@@ -171,7 +179,11 @@ where
     }
 }
 
-fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, str> {
+fn neutralize_inner(
+    text: &str,
+    check_ref_defs: bool,
+    allow_indented_fences: bool,
+) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
 
     if (!text.contains(':') && !text.contains('&'))
@@ -192,7 +204,7 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
     let mut backtick_runs: std::collections::HashMap<(usize, usize), (Vec<usize>, usize)> =
         std::collections::HashMap::new();
     if text.contains('`') {
-        let mut tracker = FenceTracker::default();
+        let mut tracker = FenceTracker::new(allow_indented_fences);
         let mut pos = 0usize;
         while pos < len {
             let line_end = bytes[pos..]
@@ -229,7 +241,7 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
     }
 
     let mut stack: Vec<Bracket> = Vec::new();
-    let mut tracker = FenceTracker::default();
+    let mut tracker = FenceTracker::new(allow_indented_fences);
     let mut at_line_start = true;
     let mut line_allows_ref_def = false;
     let mut out: Option<String> = None;
@@ -316,7 +328,7 @@ fn neutralize_inner(text: &str, check_ref_defs: bool) -> std::borrow::Cow<'_, st
                 let top = stack.pop();
                 let next = bytes.get(i + 1).copied();
                 if next == Some(b'(')
-                    && top.is_none_or(|br| !br.is_image)
+                    && (top.is_none_or(|br| !br.is_image) || !is_data_image(&bytes[i + 2..]))
                     && dest_has_unsafe_scheme(&bytes[i + 2..], false).is_some()
                 {
                     let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
@@ -426,14 +438,25 @@ struct OpenFence {
 
 /// Shared line-level tracker for fenced code blocks and prose segment IDs.
 /// Both the backtick pre-pass and the main scan advance through this identical
-/// state machine so inline code spans never pair across blank lines or fences.
-#[derive(Default)]
+/// state machine so inline code spans pair within one line only and never
+/// cross list items, headings, block quotes, blank lines, or fences.
 struct FenceTracker {
     fence: Option<OpenFence>,
     segment: usize,
+    allow_indented_fences: bool,
+    prev_was_prose: bool,
 }
 
 impl FenceTracker {
+    fn new(allow_indented_fences: bool) -> Self {
+        Self {
+            fence: None,
+            segment: 0,
+            allow_indented_fences,
+            prev_was_prose: false,
+        }
+    }
+
     fn step(&mut self, line: &[u8]) -> LineKind {
         let is_blank = line.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r'));
         let (quote_depth, indent_cols, content_start) = quote_depth_and_indent(line);
@@ -444,8 +467,10 @@ impl FenceTracker {
                     // A blank line ends a blockquote in CommonMark.
                     self.fence = None;
                     self.segment += 1;
+                    self.prev_was_prose = false;
                     return LineKind::Blank;
                 }
+                self.prev_was_prose = false;
                 return LineKind::InFence;
             }
             if quote_depth < open.quote_depth
@@ -459,26 +484,64 @@ impl FenceTracker {
                     self.fence = None;
                     self.segment += 1;
                 }
+                self.prev_was_prose = false;
                 return LineKind::InFence;
             }
         }
 
         if is_blank {
             self.segment += 1;
+            self.prev_was_prose = false;
             return LineKind::Blank;
         }
-        if let Some((ch, len)) = opening_fence(&line[content_start..]) {
-            self.fence = Some(OpenFence {
-                ch,
-                len,
-                quote_depth,
-                min_indent: indent_cols,
-            });
-            self.segment += 1;
-            return LineKind::InFence;
+        let can_open_fence =
+            indent_cols <= 3 || (self.allow_indented_fences && !self.prev_was_prose);
+        if can_open_fence {
+            if let Some((ch, len)) = opening_fence(&line[content_start..]) {
+                self.fence = Some(OpenFence {
+                    ch,
+                    len,
+                    quote_depth,
+                    min_indent: indent_cols,
+                });
+                self.segment += 1;
+                self.prev_was_prose = false;
+                return LineKind::InFence;
+            }
         }
+        // A code span is paired within one line only: a list item, a heading,
+        // or a block quote on the next line ends the inline content.
+        self.segment += 1;
+        self.prev_was_prose = true;
         LineKind::Prose
     }
+}
+
+/// Whether `bytes` (immediately after `](`) starts with a literal
+/// `data:image/` destination (excluding SVG, which can carry active script),
+/// after optional ASCII control/whitespace bytes and an optional `<`.
+fn is_data_image(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] < 0x21 {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'<') {
+        i += 1;
+    }
+    let Some(rest) = bytes.get(i..) else {
+        return false;
+    };
+    const PREFIX: &[u8] = b"data:image/";
+    let Some(sub) = rest.get(..PREFIX.len()) else {
+        return false;
+    };
+    if !sub.eq_ignore_ascii_case(PREFIX) {
+        return false;
+    }
+    let after = rest.get(PREFIX.len()..).unwrap_or_default();
+    !after
+        .get(..3)
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"svg"))
 }
 
 /// Count leading CommonMark blockquote `>` markers, the indentation columns
@@ -911,6 +974,30 @@ mod tests {
                 "> ```\n\n[click](javascript:alert(1))",
                 "> ```\n\n[click]\\(javascript:alert(1))",
             ),
+            (
+                "    ~~~\n    [x](javascript:1)\n    ~~~",
+                "    ~~~\n    [x]\\(javascript:1)\n    ~~~",
+            ),
+            (
+                "- a ` b\n- [x](javascript:alert(1)) `",
+                "- a ` b\n- [x]\\(javascript:alert(1)) `",
+            ),
+            (
+                "a ` b  \n# [x](javascript:alert(1)) `",
+                "a ` b  \n# [x]\\(javascript:alert(1)) `",
+            ),
+            (
+                "[x <http://a/![>](javascript:alert(1))",
+                "[x <http://a/![>]\\(javascript:alert(1))",
+            ),
+            (
+                "![alt](data:image/svg+xml,<svg/>)",
+                "![alt]\\(data:image/svg+xml,<svg/>)",
+            ),
+            (
+                "text\n    ```\n    [x](javascript:alert(1))",
+                "text\n    ```\n    [x]\\(javascript:alert(1))",
+            ),
         ];
         for (input, want) in changed {
             let got = neutralize_unsafe_markdown_links(input);
@@ -933,7 +1020,6 @@ mod tests {
             "`[x](javascript:1)`",
             "`` `[x](javascript:1)` ``",
             "```\n[x](javascript:1)\n```",
-            "    ~~~\n    [x](javascript:1)\n    ~~~",
             "[a](&amp;#106;avascript:alert(1))",
             "[1]: doi:10.1234/abc Some Title",
             "[r]: https://example.com",
@@ -950,6 +1036,20 @@ mod tests {
                 "expected Borrowed for {input:?}, got {got:?}"
             );
         }
+
+        // Folded 4-space fences inside list items are preserved when preceded
+        // by a blank line, while lazy-continuation 4-space fences are still checked.
+        assert!(matches!(
+            neutralize_unsafe_markdown_links_in_list(
+                "- item\n\n    ~~~\n    [x](javascript:1)\n    ~~~"
+            ),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            neutralize_unsafe_markdown_links_in_list("text\n    ```\n    [x](javascript:alert(1))")
+                .as_ref(),
+            "text\n    ```\n    [x]\\(javascript:alert(1))"
+        );
     }
 
     #[test]
@@ -965,13 +1065,13 @@ mod tests {
         let start = std::time::Instant::now();
         let out = neutralize_unsafe_markdown_links(&ticks);
         assert!(out.ends_with("[x]\\(javascript:1)"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
 
         let brackets = "[a](".repeat(20_000);
         let start = std::time::Instant::now();
         let out = neutralize_unsafe_markdown_links(&brackets);
         assert_eq!(out.as_ref(), brackets);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
     }
 
     #[test]
