@@ -47,6 +47,7 @@ pub mod tree;
 pub mod tree_json;
 pub mod typst;
 mod vtt;
+pub mod warning;
 
 pub use confidence::{ConfidenceReport, OcrCellConfidence, PageConfidence, QualityGrade};
 pub use doclang::inline_runs_from_markdown;

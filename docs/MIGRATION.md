@@ -2771,12 +2771,20 @@ These are deliberate or unavoidable divergences, not bugs.
    the converter routes by content markers (`us-patent` → USPTO, `us-gaap`/`dei`
    → XBRL, a `<risdok>` root → RIS, else JATS) rather than the extension alone.
    A file whose extension lies gets a second chance (#556): only when the
-   conversion as its extension's format *fails* is the content checked —
+   conversion as its extension's format *fails to parse* (#1432: not on a
+   hit safety limit, an encrypted file or wrong password, an unsupported
+   option, a timeout or a panic — those would only parse a hostile or
+   oversized file twice) is the content checked —
    RTF's `{\rtf`, the PDF header, a ZIP package's parts (OOXML main part,
    ODF / EPUB `mimetype`), an OLE file's root streams (Word / Excel /
    PowerPoint / Outlook), HTML markup — and the file converted once more as
-   that format, with a `docling: warning:` line naming both and the result's
-   `format` the one used. A file that converts as named is never inspected,
+   that format, with a `ConvertedAsContent` notice on the result naming
+   both (`ConversionResult::converted_as_content()`, status still
+   `success`; the CLI and `docling-rs mcp` print it as a `docling:
+   warning:` line — since #1432 the library writes nothing to stderr for
+   it) and the result's `format` the one used. The library's other
+   warnings go through one sink an embedder can route or silence,
+   `docling_core::warning::set_sink` / `silence` (stderr by default). A file that converts as named is never inspected,
    so nothing changes for it; when nothing is recognised or the retry fails
    too, the first error stands. docling decides by extension and MIME guess
    up front and fails such files (RTF / HTML / DOCX saved as `.doc`, the
@@ -3568,6 +3576,15 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 
 ## 6. Extensions
 
+- **A panicking backend is an error, not a crash** (#1433) —
+  `DocumentConverter::convert` catches a panic at its boundary and returns
+  `ConversionError::Panic` with the message (the backtrace still goes to
+  stderr), the `document_completed` event reports `failure`, and the
+  caller's thread and mutexes survive. Python: the primed PDF pipeline's
+  lock is recovered after a panic (it used to raise `PanicException`, a
+  `BaseException`, on every later PDF call), and a worker panic raises
+  `ConversionError` with its message. docling itself is Python and raises;
+  this is the Rust equivalent of an ordinary exception.
 - **A TableFormer that fails to load is reported** (#1431) — the three
   ONNX sessions' load errors used to be discarded and the tables quietly
   took the geometric fallback, while the model inventory reported the

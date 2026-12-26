@@ -54,6 +54,18 @@ fn typed_error(kind: Option<docling::EncryptionError>, message: String) -> PyErr
     }
 }
 
+/// The primed PDF pipeline's slot, recovered when a conversion panicked
+/// holding it (#1433): `.lock().unwrap()` turned that one panic into a
+/// `PanicException` — a `BaseException`, past `except Exception` — on every
+/// later PDF call of the converter. The pipeline sets every per-call setting
+/// before it converts (as docling-serve's recovered slot does), so it is
+/// reused as it is.
+fn lock_pipeline<T>(slot: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    slot.clear_poison();
+    guard
+}
+
 /// Run `work` on a background thread while this (Python) thread waits with the
 /// GIL released, polling `Python::check_signals` so Ctrl-C raises
 /// `KeyboardInterrupt` promptly instead of stalling until the native call
@@ -72,7 +84,21 @@ where
     // Mutex only to make the receiver Sync for `detach`; never contended.
     let rx = Mutex::new(rx);
     std::thread::spawn(move || {
-        let _ = tx.send(work());
+        // A panic is a `ConversionError` carrying its message (#1433); the
+        // panic hook has printed it and the backtrace to stderr already.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(
+            |payload| {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "see stderr".into());
+                Err(ConversionError::new_err(format!(
+                    "conversion panicked: {msg}"
+                )))
+            },
+        );
+        let _ = tx.send(result);
     });
     loop {
         let received = py.detach(|| rx.lock().unwrap().recv_timeout(Duration::from_millis(100)));
@@ -971,7 +997,7 @@ impl PyDocumentConverter {
         let page_range = self.page_range;
         let document_timeout = self.document_timeout;
         run_interruptible(py, move || {
-            let mut slot = slot.lock().unwrap();
+            let mut slot = lock_pipeline(&slot);
             if slot.is_none() {
                 let mut pipeline = docling::Pipeline::new()
                     .map_err(|e| ConversionError::new_err(e.to_string()))?
@@ -1298,14 +1324,14 @@ impl PyDocumentConverter {
                 Ok(native_result(result))
             });
         }
-        if src.format == docling::InputFormat::Pdf && self.pdf_pipeline.lock().unwrap().is_some() {
+        if src.format == docling::InputFormat::Pdf && lock_pipeline(&self.pdf_pipeline).is_some() {
             let slot = std::sync::Arc::clone(&self.pdf_pipeline);
             let window = page_range.or(self.page_range);
             let default_window = self.page_range;
             let password = self.password.clone();
             let converter = self.inner.clone();
             return run_interruptible(py, move || {
-                let mut slot = slot.lock().unwrap();
+                let mut slot = lock_pipeline(&slot);
                 let pipeline = slot
                     .as_mut()
                     .ok_or_else(|| ConversionError::new_err("PDF pipeline not initialized"))?;

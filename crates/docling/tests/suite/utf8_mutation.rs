@@ -8,11 +8,15 @@
 //! So the class is tested, not only the reports. Every model-free fixture
 //! of the corpus is converted again after some of its ASCII became
 //! multi-byte — the text itself for a text format, the XML parts for a ZIP
-//! container (OOXML, ODF, EPUB) — in two kinds of mutant:
+//! container (OOXML, ODF, EPUB), the string tables of an OLE2 / CFB one
+//! (`.doc`, `.xls`, `.msg`, Works, StarOffice …, [`mutate_cfb`]: characters
+//! replaced in place, so the container still opens) — in two kinds of
+//! mutant:
 //!
 //! - **named values** ([`mutate_values`]): the values of a third of the
-//!   file's attributes and header fields, picked by name (`a:srgbClr@val`,
-//!   `Content-Location`), each replaced by one of the same byte length with
+//!   file's attributes, parameters and header fields, picked by name
+//!   (`a:srgbClr@val`, `Content-Location`, a part's `Content-ID`,
+//!   `DTSTART;TZID`), each replaced by one of the same byte length with
 //!   a multi-byte character in it, or by a short hostile string. A few
 //!   rounds cover every name the corpus has, the rare ones as often as the
 //!   common ones;
@@ -29,7 +33,13 @@
 //! there.
 //!
 //! What it does not see: a value no fixture carries (the MHTML `start=`
-//! parameter was one), and binary formats, whose strings are not UTF-8.
+//! parameter was one — `mhtml/sources/start_content_id.mhtml` and
+//! `calendar/sources/parameters.ics` are seeds for such values, #1441), and
+//! the binary formats outside CFB (iWork's protobuf, `.wpd`, Lotus …), whose
+//! strings sit in structures no generic mutator can find. The 4 rounds CI
+//! runs per file reach the common sites; `.github/workflows/fuzz.yml` runs
+//! 60 every week, and the `clippy::string_slice` ratchet
+//! (`scripts/ci/string_slice_ratchet.py`) holds the sites themselves.
 //! The reported inputs themselves are pinned at the end.
 
 use std::io::{Cursor, Read, Write};
@@ -148,30 +158,112 @@ fn named_values(bytes: &[u8]) -> Vec<(Vec<u8>, usize, usize)> {
         name.extend_from_slice(&bytes[key_start..i]);
         out.push((name, start, start + len));
     }
-    // Header lines: `Name: value` at a line start, in the head only.
+    // Unquoted parameters: `;KEY=value` up to the next `;`, `:`, `,`, quote
+    // or line end — an iCalendar / vCard property's (`DTSTART;TZID=…`,
+    // `ATTENDEE;CN=…;PARTSTAT=…`) and a MIME header's (`charset=utf-8`),
+    // named by the property or header they sit on (`DTSTART;TZID`).
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] != b';' {
+            continue;
+        }
+        // A MIME header puts a space after the `;`.
+        let key_start = i
+            + 1
+            + bytes[i + 1..]
+                .iter()
+                .take_while(|&&b| b == b' ' || b == b'\t')
+                .count();
+        let mut key_end = key_start;
+        while key_end < bytes.len()
+            && (bytes[key_end].is_ascii_alphanumeric() || bytes[key_end] == b'-')
+        {
+            key_end += 1;
+        }
+        if key_end == key_start || bytes.get(key_end) != Some(&b'=') {
+            continue;
+        }
+        let start = key_end + 1;
+        if matches!(bytes.get(start), Some(b'"' | b'\'') | None) {
+            continue; // quoted: the attribute scan above has it
+        }
+        let len = bytes[start..]
+            .iter()
+            .take(200)
+            .take_while(|&&b| !matches!(b, b';' | b':' | b',' | b'"' | b'\'' | b'\r' | b'\n'))
+            .count();
+        if len == 0 {
+            continue;
+        }
+        let line_start = bytes[..i]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |n| n + 1);
+        let property: Vec<u8> = bytes[line_start..i]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+            .copied()
+            .collect();
+        let mut name = property;
+        name.push(b';');
+        name.extend_from_slice(&bytes[key_start..key_end]);
+        out.push((name, start, start + len));
+    }
+    // Header lines: `Name: value` (or a content line's `NAME;params:value`)
+    // at a line start — in the head of the text, and in the header block of
+    // each MIME part (from a `--boundary` line to the first blank line), where
+    // a `Content-ID` or a part's `Content-Location` lives.
     let head = bytes.len().min(8192);
+    let mut in_part_header = false;
     let mut line = 0;
-    while line < head {
-        let end = bytes[line..head]
+    while line < bytes.len() {
+        let end = bytes[line..]
             .iter()
             .position(|&b| b == b'\n')
-            .map_or(head, |n| line + n);
-        let name = bytes[line..end]
-            .iter()
-            .take_while(|b| b.is_ascii_alphabetic() || **b == b'-')
-            .count();
-        if name > 1 && bytes.get(line + name) == Some(&b':') {
-            let mut start = line + name + 1;
-            while start < end && bytes[start] == b' ' {
-                start += 1;
-            }
-            let stop = if end > start && bytes[end - 1] == b'\r' {
-                end - 1
-            } else {
-                end
+            .map_or(bytes.len(), |n| line + n);
+        let text = &bytes[line..end];
+        let blank = text.iter().all(|b| b.is_ascii_whitespace());
+        if text.starts_with(b"--") && !blank {
+            in_part_header = true;
+            line = end + 1;
+            continue;
+        }
+        if blank {
+            in_part_header = false;
+        }
+        if line < head || in_part_header {
+            let name = text
+                .iter()
+                .take_while(|b| b.is_ascii_alphabetic() || **b == b'-')
+                .count();
+            // `NAME;PARAM=…:value`: the value starts after the parameters.
+            let colon = match text.get(name) {
+                Some(b':') => Some(name),
+                // The first `:` outside a quoted parameter value.
+                Some(b';') => {
+                    let mut quoted = false;
+                    text[name..]
+                        .iter()
+                        .position(|&b| {
+                            quoted ^= b == b'"';
+                            b == b':' && !quoted
+                        })
+                        .map(|n| name + n)
+                }
+                _ => None,
             };
-            if stop > start {
-                out.push((bytes[line..line + name].to_vec(), start, stop));
+            if let Some(colon) = colon.filter(|_| name > 1) {
+                let mut start = line + colon + 1;
+                while start < end && bytes[start] == b' ' {
+                    start += 1;
+                }
+                let stop = if end > start && bytes[end - 1] == b'\r' {
+                    end - 1
+                } else {
+                    end
+                };
+                if stop > start {
+                    out.push((bytes[line..line + name].to_vec(), start, stop));
+                }
             }
         }
         line = end + 1;
@@ -375,6 +467,103 @@ fn mutate_zip(bytes: &[u8], round: usize, rng: &mut Rng) -> Option<Vec<u8>> {
     Some(writer.finish().ok()?.into_inner())
 }
 
+/// The UTF-16 code units put where an ASCII one stood in a binary
+/// format's string table: two- and three-byte characters once decoded, a
+/// combining mark, a zero-width space, a non-ASCII digit, a letter whose
+/// case mapping grows, and a lone surrogate (what a lossy decode turns into
+/// `U+FFFD`, three bytes).
+const UTF16_UNITS: [u16; 9] = [
+    0x00e9, 0x00df, 0x65e5, 0x0301, 0x200b, 0x0663, 0x0130, 0xfb01, 0xd83e,
+];
+
+/// The bytes put where an ASCII one stood in an 8-bit string (Windows-1252
+/// and its kin, what `.doc`, `.xls` and `.ppt` keep their "compressed" text
+/// in): each decodes to a two- or three-byte character — `é`, `…`, `™`,
+/// `€`, a no-break space, `ß`, `ÿ`.
+const CODEPAGE_BYTES: [u8; 7] = [0xe9, 0x85, 0x99, 0x80, 0xa0, 0xdf, 0xff];
+
+/// The strings of a binary stream, as byte ranges: runs of printable ASCII
+/// as UTF-16LE code units (`H\0e\0l\0l\0o\0`, four units or more) and as
+/// single bytes (six or more). Both are what the CFB formats' string tables
+/// (a `.doc` piece table's text, an `.xls` SST, a `.ppt` TextCharsAtom, an
+/// `.msg` property stream) hold.
+fn binary_strings(data: &[u8]) -> Vec<(bool, usize, usize)> {
+    let printable = |b: u8| (0x20..0x7f).contains(&b);
+    let mut out = Vec::new();
+    // UTF-16LE: even offsets only would miss strings at odd ones.
+    for parity in 0..2 {
+        let mut i = parity;
+        while i + 1 < data.len() {
+            let start = i;
+            while i + 1 < data.len() && printable(data[i]) && data[i + 1] == 0 {
+                i += 2;
+            }
+            if (i - start) / 2 >= 4 {
+                out.push((true, start, i));
+            }
+            i = if i == start { i + 2 } else { i };
+        }
+    }
+    let mut i = 0;
+    while i < data.len() {
+        let start = i;
+        while i < data.len() && printable(data[i]) {
+            i += 1;
+        }
+        if i - start >= 6 {
+            out.push((false, start, i));
+        }
+        i = if i == start { i + 1 } else { i };
+    }
+    out
+}
+
+/// An OLE2 / CFB container (`.doc`, `.xls`, `.ppt`, `.msg`, Works, HWP 5,
+/// StarOffice, Quattro …) with characters of the strings in its streams
+/// replaced — a UTF-16 code unit by a non-ASCII one, an 8-bit byte by a
+/// high one — each in place, so no length, offset or sector moves and the
+/// mutant still opens: what reaches the parser is the same structure with
+/// multi-byte characters in its text, the strings a `&s[..n]` then cuts.
+/// Streams stored compressed (HWP's) show few strings and get few
+/// mutations. `None` when the container cannot be read or holds no string.
+fn mutate_cfb(bytes: &[u8], rng: &mut Rng) -> Option<Vec<u8>> {
+    let mut file = cfb::CompoundFile::open(Cursor::new(bytes.to_vec())).ok()?;
+    let streams: Vec<PathBuf> = file
+        .walk()
+        .filter(|e| e.is_stream())
+        .map(|e| e.path().to_path_buf())
+        .collect();
+    let mut changed = false;
+    for path in streams {
+        let mut data = Vec::new();
+        file.open_stream(&path).ok()?.read_to_end(&mut data).ok()?;
+        let strings = binary_strings(&data);
+        if strings.is_empty() || !rng.one_in(2) {
+            continue;
+        }
+        for _ in 0..1 + rng.next() % 8 {
+            let (wide, start, end) = strings[rng.next() % strings.len()];
+            if wide {
+                let unit = start + 2 * (rng.next() % ((end - start) / 2));
+                let code = UTF16_UNITS[rng.next() % UTF16_UNITS.len()];
+                data[unit..unit + 2].copy_from_slice(&code.to_le_bytes());
+            } else {
+                let at = start + rng.next() % (end - start);
+                data[at] = CODEPAGE_BYTES[rng.next() % CODEPAGE_BYTES.len()];
+            }
+        }
+        let mut stream = file.open_stream(&path).ok()?;
+        stream.write_all(&data).ok()?;
+        stream.flush().ok()?;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    file.flush().ok()?;
+    Some(file.into_inner().into_inner())
+}
+
 /// The formats left out: they need the ML models, a media decoder or the
 /// network, and their parsers read binary structures, not text.
 fn skipped(format: InputFormat) -> bool {
@@ -470,7 +659,10 @@ fn no_multibyte_mutation_of_a_fixture_panics() {
         }
         let text = std::str::from_utf8(&source.bytes).ok().map(str::to_string);
         let is_zip = source.bytes.starts_with(b"PK\x03\x04");
-        if text.is_none() && !is_zip {
+        let is_cfb = source
+            .bytes
+            .starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
+        if text.is_none() && !is_zip && !is_cfb {
             skipped_files += 1;
             continue;
         }
@@ -479,7 +671,13 @@ fn no_multibyte_mutation_of_a_fixture_panics() {
             let mut rng = Rng(seed);
             let mutated = match &text {
                 Some(text) => Some(mutate_text(text, round, &mut rng).into_bytes()),
-                None => mutate_zip(&source.bytes, round, &mut rng),
+                None if is_zip => mutate_zip(&source.bytes, round, &mut rng),
+                // A container without strings gives no mutant on one round
+                // and may on the next (a stream is picked one time in two).
+                None => match mutate_cfb(&source.bytes, &mut rng) {
+                    Some(bytes) => Some(bytes),
+                    None => continue,
+                },
             };
             let Some(bytes) = mutated else { break };
             mutants += 1;
@@ -623,4 +821,85 @@ fn a_table_entry_ending_at_column_zero_converts() {
         );
         assert_eq!(panic_of(source), None, "nameend={value:?}");
     }
+}
+
+/// The mutators reach what the corpus' first pass could not (#1441): an
+/// iCalendar property's parameters, a MIME part's `Content-ID` past the head
+/// of the file, and a content line's value after its parameters.
+#[test]
+fn named_values_reach_parameters_and_part_headers() {
+    let filler = "x".repeat(9000);
+    let text = format!(
+        "BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Berlin:20261110T093000\r\n\
+         ATTENDEE;ROLE=REQ-PARTICIPANT;CN=\"Dan\":mailto:dan@example.com\r\n\
+         END:VEVENT\r\n{filler}\r\n\r\n--b\r\nContent-Type: image/png; name=x.png\r\n\
+         Content-ID: <chart@example.com>\r\n\r\nNot: a header\r\n"
+    );
+    let values = named_values(text.as_bytes());
+    let value_of = |name: &str| {
+        values
+            .iter()
+            .find(|(n, ..)| n == name.as_bytes())
+            .map(|&(_, a, b)| &text[a..b])
+    };
+    assert_eq!(value_of("DTSTART;TZID"), Some("Europe/Berlin"));
+    assert_eq!(value_of("DTSTART"), Some("20261110T093000"));
+    assert_eq!(value_of("ATTENDEE;ROLE"), Some("REQ-PARTICIPANT"));
+    assert_eq!(value_of("ATTENDEE"), Some("mailto:dan@example.com"));
+    assert_eq!(value_of("Content-ID"), Some("<chart@example.com>"));
+    assert_eq!(value_of("Content-Type;name"), Some("x.png"));
+    // A part's body is not its header block.
+    assert_eq!(value_of("Not"), None);
+}
+
+/// A CFB mutant is the same container with non-ASCII characters in its
+/// strings: it opens, its streams keep their lengths, and a UTF-16 string or
+/// an 8-bit one has changed.
+#[test]
+fn a_cfb_mutant_keeps_its_structure() {
+    let wide: Vec<u8> = "Hello wide world"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut body = vec![0u8, 1, 2, 3];
+    body.extend_from_slice(&wide);
+    body.extend_from_slice(&[0xff, 0xfe]);
+    body.extend_from_slice(b"Hello narrow world");
+    // Larger than the mini-stream cutoff too, so both kinds of sector move.
+    let big: Vec<u8> = b"Table text, ".repeat(600);
+    let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).expect("create");
+    file.create_storage("/Storage").expect("storage");
+    file.create_stream("/Storage/Small")
+        .expect("stream")
+        .write_all(&body)
+        .expect("write");
+    file.create_stream("/Big")
+        .expect("stream")
+        .write_all(&big)
+        .expect("write");
+    file.flush().expect("flush");
+    let original = file.into_inner().into_inner();
+
+    let mut mutated = None;
+    for seed in 0..32 {
+        if let Some(bytes) = mutate_cfb(&original, &mut Rng(seed)) {
+            mutated = Some(bytes);
+            break;
+        }
+    }
+    let mutated = mutated.expect("a mutant within 32 seeds");
+    assert_eq!(mutated.len(), original.len(), "nothing moved");
+    let mut reopened = cfb::CompoundFile::open(Cursor::new(mutated)).expect("still a CFB");
+    let mut changed = false;
+    for (path, before) in [("/Storage/Small", &body), ("/Big", &big)] {
+        let mut after = Vec::new();
+        reopened
+            .open_stream(path)
+            .expect("the stream is still there")
+            .read_to_end(&mut after)
+            .expect("read");
+        assert_eq!(after.len(), before.len(), "{path}");
+        changed |= &after != before;
+    }
+    assert!(changed, "no string was mutated");
 }

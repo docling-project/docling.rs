@@ -116,7 +116,7 @@ impl PictureReader {
             }),
             Ok(None) => None,
             Err(e) => {
-                eprintln!("warning: picture OCR failed: {e}");
+                docling_core::warning!("warning: picture OCR failed: {e}");
                 None
             }
         }
@@ -555,6 +555,16 @@ pub fn parse_page_ranges(s: &str) -> Result<Vec<(usize, usize)>, String> {
     Ok(ranges)
 }
 
+/// The message a panic carried (`panic!("…")`'s `&str` or formatted
+/// `String`), for [`ConversionError::Panic`] (#1433).
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a backend panicked (its message and backtrace are on stderr)".into())
+}
+
 /// A PDF/image ML pipeline kept loaded across conversions (#669) — what a
 /// long-lived caller (a server, an agent tool) lends its converters with
 /// [`DocumentConverter::warm_pipeline`] so the layout, TableFormer and OCR
@@ -680,6 +690,16 @@ impl PipelineSwitches {
             .no_text_panels(self.no_text_panels)
             .enrichments(self.enrich))
     }
+}
+
+/// Which PDF conversion a [`DocumentConverter::pdf_pipeline`] serves.
+#[cfg(feature = "pdf")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfRoute {
+    /// `convert`: one document, page images when asked for.
+    Buffered,
+    /// The Markdown stream: page batches, no page images.
+    Streamed,
 }
 
 /// A conversion's pipeline: its own, or the warm one held for the call.
@@ -1003,6 +1023,43 @@ impl DocumentConverter {
         Ok(ReportingLease { lease, reporter })
     }
 
+    /// [`ml_pipeline`](Self::ml_pipeline) set up for a PDF input: what the
+    /// PDF route sets on top of [`configure_pipeline`](Self::configure_pipeline)
+    /// — the OCR forcing and the page window, which every other route leaves
+    /// off. The one place both the buffered `convert` and the PDF stream
+    /// take their pipeline from (#1434): an option added here reaches both,
+    /// so the stream cannot drift from the buffered output. A stream has no
+    /// document to carry page images, so it asks for none.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn pdf_pipeline<'r>(
+        &self,
+        reporter: &'r std::sync::Arc<ProgressReporter>,
+        route: PdfRoute,
+    ) -> Result<ReportingLease<'_, 'r>, docling_pdf::PdfError> {
+        let mut p = self.ml_pipeline(reporter)?;
+        p.set_force_full_page_ocr(self.force_full_page_ocr);
+        p.set_force_ocr_pages(self.force_ocr_pages.clone());
+        p.set_pages(self.page_range);
+        if route == PdfRoute::Streamed {
+            p.set_images(docling_pdf::ImageOutput {
+                page_images: false,
+                ..self.image_output()
+            });
+        }
+        Ok(p)
+    }
+
+    /// The picture and page image settings ([`Self::images_scale`],
+    /// [`Self::generate_page_images`], [`Self::use_embedded_picture_images`]).
+    #[cfg(feature = "pdf")]
+    fn image_output(&self) -> docling_pdf::ImageOutput {
+        docling_pdf::ImageOutput {
+            scale: self.images_scale,
+            page_images: self.generate_page_images,
+            embedded_pictures: self.use_embedded_picture_images,
+        }
+    }
+
     /// Every per-conversion setting, set unconditionally — on a warm
     /// pipeline a setting left alone would be the previous conversion's
     /// (its progress hook included: a lent pipeline must not report this
@@ -1028,11 +1085,7 @@ impl DocumentConverter {
         // text inside its pictures; `ocr_pictures` leaves PDFs to it.
         p.set_picture_ocr(self.picture_ocr);
         p.set_script_positions(self.script_positions);
-        p.set_images(docling_pdf::ImageOutput {
-            scale: self.images_scale,
-            page_images: self.generate_page_images,
-            embedded_pictures: self.use_embedded_picture_images,
-        });
+        p.set_images(self.image_output());
         p.set_heading_hierarchy(docling_pdf::HeadingHierarchyOptions {
             enabled: self.heading_hierarchy,
             ..self.heading_hierarchy_options.clone().unwrap_or_default()
@@ -1085,7 +1138,7 @@ impl DocumentConverter {
             }
             return Ok(doc);
         }
-        eprintln!(
+        docling_core::warning!(
             "docling: warning: DjVu '{}' has no text layer and OCR is unavailable/disabled; \
              the document is empty",
             source.name
@@ -1106,7 +1159,7 @@ impl DocumentConverter {
         }
         let parsed = docling_pdf::OcrLang::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_lang {raw:?} names no language the OCR models read ({}); using \
                  the default",
                 docling_pdf::OcrLang::ACCEPTED
@@ -1122,7 +1175,7 @@ impl DocumentConverter {
         let raw = self.ocr_engine.as_deref()?;
         let parsed = docling_pdf::OcrEngine::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_engine {raw:?} is not {}; using the default",
                 docling_pdf::OcrEngine::ACCEPTED
             );
@@ -1142,7 +1195,7 @@ impl DocumentConverter {
         match docling_pdf::tesseract_lang_arg(raw) {
             Ok(arg) => Some(arg),
             Err(e) => {
-                eprintln!("docling: {e}; using Tesseract's default language");
+                docling_core::warning!("docling: {e}; using Tesseract's default language");
                 None
             }
         }
@@ -1155,7 +1208,7 @@ impl DocumentConverter {
         let raw = self.ocr_mode.as_deref()?;
         let parsed = docling_pdf::OcrMode::parse(raw);
         if parsed.is_none() {
-            eprintln!(
+            docling_core::warning!(
                 "docling: ocr_mode {raw:?} is not \
                  default|full_page|layout_regions|pdf_aware_layout_regions; using the default"
             );
@@ -1171,7 +1224,7 @@ impl DocumentConverter {
         match docling_pdf::WordGap::parse(raw) {
             Ok(gap) => Some(gap),
             Err(e) => {
-                eprintln!("docling: {e}; using the default");
+                docling_core::warning!("docling: {e}; using the default");
                 None
             }
         }
@@ -1183,7 +1236,9 @@ impl DocumentConverter {
     fn ocr_scale_choice(&self) -> Option<f32> {
         let s = self.ocr_scale?;
         if !(s.is_finite() && s > 0.0) {
-            eprintln!("docling: ocr_scale {s} is not a positive number; using the default");
+            docling_core::warning!(
+                "docling: ocr_scale {s} is not a positive number; using the default"
+            );
             return None;
         }
         Some(s)
@@ -1195,7 +1250,9 @@ impl DocumentConverter {
     fn picture_ocr_scale_choice(&self) -> Option<f32> {
         let s = self.picture_ocr_scale?;
         if !(s.is_finite() && s > 0.0) {
-            eprintln!("docling: picture_ocr_scale {s} is not a positive number; using the default");
+            docling_core::warning!(
+                "docling: picture_ocr_scale {s} is not a positive number; using the default"
+            );
             return None;
         }
         Some(s)
@@ -2223,12 +2280,14 @@ impl DocumentConverter {
                         }
                         Ok(None) => {}
                         Err(crate::vlm::RequestError::Rejected(e)) => {
-                            eprintln!("warning: picture description: {e}; the picture keeps none");
+                            docling_core::warning!(
+                                "warning: picture description: {e}; the picture keeps none"
+                            );
                         }
                         Err(crate::vlm::RequestError::Unavailable(e)) => {
                             if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
                                 let left = jobs.len().saturating_sub(i);
-                                eprintln!(
+                                docling_core::warning!(
                                     "warning: picture description: {e}; {left} picture(s) keep no \
                                      description"
                                 );
@@ -2305,7 +2364,7 @@ impl DocumentConverter {
         static WARNED: std::sync::Once = std::sync::Once::new();
         if self.no_ocr || self.text_layer_only == TextLayerOnly::On {
             WARNED.call_once(|| {
-                eprintln!(
+                docling_core::warning!(
                     "warning: picture OCR requested, but OCR is disabled (no_ocr / \
                      text_layer_only); pictures keep no text"
                 );
@@ -2327,7 +2386,9 @@ impl DocumentConverter {
             Ok(p) => p,
             Err(e) => {
                 WARNED.call_once(|| {
-                    eprintln!("warning: picture OCR unavailable ({e}); pictures keep no text");
+                    docling_core::warning!(
+                        "warning: picture OCR unavailable ({e}); pictures keep no text"
+                    );
                 });
                 return None;
             }
@@ -2350,7 +2411,7 @@ impl DocumentConverter {
     fn picture_reader(&self) -> Option<PictureReader> {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
-            eprintln!(
+            docling_core::warning!(
                 "warning: picture OCR requested, but this build has no OCR engine (rebuild \
                  with the `pdf` feature); pictures keep no text"
             );
@@ -3248,11 +3309,7 @@ impl DocumentConverter {
         crate::stream::StreamSettings {
             strict: self.strict,
             password: self.password.clone(),
-            force_full_page_ocr: self.force_full_page_ocr,
-            force_ocr_pages: self.force_ocr_pages.clone(),
             page_range: self.page_range,
-            images_scale: self.images_scale,
-            embedded_pictures: self.use_embedded_picture_images,
             keep_picture_images: self.keep_picture_images,
             page_break_placeholder: self.page_break_placeholder.clone(),
             compact_tables: self.compact_tables,
@@ -3265,13 +3322,19 @@ impl DocumentConverter {
     /// Convert a single source document.
     ///
     /// The source converts as its declared format (the extension's). Only if
-    /// that fails is the content inspected: when it is evidently another
+    /// that fails to parse (#1432: not on a hit limit, an encrypted input,
+    /// an unsupported option, a timeout or a panic) is the content
+    /// inspected: when it is evidently another
     /// format — RTF, an OOXML / ODF / EPUB package, an OLE Word / Excel /
     /// PowerPoint / Outlook file, PDF or HTML saved under the wrong extension
     /// (#556) — the conversion is retried once as that format, and the result
-    /// reports the format it was converted as. A document that converts as
+    /// reports the format it was converted as, with a
+    /// [`ConversionResult::converted_as_content`] notice naming both. A document that converts as
     /// declared is never inspected; when the retry fails too, or nothing is
     /// recognised, the first attempt's error stands.
+    ///
+    /// A backend that panics returns [`ConversionError::Panic`] with the
+    /// panic's message (#1433) instead of unwinding into the caller.
     pub fn convert(&self, source: SourceDocument) -> Result<ConversionResult, ConversionError> {
         self.convert_with_progress(source, 1, None)
     }
@@ -3290,7 +3353,19 @@ impl DocumentConverter {
     ) -> Result<ConversionResult, ConversionError> {
         let reporter = std::sync::Arc::new(self.reporter(document_index, &source.name, callback));
         reporter.document_started();
-        let result = self.convert_reporting(source, &reporter);
+        // A backend that panics on some input (#1433: #1421 and the UTF-8
+        // slice panics) is a failed conversion, not a dead caller thread:
+        // an embedder's mutexes stay unpoisoned, `document_completed` still
+        // reports the failure, and a batch or a server keeps going. The
+        // panic hook has already printed the message and backtrace to
+        // stderr; the error keeps the message. Panics stay bugs to fix.
+        // Nothing the conversion borrowed outlives it in a broken state: a
+        // lent warm pipeline discards itself on a poisoned lock, the
+        // converter's own does too.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.convert_reporting(source, &reporter)
+        }))
+        .unwrap_or_else(|payload| Err(ConversionError::Panic(panic_message(payload.as_ref()))));
         reporter.document_completed(match &result {
             Ok(result) => result.status,
             Err(_) => ConversionStatus::Failure,
@@ -3329,6 +3404,13 @@ impl DocumentConverter {
             Ok(result) => return Ok(result),
             Err(err) => err,
         };
+        // Only a failure that can mean "this is not that format" is worth a
+        // second parse (#1432): a hit limit, a wrong password or an option
+        // the input does not support says nothing about the format, and
+        // retrying it would parse a hostile or oversized file twice.
+        if !retries_as_content(&err) {
+            return Err(err);
+        }
         let Some(format) = crate::sniff::detect(&source.bytes).filter(|f| {
             *f != source.format
                 && self
@@ -3343,21 +3425,25 @@ impl DocumentConverter {
         // The retry's error replaces the first one only when it says the
         // file is encrypted (#624) — an encrypted `.ppt` named `.pptx` is
         // better reported as encrypted than as a bad ZIP.
-        let result = self.convert_marked(&retry, reporter).map_err(|e| {
+        let mut result = self.convert_marked(&retry, reporter).map_err(|e| {
             if crate::backend::offcrypto::is_encryption_error(&e) {
                 e
             } else {
                 err
             }
         })?;
-        // Converted, but not as the name said: worth a line, since the
-        // mislabelled file is otherwise invisible.
-        eprintln!(
-            "docling: warning: {}: not a valid {} file; converted as {} (its content)",
-            retry.name,
-            declared.as_str(),
-            format.as_str()
-        );
+        // Converted, but not as the name said: the mislabelled file is
+        // otherwise invisible. Said on the result (#1432) — the CLI prints
+        // it, an embedder reads it — not on this library's stderr; the
+        // document is whole, so the status stays as the conversion left it.
+        result
+            .document
+            .notices
+            .push(docling_core::Notice::converted_as_content(
+                &retry.name,
+                declared.as_str(),
+                format.as_str(),
+            ));
         Ok(result)
     }
 
@@ -3737,11 +3823,8 @@ impl DocumentConverter {
                 #[cfg(feature = "pdf")]
                 InputFormat::Pdf => {
                     let converted = self
-                        .ml_pipeline(reporter)
+                        .pdf_pipeline(reporter, PdfRoute::Buffered)
                         .and_then(|mut p| {
-                            p.set_force_full_page_ocr(self.force_full_page_ocr);
-                            p.set_force_ocr_pages(self.force_ocr_pages.clone());
-                            p.set_pages(self.page_range);
                             p.convert_outcome(&source.bytes, self.password.as_deref(), &source.name)
                         })
                         .map_err(|e| ConversionError::with_source("pdf", e))?;
@@ -3979,6 +4062,26 @@ impl DocumentConverter {
     }
 }
 
+/// Whether a failed conversion may be retried as the format the bytes name
+/// (#556, #1432): only a parse-class failure — the reader refused the bytes,
+/// an I/O error included, since the source is already in memory and a read
+/// of it fails on truncated or foreign data — or a declared format this
+/// build has no backend for. Not a hit safety
+/// limit, an encrypted input or wrong password (the reader got past the
+/// format to the crypto), a PDF without a text layer (it *was* a PDF), an
+/// unsupported option, a fetch, a timeout or a panic.
+fn retries_as_content(err: &ConversionError) -> bool {
+    match err {
+        ConversionError::Parse(_)
+        | ConversionError::Io(_)
+        | ConversionError::UnsupportedFormat(_) => true,
+        ConversionError::WithSource { .. } => {
+            err.limit().is_none() && err.encryption().is_none() && err.no_text_layer().is_none()
+        }
+        _ => false,
+    }
+}
+
 /// A picture an enrichment pass may still describe: one without a
 /// description, or with only the alt text its file carried (#676) — the
 /// model's or the reader's answer replaces that fallback.
@@ -4081,6 +4184,53 @@ mod tests {
     }
     use super::*;
 
+    /// #1432: the content-sniffing retry runs for a reader that refused the
+    /// bytes, never for a failure past the format — a hit limit, an
+    /// encrypted input or wrong password, an unsupported option, a panic.
+    #[test]
+    fn only_a_format_failure_is_retried_as_the_content() {
+        assert!(retries_as_content(&ConversionError::Parse(
+            "not a zip".into()
+        )));
+        assert!(retries_as_content(&ConversionError::Io(
+            std::io::Error::from(std::io::ErrorKind::UnexpectedEof)
+        )));
+        assert!(retries_as_content(&ConversionError::UnsupportedFormat(
+            InputFormat::Pdf
+        )));
+        assert!(retries_as_content(&ConversionError::with_source(
+            "xlsx",
+            std::io::Error::other("bad zip")
+        )));
+
+        let limit = docling_core::limits::TableCellBudget::new()
+            .table("table", usize::MAX / 4, 4)
+            .expect_err("over the cap");
+        assert!(!retries_as_content(&ConversionError::with_source(
+            "docling-json",
+            limit
+        )));
+        for e in [
+            docling_core::EncryptionError::WrongPassword,
+            docling_core::EncryptionError::NeedPassword,
+        ] {
+            assert!(!retries_as_content(&ConversionError::encrypted("docx", e)));
+        }
+        assert!(!retries_as_content(&ConversionError::no_text_layer_error(
+            crate::NoTextLayer::new()
+        )));
+        assert!(!retries_as_content(&ConversionError::UnsupportedOption(
+            "track_changes=all".into()
+        )));
+        assert!(!retries_as_content(&ConversionError::Panic("boom".into())));
+        assert!(!retries_as_content(&ConversionError::Fetch(
+            "refused".into()
+        )));
+        assert!(!retries_as_content(&ConversionError::Timeout(
+            "spent".into()
+        )));
+    }
+
     /// The warm slot records the switches it was built with and rebuilds
     /// on a change (#669).
     #[cfg(feature = "pdf")]
@@ -4114,6 +4264,54 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(built(&warm), Some(full));
+    }
+
+    /// #1433: a backend that panics is a `ConversionError::Panic` carrying
+    /// its message, the `document_completed` event reports the failure, and
+    /// the converter keeps converting — the panic used to unwind through
+    /// `convert` into the caller's thread. (The panic hook's message on
+    /// stderr is this test's noise.)
+    #[test]
+    fn a_panicking_backend_is_a_conversion_error() {
+        struct Boom;
+        impl crate::backend::DeclarativeBackend for Boom {
+            fn convert(
+                &self,
+                _: &SourceDocument,
+            ) -> Result<docling_core::DoclingDocument, ConversionError> {
+                panic!("byte index 3 is not a char boundary");
+            }
+        }
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&events);
+        let converter = DocumentConverter::new()
+            .register_backend(
+                "boom",
+                crate::BackendMatcher::new().extensions(["boom"]),
+                std::sync::Arc::new(Boom),
+                0,
+            )
+            .progress_callback(std::sync::Arc::new(move |e: &crate::ProgressEvent| {
+                seen.lock().unwrap().push(e.to_json().to_string());
+            }));
+        let source = converter
+            .load_named_bytes("x.boom", b"x".to_vec(), None)
+            .unwrap();
+        match converter.convert(source) {
+            Err(ConversionError::Panic(msg)) => {
+                assert!(msg.contains("not a char boundary"), "{msg}")
+            }
+            other => panic!("expected ConversionError::Panic, got {other:?}"),
+        }
+        let last = events.lock().unwrap().last().cloned();
+        assert!(
+            last.as_deref()
+                .is_some_and(|e| e.contains("document_completed") && e.contains("failure")),
+            "{last:?}"
+        );
+        // The converter is fine afterwards.
+        let md = SourceDocument::from_bytes("a.md", InputFormat::Md, b"# ok\n".to_vec());
+        assert!(converter.convert(md).is_ok());
     }
 
     /// #1430: a converter keeps the pipeline its first PDF/image conversion

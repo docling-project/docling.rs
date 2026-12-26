@@ -1,0 +1,81 @@
+# Weekly: the UTF-8 mutation pass at depth (#1441).
+#
+# `crates/docling/tests/suite/utf8_mutation.rs` converts every model-free
+# fixture again with multi-byte characters in place of its attribute values,
+# header fields, parameters, delimiters and (for the OLE2/CFB formats) its
+# string tables, and fails on a panic — the class of the `&s[a..b]` boundary
+# panics (#1421). The `test` job in ci.yml runs it at 4 rounds per file
+# (≈40 s); rarer sites need more, so this runs 60 once a week and on demand.
+# The seeds are fixed: a red run reproduces locally with the same
+# `DOCLING_RS_FUZZ_ROUNDS`, and the panicking mutants are uploaded as an
+# artifact (`DOCLING_RS_FUZZ_DUMP`). The scheduled-run failure is the alarm,
+# as for `deps-update.yml`'s audit.
+name: "Maintenance: UTF-8 mutation pass"
+
+on:
+  schedule:
+    - cron: "41 3 * * 0" # Sundays 03:41 UTC
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Mutants per fixture (DOCLING_RS_FUZZ_ROUNDS)"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  utf8-mutation:
+    name: utf8_mutation (deep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ~/.cache/ort.pyke.io
+          key: ${{ runner.os }}-cargo-v2-fuzz-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-v2-fuzz-
+            ${{ runner.os }}-cargo-v2-test-
+
+      - name: Mutation pass
+        shell: bash
+        env:
+          DOCLING_RS_FUZZ_ROUNDS: ${{ github.event.inputs.rounds || '60' }}
+          DOCLING_RS_FUZZ_DUMP: ${{ runner.temp }}/utf8-mutants
+        run: |
+          scripts/ci/cargo_retry_ort.sh cargo test -p docling --locked --test suite \
+            utf8_mutation::no_multibyte_mutation_of_a_fixture_panics -- --nocapture
+
+      - name: Upload the panicking mutants
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: utf8-mutants
+          path: ${{ runner.temp }}/utf8-mutants
+          if-no-files-found: ignore
+
+      - name: Trim target before cache save
+        if: always()
+        shell: bash
+        run: |
+          rm -rf target/debug/examples target/debug/incremental
+          find target/debug -maxdepth 1 -type f ! -name '*.d' -size +5M -exec rm -f {} + 2>/dev/null || true

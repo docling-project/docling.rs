@@ -27,9 +27,20 @@ docker pull ghcr.io/docling-project/docling-rs-serve:latest
 
 # Pull the CLI image and convert files from the current directory:
 docker pull ghcr.io/docling-project/docling-rs:latest
-docker run --rm -v "$PWD:/data" ghcr.io/docling-project/docling-rs:latest report.pdf --to md
-docker run --rm -v "$PWD:/data" ghcr.io/docling-project/docling-rs:latest --input docs --output converted --to json
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/docling-project/docling-rs:latest report.pdf --to md
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/docling-project/docling-rs:latest --input docs --output converted --to json
 ```
+
+Every image runs as the unprivileged `docling` user (uid/gid 10001, #1439):
+docling-serve and docling-rag parse untrusted uploads, and nothing in them
+needs root. Run the CLI image with `--user "$(id -u):$(id -g)"` as above, so
+it may write into your folder and what it writes is yours (as uid 10001 it
+can only read a mount it does not own); `--user root` restores the old
+behaviour. The models under `/app/.models` are root-owned and read-only; the
+ONNX graph cache is `DOCLING_RS_GRAPH_CACHE_DIR=/var/cache/docling-rs/graphs`,
+writable by any uid. A host directory bind-mounted at docling-rag's `/data`
+must be writable by uid 10001 (`chown 10001:10001 dir`); a named volume
+takes the image's ownership by itself.
 
 ### Supported Architectures & Tags
 

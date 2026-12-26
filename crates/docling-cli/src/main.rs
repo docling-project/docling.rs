@@ -484,6 +484,15 @@ use docling::{
     MarkdownExportOptions, Pipeline, SourceDocument,
 };
 
+/// A mislabelled input converted as its content (#556): the library puts it
+/// on the result (#1432), the CLI says it on stderr as it always did — the
+/// file names itself in the message, so a batch needs no label.
+fn warn_converted_as_content(result: &docling::ConversionResult) {
+    if let Some(notice) = result.converted_as_content() {
+        eprintln!("docling: warning: {}", notice.message);
+    }
+}
+
 /// The PII pass's counts for stderr: `EMAIL=2 PHONE=1 (3 spans)` (#621).
 /// The pages that produced no text (#1405), each a stderr warning — unless
 /// the converter already recorded it as an error (`--fail-on-empty-pages`),
@@ -2127,6 +2136,7 @@ fn main() -> ExitCode {
         Ok(result) => {
             // docling's PARTIAL_SUCCESS (#497): the document is written, the
             // reason goes to stderr, the exit code stays 0.
+            warn_converted_as_content(&result);
             for problem in &result.errors {
                 eprintln!("warning: partial document: {}", problem.describe());
             }
@@ -3231,6 +3241,7 @@ fn batch_convert_one(
         let result = converter
             .convert_with_progress(source, document_index, None)
             .map_err(|e| e.to_string())?;
+        warn_converted_as_content(&result);
         partial.extend(result.errors.iter().map(docling::ErrorItem::describe));
         redaction = result.redaction;
         ocr_status = result.ocr_status;
