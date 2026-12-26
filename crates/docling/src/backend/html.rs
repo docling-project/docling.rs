@@ -5157,4 +5157,22 @@ mod tests {
             Some("/d-1x.png")
         );
     }
+
+    #[test]
+    fn meta_content_type_truncated_charset_does_not_panic() {
+        let cases = [
+            (
+                r#"<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset"></head><body><p>hello</p></body></html>"#,
+                "hello\n",
+            ),
+            (
+                r#"<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset   "></head><body><p>world</p></body></html>"#,
+                "world\n",
+            ),
+        ];
+        for (html, expected) in cases {
+            let doc = convert(html);
+            assert_eq!(doc.export_to_markdown(), expected);
+        }
+    }
 }
