@@ -3932,12 +3932,14 @@ impl DocumentConverter {
                     .map_err(|e| ConversionError::with_source(source.format.as_str(), e))?,
                 // Without the full ML pipeline, `pdf-text` still converts a PDF's
                 // embedded text layer (pure Rust — the wasm32 path), equivalent to
-                // `--text-layer-only`: flat paragraphs, no headings/tables/pictures. A
-                // scanned PDF has no text layer, so an empty document means "this
-                // needs OCR" — say so instead of returning nothing.
+                // `--text-layer-only`: flat paragraphs, no headings/tables/pictures. The
+                // caller explicitly asked for text-layer-only extraction, so a sparse
+                // (short) layer is returned as extracted rather than dropped as
+                // vestigial; a scanned PDF has no text layer at all, so an empty
+                // document means "this needs OCR" — say so instead of returning nothing.
                 #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
                 InputFormat::Pdf => {
-                    let doc = docling_pdf::convert_text_layer_pages_opts(
+                    let mut doc = docling_pdf::convert_text_layer_pages_unfiltered(
                         &source.bytes,
                         &source.name,
                         self.page_range,
@@ -3948,6 +3950,27 @@ impl DocumentConverter {
                         return Err(ConversionError::no_text_layer_error(
                             crate::NoTextLayer::new(),
                         ));
+                    }
+                    // Text-layer page routes (#1405): the pure-Rust text-layer
+                    // walk carries no `confidence` report, which the page
+                    // reporter would read as `PageRoute::Unknown` on every
+                    // page. Score pages by whether they yielded text so a
+                    // page with text reports `TextLayer` and a blank one `None`,
+                    // as on the ML `text_layer_only` path.
+                    if doc.confidence.is_none() {
+                        let confs = crate::page_reports(&doc, InputFormat::Pdf)
+                            .into_iter()
+                            .map(|r| {
+                                (
+                                    r.page_no,
+                                    docling_core::confidence::PageConfidence {
+                                        parse_score: (r.chars > 0).then_some(1.0),
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect();
+                        doc.confidence = Some(docling_core::ConfidenceReport::from_pages(confs));
                     }
                     doc
                 }
@@ -4183,6 +4206,120 @@ mod tests {
             .any(|g| g["label"] == "inline"));
     }
     use super::*;
+
+    /// Minimal PDF from per-page content streams (one stream per page).
+    #[cfg(any(feature = "pdf", feature = "pdf-text"))]
+    fn pdf_with_page_streams(streams: &[&[u8]]) -> Vec<u8> {
+        let n = streams.len();
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {n} >>",
+                (0..n)
+                    .map(|i| format!("{} 0 R", 4 + i))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        for i in 0..n {
+            objects.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R \
+                     /Resources << /Font << /F1 3 0 R >> >> >>",
+                    4 + n + i
+                )
+                .into_bytes(),
+            );
+        }
+        for stream in streams {
+            let body = std::str::from_utf8(stream).unwrap();
+            objects.push(
+                format!("<< /Length {} >>\nstream\n{body}endstream", stream.len()).into_bytes(),
+            );
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        out
+    }
+
+    #[cfg(any(feature = "pdf", feature = "pdf-text"))]
+    fn convert_pdf_text_only(
+        converter: DocumentConverter,
+        pdf: Vec<u8>,
+    ) -> Result<String, ConversionError> {
+        converter
+            .text_layer_only(TextLayerOnly::On)
+            .convert(SourceDocument::from_bytes(
+                "sparse.pdf",
+                InputFormat::Pdf,
+                pdf,
+            ))
+            .map(|r| r.document.export_to_markdown())
+    }
+
+    /// A 1-page `"Hello PDF"` layer is shorter than the vestigial threshold,
+    /// but an explicit `text_layer_only(On)` asks for the text layer itself:
+    /// return the sparse text (and no ONNX models needed, even on `pdf`).
+    #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
+    #[test]
+    fn pdf_text_sparse_text_layer_only_returns_text() {
+        let pdf = pdf_with_page_streams(&[b"BT /F1 12 Tf 20 100 Td (Hello PDF) Tj ET\n"]);
+        let md =
+            convert_pdf_text_only(DocumentConverter::new(), pdf).expect("sparse text converts");
+        assert!(md.contains("Hello PDF"), "{md}");
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn pdf_sparse_text_layer_only_returns_text() {
+        let pdf = pdf_with_page_streams(&[b"BT /F1 12 Tf 20 100 Td (Hello PDF) Tj ET\n"]);
+        let md =
+            convert_pdf_text_only(DocumentConverter::new(), pdf).expect("sparse text converts");
+        assert!(md.contains("Hello PDF"), "{md}");
+    }
+
+    #[cfg(all(feature = "pdf-text", not(feature = "pdf")))]
+    #[test]
+    fn pdf_text_sparse_page_window_selects_requested_pages() {
+        let pdf = pdf_with_page_streams(&[
+            b"BT /F1 12 Tf 20 100 Td (First page text) Tj ET\n",
+            b"",
+            b"BT /F1 12 Tf 20 100 Td (Third page text) Tj ET\n",
+        ]);
+        let third = convert_pdf_text_only(DocumentConverter::new().page_range(3, 3), pdf.clone())
+            .expect("window 3-3 converts");
+        assert!(third.contains("Third page text"), "{third}");
+        assert!(!third.contains("First page text"), "{third}");
+
+        let first = convert_pdf_text_only(DocumentConverter::new().page_range(1, 1), pdf.clone())
+            .expect("window 1-1 converts");
+        assert!(first.contains("First page text"), "{first}");
+        assert!(!first.contains("Third page text"), "{first}");
+
+        // A genuinely textless PDF still gets the typed `NoTextLayer` error.
+        let blank = pdf_with_page_streams(&[b""]);
+        let err = convert_pdf_text_only(DocumentConverter::new(), blank)
+            .expect_err("a textless PDF has no text layer");
+        assert!(err.no_text_layer().is_some(), "{err}");
+    }
 
     /// #1432: the content-sniffing retry runs for a reader that refused the
     /// bytes, never for a failure past the format — a hit limit, an
