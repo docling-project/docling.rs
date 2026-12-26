@@ -6,10 +6,21 @@
 //! Where docling-parse's renderer makes a choice, this one follows it: a
 //! stroke is at least one device pixel wide and a `0 w` hairline is one
 //! pixel; a line width scales by `sqrt(|det CTM|)`; ExtGState alpha and
-//! blend modes apply, soft masks and transparency groups do not (the group
-//! is drawn straight onto the page); dash patterns are drawn (docling-parse
-//! drops them); only Widget annotations are rendered, from their `/AP /N`
-//! appearance; a glyph with no face at all leaves a thin blue box.
+//! blend modes apply; dash patterns are drawn (docling-parse drops them);
+//! only Widget annotations are rendered, from their `/AP /N` appearance; a
+//! glyph with no face at all leaves a thin blue box.
+//!
+//! Transparency is where this renderer leaves docling-parse (#1440), which
+//! applies no soft mask and draws a transparency group straight onto the
+//! page with the group's alpha pushed down onto its contents: a page whose
+//! legibility rests on a mask (a faded watermark over the text, a vignette,
+//! a drop shadow) then shows the layout model something no viewer does.
+//! Here an ExtGState `/SMask` is rendered and applied (11.6.5), and a group
+//! painted under an alpha, a blend mode or a soft mask is composited as a
+//! unit (11.6.6) — as an isolated, non-knockout group, which is what
+//! producers write. A group painted opaque with `Normal` blending and no
+//! mask is still drawn straight onto the page, which is the same picture.
+//! `DOCLING_RS_RENDER_TRANSPARENCY=0` restores docling-parse's flattening.
 
 use crate::limits::BoundedStream as _;
 use std::cell::RefCell;
@@ -34,6 +45,16 @@ use super::objects::{
 
 const MAX_OPS: usize = 2_000_000;
 const MAX_DEPTH: usize = 14;
+/// How deep off-screen buffers nest (a group inside a soft mask inside a
+/// group): past it a group is flattened and a mask ignored, as before #1440.
+const MAX_OFFSCREEN: usize = 4;
+/// The bytes of off-screen buffers alive at once. Each is a canvas-sized
+/// RGBA bitmap — 8 MB for a Letter page at the layout scale — so a nested
+/// group on an oversized page degrades to the flattening instead of
+/// allocating a gigabyte.
+const OFFSCREEN_BUDGET: usize = 256 << 20;
+/// Rendered soft masks and clip × mask products kept per canvas.
+const MASK_CACHE: usize = 8;
 
 /// A mesh vertex: device point and RGB.
 type Vertex = ((f64, f64), [f64; 3]);
@@ -86,6 +107,9 @@ struct GState {
     /// composited as a unit, its parameters are pushed down instead).
     group_alpha: f64,
     group_blend: BlendMode,
+    /// The ExtGState soft mask (11.6.5.2), as canvas-sized coverage: every
+    /// object painted is multiplied by it, on top of the clip.
+    soft_mask: Option<Rc<Mask>>,
 }
 
 impl GState {
@@ -243,6 +267,33 @@ pub struct Interp<'a> {
     /// [`Shared::bitmap_hint`]): the model-input renders take docling's 1.0,
     /// a bitmap kept for OCR or handed to a caller takes 0.0 (full size).
     bitmap_hint: f64,
+    /// Whether soft masks and transparency groups are rendered
+    /// (`DOCLING_RS_RENDER_TRANSPARENCY`, on by default).
+    transparency: bool,
+    /// Off-screen buffers being drawn into, and their bytes.
+    offscreen: usize,
+    offscreen_bytes: usize,
+    /// Rendered soft masks by (mask group, CTM, luminosity): a page sets the
+    /// same `gs` before each of its masked objects.
+    soft_masks: Vec<(SoftMaskKey, Rc<Mask>)>,
+    /// Clip × soft mask products, by the two masks' addresses — which the
+    /// entry keeps alive, so an address is never reused under it.
+    masked_clips: Vec<MaskedClip>,
+}
+
+/// The mask group's object, the CTM it was set under (in 1/64 units) and
+/// whether its luminosity (not its alpha) is the mask.
+type SoftMaskKey = (ObjectId, [i64; 6], bool);
+/// A soft mask, the clip mask it was multiplied by (if any) and the product.
+type MaskedClip = (Rc<Mask>, Option<Rc<Mask>>, Rc<Mask>);
+
+/// `DOCLING_RS_RENDER_TRANSPARENCY`: on unless set to a false value.
+fn transparency_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        docling_core::env::nonempty("DOCLING_RS_RENDER_TRANSPARENCY").is_none()
+            || docling_core::env::flag("DOCLING_RS_RENDER_TRANSPARENCY")
+    })
 }
 
 /// One painted sub-path being built (user space, transformed at paint time).
@@ -296,6 +347,11 @@ impl<'a> Interp<'a> {
             warned_no_face: false,
             type3_depth: 0,
             base: Mat::IDENTITY,
+            transparency: transparency_enabled(),
+            offscreen: 0,
+            offscreen_bytes: 0,
+            soft_masks: Vec::new(),
+            masked_clips: Vec::new(),
         })
     }
 
@@ -335,6 +391,7 @@ impl<'a> Interp<'a> {
             fixed_color: false,
             group_alpha: 1.0,
             group_blend: BlendMode::SourceOver,
+            soft_mask: None,
         }
     }
 
@@ -508,7 +565,7 @@ impl<'a> Interp<'a> {
                         .and_then(|nm| resource(doc, resources, b"ExtGState", nm))
                         .and_then(|o| as_dict(doc, o))
                     {
-                        self.apply_extgstate(&mut st, gs, resources);
+                        self.apply_extgstate(&mut st, gs, resources, depth);
                     }
                 }
                 // --- path construction ---------------------------------------
@@ -862,8 +919,20 @@ impl<'a> Interp<'a> {
         st: &mut GState,
         gs: &Dictionary,
         resources: Option<&Dictionary>,
+        depth: usize,
     ) {
         let doc = self.doc;
+        if self.transparency {
+            // 11.6.5.2: `/None` or a mask dictionary; the mask is placed by
+            // the CTM in force now, not the one at the time of painting.
+            match gs.get(b"SMask").ok().map(|o| deref(doc, o)) {
+                Some(Object::Dictionary(mask)) => {
+                    st.soft_mask = self.soft_mask(mask, st.ctm, resources, depth);
+                }
+                Some(_) => st.soft_mask = None,
+                None => {}
+            }
+        }
         for (k, v) in gs.iter() {
             let v = deref(doc, v);
             match k.as_slice() {
@@ -953,7 +1022,115 @@ impl<'a> Interp<'a> {
                 _ => {}
             }
         }
-        let _ = resources;
+    }
+
+    /// Render an ExtGState soft mask dictionary to canvas-sized coverage:
+    /// its group `/G` drawn under `ctm` — over the backdrop colour `/BC`
+    /// for a `/Luminosity` mask, whose value is the result's luminosity,
+    /// or onto nothing for an `/Alpha` one, whose value is the result's
+    /// alpha — then through the transfer function `/TR`. `None` (no mask:
+    /// the object is painted as it was before #1440) when the group cannot
+    /// be read or the off-screen budget is spent.
+    fn soft_mask(
+        &mut self,
+        mask: &Dictionary,
+        ctm: Mat,
+        resources: Option<&Dictionary>,
+        depth: usize,
+    ) -> Option<Rc<Mask>> {
+        let doc = self.doc;
+        let group = mask.get(b"G").ok()?;
+        let stream = as_stream(doc, group)?;
+        let luminosity = get_name(doc, mask, b"S") != Some(b"Alpha");
+        let key = match group {
+            Object::Reference(id) => Some((
+                *id,
+                [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f].map(|v| (v * 64.0).round() as i64),
+                luminosity,
+            )),
+            _ => None,
+        };
+        if let Some(hit) = key.and_then(|k| self.soft_masks.iter().find(|(key, _)| *key == k)) {
+            return Some(hit.1.clone());
+        }
+        let mut buffer = self.offscreen_buffer(depth)?;
+        if luminosity {
+            // The backdrop is in the group's colour space; black when absent.
+            let bc = get(doc, mask, b"BC").and_then(|o| nums(doc, o)).map_or(
+                [0.0; 3],
+                |c| match c[..] {
+                    [g] => [g; 3],
+                    [r, g, b] => [r, g, b],
+                    [c, m, y, k] => super::color::cmyk_to_rgb(c, m, y, k),
+                    _ => [0.0; 3],
+                },
+            );
+            buffer.fill(tiny_skia::Color::from_rgba8(
+                to_u8(bc[0]),
+                to_u8(bc[1]),
+                to_u8(bc[2]),
+                255,
+            ));
+        }
+        let st = self.initial_state(ctm);
+        let buffer = self.draw_offscreen(buffer, |interp| {
+            interp.draw_form_flat(stream, st, resources, depth + 1);
+        });
+        let mut out = Mask::from_pixmap(
+            buffer.as_ref(),
+            if luminosity {
+                tiny_skia::MaskType::Luminance
+            } else {
+                tiny_skia::MaskType::Alpha
+            },
+        );
+        if let Some(tr) = get(doc, mask, b"TR")
+            .filter(|o| name(o) != Some(b"Identity"))
+            .and_then(|o| Function::parse(doc, o))
+        {
+            let lut: Vec<u8> = (0..=255u16)
+                .map(|v| {
+                    let y = tr.eval(&[f64::from(v) / 255.0]);
+                    to_u8(y.first().copied().unwrap_or(f64::from(v) / 255.0))
+                })
+                .collect();
+            for v in out.data_mut() {
+                *v = lut[usize::from(*v)];
+            }
+        }
+        let out = Rc::new(out);
+        if let Some(key) = key {
+            if self.soft_masks.len() >= MASK_CACHE {
+                self.soft_masks.remove(0);
+            }
+            self.soft_masks.push((key, out.clone()));
+        }
+        Some(out)
+    }
+
+    /// A transparent canvas-sized buffer to draw a group or a mask into, if
+    /// the nesting and the byte budget allow one more.
+    fn offscreen_buffer(&mut self, depth: usize) -> Option<Pixmap> {
+        let bytes = self.canvas.width() as usize * self.canvas.height() as usize * 4;
+        if depth >= MAX_DEPTH
+            || self.offscreen >= MAX_OFFSCREEN
+            || self.offscreen_bytes + bytes > OFFSCREEN_BUDGET
+        {
+            return None;
+        }
+        Pixmap::new(self.canvas.width(), self.canvas.height())
+    }
+
+    /// Run `draw` with `buffer` in place of the canvas and hand it back.
+    fn draw_offscreen(&mut self, buffer: Pixmap, draw: impl FnOnce(&mut Self)) -> Pixmap {
+        let bytes = buffer.data().len();
+        let canvas = std::mem::replace(&mut self.canvas, buffer);
+        self.offscreen += 1;
+        self.offscreen_bytes += bytes;
+        draw(self);
+        self.offscreen -= 1;
+        self.offscreen_bytes -= bytes;
+        std::mem::replace(&mut self.canvas, canvas)
     }
 
     // ---------------------------------------------------------------------
@@ -1047,7 +1224,44 @@ impl<'a> Interp<'a> {
     /// rectangle clip — none when the clip is the whole canvas, or when
     /// `bounds` (the shape's device box) lies inside the rectangle anyway,
     /// which is nearly every glyph of a clipped text block.
+    ///
+    /// Under a soft mask it is the clip multiplied by the mask, cached per
+    /// pair: every object painted until the next `gs` asks for the same one.
     fn clip_mask_for(&mut self, st: &GState, bounds: Option<tiny_skia::Rect>) -> Option<Rc<Mask>> {
+        let Some(soft) = &st.soft_mask else {
+            return self.clip_only_mask(st, bounds);
+        };
+        let clip = self.clip_only_mask(st, None);
+        let same = |a: &Option<Rc<Mask>>, b: &Option<Rc<Mask>>| match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Some((_, _, product)) = self
+            .masked_clips
+            .iter()
+            .find(|(s, c, _)| Rc::ptr_eq(s, soft) && same(c, &clip))
+        {
+            return Some(product.clone());
+        }
+        let Some(clip_mask) = &clip else {
+            return Some(soft.clone());
+        };
+        let mut product = (**soft).clone();
+        for (v, c) in product.data_mut().iter_mut().zip(clip_mask.data()) {
+            *v = ((u16::from(*v) * u16::from(*c) + 127) / 255) as u8;
+        }
+        let product = Rc::new(product);
+        if self.masked_clips.len() >= MASK_CACHE {
+            self.masked_clips.remove(0);
+        }
+        self.masked_clips
+            .push((soft.clone(), clip, product.clone()));
+        Some(product)
+    }
+
+    /// The clip alone, as a mask (see [`Self::clip_mask_for`]).
+    fn clip_only_mask(&mut self, st: &GState, bounds: Option<tiny_skia::Rect>) -> Option<Rc<Mask>> {
         if let Some(m) = &st.clip_mask {
             return Some(m.clone());
         }
@@ -1355,6 +1569,12 @@ impl<'a> Interp<'a> {
     // XObjects
     // ---------------------------------------------------------------------
 
+    /// Paint a form XObject. A transparency group painted under an alpha,
+    /// a blend mode or a soft mask is composited as a unit (11.6.6): drawn
+    /// opaque into a buffer of its own, which is then painted once with
+    /// what was in force at the `Do`. Overlapping objects of a half
+    /// transparent group thus show the group's alpha once, not once each,
+    /// and a soft mask shapes the group, not each object apart.
     fn draw_form(
         &mut self,
         stream: &lopdf::Stream,
@@ -1365,20 +1585,87 @@ impl<'a> Interp<'a> {
         if depth > MAX_DEPTH {
             return;
         }
+        let is_group = get_dict(self.doc, &stream.dict, b"Group").is_some();
+        let as_unit = is_group
+            && self.transparency
+            && (st.eff_fill_alpha() < 1.0 - 1.0 / 512.0
+                || st.eff_blend() != BlendMode::SourceOver
+                || st.soft_mask.is_some());
+        let buffer = if as_unit {
+            self.offscreen_buffer(depth)
+        } else {
+            None
+        };
+        let Some(buffer) = buffer else {
+            let mut gst = st.clone();
+            if is_group {
+                // Without a group buffer the alpha and blend mode in force
+                // at the `Do` are pushed down onto the contents
+                // (docling-parse's `enter_transparency_group`), and an
+                // inner `gs` sets alpha relative to them.
+                gst.group_alpha = st.eff_fill_alpha();
+                gst.group_blend = st.eff_blend();
+                gst.fill_alpha = 1.0;
+                gst.stroke_alpha = 1.0;
+                gst.blend = BlendMode::SourceOver;
+            }
+            self.draw_form_flat(stream, gst, parent_res, depth);
+            return;
+        };
+        // 11.6.6: inside the group the alpha constants are 1, the blend
+        // mode `Normal` and there is no soft mask; the clip stays.
+        let mut gst = st.clone();
+        gst.group_alpha = 1.0;
+        gst.group_blend = BlendMode::SourceOver;
+        gst.fill_alpha = 1.0;
+        gst.stroke_alpha = 1.0;
+        gst.blend = BlendMode::SourceOver;
+        gst.soft_mask = None;
+        let buffer = self.draw_offscreen(buffer, |interp| {
+            interp.draw_form_flat(stream, gst, parent_res, depth);
+        });
+        // The buffer already carries the clip; only the soft mask is left
+        // to apply, and the clip box bounds what is worth compositing.
+        let area = st.clip_box.intersect(self.device);
+        let Some(rect) = tiny_skia::Rect::from_ltrb(
+            area.x0.floor() as f32,
+            area.y0.floor() as f32,
+            area.x1.ceil() as f32,
+            area.y1.ceil() as f32,
+        ) else {
+            return;
+        };
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                buffer.as_ref(),
+                SpreadMode::Pad,
+                FilterQuality::Nearest,
+                st.eff_fill_alpha() as f32,
+                Transform::identity(),
+            ),
+            blend_mode: st.eff_blend(),
+            anti_alias: false,
+            force_hq_pipeline: false,
+            colorspace: tiny_skia::ColorSpace::Linear,
+        };
+        let mask = st.soft_mask.clone();
+        crate::timing::timed("render.group", || {
+            self.canvas
+                .fill_rect(rect, &paint, Transform::identity(), mask.as_deref())
+        });
+    }
+
+    /// A form's content under `gst`: its `/Matrix`, the `/BBox` clip, its
+    /// resources — drawn onto the current canvas.
+    fn draw_form_flat(
+        &mut self,
+        stream: &lopdf::Stream,
+        mut gst: GState,
+        parent_res: Option<&Dictionary>,
+        depth: usize,
+    ) {
         let doc = self.doc;
         let d = &stream.dict;
-        let mut gst = st.clone();
-        if get_dict(doc, d, b"Group").is_some() {
-            // 11.6.6: the group composites as a unit with the alpha and blend
-            // mode in force at the `Do`; without a group buffer they are
-            // pushed down onto its contents, and an inner `gs` sets alpha
-            // relative to them.
-            gst.group_alpha = st.eff_fill_alpha();
-            gst.group_blend = st.eff_blend();
-            gst.fill_alpha = 1.0;
-            gst.stroke_alpha = 1.0;
-            gst.blend = BlendMode::SourceOver;
-        }
         if let Some(m) = get(doc, d, b"Matrix")
             .and_then(|o| nums(doc, o))
             .and_then(|v| Mat::from_slice(&v))
@@ -2127,6 +2414,12 @@ impl<'a> Interp<'a> {
             type3_depth: self.type3_depth,
             base: to_tile,
             bitmap_hint: self.bitmap_hint,
+            transparency: self.transparency,
+            // The cell's buffers count against the page's nesting and bytes.
+            offscreen: self.offscreen,
+            offscreen_bytes: self.offscreen_bytes,
+            soft_masks: Vec::new(),
+            masked_clips: Vec::new(),
         };
         let mut gst = inner.initial_state(to_tile);
         if paint_type == 2 {

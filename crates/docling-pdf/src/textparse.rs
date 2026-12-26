@@ -125,12 +125,13 @@ struct Font {
     to_unicode: HashMap<u32, String>,
     /// For codes ToUnicode lacks (ISO 32000-1, 9.10.2).
     cid_fallback: CidFallback,
-    /// A Type0 font's predefined non-Unicode `/Encoding` CMap (`GBK-EUC-H`,
-    /// `90ms-RKSJ-H`, …): how its strings split into codes and which CID
-    /// each code selects — the CID keys `/W` and the collection's Unicode
-    /// table; `/ToUnicode` stays keyed by the code (#1292 P8). `None` for
-    /// `Identity-H/V`, where the two-byte code is the CID.
-    cmap: Option<PredefinedCMap>,
+    /// A Type0 font's `/Encoding` CMap when it is not `Identity-H/V` or a
+    /// Unicode one: how its strings split into codes and which CID each
+    /// code selects — the CID keys `/W` and the collection's Unicode table;
+    /// `/ToUnicode` stays keyed by the code. A predefined non-Unicode CMap
+    /// (`GBK-EUC-H`, `90ms-RKSJ-H`, …, #1292 P8) or an embedded CMap stream
+    /// (#1440). `None` where the two-byte code is the CID.
+    cmap: Option<FontCMap>,
     /// code → glyph advance, in 1000-unit glyph space.
     widths: HashMap<u32, f64>,
     default_width: f64,
@@ -191,7 +192,7 @@ impl Font {
     fn decode_code(&self, code: u32) -> (Option<String>, f64, bool) {
         // Under a predefined CMap the code selects a CID (an unmapped code
         // the `.notdef` CID 0); otherwise the code is the CID.
-        let cid = self.cmap.map_or(code, |m| m.cid(code).unwrap_or(0));
+        let cid = self.cmap.as_ref().map_or(code, |m| m.cid(code));
         let w = self.widths.get(&cid).copied().unwrap_or(self.default_width);
         if let Some(s) = self.to_unicode.get(&code) {
             return (Some(decompose_ligatures(s)), w, false);
@@ -419,9 +420,13 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         CidFallback::None
     };
     let cmap = if two_byte {
-        PredefinedCMap::of_font(doc, fdict)
+        FontCMap::of_font(doc, fdict)
     } else {
         None
+    };
+    let cid_fallback = match &cmap {
+        Some(FontCMap::Embedded(c)) => embedded_cid_fallback(doc, fdict, c),
+        _ => cid_fallback,
     };
 
     let (mut widths, mut default_width) = if two_byte {
@@ -766,8 +771,8 @@ fn predefined_cmap_table(
 /// font on one read every string as two-byte CIDs, so a `GBK-EUC-H` font
 /// without `/ToUnicode` read U+FFFD for every character (and lost the
 /// alignment after its first one-byte ASCII code).
-#[derive(Clone, Copy)]
-struct PredefinedCMap {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PredefinedCMap {
     /// Codespace count, then per range its byte length and low/high bytes;
     /// the run count (u32 LE), then `lo, hi, cid` (u32 LE) per run, sorted.
     table: &'static [u8],
@@ -778,17 +783,13 @@ struct PredefinedCMap {
 
 impl PredefinedCMap {
     fn named(name: &[u8]) -> Option<Self> {
-        let (_, parent, table) = predefined_cmap_table(name)?;
-        Some(Self { table, parent })
+        Self::named_with_ordering(name).map(|(cmap, _)| cmap)
     }
 
-    fn of_font(doc: &Document, fdict: &Dictionary) -> Option<Self> {
-        let encoding = fdict
-            .get(b"Encoding")
-            .ok()
-            .and_then(|o| deref(doc, o))
-            .and_then(|o| o.as_name().ok())?;
-        Self::named(encoding)
+    /// The CMap and the `/Ordering` of the collection it maps into.
+    pub(crate) fn named_with_ordering(name: &[u8]) -> Option<(Self, &'static [u8])> {
+        let (ordering, parent, table) = predefined_cmap_table(name)?;
+        Some((Self { table, parent }, ordering))
     }
 
     fn parent(self) -> Option<Self> {
@@ -797,7 +798,7 @@ impl PredefinedCMap {
 
     /// The codespace ranges as `(length, low, high)` byte slices — this
     /// table's, or its parent's when it declares none.
-    fn codespace(self) -> Vec<(usize, &'static [u8], &'static [u8])> {
+    pub(crate) fn codespace(self) -> Vec<(usize, &'static [u8], &'static [u8])> {
         let t = self.table;
         let mut out = Vec::new();
         let mut at = 1;
@@ -829,7 +830,7 @@ impl PredefinedCMap {
     }
 
     /// The CID `code` selects, through the `usecmap` chain.
-    fn cid(self, code: u32) -> Option<u32> {
+    pub(crate) fn cid(self, code: u32) -> Option<u32> {
         let runs = self.runs();
         let field = |i: usize, k: usize| {
             let at = 12 * i + 4 * k;
@@ -887,6 +888,76 @@ impl PredefinedCMap {
         }
         out
     }
+}
+
+/// A Type0 font's `/Encoding` as the text parser reads it.
+enum FontCMap {
+    /// A predefined code → CID CMap, by name.
+    Predefined(PredefinedCMap),
+    /// An embedded CMap stream (#1440): before it was read, such a font's
+    /// strings were split as two-byte codes whatever its codespace said, so
+    /// a mixed one- and two-byte encoding lost its alignment — with a
+    /// `/ToUnicode` too, which is keyed by the code — and `/W` and the
+    /// collection's Unicode table were asked for the code instead of the CID.
+    Embedded(Box<crate::cmap::CMap>),
+}
+
+impl FontCMap {
+    fn of_font(doc: &Document, fdict: &Dictionary) -> Option<Self> {
+        match deref(doc, fdict.get(b"Encoding").ok()?)? {
+            Object::Name(name) => PredefinedCMap::named(name).map(Self::Predefined),
+            Object::Stream(stream) => Some(Self::Embedded(Box::new(
+                crate::cmap::CMap::from_stream(doc, stream),
+            ))),
+            _ => None,
+        }
+    }
+
+    /// The CID of `code`; an unmapped code is `.notdef`, CID 0.
+    fn cid(&self, code: u32) -> u32 {
+        match self {
+            Self::Predefined(m) => m.cid(code).unwrap_or(0),
+            Self::Embedded(m) => m.cid(code),
+        }
+    }
+
+    fn split(&self, bytes: &[u8]) -> Vec<u32> {
+        match self {
+            Self::Predefined(m) => m.split(bytes),
+            Self::Embedded(m) => m.split(bytes).into_iter().map(|(code, _)| code).collect(),
+        }
+    }
+
+    fn one_byte(&self, code: u32) -> bool {
+        match self {
+            Self::Predefined(m) => m.one_byte(code),
+            Self::Embedded(m) => m.one_byte(code),
+        }
+    }
+}
+
+/// What reads a code `/ToUnicode` lacks under an embedded CMap stream: the
+/// code itself when the stream sits on a Unicode CMap, else the Unicode
+/// table of the collection its CIDs belong to.
+fn embedded_cid_fallback(
+    doc: &Document,
+    fdict: &Dictionary,
+    cmap: &crate::cmap::CMap,
+) -> CidFallback {
+    if cmap.unicode_codes {
+        return CidFallback::UnicodeCodes { utf16: false };
+    }
+    font_collection(doc, fdict, Some(cmap)).map_or(CidFallback::None, CidFallback::Collection)
+}
+
+/// The CID → Unicode table for a Type0 font: its descendant's
+/// `CIDSystemInfo`, else the collection its `/Encoding` CMap maps into.
+pub(crate) fn font_collection(
+    doc: &Document,
+    fdict: &Dictionary,
+    cmap: Option<&crate::cmap::CMap>,
+) -> Option<&'static [u8]> {
+    cid_collection(doc, fdict).or_else(|| collection_table(cmap?.ordering()?))
 }
 
 /// The CID → Unicode table of the character collection a Type0 font uses.
@@ -1308,7 +1379,7 @@ fn real(r: f32) -> f64 {
 /// Decode a PDF string literal into codes, retaining packed UTF-16 pairs
 /// as the original four-byte keys used by ToUnicode.
 fn codes(font: &Font, bytes: &[u8]) -> Vec<u32> {
-    if let Some(cmap) = font.cmap {
+    if let Some(cmap) = &font.cmap {
         return cmap.split(bytes);
     }
     if font.two_byte {
@@ -4204,7 +4275,8 @@ fn show_text(
         // Advance the text matrix. Word spacing applies to single-byte code
         // 32: a simple font's, or a composite font's whose CMap defines it
         // as one byte (ISO 32000-1, 9.3.3 — `GBK-EUC-H`'s ASCII half).
-        let is_space = code == 32 && (!font.two_byte || font.cmap.is_some_and(|m| m.one_byte(32)));
+        let is_space =
+            code == 32 && (!font.two_byte || font.cmap.as_ref().is_some_and(|m| m.one_byte(32)));
         let tx = (w0 * fsize + tc + if is_space { tw } else { 0.0 }) * th;
         *tm = Mat {
             a: 1.0,
@@ -5677,7 +5749,7 @@ mod base14_fonts {
 
     /// A one-page A4 PDF drawing `content` with `fontdicts[i]` bound as
     /// `/F{i+1}` (objects 5, 6, …).
-    fn pdf_with_fonts(fontdicts: &[&[u8]], content: &[u8]) -> Vec<u8> {
+    pub(super) fn pdf_with_fonts(fontdicts: &[&[u8]], content: &[u8]) -> Vec<u8> {
         let stream = format!("<</Length {}>>stream\n", content.len()).into_bytes();
         let font_res: String = fontdicts
             .iter()
@@ -7989,7 +8061,7 @@ mod form_cache {
 
 #[cfg(test)]
 mod cid_collections {
-    use super::base14_fonts::{cells, pdf_with_content};
+    use super::base14_fonts::{cells, pdf_with_content, pdf_with_fonts};
 
     fn type0(encoding: &str) -> Vec<u8> {
         format!(
@@ -8050,6 +8122,103 @@ mod cid_collections {
         assert!(cmap.one_byte(0x20));
         assert!(super::PredefinedCMap::named(b"Identity-H").is_none());
         assert!(super::PredefinedCMap::named(b"UniJIS-UCS2-H").is_none());
+    }
+
+    /// The text of `hex` shown in a Type0 font whose `/Encoding` is the
+    /// CMap stream `cmap` (object 6, `dict` its dictionary entries), with
+    /// an optional `/ToUnicode` (object 7).
+    fn embedded_text(dict: &str, cmap: &str, to_unicode: Option<&str>, hex: &str) -> String {
+        let font = format!(
+            "<</Type/Font/Subtype/Type0/BaseFont/Test-Font-Light/Encoding 6 0 R{}\
+             /DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Test-Font-Light\
+             /CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 7>>/DW 1000\
+             /W[34 [250]]>>]>>",
+            if to_unicode.is_some() {
+                "/ToUnicode 7 0 R"
+            } else {
+                ""
+            }
+        );
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>stream\n{body}\nendstream",
+                body.len() + 1
+            )
+            .into_bytes()
+        };
+        let cmap = stream(dict, cmap);
+        let to_unicode = stream("", to_unicode.unwrap_or(""));
+        let content = format!("BT /F1 12 Tf 72 700 Td <{hex}> Tj ET\n");
+        cells(&pdf_with_fonts(
+            &[font.as_bytes(), &cmap, &to_unicode],
+            content.as_bytes(),
+        ))
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect()
+    }
+
+    const SJIS_CODESPACE: &str =
+        "2 begincodespacerange <00> <80> <8140> <9ffc> endcodespacerange\n";
+
+    /// #1440: an embedded `/Encoding` CMap stream splits the string by its
+    /// own codespace — here one-byte ASCII beside two-byte kanji — and
+    /// `/ToUnicode` is keyed by those codes. Read as fixed two-byte codes,
+    /// `41 93FA` was `4193 FA`: the wrong keys, and every code after the
+    /// first one-byte one out of step.
+    #[test]
+    fn embedded_cmaps_split_by_their_codespace() {
+        let cmap = format!("{SJIS_CODESPACE}1 begincidrange <00> <80> 0 endcidrange");
+        let to_unicode = "2 beginbfchar <41> <0041> <93fa> <65e5> endbfchar";
+        assert_eq!(
+            embedded_text("", &cmap, Some(to_unicode), "4193FA41"),
+            "A日A"
+        );
+    }
+
+    /// Without `/ToUnicode` the stream's CIDs read through the collection,
+    /// and key `/W`: `A` is CID 34 with a 250-unit advance, so the kanji
+    /// starts 3 pt after it, not a full em.
+    #[test]
+    #[cfg(feature = "cid-collections")]
+    fn embedded_cmaps_map_codes_to_cids() {
+        let cmap = format!(
+            "{SJIS_CODESPACE}1 begincidchar <41> 34 endcidchar\n\
+             2 begincidrange <93fa> <93fa> 3284 <967b> <967b> 3722 endcidrange"
+        );
+        assert_eq!(embedded_text("", &cmap, None, "4193FA967B"), "A日本");
+        let font = "<</Type/Font/Subtype/Type0/BaseFont/Test-Font-Light/Encoding 6 0 R\
+             /DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Test-Font-Light\
+             /CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 7>>/DW 1000\
+             /W[34 [250]]>>]>>";
+        let cmap = format!("<</Length {}>>stream\n{cmap}\nendstream", cmap.len() + 1);
+        let pdf = pdf_with_fonts(
+            &[font.as_bytes(), cmap.as_bytes()],
+            b"BT /F1 12 Tf 72 700 Td <4193FA> Tj ET\n",
+        );
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let glyphs = super::page_glyphs(&doc, doc.get_pages()[&1]);
+        assert_eq!(glyphs.len(), 2);
+        assert!((glyphs[1].l - glyphs[0].l - 3.0).abs() < 0.001);
+    }
+
+    /// A stream that changes one code of a predefined CMap names it as its
+    /// parent — the `usecmap` operator in the body, or `/UseCMap` in the
+    /// stream dictionary — and takes every other code, and the codespace it
+    /// does not declare, from there.
+    #[test]
+    #[cfg(feature = "cid-collections")]
+    fn embedded_cmaps_defer_to_their_usecmap_parent() {
+        let body = "/90ms-RKSJ-H usecmap\n1 begincidchar <41> 3284 endcidchar";
+        assert_eq!(embedded_text("", body, None, "41967B8CEA42"), "日本語B");
+        let body = "1 begincidchar <41> 3284 endcidchar";
+        assert_eq!(
+            embedded_text("/UseCMap/90ms-RKSJ-H", body, None, "41967B8CEA42"),
+            "日本語B"
+        );
+        // On `Identity-H` a code the stream does not map is its own CID.
+        let body = "/Identity-H usecmap\n1 begincidchar <0001> 3284 endcidchar";
+        assert_eq!(embedded_text("", body, None, "00010E8A"), "日本");
     }
 
     #[test]

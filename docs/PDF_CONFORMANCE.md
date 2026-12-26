@@ -186,7 +186,8 @@ says `… and the password is wrong`).
   Separation / DeviceN (PDF functions of types 0/2/3/4 in
   `render/function.rs`) and Pattern spaces; text objects with every
   `Tf`/`Td`/`TJ`/`Tz`/`Ts`/`Tr` rule; Form XObjects; transparency groups
-  flattened the way `enter_transparency_group` does (no soft masks);
+  and ExtGState soft masks (#1440 — the one place it leaves docling-parse
+  on purpose, below);
   shadings of all seven types and tiling patterns; Widget annotation
   appearances (the only annotations docling-parse draws); and the details a
   byte oracle exposed — minimum stroke width one pixel, line width scaled by
@@ -335,6 +336,26 @@ breaks it down (`render.content`, `render.glyph_fill`, `render.apply_clip`,
   page without a text layer keeps the Rust raster's (pdfium's) bitmap for
   OCR — Blend2D's blit of a scan reads `JsON` where pdfium's reads `JSON` —
   while its layout image is docling-parse's.
+  And one in the Rust renderer itself (#1440): docling-parse applies no
+  ExtGState soft mask and draws a transparency group straight onto the page
+  with the group's alpha pushed down onto its contents
+  (`enter_transparency_group`), so a page whose design rests on a mask — a
+  panel fading out over a photograph, a vignette, a drop shadow — shows the
+  layout model a picture no viewer shows. The Rust renderer renders the
+  mask (`/Luminosity` and `/Alpha`, the backdrop colour, the transfer
+  function; ISO 32000-1 §11.6.5) and composites a group painted under an
+  alpha, a blend mode or a soft mask as a unit (§11.6.6; isolated,
+  non-knockout). A group painted opaque with `Normal` blending and no mask
+  is drawn as before, so only pages that use transparency change: of the
+  125 pages of the four corpus files with an ExtGState soft mask (the first
+  60 of the two long ones), 17 — 16 of them closer to poppler's render than
+  before and one further by 0.08 grey levels, the three that move most from
+  a mean difference of 53–103 levels to 3 (`tests/rag/data/ac9aa244….pdf`
+  pages 1, 8 and 32: a solid panel covered the whole photograph). The
+  buffers are canvas-sized and bounded (four nested, 256 MB alive); past
+  that a group is flattened and a mask ignored, as before.
+  `DOCLING_RS_RENDER_TRANSPARENCY=0` restores docling-parse's flattening;
+  the baselines, being docling-parse's renders, do not move.
 * **pdfium** (`.pdfium/lib/libpdfium.so`, `libpdfium.dylib` on macOS): only a
   build with the `pdfium` feature loads it — for `DOCLING_RS_RENDERER=pdfium`
   (docling's pypdfium2 chain), for a file lopdf cannot read, and for the
