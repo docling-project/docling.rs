@@ -295,8 +295,9 @@ pub struct Interp<'a> {
     /// allocates one.
     spare_buffers: Vec<Pixmap>,
     /// Rendered soft masks by (mask group, CTM, luminosity): a page sets the
-    /// same `gs` before each of its masked objects.
-    soft_masks: Vec<(SoftMaskKey, Rc<Mask>)>,
+    /// same `gs` before each of its masked objects. With each, the pixel
+    /// box its group could paint ([`MaskRegion`]).
+    soft_masks: Vec<(SoftMaskKey, Rc<Mask>, MaskRegion)>,
     /// Clip × soft mask products, by the two masks' addresses — which the
     /// entry keeps alive, so an address is never reused under it.
     masked_clips: Vec<MaskedClip>,
@@ -305,6 +306,85 @@ pub struct Interp<'a> {
 /// The mask group's object, the CTM it was set under (in 1/64 units) and
 /// whether its luminosity (not its alpha) is the mask.
 type SoftMaskKey = (ObjectId, [i64; 6], bool);
+
+/// Where a soft mask can differ from one value: the pixel box its group's
+/// `/BBox` covers on the canvas (`x0..x1`, `y0..y1`), and the value
+/// everywhere else — the backdrop's luminosity, or 0 for an alpha mask. A
+/// page of masked thumbnails renders a mask per image, each a few thousand
+/// pixels of a two-million-pixel canvas: the mask is built, and multiplied
+/// into a clip, over the box alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaskRegion {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    outside: u8,
+}
+
+/// The pixels a device box can touch on a `w`×`h` canvas, as `x0, y0, x1,
+/// y1`: the box a pixel wider on every side (an anti-aliased edge), within
+/// the canvas. The whole canvas for a box that is not finite.
+fn pixel_hull(b: Box2, w: usize, h: usize) -> (usize, usize, usize, usize) {
+    if ![b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) {
+        return (0, 0, w, h);
+    }
+    let lo = |v: f64, max: usize| ((v.floor() - 1.0).max(0.0) as usize).min(max);
+    let hi = |v: f64, max: usize| ((v.ceil() + 1.0).max(0.0) as usize).min(max);
+    (lo(b.x0, w), lo(b.y0, h), hi(b.x1, w), hi(b.y1, h))
+}
+
+/// `Mask::from_pixmap(buffer, kind)` for a buffer that holds nothing but
+/// its backdrop outside `region`: the mask is `region.outside` there, and
+/// worked out — by `from_pixmap` itself, on a copy of the box — inside.
+/// Pixel for pixel the mask of the whole buffer, with every value of it
+/// sent through `transfer` (a `/TR` function as a table) when there is one:
+/// the box's values one by one, the value outside it once.
+fn mask_over_region(
+    buffer: &Pixmap,
+    region: MaskRegion,
+    kind: tiny_skia::MaskType,
+    transfer: Option<&[u8; 256]>,
+) -> Option<Mask> {
+    let width = buffer.width() as usize;
+    let mut out = Mask::new(buffer.width(), buffer.height())?;
+    let outside = transfer.map_or(region.outside, |t| t[usize::from(region.outside)]);
+    if outside != 0 {
+        out.data_mut().fill(outside);
+    }
+    let (rw, rh) = (
+        region.x1.saturating_sub(region.x0),
+        region.y1.saturating_sub(region.y0),
+    );
+    if rw == 0 || rh == 0 {
+        return Some(out);
+    }
+    let mut part = Pixmap::new(rw as u32, rh as u32)?;
+    for (dst, src) in part
+        .data_mut()
+        .chunks_exact_mut(rw * 4)
+        .zip(buffer.data().chunks_exact(width * 4).skip(region.y0))
+    {
+        dst.copy_from_slice(&src[region.x0 * 4..region.x1 * 4]);
+    }
+    let part = Mask::from_pixmap(part.as_ref(), kind);
+    for (src, dst) in part
+        .data()
+        .chunks_exact(rw)
+        .zip(out.data_mut().chunks_exact_mut(width).skip(region.y0))
+    {
+        let dst = &mut dst[region.x0..region.x1];
+        match transfer {
+            None => dst.copy_from_slice(src),
+            Some(t) => {
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = t[usize::from(*s)];
+                }
+            }
+        }
+    }
+    Some(out)
+}
 /// A soft mask, the clip mask it was multiplied by (if any) and the product.
 type MaskedClip = (Rc<Mask>, Option<Rc<Mask>>, Rc<Mask>);
 
@@ -1075,12 +1155,16 @@ impl<'a> Interp<'a> {
             )),
             _ => None,
         };
-        if let Some(hit) = key.and_then(|k| self.soft_masks.iter().find(|(key, _)| *key == k)) {
+        if let Some(hit) = key.and_then(|k| self.soft_masks.iter().find(|(key, _, _)| *key == k)) {
             return Some(hit.1.clone());
         }
         let mut buffer = self.offscreen_buffer(depth)?;
         self.offscreen_work += 1.0;
-        if luminosity {
+        // Nothing of the group lands outside its `/BBox`: the backdrop and
+        // the mask are only worked out there. The buffer is transparent
+        // everywhere else, as `offscreen_buffer` hands it over.
+        let (x0, y0, x1, y1) = self.group_pixel_box(stream, ctm);
+        let backdrop = if luminosity {
             // The backdrop is in the group's colour space; black when absent.
             let bc = get(doc, mask, b"BC").and_then(|o| nums(doc, o)).map_or(
                 [0.0; 3],
@@ -1091,48 +1175,113 @@ impl<'a> Interp<'a> {
                     _ => [0.0; 3],
                 },
             );
-            buffer.fill(tiny_skia::Color::from_rgba8(
+            // One pixel of the backdrop, as `Pixmap::fill` stores it.
+            let mut one = Pixmap::new(1, 1)?;
+            one.fill(tiny_skia::Color::from_rgba8(
                 to_u8(bc[0]),
                 to_u8(bc[1]),
                 to_u8(bc[2]),
                 255,
             ));
-        }
+            let width = buffer.width() as usize;
+            if x0 < x1 {
+                let px = one.data();
+                for row in buffer
+                    .data_mut()
+                    .chunks_exact_mut(width * 4)
+                    .take(y1)
+                    .skip(y0)
+                {
+                    for dst in row[x0 * 4..x1 * 4].chunks_exact_mut(4) {
+                        dst.copy_from_slice(px);
+                    }
+                }
+            }
+            Some(one)
+        } else {
+            None
+        };
+        let kind = if luminosity {
+            tiny_skia::MaskType::Luminance
+        } else {
+            tiny_skia::MaskType::Alpha
+        };
         let st = self.initial_state(ctm);
         let (buffer, _) = self.draw_offscreen(buffer, |interp| {
             interp.draw_form_flat(stream, st, resources, depth + 1)
         });
-        let mut out = Mask::from_pixmap(
-            buffer.as_ref(),
-            if luminosity {
-                tiny_skia::MaskType::Luminance
-            } else {
-                tiny_skia::MaskType::Alpha
-            },
-        );
-        if let Some(tr) = get(doc, mask, b"TR")
+        // The mask outside the box: the backdrop's value, or no alpha.
+        let outside = backdrop
+            .as_ref()
+            .map_or(0, |one| Mask::from_pixmap(one.as_ref(), kind).data()[0]);
+        let mut region = MaskRegion {
+            x0,
+            y0,
+            x1,
+            y1,
+            outside,
+        };
+        // A `/TR` function maps the mask's values, as a table of all 256.
+        let transfer = get(doc, mask, b"TR")
             .filter(|o| name(o) != Some(b"Identity"))
             .and_then(|o| Function::parse(doc, o))
-        {
-            let lut: Vec<u8> = (0..=255u16)
-                .map(|v| {
-                    let y = tr.eval(&[f64::from(v) / 255.0]);
-                    to_u8(y.first().copied().unwrap_or(f64::from(v) / 255.0))
-                })
-                .collect();
-            for v in out.data_mut() {
-                *v = lut[usize::from(*v)];
-            }
+            .map(|tr| {
+                let mut table = [0u8; 256];
+                for (v, slot) in table.iter_mut().enumerate() {
+                    let x = v as f64 / 255.0;
+                    *slot = to_u8(tr.eval(&[x]).first().copied().unwrap_or(x));
+                }
+                table
+            });
+        let out = mask_over_region(&buffer, region, kind, transfer.as_ref());
+        self.recycle_buffer(
+            buffer,
+            Box2::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64),
+        );
+        let out = out?;
+        if let Some(table) = &transfer {
+            // The value outside the box went through the function too: an
+            // inverting `/TR` makes it 255, and the mask is no longer
+            // nothing there.
+            region.outside = table[usize::from(region.outside)];
         }
         let out = Rc::new(out);
         if let Some(key) = key {
             if self.soft_masks.len() >= MASK_CACHE {
                 self.soft_masks.remove(0);
             }
-            self.soft_masks.push((key, out.clone()));
+            self.soft_masks.push((key, out.clone(), region));
             self.trim_mask_caches_to_budget();
         }
         Some(out)
+    }
+
+    /// The pixel box a group's content is confined to under `ctm`: its
+    /// `/BBox` through `/Matrix` and the CTM, a pixel wider on every side
+    /// (the clip's anti-aliased edge), within the canvas. The whole canvas
+    /// without a readable `/BBox`.
+    fn group_pixel_box(&self, stream: &lopdf::Stream, ctm: Mat) -> (usize, usize, usize, usize) {
+        let doc = self.doc;
+        let d = &stream.dict;
+        let (w, h) = (self.canvas.width() as usize, self.canvas.height() as usize);
+        let Some(b) = get(doc, d, b"BBox")
+            .and_then(|o| nums(doc, o))
+            .filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()))
+        else {
+            return (0, 0, w, h);
+        };
+        let m = get(doc, d, b"Matrix")
+            .and_then(|o| nums(doc, o))
+            .and_then(|v| Mat::from_slice(&v))
+            .map_or(ctm, |m| m.then(ctm));
+        let dev = Box2::new(
+            b[0].min(b[2]),
+            b[1].min(b[3]),
+            b[0].max(b[2]),
+            b[1].max(b[3]),
+        )
+        .transformed(m);
+        pixel_hull(dev, w, h)
     }
 
     /// Bytes of bitmaps retained in the off-screen caches (`spare_buffers`,
@@ -1150,7 +1299,7 @@ impl<'a> Interp<'a> {
         for p in &self.spare_buffers {
             total = total.saturating_add(p.data().len());
         }
-        for (_, m) in &self.soft_masks {
+        for (_, m, _) in &self.soft_masks {
             total = total.saturating_add(m.data().len());
         }
         for (s, c, product) in &self.masked_clips {
@@ -1391,9 +1540,38 @@ impl<'a> Interp<'a> {
         let Some(clip_mask) = &clip else {
             return Some(soft.clone());
         };
-        let mut product = (**soft).clone();
-        for (v, c) in product.data_mut().iter_mut().zip(clip_mask.data()) {
-            *v = ((u16::from(*v) * u16::from(*c) + 127) / 255) as u8;
+        // The product is worked out where it can be anything but 0: on the
+        // rows the clip reaches, and — for a mask that is 0 outside its
+        // group's box — inside that box. (A mask whose `/TR` lifts 0 holds
+        // that value all over the page; the clip alone bounds its product.
+        // Not the clip *box*: a clip mask can be wider than the box a later
+        // rectangle narrowed.)
+        let (w, h) = (soft.width() as usize, soft.height() as usize);
+        let (x0, y0, x1, y1) = self
+            .soft_masks
+            .iter()
+            .find(|(_, m, _)| Rc::ptr_eq(m, soft))
+            .map(|(_, _, r)| *r)
+            .filter(|r| r.outside == 0)
+            .map_or((0, 0, w, h), |r| (r.x0, r.y0, r.x1, r.y1));
+        // A mask of the size of one that exists.
+        let mut product = Mask::new(soft.width(), soft.height())?;
+        if x0 < x1 {
+            let nothing = vec![0u8; x1 - x0];
+            for y in y0..y1 {
+                let (a, b) = (y * w + x0, y * w + x1);
+                let clip_row = &clip_mask.data()[a..b];
+                if clip_row == nothing.as_slice() {
+                    continue;
+                }
+                for ((v, s), c) in product.data_mut()[a..b]
+                    .iter_mut()
+                    .zip(&soft.data()[a..b])
+                    .zip(clip_row)
+                {
+                    *v = ((u16::from(*s) * u16::from(*c) + 127) / 255) as u8;
+                }
+            }
         }
         let product = Rc::new(product);
         if self.masked_clips.len() >= MASK_CACHE {
@@ -2844,13 +3022,100 @@ impl<'a> BitReader<'a> {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mask of a buffer worked out over its group's box is the mask of
+    /// the whole buffer, pixel for pixel — for a luminosity mask on a
+    /// backdrop of any grey and for an alpha mask, with the box anywhere on
+    /// the canvas, empty or the whole of it.
+    #[test]
+    fn a_mask_over_its_region_is_the_mask_of_the_buffer() {
+        let (w, h) = (37u32, 23u32);
+        let boxes = [
+            (5usize, 4usize, 20usize, 15usize),
+            (0, 0, 37, 23),
+            (30, 20, 37, 23),
+            (9, 9, 9, 9),
+        ];
+        for kind in [tiny_skia::MaskType::Luminance, tiny_skia::MaskType::Alpha] {
+            for backdrop in [0u8, 77, 255] {
+                for (x0, y0, x1, y1) in boxes {
+                    let luminosity = kind == tiny_skia::MaskType::Luminance;
+                    let mut buffer = Pixmap::new(w, h).unwrap();
+                    let mut one = Pixmap::new(1, 1).unwrap();
+                    if luminosity {
+                        let c = tiny_skia::Color::from_rgba8(backdrop, backdrop, backdrop, 255);
+                        buffer.fill(c);
+                        one.fill(c);
+                    }
+                    // Something painted inside the box: varied colours and
+                    // alphas, premultiplied as a pixmap holds them.
+                    let width = w as usize;
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            let a = ((x * 13 + y * 7) % 256) as u8;
+                            let v = |k: usize| ((x * k + y * 31) % (usize::from(a) + 1)) as u8;
+                            let i = (y * width + x) * 4;
+                            buffer.data_mut()[i..i + 4].copy_from_slice(&[v(3), v(5), v(11), a]);
+                        }
+                    }
+                    let outside = if luminosity {
+                        Mask::from_pixmap(one.as_ref(), kind).data()[0]
+                    } else {
+                        0
+                    };
+                    let region = MaskRegion {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        outside,
+                    };
+                    let got = mask_over_region(&buffer, region, kind, None).unwrap();
+                    let want = Mask::from_pixmap(buffer.as_ref(), kind);
+                    assert_eq!(
+                        got.data(),
+                        want.data(),
+                        "{kind:?}, backdrop {backdrop}, box {x0},{y0}–{x1},{y1}"
+                    );
+                    // Through a transfer table — one that lifts 0, so the
+                    // mask is something outside its box too.
+                    let mut table = [0u8; 256];
+                    for (v, slot) in table.iter_mut().enumerate() {
+                        *slot = 255 - (v as u8) / 2;
+                    }
+                    let got = mask_over_region(&buffer, region, kind, Some(&table)).unwrap();
+                    let want: Vec<u8> =
+                        want.data().iter().map(|v| table[usize::from(*v)]).collect();
+                    assert_eq!(
+                        got.data(),
+                        want.as_slice(),
+                        "transferred: {kind:?}, backdrop {backdrop}, box {x0},{y0}–{x1},{y1}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod offscreen_budget_tests {
     use super::{
-        Box2, Interp, Mask, Shared, SoftMaskKey, MASK_CACHE, MAX_OFFSCREEN, OFFSCREEN_BUDGET,
-        OFFSCREEN_WORK,
+        Box2, Interp, Mask, MaskRegion, Shared, SoftMaskKey, MASK_CACHE, MAX_OFFSCREEN,
+        OFFSCREEN_BUDGET, OFFSCREEN_WORK,
     };
     use lopdf::Document;
     use std::rc::Rc;
+
+    /// The region of a mask that may differ anywhere on a 32×32 canvas.
+    const WHOLE: MaskRegion = MaskRegion {
+        x0: 0,
+        y0: 0,
+        x1: 32,
+        y1: 32,
+        outside: 0,
+    };
 
     #[test]
     fn production_budget_and_cache_defaults_are_unchanged() {
@@ -2881,7 +3146,7 @@ mod offscreen_budget_tests {
                     let key: SoftMaskKey = ((round.wrapping_add(1), 0), [0; 6], false);
                     interp
                         .soft_masks
-                        .push((key, Rc::new(Mask::new(32, 32).unwrap())));
+                        .push((key, Rc::new(Mask::new(32, 32).unwrap()), WHOLE));
                     interp.trim_mask_caches_to_budget();
                     if round % 3 == 0 {
                         let mut st = interp.initial_state(interp.base);
@@ -2916,6 +3181,7 @@ mod offscreen_budget_tests {
             interp.soft_masks.push((
                 ((i + 1, 0), [0; 6], false),
                 Rc::new(Mask::new(32, 32).unwrap()),
+                WHOLE,
             ));
         }
         let cached_before = interp.cached_bytes();
@@ -2941,15 +3207,17 @@ mod offscreen_budget_tests {
         let caller_mask = Rc::new(kept);
         interp
             .soft_masks
-            .push((((1, 0), [0; 6], false), caller_mask.clone()));
+            .push((((1, 0), [0; 6], false), caller_mask.clone(), WHOLE));
         assert_eq!(Rc::strong_count(&caller_mask), 2);
         assert_eq!(interp.cached_bytes(), 1_024);
 
         // Pushing a second mask and trimming to budget evicts the oldest
         // entry (`caller_mask`); the caller's handle is untouched.
-        interp
-            .soft_masks
-            .push((((2, 0), [0; 6], false), Rc::new(Mask::new(32, 32).unwrap())));
+        interp.soft_masks.push((
+            ((2, 0), [0; 6], false),
+            Rc::new(Mask::new(32, 32).unwrap()),
+            WHOLE,
+        ));
         interp.trim_mask_caches_to_budget();
 
         assert_eq!(interp.soft_masks.len(), 1);

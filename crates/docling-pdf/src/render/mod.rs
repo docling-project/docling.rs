@@ -927,11 +927,17 @@ mod synthetic {
     /// The soft mask of an ExtGState, `/G` being the form `mask`: black
     /// page-wide ink painted under it.
     fn with_soft_mask(mask: &str, extra: Dictionary, content: &str) -> RgbImage {
+        with_soft_mask_in([0, 0, 200, 100], mask, extra, content)
+    }
+
+    /// [`with_soft_mask`] with the mask group's `/BBox`: the 200×100 page,
+    /// or a part of it.
+    fn with_soft_mask_in(bbox: [i64; 4], mask: &str, extra: Dictionary, content: &str) -> RgbImage {
         let mut doc = Document::with_version("1.5");
         let g = doc.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Form",
-                "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                "BBox" => bbox.iter().map(|&v| Object::Integer(v)).collect::<Vec<_>>(),
                 "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
             },
             mask.as_bytes().to_vec(),
@@ -990,6 +996,52 @@ mod synthetic {
         );
         assert_eq!(px(&img, 50, 50), WHITE);
         assert_eq!(px(&img, 150, 50), BLACK);
+    }
+
+    /// A mask is worked out over its group's `/BBox` alone (the group
+    /// paints nowhere else), and holds one value outside it: nothing for an
+    /// alpha mask or a black backdrop — but an inverting `/TR` turns that
+    /// nothing into everything, and a lighter backdrop is not nothing
+    /// either. Under a path clip, whose product with the mask is taken over
+    /// the box alone only when the mask is 0 outside it.
+    #[test]
+    fn a_soft_mask_holds_its_value_outside_the_group_box() {
+        // The group covers the left half of the page and is white there.
+        let left = [0, 0, 100, 100];
+        let mask = "1 g 0 0 100 100 re f";
+        // A clip that is a path, not a rectangle, then ink over the page.
+        let ink = "10 10 m 190 10 l 190 90 l 10 90 l h W n /GS gs 0 g 0 0 200 100 re f";
+        let invert = dictionary! {
+            "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()],
+            "C0" => vec![Object::Real(1.0)], "C1" => vec![Object::Real(0.0)], "N" => 1,
+        };
+        // Black backdrop: the ink shows in the box and nowhere else.
+        let img = with_soft_mask_in(left, mask, dictionary! { "S" => "Luminosity" }, ink);
+        assert_eq!(px(&img, 50, 50), BLACK);
+        assert_eq!(px(&img, 150, 50), WHITE);
+        // Inverted: hidden in the box, shown outside it — inside the clip.
+        let img = with_soft_mask_in(
+            left,
+            mask,
+            dictionary! { "S" => "Luminosity", "TR" => invert },
+            ink,
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert_eq!(px(&img, 150, 50), BLACK);
+        assert_eq!(px(&img, 150, 3), WHITE, "outside the clip");
+        // A white backdrop: shown outside the box as well.
+        let img = with_soft_mask_in(
+            left,
+            "0 g 0 0 100 100 re f",
+            dictionary! { "S" => "Luminosity", "BC" => vec![Object::Real(1.0)] },
+            ink,
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert_eq!(px(&img, 150, 50), BLACK);
+        // An alpha mask is nothing outside the box.
+        let img = with_soft_mask_in(left, mask, dictionary! { "S" => "Alpha" }, ink);
+        assert_eq!(px(&img, 50, 50), BLACK);
+        assert_eq!(px(&img, 150, 50), WHITE);
     }
 
     /// An alpha mask takes the group's coverage whatever its colour, the
