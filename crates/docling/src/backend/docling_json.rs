@@ -57,17 +57,8 @@ impl DeclarativeBackend for DoclingJsonBackend {
                 );
                 docling_core::warning!("docling: warning: {message}");
                 let mut doc = read_prepared(&root, &source.name, Vec::new())?;
-                doc.notices.push(docling_core::Notice {
-                    // `NoticeKind` has no generic compatibility-fallback
-                    // variant and is matched exhaustively outside this crate;
-                    // `DepthLimit` maps to a `document_backend` reader notice
-                    // and the message carries the real reason.
-                    kind: docling_core::NoticeKind::DepthLimit {
-                        variable: "docling_json_tree",
-                        limit: 0,
-                    },
-                    message,
-                });
+                doc.notices
+                    .push(docling_core::Notice::tree_read_fallback(message));
                 Ok(doc)
             }
         }
@@ -2353,6 +2344,24 @@ mod tests {
             doc.notices
         );
         assert!(doc.export_to_markdown().contains("Keyed text"));
+
+        // Through the full converter the compatibility fallback is a
+        // non-error notice: status stays `Success` and `errors` stays empty,
+        // while `document.notices` keeps the reason for callers to inspect.
+        let full = crate::DocumentConverter::new()
+            .convert(crate::SourceDocument::from_bytes(
+                "keyed.json",
+                InputFormat::JsonDocling,
+                keyed.to_string().into_bytes(),
+            ))
+            .expect("converts");
+        assert_eq!(full.status, crate::ConversionStatus::Success);
+        assert!(full.errors.is_empty(), "{:?}", full.errors);
+        assert!(full
+            .document
+            .notices
+            .iter()
+            .any(|n| matches!(n.kind, docling_core::NoticeKind::TreeReadFallback)));
     }
 
     /// #1426, found by lowering a Markdown tree through this reader: an

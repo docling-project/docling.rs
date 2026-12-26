@@ -397,6 +397,11 @@ pub enum NoticeKind {
     /// geometrically). A model that is simply not installed is the
     /// supported degraded configuration and raises no notice.
     ModelUnavailable { stage: &'static str },
+    /// docling-JSON's exact item-tree read-back had no place for part of the
+    /// file (an unmodelled item kind or a key of a newer schema), so the flat
+    /// compatibility walk read it instead. The document converted — this is
+    /// recorded on the document's notices, not as a conversion error.
+    TreeReadFallback,
 }
 
 impl Notice {
@@ -440,6 +445,25 @@ impl Notice {
                  without the item tree and the source blocks"
             ),
         }
+    }
+
+    /// A [`NoticeKind::TreeReadFallback`] notice with `reason` naming what the
+    /// exact tree reader could not model.
+    pub fn tree_read_fallback(reason: impl Into<String>) -> Self {
+        Notice {
+            kind: NoticeKind::TreeReadFallback,
+            message: reason.into(),
+        }
+    }
+
+    /// Whether this notice is reported as a conversion `ErrorItem` (and marks
+    /// a conversion `partial_success`). Informational notices that describe a
+    /// whole, converted document stay on `document.notices` with `Success`.
+    pub fn is_error(&self) -> bool {
+        !matches!(
+            self.kind,
+            NoticeKind::ConvertedAsContent { .. } | NoticeKind::TreeReadFallback
+        )
     }
 }
 

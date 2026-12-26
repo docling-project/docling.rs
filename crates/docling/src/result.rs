@@ -87,6 +87,9 @@ impl ErrorItem {
             docling_core::NoticeKind::ConvertedAsContent { .. } => {
                 ("document_backend", "format", None)
             }
+            // Informational (`Notice::is_error` is false): not added to the
+            // conversion's error list, but mapped for callers listing notices.
+            docling_core::NoticeKind::TreeReadFallback => ("document_backend", "tree_read", None),
         };
         ErrorItem {
             component_type: component.into(),

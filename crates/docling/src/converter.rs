@@ -4033,7 +4033,13 @@ impl DocumentConverter {
         // What the reader read around (#912: an HTML page past the depth
         // cap, flattened) is a problem the conversion survived — reported
         // like one, so the status and every surface's error list say so.
-        errors.extend(document.notices.iter().map(crate::ErrorItem::notice));
+        errors.extend(
+            document
+                .notices
+                .iter()
+                .filter(|n| n.is_error())
+                .map(crate::ErrorItem::notice),
+        );
         // Each page's outcome (#1405), read off the finished document; an
         // empty page is an error only when the caller asked for that.
         let pages = crate::page_reports(&document, source.format);
