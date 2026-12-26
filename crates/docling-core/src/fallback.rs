@@ -211,6 +211,11 @@ pub fn keeping_literals<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether [`keeping_literals`] is active on this thread.
+pub(crate) fn is_keeping_literals() -> bool {
+    KEEP_LITERALS.with(Cell::get)
+}
+
 /// The character a literal mark is written as: the one it stands for, or
 /// itself inside [`keeping_literals`].
 fn literal_out(c: char) -> Option<char> {
