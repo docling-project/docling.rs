@@ -84,6 +84,7 @@ DOCLING_RS_PDF_ORDER_SEPARATORS,operational,crates/docling-pdf/src/assemble.rs
 DOCLING_RS_OCR_ORIENTATION,operational,crates/docling-pdf/src/orient.rs
 DOCLING_RS_OCR_TEXT_SCORE,operational,crates/docling-pdf/src/ocr_prep.rs
 DOCLING_RS_RENDERER,operational,crates/docling-pdf/src/render/mod.rs
+DOCLING_RS_RENDER_TRANSPARENCY,operational,crates/docling-pdf/src/render/content.rs
 DOCLING_RS_SCAN_RASTER,operational,crates/docling-pdf/src/raster/mod.rs
 DOCLING_RS_TESSERACT_PSM,operational,crates/docling-pdf/src/tesseract.rs
 DOCLING_RS_TESSERACT_DPI,operational,crates/docling-pdf/src/tesseract.rs

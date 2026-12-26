@@ -121,7 +121,9 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   count, geometry, `/Rotate` and links come from lopdf (`pdf_meta.rs`), the
   text layer from `textparse`, the model images from the pure-Rust page
   renderer (`render/` — tiny-skia paths, embedded/host fonts, shadings,
-  patterns, images; measured against the shim) and, for image-only pages
+  patterns, images, and — unlike the shim, #1440 — soft masks and
+  transparency groups, `DOCLING_RS_RENDER_TRANSPARENCY=0` flattens them;
+  otherwise measured against the shim) and, for image-only pages
   (scans), from `raster/` byte-identical to pdfium
   (`DOCLING_RS_SCAN_RASTER=pdfium` disables it), so `.models/` alone converts
   every PDF. Development oracles: the docling-parse shim

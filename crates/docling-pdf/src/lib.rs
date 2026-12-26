@@ -29,6 +29,7 @@ pub mod assemble;
 mod assemble;
 // Vector checkbox squares from the text parser's path walk (#609).
 pub mod checkbox;
+mod cmap;
 mod dp_lines;
 #[cfg(feature = "ml")]
 pub mod enrich;

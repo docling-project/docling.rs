@@ -15,7 +15,6 @@
 //! `/CIDToGIDMap` or the CFF charset to a glyph. A font without a program is
 //! drawn with a host face chosen by [`fallback`].
 
-pub mod cmap;
 pub mod dotsection;
 pub(crate) use crate::encodings;
 pub mod fallback;
@@ -39,7 +38,7 @@ use super::geom::Mat;
 use super::objects::{
     as_dict, as_stream, deref, get, get_dict, get_int, get_name, get_num, name, num, nums,
 };
-use cmap::CMap;
+use crate::cmap::CMap;
 
 /// A glyph outline in the program's own units with its advance.
 pub struct GlyphPath {
@@ -256,22 +255,7 @@ impl LoadedFont {
         if composite {
             cmap = Some(match enc {
                 Some(Object::Name(n)) => CMap::predefined(n),
-                Some(Object::Stream(s)) => {
-                    let mut c = s
-                        .decoded()
-                        .ok()
-                        .map(|d| CMap::parse(&d))
-                        .unwrap_or_else(CMap::identity_h);
-                    if let Some(Object::Name(n)) = get(doc, &s.dict, b"UseCMap") {
-                        if n.starts_with(b"Identity") && !c.identity {
-                            // Codes not covered map to themselves.
-                        }
-                    }
-                    if get_int(doc, &s.dict, b"WMode") == Some(1) {
-                        c.vertical = true;
-                    }
-                    c
-                }
+                Some(Object::Stream(s)) => CMap::from_stream(doc, s),
                 _ => CMap::identity_h(),
             });
         } else {
@@ -476,10 +460,13 @@ impl LoadedFont {
             .map(|d| crate::tounicode::parse_tounicode(&d))
             .unwrap_or_default();
 
+        // The collection whose CID → Unicode table reads a CID: the font's
+        // own `CIDSystemInfo`, else the one its CMap maps into. A Unicode
+        // CMap's CIDs are unknown — its code is the text.
         let collection = cmap
             .as_ref()
-            .filter(|c| c.identity)
-            .and_then(|_| crate::textparse::cid_collection(doc, fdict));
+            .filter(|c| !c.unicode_codes)
+            .and_then(|c| crate::textparse::font_collection(doc, fdict, Some(c)));
 
         let vertical = cmap.as_ref().is_some_and(|c| c.vertical);
         LoadedFont {

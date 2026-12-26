@@ -874,7 +874,7 @@ directories are scanned by default), `DOCLING_RS_SYSTEM_FONTS` (`0` keeps the
 host's `$HOME` and system font directories out of that search, so the render
 depends only on `.models/fonts` + `DOCLING_RS_FONT_DIRS`, #633), `DOCLING_RS_SCAN_RASTER` (`rust`, the default: an image-only
 page's bitmap comes from the pure-Rust raster, pdfium's bytes exactly;
-`pdfium` renders it with the library under the `pdfium` feature), `DOCLING_RS_PDF_THREADS` (total thread budget;
+`pdfium` renders it with the library under the `pdfium` feature), `DOCLING_RS_RENDER_TRANSPARENCY` (on by default: the Rust renderer applies ExtGState soft masks and composites transparency groups, #1440; `0` flattens them the way docling-parse's renderer does), `DOCLING_RS_PDF_THREADS` (total thread budget;
 `_WORKERS`/`_INTRA` below split it), `DOCLING_RS_TIMING=1` (per-stage
 timings on stderr), `DOCLING_RS_MAX_IMAGE_PIXELS` (image-input decompression
 cap), `DOCLING_RS_MAX_HTML_DEPTH`, `DOCLING_RS_MAX_PART_BYTES` (HTML/OOXML

@@ -797,7 +797,6 @@ mod synthetic {
 
     #[test]
     fn transparency_group_alpha_reaches_its_contents() {
-        // docling-parse pushes the group's `ca` down onto the contents.
         let mut doc = Document::with_version("1.5");
         let fx = doc.add_object(Stream::new(
             dictionary! {
@@ -819,6 +818,300 @@ mod synthetic {
         );
         let img = render(&bytes);
         assert!(near(px(&img, 100, 50), [128, 128, 128], 2));
+    }
+
+    /// A page drawing `content` with the group form `/Fx` (its body
+    /// `group`) and the ExtGStates `gs` in its resources.
+    fn with_group(group: &str, gs: Dictionary, content: &str) -> RgbImage {
+        let mut doc = Document::with_version("1.5");
+        let fx = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+            },
+            group.as_bytes().to_vec(),
+        ));
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            dictionary! {
+                "XObject" => dictionary! { "Fx" => Object::Reference(fx) },
+                "ExtGState" => gs,
+            },
+            content,
+        );
+        render(&bytes)
+    }
+
+    /// #1440, 11.6.6: a group is composited as a unit, so where two of its
+    /// objects overlap the group's alpha shows once. Pushed down onto the
+    /// contents (docling-parse, and this renderer before) the overlap was
+    /// painted twice — 25 % grey where a viewer shows 50 %.
+    #[test]
+    fn a_transparency_group_is_composited_as_a_unit() {
+        let img = with_group(
+            "0 g 0 0 120 100 re f 80 0 120 100 re f",
+            dictionary! { "GS" => dictionary! { "ca" => 0.5 } },
+            "/GS gs /Fx Do",
+        );
+        for x in [40, 100, 160] {
+            assert!(near(px(&img, x, 50), [128, 128, 128], 2), "x = {x}");
+        }
+        // A blend mode in force at the `Do` blends the group, not its parts;
+        // inside, objects start from `Normal`. White covers the grey in the
+        // group's left half, and white × the white page is white — under
+        // the flattening the white rectangle multiplied the grey one.
+        let img = with_group(
+            "0.5 g 0 0 200 100 re f 1 g 0 0 100 100 re f",
+            dictionary! { "GS" => dictionary! { "BM" => "Multiply" } },
+            "/GS gs /Fx Do",
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert!(near(px(&img, 150, 50), [128, 128, 128], 2));
+    }
+
+    /// Group buffers are reused: each group clears the box it drew into
+    /// before handing its buffer back, so the next group over the same box
+    /// starts transparent — the first group's ink is not painted twice —
+    /// and a page that runs out of its off-screen budget still draws every
+    /// group (flattened, as before #1440).
+    #[test]
+    fn group_buffers_are_reused_clean_and_budgeted() {
+        let mut doc = Document::with_version("1.5");
+        let mut form = |body: &str| {
+            doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                    "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+                },
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let left = form("0 g 0 0 100 100 re f");
+        let right = form("0 g 100 0 100 100 re f");
+        let resources = || {
+            dictionary! {
+                "XObject" => dictionary! {
+                    "L" => Object::Reference(left), "R" => Object::Reference(right),
+                },
+                "ExtGState" => dictionary! { "GS" => dictionary! { "ca" => 0.5 } },
+            }
+        };
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            resources(),
+            "/GS gs /L Do /R Do",
+        );
+        let img = render(&bytes);
+        assert!(near(px(&img, 50, 50), [128, 128, 128], 2));
+        assert!(near(px(&img, 150, 50), [128, 128, 128], 2));
+        // A hundred page-sized groups: past the budget of 64 canvas areas
+        // the rest are flattened, and the page is as dark either way.
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            resources(),
+            &format!("/GS gs {}", "/L Do ".repeat(100)),
+        );
+        let img = render(&bytes);
+        assert!(near(px(&img, 50, 50), BLACK, 2));
+        assert_eq!(px(&img, 150, 50), WHITE);
+    }
+
+    /// The soft mask of an ExtGState, `/G` being the form `mask`: black
+    /// page-wide ink painted under it.
+    fn with_soft_mask(mask: &str, extra: Dictionary, content: &str) -> RgbImage {
+        let mut doc = Document::with_version("1.5");
+        let g = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceGray" },
+            },
+            mask.as_bytes().to_vec(),
+        ));
+        let mut smask = dictionary! { "Type" => "Mask", "G" => Object::Reference(g) };
+        for (k, v) in extra.into_iter() {
+            smask.set(k, v);
+        }
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            dictionary! {
+                "ExtGState" => dictionary! {
+                    "GS" => dictionary! { "SMask" => smask },
+                    "Off" => dictionary! { "SMask" => "None" },
+                },
+            },
+            content,
+        );
+        render(&bytes)
+    }
+
+    const BLACK: [u8; 3] = [0, 0, 0];
+
+    /// #1440, 11.6.5: a luminosity mask shows what is painted under it
+    /// where the mask group is light and hides it where the group is dark
+    /// or — the backdrop being black — draws nothing. docling-parse (and
+    /// this renderer before) painted the ink everywhere.
+    #[test]
+    fn a_luminosity_soft_mask_shapes_what_is_painted() {
+        let ink = "/GS gs 0 g 0 0 200 100 re f";
+        // White left of x = 100, mid grey from 100 to 150, nothing after.
+        let mask = "1 g 0 0 100 100 re f 0.5 g 100 0 50 100 re f";
+        let img = with_soft_mask(mask, dictionary! { "S" => "Luminosity" }, ink);
+        assert_eq!(px(&img, 50, 50), BLACK);
+        assert!(near(px(&img, 125, 50), [128, 128, 128], 3));
+        assert_eq!(px(&img, 175, 50), WHITE);
+        // A white backdrop shows the ink where the group draws nothing.
+        let img = with_soft_mask(
+            "0 g 0 0 100 100 re f",
+            dictionary! { "S" => "Luminosity", "BC" => vec![Object::Real(1.0)] },
+            ink,
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert_eq!(px(&img, 150, 50), BLACK);
+        // A transfer function maps the mask values: here it inverts them.
+        let invert = dictionary! {
+            "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()],
+            "C0" => vec![Object::Real(1.0)], "C1" => vec![Object::Real(0.0)], "N" => 1,
+        };
+        let img = with_soft_mask(
+            "1 g 0 0 100 100 re f",
+            dictionary! { "S" => "Luminosity", "TR" => invert },
+            ink,
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert_eq!(px(&img, 150, 50), BLACK);
+    }
+
+    /// An alpha mask takes the group's coverage whatever its colour, the
+    /// mask is placed by the CTM at the `gs`, it combines with the clip,
+    /// and `/SMask /None` ends it.
+    #[test]
+    fn an_alpha_soft_mask_follows_the_ctm_and_the_clip() {
+        let alpha = || dictionary! { "S" => "Alpha" };
+        let img = with_soft_mask(
+            "0 g 100 0 100 100 re f",
+            alpha(),
+            "/GS gs 0 g 0 0 200 100 re f",
+        );
+        assert_eq!(px(&img, 50, 50), WHITE);
+        assert_eq!(px(&img, 150, 50), BLACK);
+        // Set under a CTM that moves the mask 100 units left; the ink is
+        // painted after `Q`, in page space.
+        let img = with_soft_mask(
+            "0 g 100 0 100 100 re f",
+            alpha(),
+            "q 1 0 0 1 -100 0 cm /GS gs Q /GS gs 0 g 0 0 200 100 re f",
+        );
+        assert_eq!(px(&img, 150, 50), BLACK);
+        let img = with_soft_mask(
+            "0 g 100 0 100 100 re f",
+            alpha(),
+            "1 0 0 1 -100 0 cm /GS gs 1 0 0 1 100 0 cm 0 g 0 0 200 100 re f",
+        );
+        assert_eq!(px(&img, 50, 50), BLACK);
+        assert_eq!(px(&img, 150, 50), WHITE);
+        // Clipped to the top half (device y < 50), masked to the right half.
+        let img = with_soft_mask(
+            "0 g 100 0 100 100 re f",
+            alpha(),
+            "0 50 200 50 re W n /GS gs 0 g 0 0 200 100 re f",
+        );
+        assert_eq!(px(&img, 150, 25), BLACK);
+        assert_eq!(px(&img, 150, 75), WHITE);
+        assert_eq!(px(&img, 50, 25), WHITE);
+        // `/None` paints everywhere again, and `Q` restores the mask.
+        let img = with_soft_mask(
+            "0 g 100 0 100 100 re f",
+            alpha(),
+            "/GS gs q /Off gs 0 g 0 0 200 50 re f Q 1 0 0 rg 0 50 200 50 re f",
+        );
+        assert_eq!(px(&img, 50, 75), BLACK);
+        assert_eq!(px(&img, 50, 25), WHITE);
+        assert_eq!(px(&img, 150, 25), RED);
+    }
+
+    /// A soft mask shapes a group as one object, and groups nested past the
+    /// buffer limit still draw (flattened, as before #1440).
+    #[test]
+    fn soft_masks_and_nested_groups_compose() {
+        let mut doc = Document::with_version("1.5");
+        let form = |doc: &mut Document, body: &str, resources: Dictionary| {
+            doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                    "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+                    "Resources" => resources,
+                },
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let half = || dictionary! { "GS" => dictionary! { "ca" => 0.5 } };
+        // Eight groups, each painting the next at half alpha; the innermost
+        // paints black: 255 × (1 − 0.5⁸) ≈ 254.
+        let mut inner = form(&mut doc, "0 g 0 0 200 100 re f", Dictionary::new());
+        for _ in 0..7 {
+            inner = form(
+                &mut doc,
+                "/GS gs /Fx Do",
+                dictionary! {
+                    "XObject" => dictionary! { "Fx" => Object::Reference(inner) },
+                    "ExtGState" => half(),
+                },
+            );
+        }
+        let mask = form(&mut doc, "1 g 0 0 100 100 re f", Dictionary::new());
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            dictionary! {
+                "XObject" => dictionary! { "Fx" => Object::Reference(inner) },
+                "ExtGState" => dictionary! {
+                    "GS" => dictionary! { "ca" => 0.5 },
+                    "M" => dictionary! { "SMask" => dictionary! {
+                        "S" => "Luminosity", "G" => Object::Reference(mask),
+                    } },
+                },
+            },
+            "/M gs /GS gs /Fx Do",
+        );
+        let img = render(&bytes);
+        assert!(near(px(&img, 50, 50), [254, 254, 254], 2));
+        assert_eq!(px(&img, 150, 50), WHITE);
+    }
+
+    /// #1440: a font on a predefined code → CID CMap is drawn through its
+    /// CIDs. Read as two-byte codes that were their own CIDs, the Chinese
+    /// line of this page — ReportLab's non-embedded `STSong-Light` on
+    /// `GBK-EUC-H` — found no glyph and no character to ask a host face
+    /// for, and was not drawn at all: the layout model saw a blank where
+    /// the text parser read a heading.
+    #[test]
+    #[cfg(feature = "cid-collections")]
+    fn predefined_cmap_text_is_drawn() {
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/gbk_euc_h_no_tounicode.pdf"),
+        )
+        .unwrap();
+        let img = render(&bytes);
+        // The line sits 100–125 px down the 72 dpi page, above the ASCII one.
+        let ink = (100..125)
+            .flat_map(|y| (60..420).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&img, x, y) != WHITE)
+            .count();
+        assert!(ink > 200, "{ink} inked pixels");
     }
 
     #[test]
