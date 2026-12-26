@@ -69,20 +69,13 @@ impl ChunkOptions {
     }
 }
 
-fn records(chunks: &[DocChunk]) -> serde_json::Value {
-    serde_json::Value::Array(
-        chunks
-            .iter()
-            .map(|c| {
-                serde_json::json!({
-                    "text": c.text,
-                    "headings": c.headings,
-                    "doc_items": c.doc_items.iter().map(|i| i.self_ref.clone()).collect::<Vec<_>>(),
-                    "contextualize": contextualize(c),
-                })
-            })
-            .collect(),
-    )
+fn record_value(c: &DocChunk) -> serde_json::Value {
+    serde_json::json!({
+        "text": c.text,
+        "headings": c.headings,
+        "doc_items": c.doc_items.iter().map(|i| i.self_ref.clone()).collect::<Vec<_>>(),
+        "contextualize": contextualize(c),
+    })
 }
 
 /// The chunk records for `document` as a JSON object
@@ -109,8 +102,12 @@ pub fn chunk_records_with(
 ) -> Result<serde_json::Value, String> {
     let mut out = serde_json::json!({});
     if options.chunker != Some(ChunkerKind::Hybrid) {
-        let hierarchical = HierarchicalChunker.chunk_as(document, options.table_format());
-        out["hierarchical"] = records(&hierarchical);
+        let mut items = Vec::new();
+        HierarchicalChunker.chunk_with_format(document, options.table_format(), &mut |c| {
+            items.push(record_value(&c));
+            true
+        });
+        out["hierarchical"] = serde_json::Value::Array(items);
     }
     if options.chunker == Some(ChunkerKind::Hierarchical) {
         return Ok(out);
@@ -136,7 +133,14 @@ pub fn chunk_records_with(
         };
         if let Some(tok_path) = tok_path {
             match hybrid_chunker(&tok_path, options) {
-                Ok(chunker) => out["hybrid"] = records(&chunker.chunk(document)),
+                Ok(chunker) => {
+                    let mut items = Vec::new();
+                    chunker.chunk_with(document, &mut |c| {
+                        items.push(record_value(&c));
+                        true
+                    });
+                    out["hybrid"] = serde_json::Value::Array(items);
+                }
                 Err(e) if explicit => return Err(e),
                 Err(e) => warn(e),
             }
@@ -204,20 +208,19 @@ pub fn chunk_list(
     kind: ChunkerKind,
     options: &ChunkOptions,
 ) -> Result<Vec<ChunkRecord>, String> {
-    let plain = |chunks: Vec<DocChunk>| {
-        chunks
-            .into_iter()
-            .map(|chunk| ChunkRecord {
-                contextualized: contextualize(&chunk),
-                chunk,
-                num_tokens: None,
-            })
-            .collect()
-    };
     match kind {
-        ChunkerKind::Hierarchical => Ok(plain(
-            HierarchicalChunker.chunk_as(document, options.table_format()),
-        )),
+        ChunkerKind::Hierarchical => {
+            let mut records = Vec::new();
+            HierarchicalChunker.chunk_with_format(document, options.table_format(), &mut |chunk| {
+                records.push(ChunkRecord {
+                    contextualized: contextualize(&chunk),
+                    chunk,
+                    num_tokens: None,
+                });
+                true
+            });
+            Ok(records)
+        }
         #[cfg(feature = "chunking")]
         ChunkerKind::Hybrid => {
             use docling_core::chunker::ChunkTokenizer;
@@ -230,21 +233,20 @@ pub fn chunk_list(
                 None => docling_core::chunker::resolve_tokenizer_path(None)?,
             };
             let chunker = hybrid_chunker(&tok_path, options)?;
-            Ok(chunker
-                .chunk(document)
-                .into_iter()
-                .map(|chunk| {
-                    let contextualized = contextualize(&chunk);
-                    // docling-serve: `chunker.tokenizer.count_tokens(text)`
-                    // over the contextualized text.
-                    let num_tokens = Some(chunker.tokenizer().count_tokens(&contextualized));
-                    ChunkRecord {
-                        chunk,
-                        contextualized,
-                        num_tokens,
-                    }
-                })
-                .collect())
+            let mut records = Vec::new();
+            chunker.chunk_with(document, &mut |chunk| {
+                let contextualized = contextualize(&chunk);
+                // docling-serve: `chunker.tokenizer.count_tokens(text)`
+                // over the contextualized text.
+                let num_tokens = Some(chunker.tokenizer().count_tokens(&contextualized));
+                records.push(ChunkRecord {
+                    chunk,
+                    contextualized,
+                    num_tokens,
+                });
+                true
+            });
+            Ok(records)
         }
         #[cfg(not(feature = "chunking"))]
         ChunkerKind::Hybrid => {

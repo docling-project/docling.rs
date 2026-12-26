@@ -22,6 +22,7 @@
 //! feature as [`HuggingFaceTokenizer`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use crate::document::{DoclingDocument, Node, Table};
 
@@ -77,8 +78,10 @@ pub struct ChunkItem {
     pub kind: ChunkItemKind,
     /// The item serialized *standalone* (docling re-serializes individual
     /// items when splitting an oversized multi-item chunk — e.g. a nested
-    /// list item flattens to `- text` with no indentation).
-    pub text: String,
+    /// list item flattens to `- text` with no indentation). Stored as
+    /// `Arc<str>` so splitting an oversized item across many chunks shares
+    /// one allocation instead of deep-copying it into every chunk.
+    pub text: Arc<str>,
 }
 
 /// One chunk — the analogue of docling's `DocChunk` (text + `DocMeta`).
@@ -180,7 +183,9 @@ impl HierarchicalChunker {
                     *h = crate::fallback::strip_owned(std::mem::take(h));
                 }
                 for it in &mut c.doc_items {
-                    it.text = crate::fallback::strip_owned(std::mem::take(&mut it.text));
+                    if let std::borrow::Cow::Owned(s) = crate::fallback::strip(&it.text) {
+                        it.text = Arc::from(s);
+                    }
                 }
             }
             sink(c)
@@ -245,15 +250,17 @@ struct RefMapper {
     own: Option<std::collections::HashMap<String, usize>>,
     /// Single-slot cache for consecutive `own_ref` hits on split text items,
     /// avoiding storing a copy of every text item in `seen` on tree-less docs.
-    last_own_text: Option<(String, String, usize)>,
+    last_own_text: Option<(String, Arc<str>, usize)>,
     seen: SeenRefs,
 }
+
+type SeenByText = HashMap<Arc<str>, Vec<usize>>;
 
 /// Cached `RefMapper` resolutions, split by `ChunkItemKind` and nested by
 /// `(self_ref, text_key)` so lookups borrow `&str` without cloning keys.
 #[derive(Default)]
 struct SeenRefs {
-    by_kind: [HashMap<String, HashMap<String, Vec<usize>>>; 3],
+    by_kind: [HashMap<String, SeenByText>; 3],
 }
 
 impl SeenRefs {
@@ -276,7 +283,7 @@ impl SeenRefs {
         &mut self,
         kind: ChunkItemKind,
         self_ref: String,
-        text_key: String,
+        text_key: Arc<str>,
         runs: Vec<usize>,
     ) {
         self.by_kind[Self::kind_index(kind)]
@@ -574,7 +581,7 @@ impl RefMapper {
         let hi = self.order.len().min(self.last + Self::WINDOW + n);
         let mut used: Vec<usize> = Vec::new();
         let mut items = Vec::with_capacity(n);
-        for mut item in std::mem::take(&mut chunk.doc_items) {
+        for item in std::mem::take(&mut chunk.doc_items) {
             let is_text = item.kind == ChunkItemKind::Text;
             let mut norm_text: Option<String> = None;
             let mut runs = if !is_text {
@@ -587,15 +594,15 @@ impl RefMapper {
                         .filter(|r| !r.iter().any(|h| used.contains(h)))
                         .map(|r| r.to_vec())
                 })
-            } else if let Some((_, _, h)) = self
-                .last_own_text
-                .as_ref()
-                .filter(|(r, t, h)| *r == item.self_ref && *t == item.text && !used.contains(h))
-            {
+            } else if let Some((_, _, h)) = self.last_own_text.as_ref().filter(|(r, t, h)| {
+                *r == item.self_ref
+                    && (Arc::ptr_eq(t, &item.text) || *t == item.text)
+                    && !used.contains(h)
+            }) {
                 Some(vec![*h])
             } else {
                 self.seen
-                    .get(item.kind, &item.self_ref, item.text.as_str())
+                    .get(item.kind, &item.self_ref, item.text.as_ref())
                     .filter(|r| !r.iter().any(|h| used.contains(h)))
                     .map(|r| r.to_vec())
             };
@@ -606,7 +613,7 @@ impl RefMapper {
                     ""
                 };
                 if let Some(h) = is_text.then(|| self.own_ref(&item, text)).flatten() {
-                    self.last_own_text = Some((item.self_ref.clone(), item.text.clone(), h));
+                    self.last_own_text = Some((item.self_ref.clone(), Arc::clone(&item.text), h));
                     runs = Some(vec![h]);
                 } else if lo < hi {
                     let hit = self
@@ -643,9 +650,9 @@ impl RefMapper {
                             r.extend(self.runs_after(hit, hi, &used, text));
                         }
                         let cache_key = if is_text {
-                            item.text.clone()
+                            Arc::clone(&item.text)
                         } else {
-                            String::new()
+                            Arc::from("")
                         };
                         self.seen
                             .insert(item.kind, item.self_ref.clone(), cache_key, r.clone());
@@ -667,7 +674,7 @@ impl RefMapper {
                 );
                 continue;
             };
-            let mut item_text = Some(std::mem::take(&mut item.text));
+            let mut item_text = Some(item.text);
             for (k, &h) in runs.iter().enumerate() {
                 if items
                     .iter()
@@ -684,9 +691,9 @@ impl RefMapper {
                     self_ref: self.order[h].0.clone(),
                     kind: item.kind,
                     text: if k == 0 {
-                        item_text.take().unwrap_or_default()
+                        item_text.take().unwrap_or_else(|| Arc::from(""))
                     } else {
-                        self.order[h].2.clone()
+                        Arc::from(self.order[h].2.as_str())
                     },
                 });
             }
@@ -838,7 +845,7 @@ impl Walker<'_> {
             vec![ChunkItem {
                 self_ref,
                 kind: ChunkItemKind::Text,
-                text: body.clone(),
+                text: Arc::from(body.as_str()),
             }]
         } else {
             segments
@@ -846,7 +853,7 @@ impl Walker<'_> {
                 .map(|text| ChunkItem {
                     self_ref: self_ref.clone(),
                     kind: ChunkItemKind::Text,
-                    text,
+                    text: Arc::from(text),
                 })
                 .collect()
         };
@@ -983,20 +990,20 @@ impl Walker<'_> {
                     out.push(ChunkItem {
                         self_ref: item_ref.clone(),
                         kind: ChunkItemKind::Text,
-                        text: format!("{marker} "),
+                        text: Arc::from(format!("{marker} ")),
                     });
                     for seg in segments {
                         out.push(ChunkItem {
                             self_ref: item_ref.clone(),
                             kind: ChunkItemKind::Text,
-                            text: seg,
+                            text: Arc::from(seg),
                         });
                     }
                 } else {
                     out.push(ChunkItem {
                         self_ref: item_ref.clone(),
                         kind: ChunkItemKind::Text,
-                        text: format!("{marker} {}", unescape_text(text)),
+                        text: Arc::from(format!("{marker} {}", unescape_text(text))),
                     });
                 }
             }
@@ -1070,12 +1077,13 @@ impl Walker<'_> {
                     .filter(|s| !s.is_empty())
                 {
                     let body = format!("$${inner}$$");
+                    let item_text = Arc::from(body.as_str());
                     self.emit(
-                        body.clone(),
+                        body,
                         vec![ChunkItem {
                             self_ref,
                             kind: ChunkItemKind::Text,
-                            text: body,
+                            text: item_text,
                         }],
                     );
                     return;
@@ -1104,12 +1112,13 @@ impl Walker<'_> {
                 let self_ref = self.alloc.text();
                 let mark = if *checked { "- [x] " } else { "- [ ] " };
                 let body = format!("{mark}{}", unescape_text(text));
+                let item_text = Arc::from(body.as_str());
                 self.emit(
-                    body.clone(),
+                    body,
                     vec![ChunkItem {
                         self_ref,
                         kind: ChunkItemKind::Text,
-                        text: body,
+                        text: item_text,
                     }],
                 );
             }
@@ -1128,12 +1137,13 @@ impl Walker<'_> {
                 } else {
                     return;
                 };
+                let item_text = Arc::from(body.as_str());
                 self.emit(
-                    body.clone(),
+                    body,
                     vec![ChunkItem {
                         self_ref,
                         kind: ChunkItemKind::Text,
-                        text: body,
+                        text: item_text,
                     }],
                 );
             }
@@ -1143,12 +1153,13 @@ impl Walker<'_> {
                 // (docling-core#1039), in a chunk as in the Markdown export.
                 let lang = crate::markdown::fence_language(language.as_deref());
                 let body = crate::markdown::code_fence(&lang, &unescape_text(text));
+                let item_text = Arc::from(body.as_str());
                 self.emit(
-                    body.clone(),
+                    body,
                     vec![ChunkItem {
                         self_ref,
                         kind: ChunkItemKind::Text,
-                        text: body,
+                        text: item_text,
                     }],
                 );
             }
@@ -1162,12 +1173,12 @@ impl Walker<'_> {
                 let mut parts = Vec::new();
                 if let Some(cap) = t.caption.as_deref().filter(|c| !c.is_empty()) {
                     let text = unescape_text(cap);
-                    parts.push(text.clone());
                     items.push(ChunkItem {
                         self_ref: self.alloc.text(),
                         kind: ChunkItemKind::Text,
-                        text,
+                        text: Arc::from(text.as_str()),
                     });
+                    parts.push(text);
                 }
                 let self_ref = self.alloc.table();
                 let body = match self.tables {
@@ -1177,7 +1188,7 @@ impl Walker<'_> {
                 items.push(ChunkItem {
                     self_ref,
                     kind: ChunkItemKind::Table,
-                    text: body.clone(),
+                    text: Arc::from(body.as_str()),
                 });
                 // docling-core#675: the table's footnotes (the `footnote`
                 // texts the JSON writes after it) close its chunk, one
@@ -1185,12 +1196,12 @@ impl Walker<'_> {
                 parts.push(body);
                 for note in t.footnotes.iter().filter(|n| !n.is_empty()) {
                     let text = unescape_text(note);
-                    parts.push(text.clone());
                     items.push(ChunkItem {
                         self_ref: self.alloc.text(),
                         kind: ChunkItemKind::Text,
-                        text,
+                        text: Arc::from(text.as_str()),
                     });
+                    parts.push(text);
                 }
                 let body = parts
                     .into_iter()
@@ -1208,7 +1219,7 @@ impl Walker<'_> {
                 let cap_item = cap.map(|c| ChunkItem {
                     self_ref: self.alloc.text(),
                     kind: ChunkItemKind::Text,
-                    text: unescape_text(c),
+                    text: Arc::from(unescape_text(c)),
                 });
                 let pic_ref = self.alloc.picture();
                 // The picture itself serializes to the (empty) chunking image
@@ -1224,7 +1235,7 @@ impl Walker<'_> {
                     .filter(|t| !t.is_empty());
                 match (cap_item, desc) {
                     (Some(cap_item), None) => {
-                        let body = cap_item.text.clone();
+                        let body = cap_item.text.to_string();
                         self.emit(body, vec![cap_item]);
                     }
                     (Some(cap_item), Some(desc)) => {
@@ -1232,7 +1243,7 @@ impl Walker<'_> {
                         let pic_item = ChunkItem {
                             self_ref: pic_ref,
                             kind: ChunkItemKind::Picture,
-                            text: desc.to_string(),
+                            text: Arc::from(desc),
                         };
                         self.emit(body, vec![cap_item, pic_item]);
                     }
@@ -1240,7 +1251,7 @@ impl Walker<'_> {
                         let pic_item = ChunkItem {
                             self_ref: pic_ref,
                             kind: ChunkItemKind::Picture,
-                            text: desc.to_string(),
+                            text: Arc::from(desc),
                         };
                         self.emit(desc.to_string(), vec![pic_item]);
                     }
@@ -1257,7 +1268,7 @@ impl Walker<'_> {
                 let cap_item = cap.map(|c| ChunkItem {
                     self_ref: self.alloc.text(),
                     kind: ChunkItemKind::Text,
-                    text: unescape_text(c),
+                    text: Arc::from(unescape_text(c)),
                 });
                 let pic_ref = self.alloc.picture();
                 // caption, humanized classification, then the chart's data grid
@@ -1265,7 +1276,7 @@ impl Walker<'_> {
                 // parts, joined with blank lines.
                 let mut parts: Vec<String> = Vec::new();
                 if let Some(ci) = &cap_item {
-                    parts.push(ci.text.clone());
+                    parts.push(ci.text.to_string());
                 }
                 parts.push(humanize_label(kind));
                 let grid = crate::markdown::render_table(table, false);
@@ -1280,11 +1291,11 @@ impl Walker<'_> {
                 let pic_item = ChunkItem {
                     self_ref: pic_ref,
                     kind: ChunkItemKind::Picture,
-                    text: body.clone(),
+                    text: Arc::from(body.as_str()),
                 };
                 let items = match cap_item {
                     Some(mut ci) => {
-                        ci.text = String::new();
+                        ci.text = Arc::from("");
                         vec![ci, pic_item]
                     }
                     None => vec![pic_item],
@@ -1314,12 +1325,13 @@ impl Walker<'_> {
                     for part in [&item.marker, &item.key, &item.value].into_iter().flatten() {
                         let self_ref = self.alloc.text();
                         let body = unescape_text(part);
+                        let item_text = Arc::from(body.as_str());
                         self.emit(
-                            body.clone(),
+                            body,
                             vec![ChunkItem {
                                 self_ref,
                                 kind: ChunkItemKind::Text,
-                                text: body,
+                                text: item_text,
                             }],
                         );
                     }
@@ -1332,12 +1344,13 @@ impl Walker<'_> {
             Node::TextDump(text) => {
                 let self_ref = self.alloc.text();
                 let body = unescape_text(text);
+                let item_text = Arc::from(body.as_str());
                 self.emit(
-                    body.clone(),
+                    body,
                     vec![ChunkItem {
                         self_ref,
                         kind: ChunkItemKind::Text,
-                        text: body,
+                        text: item_text,
                     }],
                 );
             }
@@ -2322,7 +2335,10 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         let mut alive = true;
         HierarchicalChunker::walk_nodes(doc, self.tables, &mut |c| {
             for split in self.split_by_doc_items(c) {
-                for chunk in self.split_using_plain_text(split) {
+                if !alive {
+                    return false;
+                }
+                alive = self.split_using_plain_text(split, &mut |chunk| {
                     if !alive {
                         return false;
                     }
@@ -2331,6 +2347,10 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                     } else {
                         sink(chunk)
                     };
+                    alive
+                });
+                if !alive {
+                    return false;
                 }
             }
             alive
@@ -2344,6 +2364,28 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         self.tokenizer.count_tokens(&contextualize(chunk))
     }
 
+    /// Count tokens for the contextualized merge of `chunks` without cloning
+    /// `headings` or `doc_items` (avoiding `merged_chunk` allocations on probes).
+    fn count_merged_tokens<'a>(&self, chunks: impl Iterator<Item = &'a DocChunk>) -> usize {
+        let mut buf = String::new();
+        let mut first = true;
+        for c in chunks {
+            if first {
+                if let Some(headings) = &c.headings {
+                    for h in headings {
+                        buf.push_str(h);
+                        buf.push('\n');
+                    }
+                }
+                first = false;
+            } else {
+                buf.push('\n');
+            }
+            buf.push_str(&c.text);
+        }
+        self.tokenizer.count_tokens(&buf)
+    }
+
     /// docling's `_make_chunk_from_doc_items`: single-item chunks keep their
     /// text; multi-item windows re-join the items' standalone serializations.
     fn window_chunk(&self, chunk: &DocChunk, start: usize, end: usize) -> DocChunk {
@@ -2354,7 +2396,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
             doc_items
                 .iter()
                 .filter(|it| !it.text.is_empty())
-                .map(|it| it.text.as_str())
+                .map(|it| it.text.as_ref())
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -2399,11 +2441,15 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         chunks
     }
 
-    fn split_using_plain_text(&self, chunk: DocChunk) -> Vec<DocChunk> {
+    fn split_using_plain_text(
+        &self,
+        chunk: DocChunk,
+        emit: &mut dyn FnMut(DocChunk) -> bool,
+    ) -> bool {
         let total = self.count_chunk_tokens(&chunk);
         let max = self.max_tokens();
         if total <= max {
-            return vec![chunk];
+            return emit(chunk);
         }
         let text_len = self.tokenizer.count_tokens(&chunk.text);
         let other_len = total - text_len;
@@ -2413,7 +2459,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                 headings: None,
                 ..chunk
             };
-            return self.split_using_plain_text(stripped);
+            return self.split_using_plain_text(stripped, emit);
         }
         let available = max - other_len;
 
@@ -2453,19 +2499,22 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                 let segments = markdown_table::segment(&chunk.text, budget, &self.tokenizer);
                 let overflow = max_overflow(&segments);
                 if overflow == 0 {
-                    return build_split_chunks(segments, chunk.headings, chunk.doc_items);
+                    return emit_split_chunks(segments, chunk.headings, chunk.doc_items, emit);
                 }
                 budget = budget.saturating_sub(overflow);
             }
             // The heading path leaves no room: drop it and retry, as text.
             if chunk.headings.is_some() {
-                return self.split_using_plain_text(DocChunk {
-                    headings: None,
-                    ..chunk
-                });
+                return self.split_using_plain_text(
+                    DocChunk {
+                        headings: None,
+                        ..chunk
+                    },
+                    emit,
+                );
             }
             let segments = markdown_table::segment(&chunk.text, max, &self.tokenizer);
-            return build_split_chunks(segments, chunk.headings, chunk.doc_items);
+            return emit_split_chunks(segments, chunk.headings, chunk.doc_items, emit);
         }
         if one_table {
             // Table: split line-based. The triplet serializer has no header
@@ -2487,13 +2536,13 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                 let segments = line_chunk_text(&lines, &self.tokenizer, budget);
                 let overflow = max_overflow(&segments);
                 if overflow == 0 || budget <= overflow {
-                    return build_split_chunks(segments, chunk.headings, chunk.doc_items);
+                    return emit_split_chunks(segments, chunk.headings, chunk.doc_items, emit);
                 }
                 budget -= overflow;
             }
         }
         let segments = semchunk(&chunk.text, available, &self.tokenizer);
-        build_split_chunks(segments, chunk.headings, chunk.doc_items)
+        emit_split_chunks(segments, chunk.headings, chunk.doc_items, emit)
     }
 
     /// One step of docling's `_merge_chunks_with_matching_metadata`, streamed:
@@ -2570,9 +2619,8 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         });
         m.running += tokens as i64 + delim;
         if m.running + m.overhead > max {
-            let exact = self.count_chunk_tokens(&merged_chunk(
-                m.window.iter().map(|(c, _)| c).chain([&chunk]),
-            )) as i64;
+            let exact =
+                self.count_merged_tokens(m.window.iter().map(|(c, _)| c).chain([&chunk])) as i64;
             if exact > max {
                 return Err(chunk);
             }
@@ -2596,9 +2644,7 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         }
         let max = self.max_tokens();
         let mut fit = m.window.len() - 1;
-        while fit > 0
-            && self.count_chunk_tokens(&merged_chunk(m.window[..=fit].iter().map(|(c, _)| c))) > max
-        {
+        while fit > 0 && self.count_merged_tokens(m.window[..=fit].iter().map(|(c, _)| c)) > max {
             fit -= 1;
         }
         let rest = m
@@ -2657,37 +2703,39 @@ struct PeerMerger {
     delim: Option<i64>,
 }
 
-/// Wrap split text segments back into [`DocChunk`]s, moving `headings` and
-/// `doc_items` into the final chunk to avoid one unnecessary clone while
-/// preserving each `ChunkItem`'s text.
-fn build_split_chunks(
+/// Stream split text segments back into [`DocChunk`]s one at a time, moving
+/// `headings` and `doc_items` into the final chunk to avoid one unnecessary
+/// clone while preserving each `ChunkItem`'s text (shared via `Arc<str>`).
+/// Returns `false` if `emit` cancels.
+fn emit_split_chunks(
     segments: Vec<String>,
     mut headings: Option<Vec<String>>,
     mut doc_items: Vec<ChunkItem>,
-) -> Vec<DocChunk> {
+    emit: &mut dyn FnMut(DocChunk) -> bool,
+) -> bool {
     if segments.is_empty() {
-        return Vec::new();
+        return true;
     }
     let last = segments.len() - 1;
-    segments
-        .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            if i == last {
-                DocChunk {
-                    text,
-                    headings: headings.take(),
-                    doc_items: std::mem::take(&mut doc_items),
-                }
-            } else {
-                DocChunk {
-                    text,
-                    headings: headings.clone(),
-                    doc_items: doc_items.clone(),
-                }
+    for (i, text) in segments.into_iter().enumerate() {
+        let chunk = if i == last {
+            DocChunk {
+                text,
+                headings: headings.take(),
+                doc_items: std::mem::take(&mut doc_items),
             }
-        })
-        .collect()
+        } else {
+            DocChunk {
+                text,
+                headings: headings.clone(),
+                doc_items: doc_items.clone(),
+            }
+        };
+        if !emit(chunk) {
+            return false;
+        }
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -4292,7 +4340,7 @@ mod tests {
         assert_eq!(md.len(), 1);
         assert_eq!(contextualize(&md[0]), want);
         assert_eq!(md[0].doc_items[0].kind, ChunkItemKind::Table);
-        assert_eq!(md[0].doc_items[0].text, md[0].text);
+        assert_eq!(md[0].doc_items[0].text.as_ref(), md[0].text);
         let hybrid = HybridChunker::new(WordTok(512)).with_table_format(TableFormat::Markdown);
         assert_eq!(contextualize(&hybrid.chunk(&doc)[0]), want);
         // The default stays docling's triplets, the hierarchical chunker's
@@ -4499,7 +4547,7 @@ mod tests {
                     doc_items: vec![ChunkItem {
                         self_ref: format!("#/texts/{i}"),
                         kind: ChunkItemKind::Text,
-                        text: String::new(),
+                        text: Arc::from(""),
                     }],
                 }
             })
@@ -4839,7 +4887,7 @@ mod tests {
             assert_eq!(chunks.len(), 1);
             assert_eq!(chunks[0].text, text);
             assert_eq!(chunks[0].doc_items.len(), 1);
-            assert_eq!(chunks[0].doc_items[0].text, text);
+            assert_eq!(chunks[0].doc_items[0].text.as_ref(), text);
         }
     }
 
@@ -5193,7 +5241,7 @@ mod tests {
                     assert_eq!(c.doc_items.len(), 1);
                     assert_eq!(c.doc_items[0].self_ref, "#/tables/2");
                     assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
-                    assert_eq!(c.doc_items[0].text, c.text);
+                    assert_eq!(c.doc_items[0].text.as_ref(), c.text);
                 }
                 other => panic!("unexpected headings: {other:?}"),
             }
@@ -5296,5 +5344,67 @@ mod tests {
                 assert_eq!(c.doc_items[0].kind, ChunkItemKind::Table);
             }
         }
+    }
+
+    #[test]
+    fn split_table_chunks_share_item_text_arc() {
+        let mut rows = Vec::with_capacity(61);
+        rows.push((0..5).map(|c| format!("h{c}")).collect());
+        for r in 0..60 {
+            rows.push((0..5).map(|c| format!("r{r}c{c}")).collect());
+        }
+        let doc = doc_with(vec![Node::Table(Table {
+            rows,
+            ..Default::default()
+        })]);
+
+        for table_format in [TableFormat::Triplet, TableFormat::Markdown] {
+            for merge_peers in [true, false] {
+                let h = HybridChunker::new(WordTok(40))
+                    .with_table_format(table_format)
+                    .with_merge_peers(merge_peers);
+                let chunks = h.chunk(&doc);
+                assert!(
+                    chunks.len() > 20,
+                    "expected >20 chunks for {table_format:?} merge_peers={merge_peers}, got {}",
+                    chunks.len()
+                );
+                let first_text = &chunks[0].doc_items[0].text;
+                for c in &chunks {
+                    assert_eq!(c.doc_items.len(), 1);
+                    assert!(
+                        Arc::ptr_eq(first_text, &c.doc_items[0].text),
+                        "split chunk deep-copied ChunkItem::text for {table_format:?} merge_peers={merge_peers}"
+                    );
+                }
+
+                let mut streamed = Vec::new();
+                h.chunk_with(&doc, &mut |c| {
+                    streamed.push(c);
+                    true
+                });
+                assert_eq!(streamed, chunks);
+            }
+        }
+    }
+
+    #[test]
+    fn split_using_plain_text_honors_early_cancellation() {
+        let mut rows = Vec::with_capacity(41);
+        rows.push((0..6).map(|c| format!("h{c}")).collect());
+        for r in 0..40 {
+            rows.push((0..6).map(|c| format!("r{r}c{c}")).collect());
+        }
+        let doc = doc_with(vec![Node::Table(Table {
+            rows,
+            ..Default::default()
+        })]);
+        let h = HybridChunker::new(WordTok(32));
+        let mut seen = 0usize;
+        h.chunk_with(&doc, &mut |_| {
+            seen += 1;
+            seen < 3
+        });
+        assert_eq!(seen, 3);
     }
 }
