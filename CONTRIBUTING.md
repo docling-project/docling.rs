@@ -33,7 +33,7 @@ which statically links onnxruntime and adds gigabytes to `target/`.
 
 CI additionally checks:
 
-- MSRV: `docling-core` on 1.85, the workspace on 1.88;
+- MSRV: `docling-core` on 1.85, the workspace on 1.92;
 - `wasm32-unknown-unknown`: `cargo check -p docling --no-default-features [--features pdf-text]`,
   a release build of `docling-wasm`, and its host-side tests;
 - the feature-sliced builds' tests: `cargo test --no-default-features --lib --tests` for
@@ -42,9 +42,10 @@ CI additionally checks:
 - GPU feature combinations for `docling-cli` / `docling-rag` / `docling-pdf`;
 - `cargo test --workspace --locked`.
 
-If you touch the Python or Node bindings, check them from their own directories
-(`cd crates/docling-py && cargo check`) — they are excluded from the workspace default
-members.
+If you touch the Python binding, check it from its own directory
+(`cd crates/docling-py && cargo check`): it is the one crate outside the workspace, built
+by maturin. The Node, wasm and C bindings are ordinary workspace members — `cargo check
+-p docling-node` (or `--workspace`) covers them.
 
 ## Conformance
 
