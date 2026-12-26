@@ -20,8 +20,10 @@
 **docling.rs** converts documents — PDF, Office, HTML, scans, audio — into
 Markdown, docling JSON and the other shapes an LLM or a RAG pipeline can
 read. It is a Rust port of IBM's
-[docling](https://github.com/docling-project/docling): the same output,
-byte-for-byte, from one static binary. No Python, no PyTorch.
+[docling](https://github.com/docling-project/docling): the same output from
+one static binary — byte for byte on Office, HTML and most other declarative
+formats, scored against docling's own groundtruth on PDF
+([the numbers](#conformance-with-python-docling)). No Python, no PyTorch.
 
 Pulling text out of a PDF is easy. Keeping its *structure* — headings in
 order, tables as tables, scanned pages read — takes layout analysis, table
@@ -148,7 +150,7 @@ Same options, same outputs on every surface — every option in
   fully client-side), C, C++, C#, Go, Java and Swift through one C header,
   any HTTP client, the shell
   ([Integration](#integration--using-doclingrs-from-your-language)).
-- **A drop-in server for docling-serve:** Open WebUI uses it as its Docling
+- **A drop-in server for docling-serve:** it works as Open WebUI's Docling
   content-extraction engine — point *Docling Server URL* at
   `http://<host>:5001` — and n8n, Dify and LangChain clients work unchanged
   ([`docling-rs serve`](#http-conversion-api--docling-rs-serve),
@@ -386,7 +388,7 @@ Rust wins by more. Measured 2026-10-25: docling 2.142.1 (the default PyPI
 install, torch included) against docling.rs master after 2.51.3, 4 vCPU, no
 GPU.
 
-| File | Size | Peak-memory ratio | CPU ratio | Warm-conversion speedup |
+| File | Size | Peak-memory ratio | CPU ratio | Conversion speedup, docling warm ÷ docling.rs ‡ |
 |---|---:|---:|---:|---:|
 | `picture_classification.pdf` (PDF) | 208 KB | **4.8× less** | 0.7× | 11.6× |
 | `docx_rich_tables_01.docx` (DOCX) | 3.1 MB | **28× less** | 1.1× | 12× |
@@ -399,6 +401,13 @@ GPU.
 
 † A 4 KB CSV converts in microseconds, so Rust's own process startup dominates
 its number; end to end it is 780× faster.
+
+‡ docling's side is always a warm in-process conversion (imports and models
+loaded). docling.rs's is warm too for the PDF (pipeline loaded once), but for
+the declarative formats it is **the whole CLI process, startup included** —
+the script has no warm mode for them and says so in its output (`[rust incl.
+startup]`). The column therefore understates Rust on those rows; the CSV one
+shows by how much.
 
 Declarative formats hold 17–28 MB against docling's 750–780 MB (it imports
 torch even for them) and finish 200–890× sooner end to end; the PDF peaks at
