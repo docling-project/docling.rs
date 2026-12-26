@@ -32,6 +32,19 @@ internal interface DoclingLibrary : Library {
         userData: Pointer?,
     ): Pointer
 
+    fun docling_pipeline_new(): Pointer?
+    fun docling_pipeline_free(pipeline: Pointer?)
+
+    fun docling_convert_on_pipeline(
+        pipeline: Pointer?,
+        bytes: ByteArray?,
+        len: Long,
+        filename: String,
+        optionsJson: String,
+        callback: ProgressCallback?,
+        userData: Pointer?,
+    ): Pointer
+
     fun docling_result_output(result: Pointer): Pointer?
     fun docling_result_output_len(result: Pointer): Long
     fun docling_result_error(result: Pointer): Pointer?
@@ -67,6 +80,7 @@ internal fun convertNative(
     native: DoclingLibrary,
     source: DocumentSource,
     options: ConvertOptions,
+    pipeline: Pointer?,
     onProgress: ((ProgressEvent) -> Unit)?,
 ): ConversionOutput {
     val callback = onProgress?.let { report ->
@@ -78,14 +92,27 @@ internal fun convertNative(
     }
     val bytes = source.bytes()
     val result = try {
-        native.docling_convert_with_progress(
-            bytes.takeIf { it.isNotEmpty() },
-            bytes.size.toLong(),
-            source.filename,
-            options.toJson(),
-            callback,
-            null,
-        )
+        if (pipeline != null) {
+            native.docling_convert_on_pipeline(
+                pipeline,
+                bytes.takeIf { it.isNotEmpty() },
+                bytes.size.toLong(),
+                source.filename,
+                options.toJson(),
+                callback,
+                null,
+            )
+        } else {
+            // NULL pipeline: also the fallback when docling_pipeline_new failed.
+            native.docling_convert_with_progress(
+                bytes.takeIf { it.isNotEmpty() },
+                bytes.size.toLong(),
+                source.filename,
+                options.toJson(),
+                callback,
+                null,
+            )
+        }
     } finally {
         // JNA holds callbacks weakly; a collected one is a call into freed memory.
         Reference.reachabilityFence(callback)

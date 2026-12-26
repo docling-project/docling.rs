@@ -79,6 +79,14 @@ val failed = results.filterIsInstance<ConversionResult.Failure>()
 
 `Docling.load(maxConcurrentConversions = 2)` bounds how many run at once.
 
+A `Docling` keeps one native pipeline handle (`docling_pipeline_new`) and reuses
+it for every `convert` / `convertBlocking` / `convertWithProgress` call, so PDF
+and image models load once instead of per document. `docling.close()` (or
+`use { ... }` / try-with-resources) frees the handle and its models early; after
+`close()`, conversions throw `IllegalStateException`. Closing is optional on
+garbage-collected lifetimes — a JDK `Cleaner` frees a leaked handle when the
+instance is collected — but deterministic for long-lived JVMs.
+
 ## Options
 
 Every option of [`docs/OPTIONS.md`](../../docs/OPTIONS.md) is a property of the
@@ -90,9 +98,9 @@ Passwords and API keys are masked in `toString()`.
 
 - A running conversion cannot be interrupted: cancelling the coroutine waits for
   it and drops the result. Use `documentTimeout` to bound a PDF.
-- Each PDF or audio conversion loads its models again (the C ABI keeps no warm
-  pipeline). For many small PDFs, [`docling-serve`](../docling-serve/README.md)
-  is faster.
+- Concurrent conversions on one `Docling` share one pipeline handle and take
+  turns on its models inside the engine. For many small PDFs,
+  [`docling-serve`](../docling-serve/README.md) is also an option.
 - The C ABI has no chunking output, and returns the document alone: no
   confidence, repair or per-page report.
 - The JSON's `name` is the whole file name (`report.docx`), where the CLI
