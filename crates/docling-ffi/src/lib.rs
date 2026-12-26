@@ -666,8 +666,11 @@ mod tests {
                 );
                 assert!(!output_string(r).is_empty());
                 docling_result_free(r);
+                // `as_ref`, not `(*p)`: the handle is checked for NULL where
+                // it is read, not only by the assertion above.
+                let handle = p.as_ref().expect("docling_pipeline_new returned NULL");
                 assert!(
-                    format!("{:?}", (*p).warm).contains("Some("),
+                    format!("{:?}", handle.warm).contains("Some("),
                     "the PDF loaded the handle's pipeline"
                 );
             }
