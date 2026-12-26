@@ -352,8 +352,12 @@ breaks it down (`render.content`, `render.glyph_fill`, `render.apply_clip`,
   before and one further by 0.08 grey levels, the three that move most from
   a mean difference of 53–103 levels to 3 (`tests/rag/data/ac9aa244….pdf`
   pages 1, 8 and 32: a solid panel covered the whole photograph). The
-  buffers are canvas-sized and bounded (four nested, 256 MB alive); past
-  that a group is flattened and a mask ignored, as before.
+  buffers are canvas-sized, reused, and bounded (four nested, 256 MB
+  alive, 64 canvas areas of off-screen work a page); past that a group is
+  flattened and a mask ignored, as before. A group of one object
+  composites to the same picture give or take 8-bit rounding — the six
+  attention figures of `latex/1706.03762` move by at most 7 grey levels —
+  at about three times the render time of such a figure (0.05 s for 0.015).
   `DOCLING_RS_RENDER_TRANSPARENCY=0` restores docling-parse's flattening;
   the baselines, being docling-parse's renders, do not move.
 * **pdfium** (`.pdfium/lib/libpdfium.so`, `libpdfium.dylib` on macOS): only a

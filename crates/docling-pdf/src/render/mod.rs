@@ -872,6 +872,58 @@ mod synthetic {
         assert!(near(px(&img, 150, 50), [128, 128, 128], 2));
     }
 
+    /// Group buffers are reused: each group clears the box it drew into
+    /// before handing its buffer back, so the next group over the same box
+    /// starts transparent — the first group's ink is not painted twice —
+    /// and a page that runs out of its off-screen budget still draws every
+    /// group (flattened, as before #1440).
+    #[test]
+    fn group_buffers_are_reused_clean_and_budgeted() {
+        let mut doc = Document::with_version("1.5");
+        let mut form = |body: &str| {
+            doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+                    "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+                },
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let left = form("0 g 0 0 100 100 re f");
+        let right = form("0 g 100 0 100 100 re f");
+        let resources = || {
+            dictionary! {
+                "XObject" => dictionary! {
+                    "L" => Object::Reference(left), "R" => Object::Reference(right),
+                },
+                "ExtGState" => dictionary! { "GS" => dictionary! { "ca" => 0.5 } },
+            }
+        };
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            resources(),
+            "/GS gs /L Do /R Do",
+        );
+        let img = render(&bytes);
+        assert!(near(px(&img, 50, 50), [128, 128, 128], 2));
+        assert!(near(px(&img, 150, 50), [128, 128, 128], 2));
+        // A hundred page-sized groups: past the budget of 64 canvas areas
+        // the rest are flattened, and the page is as dark either way.
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            resources(),
+            &format!("/GS gs {}", "/L Do ".repeat(100)),
+        );
+        let img = render(&bytes);
+        assert!(near(px(&img, 50, 50), BLACK, 2));
+        assert_eq!(px(&img, 150, 50), WHITE);
+    }
+
     /// The soft mask of an ExtGState, `/G` being the form `mask`: black
     /// page-wide ink painted under it.
     fn with_soft_mask(mask: &str, extra: Dictionary, content: &str) -> RgbImage {

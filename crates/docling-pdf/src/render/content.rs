@@ -55,6 +55,13 @@ const MAX_OFFSCREEN: usize = 4;
 const OFFSCREEN_BUDGET: usize = 256 << 20;
 /// Rendered soft masks and clip × mask products kept per canvas.
 const MASK_CACHE: usize = 8;
+/// The off-screen work one canvas may ask for, in canvas areas: a soft mask
+/// costs one (it is rendered and read whole), a group the share its box
+/// covers. A chart of five thousand half-transparent markers, each a group
+/// of its own, is a few canvas areas; a page that sets a new mask before
+/// every object would otherwise render the canvas once per object. Past the
+/// budget groups are flattened and masks ignored — the picture before #1440.
+const OFFSCREEN_WORK: f64 = 64.0;
 
 /// A mesh vertex: device point and RGB.
 type Vertex = ((f64, f64), [f64; 3]);
@@ -273,6 +280,12 @@ pub struct Interp<'a> {
     /// Off-screen buffers being drawn into, and their bytes.
     offscreen: usize,
     offscreen_bytes: usize,
+    /// The off-screen work done so far ([`OFFSCREEN_WORK`]).
+    offscreen_work: f64,
+    /// Transparent group buffers ready for reuse: a group clears the box it
+    /// drew into and hands its buffer back, so a page of many small groups
+    /// allocates one.
+    spare_buffers: Vec<Pixmap>,
     /// Rendered soft masks by (mask group, CTM, luminosity): a page sets the
     /// same `gs` before each of its masked objects.
     soft_masks: Vec<(SoftMaskKey, Rc<Mask>)>,
@@ -350,6 +363,8 @@ impl<'a> Interp<'a> {
             transparency: transparency_enabled(),
             offscreen: 0,
             offscreen_bytes: 0,
+            offscreen_work: 0.0,
+            spare_buffers: Vec::new(),
             soft_masks: Vec::new(),
             masked_clips: Vec::new(),
         })
@@ -1054,6 +1069,7 @@ impl<'a> Interp<'a> {
             return Some(hit.1.clone());
         }
         let mut buffer = self.offscreen_buffer(depth)?;
+        self.offscreen_work += 1.0;
         if luminosity {
             // The backdrop is in the group's colour space; black when absent.
             let bc = get(doc, mask, b"BC").and_then(|o| nums(doc, o)).map_or(
@@ -1073,8 +1089,8 @@ impl<'a> Interp<'a> {
             ));
         }
         let st = self.initial_state(ctm);
-        let buffer = self.draw_offscreen(buffer, |interp| {
-            interp.draw_form_flat(stream, st, resources, depth + 1);
+        let (buffer, _) = self.draw_offscreen(buffer, |interp| {
+            interp.draw_form_flat(stream, st, resources, depth + 1)
         });
         let mut out = Mask::from_pixmap(
             buffer.as_ref(),
@@ -1109,28 +1125,55 @@ impl<'a> Interp<'a> {
     }
 
     /// A transparent canvas-sized buffer to draw a group or a mask into, if
-    /// the nesting and the byte budget allow one more.
+    /// the nesting, the byte budget and the work budget allow one more.
     fn offscreen_buffer(&mut self, depth: usize) -> Option<Pixmap> {
         let bytes = self.canvas.width() as usize * self.canvas.height() as usize * 4;
         if depth >= MAX_DEPTH
             || self.offscreen >= MAX_OFFSCREEN
             || self.offscreen_bytes + bytes > OFFSCREEN_BUDGET
+            || self.offscreen_work >= OFFSCREEN_WORK
         {
             return None;
         }
-        Pixmap::new(self.canvas.width(), self.canvas.height())
+        self.spare_buffers
+            .pop()
+            .or_else(|| Pixmap::new(self.canvas.width(), self.canvas.height()))
     }
 
-    /// Run `draw` with `buffer` in place of the canvas and hand it back.
-    fn draw_offscreen(&mut self, buffer: Pixmap, draw: impl FnOnce(&mut Self)) -> Pixmap {
+    /// Run `draw` with `buffer` in place of the canvas and hand it back
+    /// with what `draw` returned.
+    fn draw_offscreen<T>(
+        &mut self,
+        buffer: Pixmap,
+        draw: impl FnOnce(&mut Self) -> T,
+    ) -> (Pixmap, T) {
         let bytes = buffer.data().len();
         let canvas = std::mem::replace(&mut self.canvas, buffer);
         self.offscreen += 1;
         self.offscreen_bytes += bytes;
-        draw(self);
+        let out = draw(self);
         self.offscreen -= 1;
         self.offscreen_bytes -= bytes;
-        std::mem::replace(&mut self.canvas, canvas)
+        (std::mem::replace(&mut self.canvas, canvas), out)
+    }
+
+    /// Take a group buffer back: the device box it was drawn into cleared,
+    /// so it is transparent all over again.
+    fn recycle_buffer(&mut self, mut buffer: Pixmap, drawn: Box2) {
+        if self.spare_buffers.len() >= MAX_OFFSCREEN {
+            return;
+        }
+        let (w, h) = (buffer.width() as usize, buffer.height() as usize);
+        let x0 = (drawn.x0.floor().max(0.0) as usize).min(w);
+        let x1 = (drawn.x1.ceil().max(0.0) as usize).min(w);
+        let y0 = (drawn.y0.floor().max(0.0) as usize).min(h);
+        let y1 = (drawn.y1.ceil().max(0.0) as usize).min(h);
+        if x0 < x1 {
+            for row in buffer.data_mut().chunks_exact_mut(w * 4).take(y1).skip(y0) {
+                row[x0 * 4..x1 * 4].fill(0);
+            }
+        }
+        self.spare_buffers.push(buffer);
     }
 
     // ---------------------------------------------------------------------
@@ -1621,18 +1664,23 @@ impl<'a> Interp<'a> {
         gst.stroke_alpha = 1.0;
         gst.blend = BlendMode::SourceOver;
         gst.soft_mask = None;
-        let buffer = self.draw_offscreen(buffer, |interp| {
-            interp.draw_form_flat(stream, gst, parent_res, depth);
+        let (buffer, drawn) = self.draw_offscreen(buffer, |interp| {
+            interp.draw_form_flat(stream, gst, parent_res, depth)
         });
         // The buffer already carries the clip; only the soft mask is left
-        // to apply, and the clip box bounds what is worth compositing.
-        let area = st.clip_box.intersect(self.device);
+        // to apply. What was drawn lies inside the group's clip box — the
+        // form's `/BBox` within the clip at the `Do` — which bounds what is
+        // worth compositing, and clearing afterwards.
+        let area = drawn.intersect(self.device);
+        self.offscreen_work +=
+            area.width() * area.height() / (self.device.width() * self.device.height()).max(1.0);
         let Some(rect) = tiny_skia::Rect::from_ltrb(
             area.x0.floor() as f32,
             area.y0.floor() as f32,
             area.x1.ceil() as f32,
             area.y1.ceil() as f32,
         ) else {
+            self.recycle_buffer(buffer, area);
             return;
         };
         let paint = Paint {
@@ -1653,17 +1701,19 @@ impl<'a> Interp<'a> {
             self.canvas
                 .fill_rect(rect, &paint, Transform::identity(), mask.as_deref())
         });
+        self.recycle_buffer(buffer, area);
     }
 
     /// A form's content under `gst`: its `/Matrix`, the `/BBox` clip, its
-    /// resources — drawn onto the current canvas.
+    /// resources — drawn onto the current canvas. Returns the device box
+    /// the content was clipped to.
     fn draw_form_flat(
         &mut self,
         stream: &lopdf::Stream,
         mut gst: GState,
         parent_res: Option<&Dictionary>,
         depth: usize,
-    ) {
+    ) -> Box2 {
         let doc = self.doc;
         let d = &stream.dict;
         if let Some(m) = get(doc, d, b"Matrix")
@@ -1701,14 +1751,16 @@ impl<'a> Interp<'a> {
             let up = pb.finish();
             self.apply_clip(&mut gst, up.as_ref(), &ps, FillRule::Winding);
             if gst.clip_box.is_empty() {
-                return;
+                return gst.clip_box;
             }
         }
+        let clipped_to = gst.clip_box;
         let res = get_dict(doc, d, b"Resources").or(parent_res);
         let Some(content) = crate::textparse::content_stream_bytes(stream) else {
-            return;
+            return clipped_to;
         };
         self.run(&content, res, gst, depth);
+        clipped_to
     }
 
     fn draw_image(
@@ -2415,9 +2467,12 @@ impl<'a> Interp<'a> {
             base: to_tile,
             bitmap_hint: self.bitmap_hint,
             transparency: self.transparency,
-            // The cell's buffers count against the page's nesting and bytes.
+            // The cell's buffers count against the page's nesting, bytes
+            // and work.
             offscreen: self.offscreen,
             offscreen_bytes: self.offscreen_bytes,
+            offscreen_work: self.offscreen_work,
+            spare_buffers: Vec::new(),
             soft_masks: Vec::new(),
             masked_clips: Vec::new(),
         };
@@ -2429,6 +2484,7 @@ impl<'a> Interp<'a> {
         }
         inner.run(&content, res, gst, MAX_DEPTH - 2);
         self.ops = inner.ops;
+        self.offscreen_work = inner.offscreen_work;
         let tile = inner.canvas;
         // tile pixmap → pattern space → device.
         let Some(from_tile) = to_tile.invert() else {
