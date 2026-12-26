@@ -887,4 +887,14 @@ mod tests {
         assert_eq!(posix_normpath("/a/b/../c/./d"), "/a/c/d");
         assert_eq!(posix_normpath("../x"), "../x");
     }
+
+    #[test]
+    fn meta_content_type_truncated_charset_in_mhtml_does_not_panic() {
+        let data = archive(
+            r#"<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset "></head><body><p>ok</p></body></html>"#,
+            "",
+        );
+        let doc = convert(data, false).expect("truncated meta charset must not panic");
+        assert!(doc.export_to_markdown().contains("ok"));
+    }
 }
