@@ -21,6 +21,27 @@ together (`cargo update -p docling -p docling-core`); upgrading
 caret and can pick up a newer, incompatible `docling-core`: pin it to
 `docling`'s exact version in your own manifest.
 
+**Versioning — `2.x` is a rolling series, not semver.** A release is cut on
+every merge: a patch when the merge holds only fixes, a minor for anything
+else, and a minor *may* change the Rust API in a way your code has to follow.
+Majors are cut by hand, for a break every user must act on (v1.0.0 was the
+`.models/` directory). The version number therefore does not say whether an
+upgrade compiles unchanged — so depend on an exact version, as the sibling
+crates do on each other, and upgrade on purpose:
+
+```toml
+[dependencies]
+docling = "=2.x.y"   # the exact release you tested, not "2"
+```
+
+What keeps those upgrades cheap: the public types that grow with the
+features — `ConvertOptions`, `ConversionResult`, `ConversionError`,
+`InputFormat`, `DoclingDocument`, `docling_pdf::PdfPage`, and the newer
+`OcrStatus`, `PdfRepair`, `ProgressKind`, … — are `#[non_exhaustive]`
+(#1437). Match their enums with a `_` arm and build `ConvertOptions` from
+its defaults ([below](#one-option-set-every-surface--convertoptions)), and a
+new variant or field is not a break.
+
 PDF, image and audio conversion need the ONNX models
 ([`docs/MODELS.md`](../../docs/MODELS.md)); the declarative formats need
 nothing. Overview, install options and benchmarks: the
@@ -142,6 +163,13 @@ use docling::{ConvertOptions, DocumentConverter};
 
 let options: ConvertOptions = serde_json::from_str(r#"{"pages": "1-3", "no_ocr": true}"#)?;
 let converter = DocumentConverter::from_options(&options)?; // validated + applied
+
+// In code: from the defaults. The struct is `#[non_exhaustive]` — it gains a
+// field with most features — so there is no `ConvertOptions { .. }` expression.
+let options = ConvertOptions::with(|o| {
+    o.pages = Some("1-3".into());
+    o.no_ocr = Some(true);
+});
 ```
 
 ## Output formats

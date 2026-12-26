@@ -521,6 +521,16 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `as_bytes()` or the baseline is raised with a reason, a removed one until
   the baseline is lowered (`scripts/ci/string_slice_ratchet.py --write`,
   `--toolchain 1.96.0` for CI's clippy).
+- `2.x` is a rolling series (#1437): a minor may break Rust source, users pin
+  `=2.x.y` (`crates/docling/README.md`, `docs/MIGRATION.md` "Versioning and
+  the Rust API"). The public types that grow are `#[non_exhaustive]` —
+  `ConvertOptions`, `ConversionResult`, `ConversionError`, `InputFormat`,
+  `DoclingDocument`, `Node`, `PdfPage` and the newer status / error types —
+  so a new field or variant is not a break; give a new public struct or enum
+  that will grow the attribute from the start. Another crate of the
+  workspace (the bindings, serve, the CLI, an integration test) therefore
+  builds options as `ConvertOptions::with(|o| o.x = …)`, never as a struct
+  expression, and matches those enums with a `_` arm.
 - An encrypted input raises the typed `docling_core::EncryptionError` on the
   error's `source()` chain (#636: `ConversionError::encrypted[_with_message]`,
   `PdfError::Encrypted`; read with `ConversionError::encryption()`) — never

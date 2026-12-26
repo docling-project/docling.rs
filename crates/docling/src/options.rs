@@ -51,8 +51,36 @@ use crate::DocumentConverter;
 
 /// Conversion options as every surface accepts them — see the module docs.
 /// `None` everywhere is the engine's defaults.
+///
+/// `#[non_exhaustive]` (#1437): the struct gains a field with most features,
+/// so a crate other than this one cannot write it as a struct expression —
+/// `ConvertOptions { strict: Some(true), ..Default::default() }` would stop
+/// compiling at the next field. Build it from the defaults instead, with
+/// [`ConvertOptions::with`] or by assigning the fields:
+///
+/// ```
+/// use docling::ConvertOptions;
+///
+/// let options = ConvertOptions::with(|o| {
+///     o.strict = Some(true);
+///     o.pages = Some("1-3".into());
+/// });
+/// let mut same = ConvertOptions::default();
+/// same.strict = Some(true);
+/// same.pages = Some("1-3".into());
+/// assert_eq!(options, same);
+/// ```
+///
+/// ```compile_fail
+/// // A new field must not break this crate's users: no struct expression.
+/// let options = docling::ConvertOptions {
+///     strict: Some(true),
+///     ..Default::default()
+/// };
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct ConvertOptions {
     // --- output shaping carried on the document -----------------------------
     /// Cleaner, more conformant Markdown ([`DocumentConverter::strict`]).
@@ -1145,6 +1173,16 @@ impl ConvertOptions {
             }
         }
         Ok(out)
+    }
+
+    /// The defaults with `set` applied — how a crate other than this one
+    /// writes options in one expression, the struct being
+    /// `#[non_exhaustive]` (#1437):
+    /// `ConvertOptions::with(|o| o.strict = Some(true))`.
+    pub fn with(set: impl FnOnce(&mut Self)) -> Self {
+        let mut options = Self::default();
+        set(&mut options);
+        options
     }
 
     /// Check every option that can be checked without the input document —

@@ -203,6 +203,35 @@ subclasses `PasswordRequiredError`, `WrongPasswordError` and, for the
 rest, `EncryptionError` (`docling_rs.exceptions`); the CLI message and exit
 code are unchanged, as is the Node binding's error (a reason string).
 
+### Versioning and the Rust API (#1437)
+
+**`2.x` is a rolling series, not semver.** CI releases on every merge — a
+patch when all its commits are fixes, a minor otherwise — and majors are cut
+by hand for a break every user has to act on, so the number does not say
+whether an upgrade is source-compatible for a Rust caller. The crates pin each
+other exactly (`=2.x.y`); a library user should too, and upgrade deliberately.
+Stated in the [library guide](../crates/docling/README.md).
+
+To make those upgrades cheap, the public types that grow in routine releases
+are `#[non_exhaustive]`: `ConvertOptions`, `ConversionResult`,
+`ConversionError`, `InputFormat`, `DoclingDocument`, `Node` and
+`docling_pdf::PdfPage` since #1437, beside the newer `NoTextLayer`,
+`ProgressKind`, `EnrichmentStep`, `OcrStatus`, `EncryptionError`, `PdfRepair`
+and `RepairInspectError`, which had it from the start. Adding it is itself a
+source break, once — what a crate other than ours has to change:
+
+| Was | Is |
+|---|---|
+| `ConvertOptions { strict: Some(true), ..Default::default() }` | `ConvertOptions::with(\|o\| o.strict = Some(true))`, or `let mut o = ConvertOptions::default(); o.strict = Some(true);` |
+| `DoclingDocument { name, ..DoclingDocument::new("x") }` | `let mut doc = DoclingDocument::new("x"); doc.name = name;` |
+| a `match` on `InputFormat`, `ConversionError` (or `Node`) naming every variant | the same with a `_ =>` arm |
+| a `ConversionResult { .. }` or `PdfPage { .. }` struct expression, or a pattern naming every field | read the fields; a pattern ends in `..` |
+
+The two breaks that prompted it were both new fields in a minor release:
+`ConversionResult::pages` (#1405) and one on `PdfPage` (#1417). Neither would
+be a break now. A struct *variant* of an enum still grows the old way — a
+new field there is a break for a pattern without `..`.
+
 ### Conversion progress events (#783)
 
 docling 2.139's `progress_callback` / `show_progress` (docling#4560) are

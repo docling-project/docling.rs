@@ -9,6 +9,7 @@ use crate::format::InputFormat;
 
 /// Anything that can go wrong while loading or converting a source document.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ConversionError {
     /// Reading the input from disk failed.
     Io(std::io::Error),

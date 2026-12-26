@@ -5,6 +5,7 @@
 
 /// A document format supported by docling.rs backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InputFormat {
     Docx,
     Pptx,

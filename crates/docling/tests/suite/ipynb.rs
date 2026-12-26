@@ -257,18 +257,16 @@ fn errors_name_the_notebook_and_the_option() {
     let e = DocumentConverter::new().convert(source).unwrap_err();
     assert!(e.to_string().contains("not a JSON object"), "{e}");
 
-    let bad = ConvertOptions {
-        ipynb_outputs: Some("all".into()),
-        ..Default::default()
-    };
+    let bad = ConvertOptions::with(|o| {
+        o.ipynb_outputs = Some("all".into());
+    });
     let e = bad.validate().unwrap_err();
     assert_eq!(
         e.cli_message(),
         "--ipynb-outputs must be one of none, text; got \"all\""
     );
-    let ok = ConvertOptions {
-        ipynb_outputs: Some("Text".into()),
-        ..Default::default()
-    };
+    let ok = ConvertOptions::with(|o| {
+        o.ipynb_outputs = Some("Text".into());
+    });
     assert_eq!(ok.ipynb_outputs().unwrap(), Some(IpynbOutputs::Text));
 }

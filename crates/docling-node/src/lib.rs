@@ -2423,10 +2423,9 @@ impl Task for PipelineBytesTask {
 fn output_config(out: Option<OutputOptions>, strict: bool) -> Result<ConvertConfig> {
     let out = out.unwrap_or_default();
     Ok(ConvertConfig {
-        opts: docling::ConvertOptions {
-            strict: Some(strict),
-            ..Default::default()
-        },
+        opts: docling::ConvertOptions::with(|o| {
+            o.strict = Some(strict);
+        }),
         // The warm `Pipeline` is the ONNX-models class; `Pipeline::new` rejects
         // `pipeline: "vlm"` outright, so nothing reaches here with one set.
         vlm: None,

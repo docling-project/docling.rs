@@ -378,14 +378,13 @@ fn concurrency_describes_every_picture() {
 #[test]
 fn options_resolve_and_apply() {
     let m = mock(200, |_| "Via options.".into());
-    let o = ConvertOptions {
-        do_picture_description: Some(true),
-        picture_description_endpoint: Some(m.endpoint.clone()),
-        picture_description_model: Some("mock-vision".into()),
-        picture_description_mode: Some("ocr".into()),
-        picture_description_concurrency: Some(2),
-        ..Default::default()
-    };
+    let o = ConvertOptions::with(|o| {
+        o.do_picture_description = Some(true);
+        o.picture_description_endpoint = Some(m.endpoint.clone());
+        o.picture_description_model = Some("mock-vision".into());
+        o.picture_description_mode = Some("ocr".into());
+        o.picture_description_concurrency = Some(2);
+    });
     let pd = o.picture_description_options().unwrap().expect("resolves");
     assert_eq!(pd.mode, PictureDescriptionMode::Ocr);
     assert_eq!(pd.concurrency, 2);
@@ -397,20 +396,18 @@ fn options_resolve_and_apply() {
     );
 
     // Off: nothing resolves, nothing is sent.
-    let off = ConvertOptions {
-        picture_description_endpoint: Some(m.endpoint.clone()),
-        ..Default::default()
-    };
+    let off = ConvertOptions::with(|o| {
+        o.picture_description_endpoint = Some(m.endpoint.clone());
+    });
     assert!(off.picture_description_options().unwrap().is_none());
 
     // The vlm_* fields stand in for the endpoint and model.
-    let via_vlm = ConvertOptions {
-        do_picture_description: Some(true),
-        vlm_endpoint: Some(m.endpoint.clone()),
-        vlm_model: Some("shared-model".into()),
-        vlm_api_key: Some("k".into()),
-        ..Default::default()
-    };
+    let via_vlm = ConvertOptions::with(|o| {
+        o.do_picture_description = Some(true);
+        o.vlm_endpoint = Some(m.endpoint.clone());
+        o.vlm_model = Some("shared-model".into());
+        o.vlm_api_key = Some("k".into());
+    });
     let pd = via_vlm
         .picture_description_options()
         .unwrap()
@@ -419,20 +416,18 @@ fn options_resolve_and_apply() {
     assert_eq!(pd.api_key.as_deref(), Some("k"));
 
     // Bad values are rejected by name.
-    let bad_mode = ConvertOptions {
-        do_picture_description: Some(true),
-        picture_description_mode: Some("summary".into()),
-        ..Default::default()
-    };
+    let bad_mode = ConvertOptions::with(|o| {
+        o.do_picture_description = Some(true);
+        o.picture_description_mode = Some("summary".into());
+    });
     let e = bad_mode.validate().unwrap_err().to_string();
     assert!(
         e.contains("picture_description_mode") && e.contains("caption or ocr"),
         "{e}"
     );
-    let zero = ConvertOptions {
-        picture_description_concurrency: Some(0),
-        ..Default::default()
-    };
+    let zero = ConvertOptions::with(|o| {
+        o.picture_description_concurrency = Some(0);
+    });
     assert!(zero
         .validate()
         .unwrap_err()
@@ -441,10 +436,9 @@ fn options_resolve_and_apply() {
 
     // Enabled without any endpoint: a named error, not a silent no-op.
     std::env::remove_var("DOCLING_RS_VLM_ENDPOINT");
-    let none = ConvertOptions {
-        do_picture_description: Some(true),
-        ..Default::default()
-    };
+    let none = ConvertOptions::with(|o| {
+        o.do_picture_description = Some(true);
+    });
     let e = none.picture_description_options().unwrap_err().to_string();
     assert!(e.contains("picture_description_endpoint"), "{e}");
 }

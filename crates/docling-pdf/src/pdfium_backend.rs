@@ -44,6 +44,7 @@ pub const RENDER_SCALE: f32 = 2.0;
 /// image is rendered at [`RENDER_SCALE`] pixels per PDF point; `image px =
 /// page point × scale`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PdfPage {
     pub width: f32,
     pub height: f32,

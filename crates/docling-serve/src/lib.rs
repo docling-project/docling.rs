@@ -4354,10 +4354,9 @@ mod pipeline_flag_tests {
         let mut slot = None;
         let default_opts = ConvertOptions::default();
         let text_layer_opts = ConvertOptions {
-            convert: docling::ConvertOptions {
-                text_layer_only: Some(docling::TextLayerOnly::On),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.text_layer_only = Some(docling::TextLayerOnly::On);
+            }),
             ..ConvertOptions::default()
         };
         assert!(warm_pipeline(&mut slot, &text_layer_opts).is_ok());
@@ -4383,11 +4382,10 @@ mod pipeline_flag_tests {
     fn enrichment_flags_are_part_of_the_rebuild_guard() {
         let mut slot = None;
         let enriched = ConvertOptions {
-            convert: docling::ConvertOptions {
-                do_picture_classification: Some(true),
-                do_formula_enrichment: Some(true),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.do_picture_classification = Some(true);
+                o.do_formula_enrichment = Some(true);
+            }),
             ..ConvertOptions::default()
         };
         assert!(warm_pipeline(&mut slot, &enriched).is_ok());
@@ -4397,10 +4395,9 @@ mod pipeline_flag_tests {
         assert_ne!(built, PipelineFlags::default());
         // Explicit `false` and unset mean the same thing: off.
         let off = ConvertOptions {
-            convert: docling::ConvertOptions {
-                do_code_enrichment: Some(false),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.do_code_enrichment = Some(false);
+            }),
             ..ConvertOptions::default()
         };
         assert_eq!(PipelineFlags::of(&off), PipelineFlags::default());
@@ -4507,12 +4504,11 @@ mod vlm_tests {
 
     fn vlm_opts(endpoint: Option<&str>) -> ConvertOptions {
         ConvertOptions {
-            convert: docling::ConvertOptions {
-                pipeline: Some("vlm".into()),
-                vlm_endpoint: endpoint.map(str::to_string),
-                vlm_model: Some("m".into()),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.pipeline = Some("vlm".into());
+                o.vlm_endpoint = endpoint.map(str::to_string);
+                o.vlm_model = Some("m".into());
+            }),
             ..ConvertOptions::default()
         }
     }
@@ -4578,10 +4574,9 @@ mod vlm_tests {
             .unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("DOCLING_RS_VLM_ENDPOINT");
         let none = ConvertOptions {
-            convert: docling::ConvertOptions {
-                pipeline: Some("vlm".into()),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.pipeline = Some("vlm".into());
+            }),
             ..ConvertOptions::default()
         };
         match resolve_vlm_options(&state(true), &none, false) {
@@ -4622,10 +4617,9 @@ mod cancel_tests {
 
     fn text_layer() -> ConvertOptions {
         ConvertOptions {
-            convert: docling::ConvertOptions {
-                text_layer_only: Some(docling::TextLayerOnly::On),
-                ..Default::default()
-            },
+            convert: docling::ConvertOptions::with(|o| {
+                o.text_layer_only = Some(docling::TextLayerOnly::On);
+            }),
             ..ConvertOptions::default()
         }
     }
