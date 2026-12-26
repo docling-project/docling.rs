@@ -1,17 +1,25 @@
 # docling.rs — a Rust port of docling.
 #
-# A Cargo workspace of nine crates:
-#   docling-core  — the DoclingDocument data model + Markdown/JSON serializers
+# A Cargo workspace of eleven crates:
+#   docling-core  — the DoclingDocument data model, its serializers (Markdown,
+#                   JSON, DocLang, HTML, …) and the chunkers
 #   docling       — the DocumentConverter and the per-format backends
-#   docling-pdf   — the PDF/image ML pipeline (pdfium text + ONNX layout/OCR)
-#   docling-asr   — the audio/ASR pipeline (symphonia decode + ONNX Whisper)
-#   docling-cli   — the `docling-rs` command-line binary
-#   docling-node  — Node.js/Bun N-API bindings (npm `docling.rs`)
-#   docling-rag   — RAG layer: chunking, embeddings, vector search, REST API
+#   docling-pdf   — the PDF/image pipeline: a pure-Rust text layer and page
+#                   renderer, ONNX layout / tables / OCR (pdfium only behind
+#                   the opt-in `pdfium` feature)
+#   docling-onnx  — ONNX Runtime execution-provider selection, shared by the
+#                   crates that load models
+#   docling-asr   — the audio/ASR pipeline (symphonia decode + ONNX Whisper /
+#                   Parakeet)
+#   docling-cli   — the `docling-rs` command-line binary and the MCP server
 #   docling-serve — HTTP conversion API over a warm pipeline
+#   docling-rag   — RAG layer: chunking, embeddings, vector search, REST API
+#   docling-node  — Node.js/Bun N-API bindings (npm `docling.rs`)
 #   docling-wasm  — WebAssembly bindings (declarative converters + PDF text layer)
-# (crates/docling-py, the PyPI bindings, builds separately via maturin.)
-#   docling-rag   — pluggable RAG (chunk/embed/store/search) over the converter
+#   docling-ffi   — C ABI for embedders (cdylib + staticlib + header)
+# Outside the workspace: crates/docling-py, the PyPI bindings, builds from its
+# own directory via maturin; crates/docling-kt is a Gradle project over
+# docling-ffi.
 # See docs/MIGRATION.md for the Python → Rust mapping and what is / isn't ported.
 
 [workspace]

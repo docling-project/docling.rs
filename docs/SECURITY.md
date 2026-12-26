@@ -513,7 +513,10 @@ collections, webhooks — lives in the same database (`rag_meta`):
   key, as a header or `?api_key=` (browsers cannot set WebSocket headers).
 - **Storage credentials** (#1360) — `RAG_DATABASE_URL` (Postgres, MongoDB:
   shown with its password redacted), `PINECONE_API_KEY`, `RAG_EMBED_API_KEY`
-  — come from the environment only. Pinecone is reached over HTTPS with the
+  — come from the environment, or from the settings API that overrides it
+  (`store.database_url`, `store.pinecone_api_key`, `embed.api_key`): set
+  there they are stored sealed and never returned, as *Secrets at rest*
+  above says. Pinecone is reached over HTTPS with the
   key as `Api-Key`; vectors carry only the document and collection ids as
   metadata, never chunk text. Keyword queries reach SQLite FTS5 and
   Postgres `to_tsquery` as bound parameters of quoted, alphanumeric terms

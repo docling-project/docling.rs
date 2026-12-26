@@ -53,13 +53,14 @@
 //! Pascal strings) and bold / italic — a run's 0x80 / 0x81 operands are
 //! relative to the style, resolved through the based-on chain — and the
 //! section table's `grpfIhdt` says which header / footer stories `PlcfHdd`
-//! holds; footnotes as in Word 97. Not read there: pictures (a Word 6 PICF
-//! holds a WMF / DIB; the anchor is a placeholder picture), text boxes,
-//! autonumber lists (`sprmPAnld`), endnotes. A bin table the FIB does not
-//! place leaves default properties — the body-paragraph output this reader
-//! gave before. Text decodes as Windows-1252, the code page of the Western
-//! editions, or as UTF-16LE when the FIB's `fExtChar` is set (the Far East
-//! editions).
+//! holds; footnotes as in Word 97; autonumber lists from `sprmPAnld`
+//! (#700, #828); inline pictures from the PICF in `WordDocument` — a Word 6
+//! file has no Data stream — whose WMF / EMF bits render to the picture
+//! (#832). Not read there: text boxes, endnotes, merged cells' spans. A bin
+//! table the FIB does not place leaves default properties — the
+//! body-paragraph output this reader gave before. Text decodes as
+//! Windows-1252, the code page of the Western editions, or as UTF-16LE when
+//! the FIB's `fExtChar` is set (the Far East editions).
 //!
 //! **Word for Windows 1.x / 2.0** (`wIdent` 0xA59B / 0xA59C / 0xA5DB,
 //! `nFib` ≤ 63, #566) is not a compound file at all: the FIB sits at byte 0
@@ -1302,10 +1303,10 @@ impl<'a> Fib<'a> {
 /// Read: tables (cell / row marks + `sprmPFInTable` / `sprmPTtp`),
 /// headings (the built-in Heading `sti`s of the stylesheet), bold / italic,
 /// fields (result text), headers and footers (furniture; which stories a
-/// section has comes from its SEPX's `sprmSGprfIhdt`), footnotes. Not
-/// read: pictures (a Word 6 PICF holds a WMF / DIB the Word 97 decoder does
-/// not take — the anchor is a placeholder picture), text boxes, autonumber
-/// lists (`sprmPAnld`), endnotes.
+/// section has comes from its SEPX's `sprmSGprfIhdt`), footnotes,
+/// autonumber lists (`sprmPAnld`, #700 / #828), inline pictures (the PICF
+/// in `WordDocument`, its metafile bits rendered, #832). Not read: text
+/// boxes, endnotes, merged cells' spans.
 fn convert_word6(
     name: &str,
     word: &[u8],
