@@ -65,6 +65,7 @@ mod json_prov;
 mod keep_table_regions;
 mod latex_upstream;
 mod legacy_216;
+mod literal_text;
 mod md_upstream;
 mod mediawiki;
 mod mets_gbs;
