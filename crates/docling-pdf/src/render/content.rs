@@ -322,19 +322,35 @@ struct MaskRegion {
     outside: u8,
 }
 
+/// The pixels a device box can touch on a `w`×`h` canvas, as `x0, y0, x1,
+/// y1`: the box a pixel wider on every side (an anti-aliased edge), within
+/// the canvas. The whole canvas for a box that is not finite.
+fn pixel_hull(b: Box2, w: usize, h: usize) -> (usize, usize, usize, usize) {
+    if ![b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) {
+        return (0, 0, w, h);
+    }
+    let lo = |v: f64, max: usize| ((v.floor() - 1.0).max(0.0) as usize).min(max);
+    let hi = |v: f64, max: usize| ((v.ceil() + 1.0).max(0.0) as usize).min(max);
+    (lo(b.x0, w), lo(b.y0, h), hi(b.x1, w), hi(b.y1, h))
+}
+
 /// `Mask::from_pixmap(buffer, kind)` for a buffer that holds nothing but
 /// its backdrop outside `region`: the mask is `region.outside` there, and
 /// worked out — by `from_pixmap` itself, on a copy of the box — inside.
-/// Pixel for pixel the mask of the whole buffer.
+/// Pixel for pixel the mask of the whole buffer, with every value of it
+/// sent through `transfer` (a `/TR` function as a table) when there is one:
+/// the box's values one by one, the value outside it once.
 fn mask_over_region(
     buffer: &Pixmap,
     region: MaskRegion,
     kind: tiny_skia::MaskType,
+    transfer: Option<&[u8; 256]>,
 ) -> Option<Mask> {
     let width = buffer.width() as usize;
     let mut out = Mask::new(buffer.width(), buffer.height())?;
-    if region.outside != 0 {
-        out.data_mut().fill(region.outside);
+    let outside = transfer.map_or(region.outside, |t| t[usize::from(region.outside)]);
+    if outside != 0 {
+        out.data_mut().fill(outside);
     }
     let (rw, rh) = (
         region.x1.saturating_sub(region.x0),
@@ -357,7 +373,15 @@ fn mask_over_region(
         .chunks_exact(rw)
         .zip(out.data_mut().chunks_exact_mut(width).skip(region.y0))
     {
-        dst[region.x0..region.x1].copy_from_slice(src);
+        let dst = &mut dst[region.x0..region.x1];
+        match transfer {
+            None => dst.copy_from_slice(src),
+            Some(t) => {
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = t[usize::from(*s)];
+                }
+            }
+        }
     }
     Some(out)
 }
@@ -1197,28 +1221,29 @@ impl<'a> Interp<'a> {
             y1,
             outside,
         };
-        let mut out = mask_over_region(&buffer, region, kind)?;
+        // A `/TR` function maps the mask's values, as a table of all 256.
+        let transfer = get(doc, mask, b"TR")
+            .filter(|o| name(o) != Some(b"Identity"))
+            .and_then(|o| Function::parse(doc, o))
+            .map(|tr| {
+                let mut table = [0u8; 256];
+                for (v, slot) in table.iter_mut().enumerate() {
+                    let x = v as f64 / 255.0;
+                    *slot = to_u8(tr.eval(&[x]).first().copied().unwrap_or(x));
+                }
+                table
+            });
+        let out = mask_over_region(&buffer, region, kind, transfer.as_ref());
         self.recycle_buffer(
             buffer,
             Box2::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64),
         );
-        if let Some(tr) = get(doc, mask, b"TR")
-            .filter(|o| name(o) != Some(b"Identity"))
-            .and_then(|o| Function::parse(doc, o))
-        {
-            let lut: Vec<u8> = (0..=255u16)
-                .map(|v| {
-                    let y = tr.eval(&[f64::from(v) / 255.0]);
-                    to_u8(y.first().copied().unwrap_or(f64::from(v) / 255.0))
-                })
-                .collect();
-            for v in out.data_mut() {
-                *v = lut[usize::from(*v)];
-            }
+        let out = out?;
+        if let Some(table) = &transfer {
             // The value outside the box went through the function too: an
             // inverting `/TR` makes it 255, and the mask is no longer
             // nothing there.
-            region.outside = lut[usize::from(region.outside)];
+            region.outside = table[usize::from(region.outside)];
         }
         let out = Rc::new(out);
         if let Some(key) = key {
@@ -1256,15 +1281,7 @@ impl<'a> Interp<'a> {
             b[1].max(b[3]),
         )
         .transformed(m);
-        if ![dev.x0, dev.y0, dev.x1, dev.y1]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            return (0, 0, w, h);
-        }
-        let lo = |v: f64, max: usize| ((v.floor() - 1.0).max(0.0) as usize).min(max);
-        let hi = |v: f64, max: usize| ((v.ceil() + 1.0).max(0.0) as usize).min(max);
-        (lo(dev.x0, w), lo(dev.y0, h), hi(dev.x1, w), hi(dev.y1, h))
+        pixel_hull(dev, w, h)
     }
 
     /// Bytes of bitmaps retained in the off-screen caches (`spare_buffers`,
@@ -1523,38 +1540,39 @@ impl<'a> Interp<'a> {
         let Some(clip_mask) = &clip else {
             return Some(soft.clone());
         };
-        // A mask that is 0 outside its box multiplies to 0 there: only the
-        // box is worked out.
-        let region = self
+        // The product is worked out where it can be anything but 0: on the
+        // rows the clip reaches, and — for a mask that is 0 outside its
+        // group's box — inside that box. (A mask whose `/TR` lifts 0 holds
+        // that value all over the page; the clip alone bounds its product.
+        // Not the clip *box*: a clip mask can be wider than the box a later
+        // rectangle narrowed.)
+        let (w, h) = (soft.width() as usize, soft.height() as usize);
+        let (x0, y0, x1, y1) = self
             .soft_masks
             .iter()
             .find(|(_, m, _)| Rc::ptr_eq(m, soft))
             .map(|(_, _, r)| *r)
-            .filter(|r| r.outside == 0);
-        let product = match region.zip(Mask::new(soft.width(), soft.height())) {
-            Some((r, mut product)) => {
-                let width = soft.width() as usize;
-                for y in r.y0..r.y1 {
-                    let row = y * width;
-                    let (a, b) = (row + r.x0, row + r.x1);
-                    for ((v, s), c) in product.data_mut()[a..b]
-                        .iter_mut()
-                        .zip(&soft.data()[a..b])
-                        .zip(&clip_mask.data()[a..b])
-                    {
-                        *v = ((u16::from(*s) * u16::from(*c) + 127) / 255) as u8;
-                    }
+            .filter(|r| r.outside == 0)
+            .map_or((0, 0, w, h), |r| (r.x0, r.y0, r.x1, r.y1));
+        // A mask of the size of one that exists.
+        let mut product = Mask::new(soft.width(), soft.height())?;
+        if x0 < x1 {
+            let nothing = vec![0u8; x1 - x0];
+            for y in y0..y1 {
+                let (a, b) = (y * w + x0, y * w + x1);
+                let clip_row = &clip_mask.data()[a..b];
+                if clip_row == nothing.as_slice() {
+                    continue;
                 }
-                product
-            }
-            None => {
-                let mut product = (**soft).clone();
-                for (v, c) in product.data_mut().iter_mut().zip(clip_mask.data()) {
-                    *v = ((u16::from(*v) * u16::from(*c) + 127) / 255) as u8;
+                for ((v, s), c) in product.data_mut()[a..b]
+                    .iter_mut()
+                    .zip(&soft.data()[a..b])
+                    .zip(clip_row)
+                {
+                    *v = ((u16::from(*s) * u16::from(*c) + 127) / 255) as u8;
                 }
-                product
             }
-        };
+        }
         let product = Rc::new(product);
         if self.masked_clips.len() >= MASK_CACHE {
             self.masked_clips.remove(0);
@@ -3054,12 +3072,26 @@ mod tests {
                         y1,
                         outside,
                     };
-                    let got = mask_over_region(&buffer, region, kind).unwrap();
+                    let got = mask_over_region(&buffer, region, kind, None).unwrap();
                     let want = Mask::from_pixmap(buffer.as_ref(), kind);
                     assert_eq!(
                         got.data(),
                         want.data(),
                         "{kind:?}, backdrop {backdrop}, box {x0},{y0}–{x1},{y1}"
+                    );
+                    // Through a transfer table — one that lifts 0, so the
+                    // mask is something outside its box too.
+                    let mut table = [0u8; 256];
+                    for (v, slot) in table.iter_mut().enumerate() {
+                        *slot = 255 - (v as u8) / 2;
+                    }
+                    let got = mask_over_region(&buffer, region, kind, Some(&table)).unwrap();
+                    let want: Vec<u8> =
+                        want.data().iter().map(|v| table[usize::from(*v)]).collect();
+                    assert_eq!(
+                        got.data(),
+                        want.as_slice(),
+                        "transferred: {kind:?}, backdrop {backdrop}, box {x0},{y0}–{x1},{y1}"
                     );
                 }
             }
