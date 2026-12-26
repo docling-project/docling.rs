@@ -156,7 +156,12 @@ percent-escaped (whitespace, `()<>"\` and control characters) so it cannot
 end the `[text](…)` early and leave its tail to be read as Markdown or raw
 HTML, and an HTML `href` is attribute-escaped. The JSON export keeps the raw
 `hyperlink` string, as docling's model does — a consumer rendering the JSON
-applies its own policy.
+applies its own policy. Markdown export also neutralizes literal Markdown
+link syntax with non-allowlisted schemes in prose (`]\(`, block-level `]\:`,
+and CommonMark §6.5 `\<scheme:…>`) so plain text cannot inject live unsafe
+links when rendered as Markdown (a deliberate divergence from upstream
+`docling-core`; images, code blocks/spans, formulas, plain text, and JSON are
+unchanged).
 
 ### Hostile inputs
 
