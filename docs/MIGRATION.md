@@ -232,6 +232,12 @@ The two breaks that prompted it were both new fields in a minor release:
 be a break now. A struct *variant* of an enum still grows the old way — a
 new field there is a break for a pattern without `..`.
 
+Subsequent rolling-series API adjustments:
+
+| Was | Is |
+|---|---|
+| `docling_core::chunker::ChunkItem::text: String` | `Arc<str>` (shared across split chunks so splitting a large table does not deep-copy it into every chunk; derefs to `&str`, use `.as_ref()` or `&*item.text` instead of `.as_str()`) |
+
 ### Conversion progress events (#783)
 
 docling 2.139's `progress_callback` / `show_progress` (docling#4560) are

@@ -1457,7 +1457,13 @@ fn chunk_document(
                     docling::chunker::ChunkItemKind::Table => "table",
                     docling::chunker::ChunkItemKind::Picture => "picture",
                 }).collect::<Vec<_>>(),
-                "doc_item_texts": c.doc_items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+                "doc_item_texts": c.doc_items.iter().map(|i| {
+                    if i.kind == docling::chunker::ChunkItemKind::Text {
+                        i.text.as_ref()
+                    } else {
+                        ""
+                    }
+                }).collect::<Vec<_>>(),
                 "contextualize": contextualized,
             })
             .to_string()
