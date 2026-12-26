@@ -304,3 +304,32 @@ fn a_cell_box_set_on_a_tree_backed_document_is_in_its_json() {
         assert!(doc.export_to_markdown().contains("ZZBOXEDZZ"), "{name}");
     }
 }
+
+/// `for t in doc.tables_mut()` edits show in the public `doc.tree` field's
+/// own table items, `item_tree()`, and every export without needing a
+/// `nodes_mut()` materialization in between.
+#[test]
+fn a_loop_through_tables_mut_updates_the_public_tree_field_too() {
+    let mut doc = convert(
+        "loop.html",
+        InputFormat::Html,
+        "<p>Intro.</p><table><tr><th>K</th><th>V</th></tr>\
+         <tr><td>row1</td><td>OLDCELL</td></tr></table><p>End.</p>",
+    );
+    for t in doc.tables_mut() {
+        assert!(t.set_cell_text(1, 1, "LOOPEDCELL"));
+    }
+    // Read `doc.tree` directly, before any method could rebuild anything.
+    let tree = doc.tree.as_ref().expect("tree kept on document");
+    assert!(tree.body_tables().iter().any(|&id| {
+        matches!(&tree.items[id].kind, docling_core::tree::TreeKind::Table { table, .. } if table.cell_text(1, 1) == Some("LOOPEDCELL"))
+    }));
+    let item_tree = doc.item_tree().expect("item tree");
+    assert!(item_tree.items.iter().any(|i| {
+        matches!(&i.kind, docling_core::tree::TreeKind::Table { table, .. } if table.cell_text(1, 1) == Some("LOOPEDCELL"))
+    }));
+    for (kind, out) in exports(&doc) {
+        assert!(out.contains("LOOPEDCELL"), "{kind} lacks edit: {out}");
+        assert!(!out.contains("OLDCELL"), "{kind} kept old text: {out}");
+    }
+}

@@ -5015,7 +5015,7 @@ mod tests {
     /// #832: a Word 6.0 inline picture — `sprmCPicLocation` with its count
     /// byte, the PICF in the WordDocument stream, a bare WMF after the
     /// header — comes out with its image, as the `.docx` twin's PNG does.
-    #[cfg(feature = "pdf")] // a WMF rasterizes through resvg, as in `metafile.rs` (#1428)
+    #[cfg(feature = "metafile")] // a WMF rasterizes through resvg, as in `metafile.rs` (#1428)
     #[test]
     fn word6_inline_pictures_keep_their_image() {
         let doc = converted("word6_inline_picture.doc");

@@ -17,7 +17,7 @@
 // released with [`docling_pipeline_free`]. The models load on the first
 // PDF/image conversion and stay until the handle is freed; each call's
 // options are still its own (`options_json`), and a change of model set
-// (`no_ocr`, `do_table_structure`, the enrichments, …) reloads them.
+// (`no_ocr`, `no_table_former`, the enrichments, …) reloads them.
 // Conversions on one handle from several threads take turns.
 typedef struct DoclingPipeline DoclingPipeline;
 
@@ -81,13 +81,14 @@ struct DoclingResult *docling_convert_with_progress(const uint8_t *bytes,
                                                     void *user_data);
 
 // A new, empty [`DoclingPipeline`] (#1430); nothing loads until its first
-// PDF/image conversion. Never NULL; release it with
+// PDF/image conversion. Returns NULL if handle creation fails (a panic is
+// caught rather than crossing the C boundary); release it with
 // [`docling_pipeline_free`].
 struct DoclingPipeline *docling_pipeline_new(void);
 
 // Release a pipeline and the models it holds. NULL is a no-op; freeing the
 // same pointer twice, or while a conversion on it is running, is undefined
-// behavior.
+// behavior. A panic while dropping is caught, never unwound into C.
 //
 // # Safety
 //

@@ -49,8 +49,10 @@ docling_result_free(r);
   callback, user_data)` per document and `docling_pipeline_free(p)` at the
   end. The models load on the first PDF/image and stay until the free;
   options are still per call (a different model set — `no_ocr`,
-  `do_table_structure`, enrichments — reloads them). Calls on one handle
+  `no_table_former`, enrichments — reloads them). Calls on one handle
   from several threads take turns. `docling_convert` loads per call.
+  `docling_pipeline_new` returns `NULL` only if handle creation fails (a
+  panic is caught, never unwound into C).
 
 ## Options
 

@@ -107,9 +107,14 @@ fn the_words_of_a_flat_document_are_not_markup() {
             "{name}: a hyperlink the document never had: {items:?}"
         );
 
-        // Markdown: docling's — the words as they are, as before.
+        // Markdown: docling's — the words as they are, except literal unsafe
+        // link syntax neutralized (#1468).
         let md = doc.export_to_markdown();
-        assert!(md.contains(WORDS), "{name}: {md}");
+        let md_words = WORDS.replace(
+            "[click](javascript:alert(1))",
+            "[click]\\(javascript:alert(1))",
+        );
+        assert!(md.contains(&md_words), "{name}: {md}");
         assert!(!md.contains(['\u{FDD6}', '\u{FDD7}', '\u{FDD8}', '\u{FDD9}', '\u{FDDA}']));
         let mut streamer = MarkdownStreamer::new(false, ImageMode::Placeholder, false);
         let mut streamed = streamer.push(doc.nodes(), &[]);

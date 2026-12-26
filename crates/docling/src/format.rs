@@ -451,12 +451,19 @@ impl InputFormat {
     /// property and do not count here: those formats degrade or fail at
     /// conversion time with a message that names what to fetch.
     pub fn is_compiled_in(self) -> bool {
-        match self {
-            InputFormat::Pdf => cfg!(any(feature = "pdf", feature = "pdf-text")),
-            InputFormat::Image | InputFormat::MetsGbs => cfg!(feature = "pdf"),
-            InputFormat::Audio | InputFormat::Video => cfg!(feature = "asr"),
-            _ => true,
+        // `if` + `cfg!` rather than a `match`: with every feature off the
+        // `cfg!` arms fold to literals, which clippy reads as a match that
+        // should be a `matches!` macro (`clippy::match_like_matches_macro`).
+        if matches!(self, InputFormat::Pdf) {
+            return cfg!(any(feature = "pdf", feature = "pdf-text"));
         }
+        if matches!(self, InputFormat::Image | InputFormat::MetsGbs) {
+            return cfg!(feature = "pdf");
+        }
+        if matches!(self, InputFormat::Audio | InputFormat::Video) {
+            return cfg!(feature = "asr");
+        }
+        true
     }
 
     /// Every input file extension this build converts — sorted, unique,
