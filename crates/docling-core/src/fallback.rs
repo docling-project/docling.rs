@@ -17,6 +17,20 @@
 //! text read the same node text, and keep their own rendering of the runs
 //! (or none). Without the fallback no mark is ever written, so the default
 //! output is untouched.
+//!
+//! The same noncharacter block holds the **literal marks**: a `*`, a
+//! backtick, a `[`, a `]` or a `~~` that is the source's own text, not a
+//! marker a backend wrote. Node text is Markdown — docling's, which escapes none of
+//! them — so a reader of it cannot tell `2*3*4` from an italic `3`, or the
+//! words `[click](javascript:alert(1))` in a plain-text mail from a link;
+//! the exports that read the runs back (the JSON of a flat document in
+//! docling's item structure, DocLang, the plain text, LaTeX, Typst) took
+//! each for the markup it resembles. Where a backend's text is read back
+//! that way ([`with_literals`]: the flat formats docling has no backend
+//! for), [`literal`] stores such a character as its mark: no reader sees a
+//! marker, and every export puts the character back — [`strip`] and
+//! [`render`] where a mark of the fallback is dropped, the LaTeX and Typst
+//! escapers before they escape. The Markdown is what it was.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -73,12 +87,34 @@ const MARKS: [(char, &str); 6] = [
     ('\u{FDD5}', "</sup>"),
 ];
 
+/// The literal marks and the character each stands for: U+FDD6–U+FDDA.
+const LITERALS: [(char, char); 5] = [
+    ('\u{FDD6}', '*'),
+    ('\u{FDD7}', '`'),
+    ('\u{FDD8}', '['),
+    ('\u{FDD9}', '~'),
+    ('\u{FDDA}', ']'),
+];
+
 fn is_mark(c: char) -> bool {
-    ('\u{FDD0}'..='\u{FDD5}').contains(&c)
+    ('\u{FDD0}'..='\u{FDDA}').contains(&c)
+}
+
+/// The character a literal mark stands for.
+fn literal_char(c: char) -> Option<char> {
+    LITERALS.iter().find(|(m, _)| *m == c).map(|(_, ch)| *ch)
+}
+
+/// `c` as text: a literal mark is the character it stands for. For
+/// comparing node text held with the marks against text held without.
+pub(crate) fn as_text(c: char) -> char {
+    literal_char(c).unwrap_or(c)
 }
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static LITERAL: Cell<bool> = const { Cell::new(false) };
+    static KEEP_LITERALS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A mark was ever written in this process ([`any_marks`]).
@@ -139,8 +175,98 @@ pub fn script(text: String, script: Script) -> String {
     }
 }
 
-/// The Markdown export's view of node text: the marks as tags under
-/// [`FormattingFallback::Html`], dropped otherwise.
+/// Run `f` — a backend's conversion — writing the literal marks (`on`) or
+/// not; the previous state is restored afterwards, also on a panic. On for
+/// a backend whose node text an export reads back into runs, see the module
+/// docs.
+pub fn with_literals<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LITERAL.with(|a| a.set(self.0));
+        }
+    }
+    let _restore = Restore(LITERAL.with(|a| a.replace(on)));
+    f()
+}
+
+/// Whether the current conversion writes the literal marks.
+pub fn literals() -> bool {
+    LITERAL.with(Cell::get)
+}
+
+/// Run `f` — an export a backend takes its own text from — leaving the
+/// literal marks in what [`strip`] and [`render`] return: a mail's HTML
+/// body is converted, exported as Markdown and split into the mail's
+/// paragraphs, and the marks its text was given must reach the mail's
+/// nodes. The fallback's marks are handled as ever.
+pub fn keeping_literals<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEP_LITERALS.with(|a| a.set(self.0));
+        }
+    }
+    let _restore = Restore(KEEP_LITERALS.with(|a| a.replace(true)));
+    f()
+}
+
+/// The character a literal mark is written as: the one it stands for, or
+/// itself inside [`keeping_literals`].
+fn literal_out(c: char) -> Option<char> {
+    let ch = literal_char(c)?;
+    Some(if KEEP_LITERALS.with(Cell::get) { c } else { ch })
+}
+
+/// A run's own text — escaped, before any marker is put around it — with
+/// the characters a reader would take for a marker stored as their literal
+/// marks: every `*`, backtick, `[` and `]` (a reader pairs the brackets of
+/// a link's text, so the text's own must not count), and a `~` beside
+/// another (`~~` is the strikethrough marker, a lone `~` is nothing). Unchanged outside
+/// [`with_literals`]. Not for code: a code span's text is literal already,
+/// and its fence is sized by the backticks in it.
+pub fn literal(text: String) -> String {
+    if !literals() || !text.contains(['*', '`', '[', ']', '~']) {
+        return text;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut marked = false;
+    for (i, &c) in chars.iter().enumerate() {
+        let mark = match c {
+            '*' => Some('\u{FDD6}'),
+            '`' => Some('\u{FDD7}'),
+            '[' => Some('\u{FDD8}'),
+            ']' => Some('\u{FDDA}'),
+            '~' if (i > 0 && chars[i - 1] == '~') || chars.get(i + 1) == Some(&'~') => {
+                Some('\u{FDD9}')
+            }
+            _ => None,
+        };
+        marked |= mark.is_some();
+        out.push(mark.unwrap_or(c));
+    }
+    if marked {
+        EVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    out
+}
+
+/// `text` with each literal mark as its character and the fallback's marks
+/// left in — for a pass over node text that looks at the characters
+/// themselves (the strict Markdown's cleanup of `[ x ]`) ahead of
+/// [`render`].
+pub(crate) fn literals_as_text(text: &str) -> Cow<'_, str> {
+    if text.contains(|c| literal_char(c).is_some()) {
+        Cow::Owned(text.chars().map(|c| literal_out(c).unwrap_or(c)).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// The Markdown export's view of node text: the fallback's marks as tags
+/// under [`FormattingFallback::Html`], dropped otherwise; a literal mark as
+/// its character either way.
 pub fn render(text: &str, mode: FormattingFallback) -> Cow<'_, str> {
     if !text.contains(is_mark) {
         return Cow::Borrowed(text);
@@ -152,7 +278,7 @@ pub fn render(text: &str, mode: FormattingFallback) -> Cow<'_, str> {
             for c in text.chars() {
                 match MARKS.iter().find(|(m, _)| *m == c) {
                     Some((_, tag)) => s.push_str(tag),
-                    None => s.push(c),
+                    None => s.push(literal_out(c).unwrap_or(c)),
                 }
             }
             Cow::Owned(s)
@@ -160,10 +286,18 @@ pub fn render(text: &str, mode: FormattingFallback) -> Cow<'_, str> {
     }
 }
 
-/// `text` without the marks — every export but Markdown.
+/// `text` without the marks — every export but Markdown: the fallback's are
+/// dropped, a literal mark is the character it stands for.
 pub fn strip(text: &str) -> Cow<'_, str> {
     if text.contains(is_mark) {
-        Cow::Owned(text.chars().filter(|&c| !is_mark(c)).collect())
+        Cow::Owned(
+            text.chars()
+                .filter_map(|c| match literal_out(c) {
+                    Some(ch) => Some(ch),
+                    None => (!is_mark(c)).then_some(c),
+                })
+                .collect(),
+        )
     } else {
         Cow::Borrowed(text)
     }
@@ -184,8 +318,10 @@ pub(crate) fn any_marks() -> bool {
 }
 
 /// A writer passing everything on but the marks — the JSON writers' strip,
-/// streaming: a mark is the UTF-8 sequence `EF B7 90`–`95`, held back
-/// across a write boundary until it is complete.
+/// streaming: a mark is the UTF-8 sequence `EF B7 90`–`9A`, held back
+/// across a write boundary until it is complete. The fallback's (`90`–`95`)
+/// are dropped, a literal mark (`96`–`9A`) is written as its character —
+/// each of the five is itself in a JSON string.
 pub(crate) struct MarkFilter<W> {
     inner: W,
     pending: Vec<u8>,
@@ -214,6 +350,12 @@ impl<W: std::io::Write> std::io::Write for MarkFilter<W> {
                     break;
                 }
                 if data[i + 1] == 0xB7 && (0x90..=0x95).contains(&data[i + 2]) {
+                    i += 3;
+                    continue;
+                }
+                if data[i + 1] == 0xB7 && (0x96..=0x9A).contains(&data[i + 2]) {
+                    // U+FDD6–U+FDDA, in the order of `LITERALS`.
+                    out.push(b"*`[~]"[usize::from(data[i + 2] - 0x96)]);
                     i += 3;
                     continue;
                 }
@@ -251,6 +393,63 @@ pub fn strip_value(v: &mut serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The literal marks: written only inside `with_literals`, for the
+    /// characters a reader of node text takes for a marker, and put back by
+    /// every way out — `strip`, `render`, the streaming filter.
+    #[test]
+    fn literal_marks_stand_for_their_characters() {
+        let words = "2*3*4 `e` [g](h) ~~f~~ a~b [1]";
+        assert_eq!(literal(words.into()), words, "off by default");
+        let marked = with_literals(true, || literal(words.into()));
+        assert!(!marked.contains(['*', '`', '[', ']']), "{marked:?}");
+        // `~~` is the marker; a lone tilde is nothing and stays.
+        assert_eq!(marked.matches('~').count(), 1, "{marked:?}");
+        assert_eq!(marked.chars().count(), words.chars().count());
+        assert_eq!(strip(&marked), words);
+        assert_eq!(render(&marked, FormattingFallback::None), words);
+        assert_eq!(render(&marked, FormattingFallback::Html), words);
+        assert_eq!(strip_owned(marked.clone()), words);
+
+        // Beside the fallback's own marks: those are dropped or rendered.
+        let both = with_fallback(true, || underline(marked.clone(), true));
+        assert_eq!(strip(&both), words);
+        assert_eq!(
+            render(&both, FormattingFallback::Html),
+            format!("<u>{words}</u>")
+        );
+
+        // The JSON writers' filter, a byte at a time.
+        let mut out = Vec::new();
+        {
+            use std::io::Write;
+            let mut w = MarkFilter::new(&mut out);
+            for b in both.as_bytes() {
+                w.write_all(&[*b]).unwrap();
+            }
+            w.flush().unwrap();
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), words);
+
+        let mut v = serde_json::json!({ "t": [marked.clone()] });
+        strip_value(&mut v);
+        assert_eq!(v["t"][0], words);
+
+        // An export a backend reads its own text from keeps them.
+        assert_eq!(keeping_literals(|| strip(&both).into_owned()), marked);
+        assert_eq!(strip(&both), words, "and only there");
+    }
+
+    #[test]
+    fn with_literals_is_scoped() {
+        assert!(!literals());
+        with_literals(true, || {
+            assert!(literals());
+            with_literals(false, || assert!(!literals()));
+            assert!(literals());
+        });
+        assert!(!literals());
+    }
 
     #[test]
     fn marks_only_under_the_fallback() {

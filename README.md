@@ -347,7 +347,7 @@ model tier on CPU; its `standard` tier (a 1.2 B vision-language model through ll
 Every declarative format is compared against the live library — Markdown
 byte for byte, JSON structurally (every key and value but `origin`/`version`
 and re-encoded image bytes). Latest sweep, docling **2.159.2** with
-docling-core 2.110.0 (2026-12-25), over the test corpus mirrored from 2.156
+docling-core 2.110.0 (2026-12-26), over the test corpus mirrored from 2.156
 (`scripts/conformance/full_conformance.py`; ✅ all = every file matches):
 
 | Format | Files | Markdown | JSON | Format | Files | Markdown | JSON |
@@ -384,23 +384,23 @@ scored against docling's groundtruth in
 
 One fixture per format through published Python docling and the Rust release
 binary (`scripts/test/performance.sh`); docling ÷ docling.rs, so bigger means
-Rust wins by more. Measured 2026-10-25: docling 2.142.1 (the default PyPI
-install, torch included) against docling.rs master after 2.51.3, 4 vCPU, no
-GPU.
+Rust wins by more. Measured 2026-12-26: docling 2.159.2 (the default PyPI
+install, `docling[easyocr]`, torch 2.16 included) against docling.rs master
+after 2.124.1, 4 vCPU, no GPU.
 
 | File | Size | Peak-memory ratio | CPU ratio | Conversion speedup, docling warm ÷ docling.rs ‡ |
 |---|---:|---:|---:|---:|
-| `picture_classification.pdf` (PDF) | 208 KB | **4.8× less** | 0.7× | 11.6× |
-| `docx_rich_tables_01.docx` (DOCX) | 3.1 MB | **28× less** | 1.1× | 12× |
-| `wiki_duck.html` (HTML) | 240 KB | **33× less** | 1.1× | 27× |
-| `elife-56337.nxml` (JATS XML) | 180 KB | **39× less** | 1.2× | 11× |
-| `xlsx_04_inflated.xlsx` (XLSX) | 168 KB | **32× less** | 0.9× | 11× |
-| `powerpoint_with_image.pptx` (PPTX) | 80 KB | **36× less** | 1.1× | 2.7× |
-| `wiki.md` (Markdown) | 8 KB | **43× less** | 1.1× | 2.3× |
-| `csv-comma.csv` (CSV) | 4 KB | **44× less** | 1.3× | 0.4× † |
+| `picture_classification.pdf` (PDF) | 208 KB | **8.1× less** | 0.7× | 14.5× |
+| `docx_rich_tables_01.docx` (DOCX) | 3.1 MB | **31× less** | 1.3× | 9.4× |
+| `wiki_duck.html` (HTML) | 240 KB | **34× less** | 1.3× | 30× |
+| `elife-56337.nxml` (JATS XML) | 180 KB | **43× less** | 1.4× | 15× |
+| `xlsx_04_inflated.xlsx` (XLSX) | 168 KB | **38× less** | 1.0× | 7.9× |
+| `powerpoint_with_image.pptx` (PPTX) | 80 KB | **42× less** | 1.1× | 6.0× |
+| `wiki.md` (Markdown) | 8 KB | **48× less** | 2.0× | 1.1× |
+| `csv-comma.csv` (CSV) | 4 KB | **51× less** | 1.3× | 0.4× † |
 
 † A 4 KB CSV converts in microseconds, so Rust's own process startup dominates
-its number; end to end it is 780× faster.
+its number; end to end it is 700× faster.
 
 ‡ docling's side is always a warm in-process conversion (imports and models
 loaded). docling.rs's is warm too for the PDF (pipeline loaded once), but for
@@ -409,9 +409,12 @@ the script has no warm mode for them and says so in its output (`[rust incl.
 startup]`). The column therefore understates Rust on those rows; the CSV one
 shows by how much.
 
-Declarative formats hold 17–28 MB against docling's 750–780 MB (it imports
-torch even for them) and finish 200–890× sooner end to end; the PDF peaks at
-0.46 GB against 2.2 GB and converts 19× faster end to end. Where the time
+Declarative formats hold 19–32 MB against docling's 950–990 MB (it imports
+torch even for them) and finish 130–700× sooner end to end; the PDF peaks at
+0.30 GB against 2.4 GB and converts 21× faster end to end. A leaner docling
+install narrows it: with torch's CPU-only wheel and onnxruntime beside it,
+docling holds 0.31–0.34 GB on the declarative formats and 1.4 GB on the PDF,
+whose warm conversion then takes 4.6× docling.rs's time. Where the time
 goes, and what was measured not to help:
 [`docs/PERFORMANCE.md`](./docs/PERFORMANCE.md#where-the-time-goes).
 

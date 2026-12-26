@@ -126,12 +126,21 @@ impl DeclarativeBackend for EmailBackend {
                 let paragraphs = body_paragraphs(&text_parts(&msg), &shown_parts);
                 let text = paragraphs
                     .iter()
-                    .filter(|(_, furniture)| !furniture)
-                    .map(|(p, _)| p.as_str())
+                    .filter(|(_, furniture, _)| !furniture)
+                    .map(|(p, _, _)| p.as_str())
                     .collect::<Vec<_>>()
                     .join(" ");
-                for (para, furniture) in paragraphs {
-                    let text = escape_text(&para);
+                // The words, without the literal marks an HTML body carries.
+                let text = docling_core::fallback::strip(&text).into_owned();
+                for (para, furniture, baked) in paragraphs {
+                    // An HTML body's paragraph is Markdown already, its own
+                    // `*` / `[` … marked where the HTML walk read them; a
+                    // plain body's is the mail's words.
+                    let text = if baked {
+                        crate::backend::markdown::escape_baked(&para)
+                    } else {
+                        escape_text(&para)
+                    };
                     // A furniture paragraph is docling's furniture-layer text
                     // item: in the JSON, out of the default Markdown.
                     doc.push(if furniture {
@@ -651,9 +660,11 @@ fn split_paragraphs(text: &str, out: &mut Vec<String>) {
     }
 }
 
-/// One body paragraph and whether it is furniture (docling's
-/// `_BodyParagraph`), unescaped — the caller escapes it like every text.
-type BodyParagraph = (String, bool);
+/// One body paragraph, whether it is furniture (docling's
+/// `_BodyParagraph`) and whether it is baked — the Markdown of an HTML
+/// body, markers and literal marks in place — or a plain body's words.
+/// Unescaped either way: the caller escapes it.
+type BodyParagraph = (String, bool, bool);
 
 /// docling's `_get_body_paragraphs`: the `text/plain` parts' paragraphs, if
 /// any part produced one (a blank plain part beside the real HTML is common,
@@ -674,7 +685,7 @@ fn body_paragraphs(
         }
     }
     if !plain.is_empty() {
-        return plain.into_iter().map(|p| (p, false)).collect();
+        return plain.into_iter().map(|p| (p, false, false)).collect();
     }
     let mut out = Vec::new();
     for html in &parts.html {
@@ -699,10 +710,14 @@ fn body_paragraphs(
                 escape_underscores: false,
                 ..Default::default()
             };
-            let (markdown, _) = html_doc.export_to_markdown_with_options(&options);
+            // The literal marks the walk gave the body's own `*` / `[` …
+            // stay in the Markdown the paragraphs are cut from.
+            let (markdown, _) = docling_core::fallback::keeping_literals(|| {
+                html_doc.export_to_markdown_with_options(&options)
+            });
             let mut paragraphs = Vec::new();
             split_paragraphs(&markdown, &mut paragraphs);
-            out.extend(paragraphs.into_iter().map(|p| (p, furniture)));
+            out.extend(paragraphs.into_iter().map(|p| (p, furniture, true)));
         }
     }
     if !out.is_empty() {
@@ -726,7 +741,7 @@ fn body_paragraphs(
         .collect();
     let mut fallback = Vec::new();
     split_paragraphs(&body.join(MAILPARSER_BODY_DELIMITER), &mut fallback);
-    fallback.into_iter().map(|p| (p, false)).collect()
+    fallback.into_iter().map(|p| (p, false, false)).collect()
 }
 
 #[cfg(test)]

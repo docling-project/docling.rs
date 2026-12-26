@@ -4207,14 +4207,16 @@ fn overlaid_runs(md_text: &str, runs: &[crate::InlineRun]) -> Option<Vec<crate::
     }
     let mut cursor = 0;
     for run in runs {
-        let want: Vec<char> = run.text.chars().collect();
+        // The Markdown holds the text's own `*` / `[` … as literal marks
+        // (`fallback::literal`), a structured run holds the characters.
+        let want: Vec<char> = run.text.chars().map(crate::fallback::as_text).collect();
         if want.is_empty() {
             continue;
         }
         let at = (cursor..=chars.len().checked_sub(want.len())?).find(|&i| {
             chars[i..i + want.len()]
                 .iter()
-                .map(|c| c.0)
+                .map(|c| crate::fallback::as_text(c.0))
                 .eq(want.iter().copied())
         })?;
         if special(run) {

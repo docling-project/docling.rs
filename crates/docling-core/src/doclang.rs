@@ -922,6 +922,9 @@ fn rtl_markup(markup: String, text: &str) -> String {
 /// is not worth it). Every assigned RTL script block is covered; the
 /// approximation only shows up on unassigned code points inside them.
 pub(crate) fn is_rtl(text: &str) -> bool {
+    // The marks node text may hold (`fallback`) sit in the Arabic
+    // presentation block: the direction is the text's, read without them.
+    let text = &*crate::fallback::strip(text);
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -940,6 +943,11 @@ fn is_strong_rtl(c: char) -> bool {
     // Arabic digits and the Arabic number signs are `AN`/`EN`, not `AL`, and
     // sit inside the Arabic block — carve them out before the range test.
     if matches!(c, 0x0600..=0x0605 | 0x0660..=0x0669 | 0x066B..=0x066C | 0x06DD | 0x06F0..=0x06F9) {
+        return false;
+    }
+    // The noncharacters U+FDD0–U+FDEF are `BN`, inside the Arabic
+    // presentation block below.
+    if (0xFDD0..=0xFDEF).contains(&c) {
         return false;
     }
     matches!(c,

@@ -107,6 +107,10 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
 /// of the line) and the next line is escaped as a line start; a run of
 /// newlines is one break (a blank line would end the paragraph).
 pub fn escape_typst(text: &str, line_start: bool) -> String {
+    // A literal mark (`fallback::literal`) is the character it stands for,
+    // escaped below as that character is: `*`, a backtick and `[` are Typst
+    // markup too.
+    let text = crate::fallback::strip(text);
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len() + 8);
     let mut at_start = line_start;
