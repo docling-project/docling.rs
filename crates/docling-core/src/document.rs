@@ -217,9 +217,10 @@ pub struct DoclingDocument {
     /// JSON carries upstream's exact parent/child structure, item numbering,
     /// inline groups, formatting and content layers — and HTML and Pandoc,
     /// built on that JSON, and DocLang ([`crate::doclang_tree`]) read it
-    /// too. Markdown, LaTeX, Typst, plain text and the chunkers read
-    /// `nodes`. Two descriptions of one document can disagree; #1426 is
-    /// about making this one the source of the other. See [`crate::tree`].
+    /// too. Markdown, LaTeX, Typst, plain text and the chunkers read the
+    /// flat nodes, which since #1426 are a walk of this tree, lowered the
+    /// first time an export asks for them: one description of the document,
+    /// not two that could disagree. See [`crate::tree`].
     pub tree: Option<crate::tree::ItemTree>,
     /// Rendered page images by 1-based page number — docling's
     /// `PageItem.image`, filled by the PDF/image pipeline only when page
