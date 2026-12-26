@@ -155,6 +155,42 @@ impl Ctx {
         }
     }
 
+    /// Push a rendered prose block, neutralizing any literal unsafe Markdown
+    /// hyperlink syntax unless this is the plain-text export.
+    fn push_prose(&self, blocks: &mut Vec<String>, text: String) {
+        if self.plain {
+            blocks.push(text);
+        } else {
+            let neutralized = if self.in_table_cell {
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&text)
+            } else {
+                crate::hyperlink::neutralize_unsafe_markdown_links(&text)
+            };
+            match neutralized {
+                std::borrow::Cow::Borrowed(_) => blocks.push(text),
+                std::borrow::Cow::Owned(s) => blocks.push(s),
+            }
+        }
+    }
+
+    /// Like [`Self::push_prose`], for list runs whose folded code blocks may
+    /// be indented 4+ columns after a blank line.
+    fn push_list(&self, blocks: &mut Vec<String>, text: String) {
+        if self.plain {
+            blocks.push(text);
+        } else {
+            let neutralized = if self.in_table_cell {
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&text)
+            } else {
+                crate::hyperlink::neutralize_unsafe_markdown_links_in_list(&text)
+            };
+            match neutralized {
+                std::borrow::Cow::Borrowed(_) => blocks.push(text),
+                std::borrow::Cow::Owned(s) => blocks.push(s),
+            }
+        }
+    }
+
     /// docling-core's `_md_line_breaks` for the Markdown export; the plain
     /// export's `PlainTextTextSerializer` keeps the text's own newlines.
     fn breaks(&self, text: &str) -> String {
@@ -1252,7 +1288,7 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
     // A run consisting only of furniture (content-layer-filtered) items yields no
     // lines; pushing an empty block here would surface as a stray blank line.
     if !lines.is_empty() {
-        blocks.push(lines.join("\n"));
+        ctx.push_list(blocks, lines.join("\n"));
     }
 }
 
@@ -1506,33 +1542,34 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             let text = heading_line_breaks(&ctx.text(text));
             if ctx.in_table_cell {
                 // docling-core#540: no `#` markers inside a table cell.
-                blocks.push(text);
+                ctx.push_prose(blocks, text);
             } else {
                 let hashes = "#".repeat((*level).clamp(1, 6) as usize);
-                blocks.push(format!("{hashes} {text}"));
+                ctx.push_prose(blocks, format!("{hashes} {text}"));
             }
         }
         // An empty body paragraph (docling's blank-line text item) contributes
         // nothing to Markdown — only DocLang/JSON keep it.
         Node::Paragraph { text } if text.is_empty() => {}
-        Node::Paragraph { text } => blocks.push(ctx.breaks(&ctx.text(text))),
+        Node::Paragraph { text } => ctx.push_prose(blocks, ctx.breaks(&ctx.text(text))),
         Node::LabeledText { .. } => render_item(&node.labeled_as_paragraph(), blocks, ctx),
         // A standalone caption item renders like a text item; its hyperlink
         // annotation becomes a Markdown link around the whole caption.
         Node::Caption { text, .. } if text.is_empty() => {}
         Node::Caption { text, href } => {
             let body = ctx.breaks(&ctx.text(text));
-            blocks.push(match href {
+            let rendered = match href {
                 Some(url) if !ctx.plain => crate::hyperlink::markdown_link(&body, url),
                 _ => body,
-            });
+            };
+            ctx.push_prose(blocks, rendered);
         }
         Node::CheckboxItem { checked, text } => {
             // docling-core#955: the box needs a space after it, unless the
             // text brings its own (a DocLang `<checkbox/> y` reads `" y"`).
             let mark = if *checked { "- [x]" } else { "- [ ]" };
             let sep = if text.starts_with(' ') { "" } else { " " };
-            blocks.push(ctx.breaks(&ctx.text(&format!("{mark}{sep}{text}"))));
+            ctx.push_prose(blocks, ctx.breaks(&ctx.text(&format!("{mark}{sep}{text}"))));
         }
         Node::Code {
             language,
@@ -1585,13 +1622,13 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // `caption` is already escaped (backend convention), like a paragraph.
             if let Some(cap) = &table.caption {
                 if !cap.is_empty() {
-                    blocks.push(ctx.text(cap));
+                    ctx.push_prose(blocks, ctx.text(cap));
                 }
             }
             let rendered = if ctx.plain {
-                render_table(&ctx.plain_table(table), ctx.compact_tables)
+                render_table_inner(&ctx.plain_table(table), ctx.compact_tables, true)
             } else {
-                render_table(table, ctx.compact_tables)
+                render_table_inner(table, ctx.compact_tables, false)
             };
             if !rendered.is_empty() {
                 blocks.push(rendered);
@@ -1599,7 +1636,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // docling-core#675: the footnotes follow the grid, one paragraph
             // each (`serialize_footnotes` with a `\n\n` delimiter).
             for note in table.footnotes.iter().filter(|n| !n.is_empty()) {
-                blocks.push(ctx.text(note));
+                ctx.push_prose(blocks, ctx.text(note));
             }
         }
         // Classification predictions don't affect docling's Markdown output;
@@ -1618,7 +1655,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         } => {
             if let Some(cap) = caption {
                 if !cap.is_empty() {
-                    blocks.push(ctx.caption(cap));
+                    ctx.push_prose(blocks, ctx.caption(cap));
                 }
             }
             let alt = description
@@ -1634,12 +1671,12 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             if let Some(desc) = description.as_ref().filter(|d| !d.is_docling_meta()) {
                 let shown = !desc.is_alt_text() || (ctx.alt_text && !marker.starts_with("!["));
                 if !desc.text.is_empty() && shown {
-                    blocks.push(ctx.breaks(&ctx.text(&desc.text)));
+                    ctx.push_prose(blocks, ctx.breaks(&ctx.text(&desc.text)));
                 }
             }
             blocks.push(marker);
             if let Some(desc) = native {
-                blocks.push(ctx.breaks(&ctx.text(&desc.text)));
+                ctx.push_prose(blocks, ctx.breaks(&ctx.text(&desc.text)));
             }
         }
         // A chart renders as docling's picture-with-meta markdown: the caption,
@@ -1653,15 +1690,15 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         } => {
             if let Some(cap) = caption {
                 if !cap.is_empty() {
-                    blocks.push(ctx.caption(cap));
+                    ctx.push_prose(blocks, ctx.caption(cap));
                 }
             }
             blocks.push(picture_marker(None, ctx, None));
             blocks.push(humanize_label(kind));
             let rendered = if ctx.plain {
-                render_table(&ctx.plain_table(table), false)
+                render_table_inner(&ctx.plain_table(table), false, true)
             } else {
-                render_table(table, false)
+                render_table_inner(table, false, false)
             };
             if !rendered.is_empty() {
                 blocks.push(rendered);
@@ -1720,7 +1757,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // only an item's marker/key/value appear, as separate paragraphs.
             for item in items {
                 for part in [&item.marker, &item.key, &item.value].into_iter().flatten() {
-                    blocks.push(ctx.breaks(&ctx.text(part)));
+                    ctx.push_prose(blocks, ctx.breaks(&ctx.text(part)));
                 }
             }
         }
@@ -1729,11 +1766,11 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         Node::KeyValueGraph { .. } => blocks.push(MISSING_KEY_VALUE_ITEM.to_string()),
         // A rich inline group renders exactly like a paragraph of its Markdown
         // text — the structured runs are DocLang-only.
-        Node::InlineGroup { md_text, .. } => blocks.push(ctx.breaks(&ctx.text(md_text))),
+        Node::InlineGroup { md_text, .. } => ctx.push_prose(blocks, ctx.breaks(&ctx.text(md_text))),
         // A plain-text backend dump renders verbatim as a single block.
         Node::TextDump(text) => {
             if !text.is_empty() {
-                blocks.push(text.clone());
+                ctx.push_prose(blocks, text.clone());
             }
         }
         // Furniture (page headers/footers, HTML `<title>`, notes) is out of
@@ -1749,7 +1786,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         // paragraph when the furniture layer renders.
         Node::PageFurniture { text, .. } | Node::FurnitureText { text, .. } => {
             if ctx.layers.furniture && !text.is_empty() {
-                blocks.push(ctx.breaks(&ctx.text(text)));
+                ctx.push_prose(blocks, ctx.breaks(&ctx.text(text)));
             }
         }
         // A picture's contained text: docling's Markdown picture serializer
@@ -1767,7 +1804,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         // the item.
         Node::CommentSection { text, .. } => {
             if ctx.layers.notes && !text.is_empty() {
-                blocks.push(ctx.breaks(&ctx.text(text)));
+                ctx.push_prose(blocks, ctx.breaks(&ctx.text(text)));
             }
         }
         Node::Commented { inner, .. } => render_one(inner, blocks, ctx),
@@ -1791,7 +1828,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         Node::ListItem { .. } => render_list_run(std::slice::from_ref(node), blocks, ctx),
         // Outside a list run (a hand-built document): a paragraph.
         Node::ListText { text, .. } if text.is_empty() => {}
-        Node::ListText { text, .. } => blocks.push(ctx.breaks(&ctx.text(text))),
+        Node::ListText { text, .. } => ctx.push_prose(blocks, ctx.breaks(&ctx.text(text))),
     }
 }
 
@@ -2041,6 +2078,10 @@ fn flatten_header_rows(header_rows: &[Vec<String>], num_cols: usize) -> Vec<Stri
 pub(crate) const FORMULA_NOT_DECODED: &str = "<!-- formula-not-decoded -->";
 
 pub(crate) fn render_table(table: &Table, compact: bool) -> String {
+    render_table_inner(table, compact, false)
+}
+
+fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
     if table.rows.is_empty() {
         return String::new();
     }
@@ -2060,10 +2101,18 @@ pub(crate) fn render_table(table: &Table, compact: bool) -> String {
         (0..num_cols)
             .map(|c| {
                 let cell = table.rows[r].get(c).map(String::as_str).unwrap_or("");
-                escape_cell(&crate::fallback::render(
+                let rendered = escape_cell(&crate::fallback::render(
                     cell,
                     crate::FormattingFallback::Html,
-                ))
+                ));
+                if plain {
+                    rendered
+                } else {
+                    match crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&rendered) {
+                        std::borrow::Cow::Borrowed(_) => rendered,
+                        std::borrow::Cow::Owned(s) => s,
+                    }
+                }
             })
             .collect()
     };

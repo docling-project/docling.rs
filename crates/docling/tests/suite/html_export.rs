@@ -258,3 +258,113 @@ fn unsafe_hyperlinks_are_text_and_destinations_are_escaped() {
     let json = doc.export_to_json();
     assert!(json.contains("javascript:alert(1)"), "{json}");
 }
+
+fn assert_no_unsafe_markdown_links(md: &str) {
+    for event in pulldown_cmark::Parser::new(md) {
+        if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = event {
+            assert!(
+                docling_core::hyperlink::is_safe_hyperlink(&dest_url),
+                "unsafe live Markdown link destination {dest_url:?} in:\n{md}"
+            );
+        }
+    }
+}
+
+#[test]
+fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
+    let cases: &[(&str, docling::InputFormat, &[u8])] = &[
+        (
+            "html.html",
+            docling::InputFormat::Html,
+            b"<p>[click](vbscript:msgbox(1))</p>",
+        ),
+        (
+            "mail.eml",
+            docling::InputFormat::Email,
+            b"From: a@b.example\r\nSubject: Test\r\n\r\n[[[[[]][]]]]](javascript:alert(1))\r\n",
+        ),
+        (
+            "escaped.md",
+            docling::InputFormat::Md,
+            b"\\[click](javascript:alert(1))\n",
+        ),
+        (
+            "table.html",
+            docling::InputFormat::Html,
+            b"<table><tr><td>[click](javascript:alert(1))</td><td>&lt;javascript:alert(1)&gt;</td></tr></table>",
+        ),
+        (
+            "refdef.html",
+            docling::InputFormat::Html,
+            b"<p>[click]</p><p>[click]: javascript:alert(1)</p>",
+        ),
+        (
+            "list_backticks.html",
+            docling::InputFormat::Html,
+            b"<ul><li>a ` b</li><li>[x](javascript:alert(1)) `</li></ul>",
+        ),
+        (
+            "br_backticks.html",
+            docling::InputFormat::Html,
+            b"<p>a ` b<br># [x](javascript:alert(1)) `</p>",
+        ),
+        (
+            "mail_backticks.eml",
+            docling::InputFormat::Email,
+            b"From: a@b.example\r\n\r\na ` b\n# [x](javascript:alert(1)) `\r\n",
+        ),
+        (
+            "md_list_backticks.md",
+            docling::InputFormat::Md,
+            b"- a \\` b\n- \\[x](javascript:alert(1)) \\`\n",
+        ),
+        (
+            "mail_indented_fence.eml",
+            docling::InputFormat::Email,
+            b"From: a@b.example\r\n\r\ntext\n    ```\n    [x](javascript:alert(1))\r\n",
+        ),
+        (
+            "table_autolink_bang.html",
+            docling::InputFormat::Html,
+            b"<table><tr><td>[x &lt;http://a/![&gt;](javascript:alert(1))</td></tr></table>",
+        ),
+        (
+            "md_autolink_bang.md",
+            docling::InputFormat::Md,
+            b"\\[x <http://a/![>](javascript:alert(1))\n",
+        ),
+    ];
+
+    let converter = DocumentConverter::new();
+    for (name, fmt, bytes) in cases {
+        let source = SourceDocument::from_bytes(*name, *fmt, bytes.to_vec());
+        let doc = converter.convert(source).expect("convert").document;
+        let md = doc.export_to_markdown();
+        assert_no_unsafe_markdown_links(&md);
+
+        // Streamed Markdown matches buffered Markdown byte-for-byte.
+        let mut streamer =
+            docling_core::MarkdownStreamer::new(false, ImageMode::Placeholder, false);
+        let mut streamed = streamer.push(doc.nodes(), &[]);
+        streamed.push_str(&streamer.finish());
+        assert_eq!(streamed, md, "streamer diverged for {name}");
+    }
+
+    // Markdown neutralizes the link, plain text strips link markup without
+    // inserting backslashes, and JSON keeps the raw text.
+    let source = SourceDocument::from_bytes(
+        "plain.eml",
+        docling::InputFormat::Email,
+        b"From: a@b.example\r\n\r\n[click](javascript:alert(1))\r\n".to_vec(),
+    );
+    let doc = converter.convert(source).expect("convert").document;
+    let md = doc.export_to_markdown();
+    assert!(md.contains("[click]\\(javascript:alert(1))"), "{md}");
+    assert_no_unsafe_markdown_links(&md);
+    let plain = doc.export_to_text();
+    assert!(plain.contains("click"), "{plain}");
+    assert!(!plain.contains("]\\("), "{plain}");
+    let json = doc.export_to_json();
+    assert!(json.contains("javascript:alert(1)"), "{json}");
+    assert!(!json.contains("]\\\\("), "{json}");
+}

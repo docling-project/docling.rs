@@ -131,6 +131,675 @@ pub fn html_href(uri: &str) -> String {
     out
 }
 
+/// Neutralize literal Markdown link syntax whose destination uses an unsafe
+/// scheme (anything rejected by [`is_safe_hyperlink`]) in prose emitted by
+/// the Markdown serializer.
+///
+/// Backends do not escape `[` / `]` / `(` in plain text (doing so would break
+/// `[1]`, `[Figure 1]`, and upstream fixture parity), so text like
+/// `[click](javascript:alert(1))` would otherwise bypass [`markdown_link`]
+/// and reach a Markdown renderer as a live unsafe link. This pass inserts a
+/// single backslash only at the offending boundary — `](` → `]\(`,
+/// `]:` → `]\:`, or `<` → `\<` for an unsafe CommonMark autolink — leaving
+/// `data:image/` images (excluding SVG), single-line code spans, fenced code
+/// blocks, safe links, and ordinary prose untouched. Literal unsafe links
+/// inside 4-space indented code blocks also receive the backslash.
+///
+/// Runs in `O(n)` worst-case time (backtick runs are precomputed) and returns
+/// [`std::borrow::Cow::Borrowed`] without allocating when nothing changes.
+pub(crate) fn neutralize_unsafe_markdown_links(text: &str) -> std::borrow::Cow<'_, str> {
+    neutralize_inner(text, true, false)
+}
+
+/// Like [`neutralize_unsafe_markdown_links`], but skips link reference
+/// definition (`[label]: url`) checks for contexts where GFM does not allow
+/// them (e.g., table cells, which may hold format codes like `[h]:mm:ss`).
+pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borrow::Cow<'_, str> {
+    neutralize_inner(text, false, false)
+}
+
+/// Like [`neutralize_unsafe_markdown_links`], but allows 4+-column indented
+/// code fences when they do not immediately follow a prose line (the form
+/// `render_list_run` emits for code blocks folded inside list items).
+pub(crate) fn neutralize_unsafe_markdown_links_in_list(text: &str) -> std::borrow::Cow<'_, str> {
+    neutralize_inner(text, true, true)
+}
+
+fn push_slice<R>(buf: &mut String, text: &str, range: R)
+where
+    R: std::slice::SliceIndex<str, Output = str>,
+{
+    if let Some(seg) = text.get(range) {
+        buf.push_str(seg);
+    } else {
+        debug_assert!(
+            false,
+            "hyperlink sanitizer sliced at non-UTF-8 or out-of-bounds offset"
+        );
+    }
+}
+
+fn neutralize_inner(
+    text: &str,
+    check_ref_defs: bool,
+    allow_indented_fences: bool,
+) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if (!text.contains(':') && !text.contains('&'))
+        || (!text.contains("](")
+            && !text.contains('<')
+            && (!check_ref_defs || !text.contains("]:")))
+    {
+        return Cow::Borrowed(text);
+    }
+
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+
+    // Precompute maximal backtick runs grouped by `(segment, length)` so
+    // matching an opener of length `n` to the next closer of exact length `n`
+    // within the same paragraph/prose segment is O(1) amortized and cannot
+    // cross blank lines or fenced code block boundaries.
+    let mut backtick_runs: std::collections::HashMap<(usize, usize), (Vec<usize>, usize)> =
+        std::collections::HashMap::new();
+    if text.contains('`') {
+        let mut tracker = FenceTracker::new(allow_indented_fences);
+        let mut pos = 0usize;
+        while pos < len {
+            let line_end = bytes[pos..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(len, |p| pos + p);
+            let line = &bytes[pos..line_end];
+            if matches!(tracker.step(line), LineKind::Prose) {
+                let mut k = pos;
+                while k < line_end {
+                    if bytes[k] == b'`' {
+                        let start = k;
+                        while k < line_end && bytes[k] == b'`' {
+                            k += 1;
+                        }
+                        backtick_runs
+                            .entry((tracker.segment, k - start))
+                            .or_default()
+                            .0
+                            .push(start);
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            pos = (line_end + 1).min(len);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Bracket {
+        is_image: bool,
+        at_line_start: bool,
+    }
+
+    let mut stack: Vec<Bracket> = Vec::new();
+    let mut tracker = FenceTracker::new(allow_indented_fences);
+    let mut at_line_start = true;
+    let mut line_allows_ref_def = false;
+    let mut out: Option<String> = None;
+    let mut copied = 0usize;
+    let mut i = 0usize;
+
+    while i < len {
+        if at_line_start {
+            let line_end = bytes[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(len, |p| i + p);
+            let line = &bytes[i..line_end];
+            match tracker.step(line) {
+                LineKind::InFence | LineKind::Blank => {
+                    stack.clear();
+                    i = (line_end + 1).min(len);
+                    continue;
+                }
+                LineKind::Prose => {}
+            }
+
+            at_line_start = false;
+            let prefix_len = ref_def_prefix_len(line);
+            i += prefix_len;
+            line_allows_ref_def = true;
+            if i >= line_end {
+                if i < len && bytes[i] == b'\n' {
+                    i += 1;
+                    at_line_start = true;
+                    line_allows_ref_def = false;
+                }
+                continue;
+            }
+        }
+
+        let b = bytes[i];
+        match b {
+            b'\n' => {
+                i += 1;
+                at_line_start = true;
+                line_allows_ref_def = false;
+            }
+            b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
+                line_allows_ref_def = false;
+                i += 2;
+            }
+            b'`' => {
+                line_allows_ref_def = false;
+                let mut n = 0;
+                while i + n < len && bytes[i + n] == b'`' {
+                    n += 1;
+                }
+                if let Some((positions, cursor)) = backtick_runs.get_mut(&(tracker.segment, n)) {
+                    while *cursor < positions.len() && positions[*cursor] < i + n {
+                        *cursor += 1;
+                    }
+                    if let Some(&close) = positions.get(*cursor) {
+                        *cursor += 1;
+                        i = close + n;
+                        continue;
+                    }
+                }
+                i += n;
+            }
+            b'!' if bytes.get(i + 1) == Some(&b'[') => {
+                line_allows_ref_def = false;
+                stack.push(Bracket {
+                    is_image: true,
+                    at_line_start: false,
+                });
+                i += 2;
+            }
+            b'[' => {
+                stack.push(Bracket {
+                    is_image: false,
+                    at_line_start: line_allows_ref_def,
+                });
+                line_allows_ref_def = false;
+                i += 1;
+            }
+            b']' => {
+                line_allows_ref_def = false;
+                let top = stack.pop();
+                let next = bytes.get(i + 1).copied();
+                if next == Some(b'(')
+                    && (top.is_none_or(|br| !br.is_image) || !is_data_image(&bytes[i + 2..]))
+                    && dest_has_unsafe_scheme(&bytes[i + 2..], false).is_some()
+                {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
+                    push_slice(buf, text, copied..i + 1);
+                    buf.push_str("\\(");
+                    i += 2;
+                    copied = i;
+                    continue;
+                }
+                if check_ref_defs
+                    && next == Some(b':')
+                    && top.is_some_and(|br| !br.is_image && br.at_line_start)
+                    && ref_def_has_unsafe_scheme(&bytes[i + 2..])
+                {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
+                    push_slice(buf, text, copied..i + 1);
+                    buf.push_str("\\:");
+                    i += 2;
+                    copied = i;
+                    continue;
+                }
+                i += 1;
+            }
+            b'<' => {
+                line_allows_ref_def = false;
+                if unsafe_uri_autolink(&bytes[i..]) {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
+                    push_slice(buf, text, copied..i);
+                    buf.push_str("\\<");
+                    i += 1;
+                    copied = i;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => {
+                line_allows_ref_def = false;
+                i += utf8_len(b).min(len - i);
+            }
+        }
+    }
+
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut buf) => {
+            push_slice(&mut buf, text, copied..);
+            Cow::Owned(buf)
+        }
+    }
+}
+
+/// Skip optional spaces, tabs, blockquote `>` markers, and list item markers
+/// (`-`, `*`, `+`, or digits + `.`/`)`) at the start of a line.
+fn ref_def_prefix_len(line: &[u8]) -> usize {
+    let mut i = 0;
+    let n = line.len();
+    loop {
+        while i < n && matches!(line[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i < n && line[i] == b'>' {
+            i += 1;
+            continue;
+        }
+        if i < n && matches!(line[i], b'-' | b'*' | b'+') {
+            if i + 1 < n && matches!(line[i + 1], b' ' | b'\t') {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        let digit_start = i;
+        while i < n && line[i].is_ascii_digit() && i - digit_start < 9 {
+            i += 1;
+        }
+        if i > digit_start
+            && i < n
+            && matches!(line[i], b'.' | b')')
+            && i + 1 < n
+            && matches!(line[i + 1], b' ' | b'\t')
+        {
+            i += 2;
+            continue;
+        }
+        i = digit_start;
+        break;
+    }
+    i
+}
+
+#[derive(Clone, Copy)]
+enum LineKind {
+    InFence,
+    Blank,
+    Prose,
+}
+
+#[derive(Clone, Copy)]
+struct OpenFence {
+    ch: u8,
+    len: usize,
+    quote_depth: usize,
+    /// For fences indented 4+ columns (e.g., folded inside list items), exit
+    /// as soon as a non-blank line drops below this indent.
+    min_indent: usize,
+}
+
+/// Shared line-level tracker for fenced code blocks and prose segment IDs.
+/// Both the backtick pre-pass and the main scan advance through this identical
+/// state machine so inline code spans pair within one line only and never
+/// cross list items, headings, block quotes, blank lines, or fences.
+struct FenceTracker {
+    fence: Option<OpenFence>,
+    segment: usize,
+    allow_indented_fences: bool,
+    prev_was_prose: bool,
+}
+
+impl FenceTracker {
+    fn new(allow_indented_fences: bool) -> Self {
+        Self {
+            fence: None,
+            segment: 0,
+            allow_indented_fences,
+            prev_was_prose: false,
+        }
+    }
+
+    fn step(&mut self, line: &[u8]) -> LineKind {
+        let is_blank = line.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r'));
+        let (quote_depth, indent_cols, content_start) = quote_depth_and_indent(line);
+
+        if let Some(open) = self.fence {
+            if is_blank {
+                if open.quote_depth > 0 {
+                    // A blank line ends a blockquote in CommonMark.
+                    self.fence = None;
+                    self.segment += 1;
+                    self.prev_was_prose = false;
+                    return LineKind::Blank;
+                }
+                self.prev_was_prose = false;
+                return LineKind::InFence;
+            }
+            if quote_depth < open.quote_depth
+                || (open.min_indent >= 4 && indent_cols < open.min_indent)
+            {
+                // Container ended without a closing fence; re-process as prose.
+                self.fence = None;
+                self.segment += 1;
+            } else {
+                if is_closing_fence(&line[content_start..], open.ch, open.len) {
+                    self.fence = None;
+                    self.segment += 1;
+                }
+                self.prev_was_prose = false;
+                return LineKind::InFence;
+            }
+        }
+
+        if is_blank {
+            self.segment += 1;
+            self.prev_was_prose = false;
+            return LineKind::Blank;
+        }
+        let can_open_fence =
+            indent_cols <= 3 || (self.allow_indented_fences && !self.prev_was_prose);
+        if can_open_fence {
+            if let Some((ch, len)) = opening_fence(&line[content_start..]) {
+                self.fence = Some(OpenFence {
+                    ch,
+                    len,
+                    quote_depth,
+                    min_indent: indent_cols,
+                });
+                self.segment += 1;
+                self.prev_was_prose = false;
+                return LineKind::InFence;
+            }
+        }
+        // A code span is paired within one line only: a list item, a heading,
+        // or a block quote on the next line ends the inline content.
+        self.segment += 1;
+        self.prev_was_prose = true;
+        LineKind::Prose
+    }
+}
+
+/// Whether `bytes` (immediately after `](`) starts with a literal
+/// `data:image/` destination (excluding SVG, which can carry active script),
+/// after optional ASCII control/whitespace bytes and an optional `<`.
+fn is_data_image(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] < 0x21 {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'<') {
+        i += 1;
+    }
+    let Some(rest) = bytes.get(i..) else {
+        return false;
+    };
+    const PREFIX: &[u8] = b"data:image/";
+    let Some(sub) = rest.get(..PREFIX.len()) else {
+        return false;
+    };
+    if !sub.eq_ignore_ascii_case(PREFIX) {
+        return false;
+    }
+    let after = rest.get(PREFIX.len()..).unwrap_or_default();
+    !after
+        .get(..3)
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"svg"))
+}
+
+/// Count leading CommonMark blockquote `>` markers, the indentation columns
+/// after the last `>`, and the byte index of the first content byte.
+fn quote_depth_and_indent(line: &[u8]) -> (usize, usize, usize) {
+    let mut i = 0;
+    let mut quote_depth = 0;
+    let mut indent_cols = 0;
+    while i < line.len() {
+        match line[i] {
+            b' ' => {
+                indent_cols += 1;
+                i += 1;
+            }
+            b'\t' => {
+                indent_cols += 4 - (indent_cols % 4);
+                i += 1;
+            }
+            b'>' if indent_cols <= 3 => {
+                quote_depth += 1;
+                indent_cols = 0;
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    (quote_depth, indent_cols, i)
+}
+
+/// Return `(byte, len)` for a CommonMark opening code fence (` ``` ` with no
+/// `` ` `` in the info string, or `~~~`) at the start of `content`.
+fn opening_fence(content: &[u8]) -> Option<(u8, usize)> {
+    let ch = *content.first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let mut i = 0;
+    while i < content.len() && content[i] == ch {
+        i += 1;
+    }
+    if i < 3 {
+        return None;
+    }
+    if ch == b'`' && content[i..].contains(&b'`') {
+        return None;
+    }
+    Some((ch, i))
+}
+
+fn is_closing_fence(content: &[u8], fch: u8, flen: usize) -> bool {
+    let mut i = 0;
+    while i < content.len() && content[i] == fch {
+        i += 1;
+    }
+    if i < flen {
+        return false;
+    }
+    content[i..]
+        .iter()
+        .all(|&b| matches!(b, b' ' | b'\t' | b'\r'))
+}
+
+/// If `after_open` begins a Markdown link destination with an unsafe scheme,
+/// return `(byte_offset_after_colon, in_angle)`.
+///
+/// Decodes CommonMark backslash escapes and HTML character references in a
+/// single pass (no double-decoding: `&amp;` produces `&` and ends the scheme).
+/// Because any non-scheme byte (including `]`, `(`, `/`, `?`, `#`) stops the
+/// scan immediately, callers together visit every byte `O(1)` times.
+fn dest_has_unsafe_scheme(bytes: &[u8], is_ref_def: bool) -> Option<(usize, bool)> {
+    let mut i = 0usize;
+    let mut saw_newline = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            if is_ref_def {
+                if saw_newline {
+                    return None;
+                }
+                saw_newline = true;
+            }
+            i += 1;
+        } else if b < 0x21 {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+
+    let in_angle = bytes.get(i) == Some(&b'<');
+    if in_angle {
+        i += 1;
+    }
+
+    let mut scheme = String::new();
+    while i < bytes.len() {
+        let (ch, step, from_entity) = match bytes[i] {
+            b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
+                (bytes[i + 1] as char, 2, false)
+            }
+            b'&' => match decode_scheme_entity(&bytes[i..]) {
+                Some((c, n)) => (c, n, true),
+                None => ('&', 1, false),
+            },
+            b if b < 0x80 => (b as char, 1, false),
+            _ => return None,
+        };
+        i += step;
+
+        if in_angle && !from_entity && matches!(ch, '\n' | '\r' | '<' | '>') {
+            return None;
+        }
+        if matches!(ch, '\t' | '\r' | '\n') && (from_entity || in_angle) {
+            continue;
+        }
+        if scheme.is_empty() && (ch as u32) < 0x21 {
+            continue;
+        }
+        if ch == ':' {
+            if scheme.len() <= 1 {
+                return None;
+            }
+            let safe = SAFE_HYPERLINK_SCHEMES
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&scheme));
+            return (!safe).then_some((i, in_angle));
+        }
+        let valid = if scheme.is_empty() {
+            ch.is_ascii_alphabetic()
+        } else {
+            ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-')
+        };
+        if valid {
+            scheme.push(ch);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+/// Check whether `bytes` (the slice immediately after `]:`) is a
+/// CommonMark link reference definition whose destination uses an unsafe scheme.
+fn ref_def_has_unsafe_scheme(bytes: &[u8]) -> bool {
+    let Some((after_scheme, in_angle)) = dest_has_unsafe_scheme(bytes, true) else {
+        return false;
+    };
+    let mut i = after_scheme;
+    if in_angle {
+        let mut closed = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+                b'>' => {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                b'\n' | b'\r' | b'<' => return false,
+                _ => i += 1,
+            }
+        }
+        if !closed {
+            return false;
+        }
+    } else {
+        while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    matches!(
+        bytes.get(i).copied(),
+        None | Some(b'\n' | b'\r' | b'"' | b'\'' | b'(')
+    )
+}
+
+/// Decode a single HTML character reference that could participate in a URI
+/// scheme name (`&#ddd;`, `&#xhhh;`, and the relevant named entities).
+/// `&amp;` returns `'&'` so callers never double-decode.
+fn decode_scheme_entity(bytes: &[u8]) -> Option<(char, usize)> {
+    let rest = bytes.strip_prefix(b"&")?;
+    let semi = rest.iter().take(13).position(|&b| b == b';')?;
+    if semi == 0 {
+        return None;
+    }
+    let ent = &rest[..semi];
+    let total = semi + 2;
+    if let Some(num) = ent.strip_prefix(b"#") {
+        let val = if let Some(hex) = num.strip_prefix(b"x").or_else(|| num.strip_prefix(b"X")) {
+            if hex.is_empty() || hex.len() > 6 || !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?
+        } else {
+            if num.is_empty() || num.len() > 7 || !num.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            std::str::from_utf8(num).ok()?.parse::<u32>().ok()?
+        };
+        let ch = char::from_u32(val)?;
+        return Some((ch, total));
+    }
+    let ch = match ent {
+        b"colon" => ':',
+        b"Tab" | b"tab" => '\t',
+        b"NewLine" => '\n',
+        b"plus" => '+',
+        b"period" => '.',
+        b"hyphen" | b"dash" => '-',
+        b"amp" => '&',
+        _ => return None,
+    };
+    Some((ch, total))
+}
+
+/// Whether `bytes` starts with a CommonMark §6.5 URI autolink `<scheme:rest>`
+/// whose scheme is rejected by [`is_safe_hyperlink`].
+fn unsafe_uri_autolink(bytes: &[u8]) -> bool {
+    if bytes.first() != Some(&b'<') {
+        return false;
+    }
+    if !bytes.get(1).is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    let mut i = 2;
+    while i < bytes.len() && i <= 33 {
+        let b = bytes[i];
+        if b == b':' {
+            break;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-') {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    if i > 33 || bytes.get(i) != Some(&b':') || i <= 2 {
+        return false;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b == b'>' {
+            return !SAFE_HYPERLINK_SCHEMES
+                .iter()
+                .any(|s| s.as_bytes().eq_ignore_ascii_case(&bytes[1..i]));
+        }
+        if b <= 0x20 || b == 0x7f || b == b'<' {
+            return false;
+        }
+        j += 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +876,219 @@ mod tests {
         assert_eq!(
             html_href("https://x.org/?a=1&b=\"2\"<'>"),
             "https://x.org/?a=1&amp;b=&quot;2&quot;&lt;&#x27;&gt;"
+        );
+    }
+
+    #[test]
+    fn neutralize_unsafe_markdown_links_cases() {
+        use std::borrow::Cow;
+
+        let changed: &[(&str, &str)] = &[
+            (
+                "[click](javascript:alert(1))",
+                "[click]\\(javascript:alert(1))",
+            ),
+            ("[x](vbscript:msgbox(1))", "[x]\\(vbscript:msgbox(1))"),
+            (
+                "[x](data:text/html;base64,PHNjcmlwdD4=)",
+                "[x]\\(data:text/html;base64,PHNjcmlwdD4=)",
+            ),
+            (
+                "[[[[[]][]]]]](javascript:e)",
+                "[[[[[]][]]]]]\\(javascript:e)",
+            ),
+            (
+                "[\x00`](\x00\x00vbscript:x)",
+                "[\x00`]\\(\x00\x00vbscript:x)",
+            ),
+            (
+                "[a](<  javascript:alert(1)>)",
+                "[a]\\(<  javascript:alert(1)>)",
+            ),
+            (
+                "[a](<java\tscript:alert(1)>)",
+                "[a]\\(<java\tscript:alert(1)>)",
+            ),
+            ("[a](javascript\\:alert(1))", "[a]\\(javascript\\:alert(1))"),
+            (
+                "[a](&#106;avascript:alert(1))",
+                "[a]\\(&#106;avascript:alert(1))",
+            ),
+            (
+                "[a](javascript&colon;alert(1))",
+                "[a]\\(javascript&colon;alert(1))",
+            ),
+            (
+                "[a](java&#x09;script:alert(1))",
+                "[a]\\(java&#x09;script:alert(1))",
+            ),
+            (
+                "[![alt](data:image/png;base64,AAAA)](javascript:alert(1))",
+                "[![alt](data:image/png;base64,AAAA)]\\(javascript:alert(1))",
+            ),
+            (
+                "![a [b](javascript:alert(1))](https://example.com/i.png)",
+                "![a [b]\\(javascript:alert(1))](https://example.com/i.png)",
+            ),
+            (
+                "\\![click](javascript:alert(1))",
+                "\\![click]\\(javascript:alert(1))",
+            ),
+            ("[r]: javascript:alert(1)", "[r]\\: javascript:alert(1)"),
+            (
+                "[r]: javascript:alert(1) \"title\"",
+                "[r]\\: javascript:alert(1) \"title\"",
+            ),
+            (
+                "[r]: <javascript:alert(1)>",
+                "[r]\\: \\<javascript:alert(1)>",
+            ),
+            (
+                "[\nfoo]: javascript:alert(1)",
+                "[\nfoo]\\: javascript:alert(1)",
+            ),
+            ("<javascript:alert(1)>", "\\<javascript:alert(1)>"),
+            ("<vbscript:msgbox>", "\\<vbscript:msgbox>"),
+            ("<data:text/html,hi>", "\\<data:text/html,hi>"),
+            (
+                "<abcdefghijklmnopqrstuvwxyzabcdef:x>",
+                "\\<abcdefghijklmnopqrstuvwxyzabcdef:x>",
+            ),
+            (
+                "`unclosed\n\n[click](javascript:alert(1))\n\ntrailing `",
+                "`unclosed\n\n[click]\\(javascript:alert(1))\n\ntrailing `",
+            ),
+            (
+                "`unclosed\n```\n`\n```\n[click](javascript:alert(1))",
+                "`unclosed\n```\n`\n```\n[click]\\(javascript:alert(1))",
+            ),
+            (
+                "    ```\n\n[click](javascript:alert(1))",
+                "    ```\n\n[click]\\(javascript:alert(1))",
+            ),
+            (
+                "> ```\n> code\n[click](javascript:alert(1))",
+                "> ```\n> code\n[click]\\(javascript:alert(1))",
+            ),
+            (
+                "> ```\n\n[click](javascript:alert(1))",
+                "> ```\n\n[click]\\(javascript:alert(1))",
+            ),
+            (
+                "    ~~~\n    [x](javascript:1)\n    ~~~",
+                "    ~~~\n    [x]\\(javascript:1)\n    ~~~",
+            ),
+            (
+                "- a ` b\n- [x](javascript:alert(1)) `",
+                "- a ` b\n- [x]\\(javascript:alert(1)) `",
+            ),
+            (
+                "a ` b  \n# [x](javascript:alert(1)) `",
+                "a ` b  \n# [x]\\(javascript:alert(1)) `",
+            ),
+            (
+                "[x <http://a/![>](javascript:alert(1))",
+                "[x <http://a/![>]\\(javascript:alert(1))",
+            ),
+            (
+                "![alt](data:image/svg+xml,<svg/>)",
+                "![alt]\\(data:image/svg+xml,<svg/>)",
+            ),
+            (
+                "text\n    ```\n    [x](javascript:alert(1))",
+                "text\n    ```\n    [x]\\(javascript:alert(1))",
+            ),
+        ];
+        for (input, want) in changed {
+            let got = neutralize_unsafe_markdown_links(input);
+            assert_eq!(got.as_ref(), *want, "input={input:?}");
+            assert!(matches!(got, Cow::Owned(_)), "expected Owned for {input:?}");
+            // Idempotent: second pass borrows unchanged.
+            assert!(
+                matches!(neutralize_unsafe_markdown_links(&got), Cow::Borrowed(_)),
+                "not idempotent for {input:?} -> {got:?}"
+            );
+        }
+
+        let untouched: &[&str] = &[
+            "[1]",
+            "[a](https://example.com)",
+            "[a](/rel/path)",
+            "[a](C:\\foo\\bar)",
+            "arr[i](x)",
+            "![alt](data:image/png;base64,AAAA)",
+            "`[x](javascript:1)`",
+            "`` `[x](javascript:1)` ``",
+            "```\n[x](javascript:1)\n```",
+            "[a](&amp;#106;avascript:alert(1))",
+            "[1]: doi:10.1234/abc Some Title",
+            "[r]: https://example.com",
+            "[r]: <unclosed:alert(1)",
+            "<u>text</u>",
+            "<!-- image -->",
+            "<https://example.com>",
+            "<a@b.c>",
+        ];
+        for input in untouched {
+            let got = neutralize_unsafe_markdown_links(input);
+            assert!(
+                matches!(got, Cow::Borrowed(_)),
+                "expected Borrowed for {input:?}, got {got:?}"
+            );
+        }
+
+        // Folded 4-space fences inside list items are preserved when preceded
+        // by a blank line, while lazy-continuation 4-space fences are still checked.
+        assert!(matches!(
+            neutralize_unsafe_markdown_links_in_list(
+                "- item\n\n    ~~~\n    [x](javascript:1)\n    ~~~"
+            ),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            neutralize_unsafe_markdown_links_in_list("text\n    ```\n    [x](javascript:alert(1))")
+                .as_ref(),
+            "text\n    ```\n    [x]\\(javascript:alert(1))"
+        );
+    }
+
+    #[test]
+    fn neutralize_unsafe_markdown_links_is_linear() {
+        let mut ticks = String::from("a ");
+        for n in 1..=200 {
+            for _ in 0..n {
+                ticks.push('`');
+            }
+            ticks.push('a');
+        }
+        ticks.push_str("[x](javascript:1)");
+        let start = std::time::Instant::now();
+        let out = neutralize_unsafe_markdown_links(&ticks);
+        assert!(out.ends_with("[x]\\(javascript:1)"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+
+        let brackets = "[a](".repeat(20_000);
+        let start = std::time::Instant::now();
+        let out = neutralize_unsafe_markdown_links(&brackets);
+        assert_eq!(out.as_ref(), brackets);
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn neutralize_unsafe_markdown_links_in_cell_skips_ref_defs() {
+        use std::borrow::Cow;
+
+        assert!(matches!(
+            neutralize_unsafe_markdown_links_in_cell("[h]:mm:ss"),
+            Cow::Borrowed("[h]:mm:ss")
+        ));
+        assert_eq!(
+            neutralize_unsafe_markdown_links_in_cell("[click](javascript:alert(1))").as_ref(),
+            "[click]\\(javascript:alert(1))"
+        );
+        assert_eq!(
+            neutralize_unsafe_markdown_links_in_cell("<javascript:alert(1)>").as_ref(),
+            "\\<javascript:alert(1)>"
         );
     }
 }
