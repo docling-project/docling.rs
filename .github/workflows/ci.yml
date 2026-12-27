@@ -138,6 +138,12 @@ jobs:
         shell: bash
         run: scripts/ci/string_slice_ratchet.py
 
+      # An `include_bytes!` / `include_str!` whose path leaves its crate builds
+      # here and nowhere else: `cargo publish` packages the crate alone, the
+      # wheels build from the sdist. v2.126.7's wheels all failed on one.
+      - name: Includes stay inside their crate
+        run: scripts/ci/check_crate_includes.py
+
       # actions/cache saves target/ in its post-step, i.e. after this runs:
       # drop what is cheap to recreate (incremental data shouldn't exist with
       # CARGO_INCREMENTAL=0; examples and final bin-crate executables relink

@@ -879,7 +879,12 @@ impl PyDocumentConverter {
         let converter = self.inner.clone().page_range(1, usize::MAX).password(None);
         run_interruptible(py, move || {
             let _trim = docling::memory::TrimOnDrop;
-            let pdf: &[u8] = include_bytes!("../../../tests/data/pdf/sources/base14_fonts.pdf");
+            // The crate's own copy (`tests/data/pdf/sources/base14_fonts.pdf`,
+            // 963 bytes): the wheels are built from the sdist, which carries
+            // this crate and its path dependencies and nothing of the
+            // repository's root — a path out of the crate compiled in a
+            // checkout and failed every wheel of v2.126.7.
+            let pdf: &[u8] = include_bytes!("warmup.pdf");
             let source =
                 SourceDocument::from_bytes("warmup.pdf", docling::InputFormat::Pdf, pdf.to_vec());
             converter
