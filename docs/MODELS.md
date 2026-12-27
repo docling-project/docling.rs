@@ -781,11 +781,11 @@ fast enough now that nothing in the corpus earns it back (36 PDFs: 69.9 s on
 the CPU, 132.0 s on CUDA). So a GPU build pays in a long-lived process;
 for one-shot conversions `DOCLING_RS_EP=cpu` keeps the default build's
 speed. (The first measurement, for #108, had CUDA ahead on cold runs of
-multi-page PDFs and 8.7× on a 1913-page manual — against a CPU path 3.5×
-slower than today's; the manual has not been re-run.)
-Under CUDA 93 of 101 PDF snapshots are byte-identical to the fp32 CPU
-baselines (fp32 GPU kernels aren't bit-exact; the eight are mostly figure
-pages on the model's thresholds). Details + per-file tables:
+multi-page PDFs and 8.7× on a 1913-page manual — against a CPU path more
+than 3× slower than today's; the manual has not been re-run.)
+Output is byte-identical to an fp32 CPU run on 34 of 36 corpus PDFs (fp32
+GPU kernels aren't bit-exact; the two heaviest layouts drift by 4 and 6
+lines). Details + per-file tables:
 [`PERFORMANCE.md`](PERFORMANCE.md#measured-on-real-hardware-issue-108);
 reproduce with `scripts/test/local_measure.sh cuda`.
 

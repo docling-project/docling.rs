@@ -695,9 +695,9 @@ Machine, both times: **NVIDIA GeForce RTX 3080 Laptop (16 GB) · AMD Ryzen 9
 5900HX, 16 logical cores**. Measured twice: in December 2026 on v2.126.2
 (driver 621.47, `scripts/test/local_measure.sh all`), below, and first for
 #108 (driver 566.07), kept at the end. Between the two the CPU path became
-3.5× faster on this machine (`2305.03393v1`, a whole CLI run: 13.6 s → 3.8 s)
-and the CUDA path 1.7× (7.0 s → 4.1 s) — which turned the conclusion about
-one-shot runs around.
+more than 3× faster on this machine (`2305.03393v1`, a whole CLI run:
+13.6 s → 3.8–4.4 s) and the CUDA path 1.7× (7.0 s → 4.1–4.2 s) — which
+turned the conclusion about one-shot runs around.
 
 **Warm conversion** — the pipeline loaded once (`--bench-warm`), the regime
 of `docling-serve`, a batch, a library caller: **CUDA is faster on every
@@ -733,18 +733,18 @@ not the build. Hence the interleaving.)
 
 **One-shot CLI runs** (`scripts/test/gpu_benchmark.sh`: each of the 36
 corpus PDFs as a process of its own, best of five): **CPU 69.9 s · CUDA
-132.0 s → 0.53×** (64.2 s · 126.1 s in a second run the same day). Starting
-the CUDA provider costs about 1.4 s a process — a one-page file takes 0.48 s
-on the CPU and 1.90 s on CUDA — and a scan pays 2–5 s more on top
-(`sample_with_rotation_mismatch` 2.87 s → 7.65 s). Nothing in the corpus
+132.0 s → 0.53×** (64.2 s · 126.1 s in an earlier run the same day).
+Starting the CUDA provider costs about 1.4 s a process — a one-page file
+takes 0.48 s on the CPU and 1.88 s on CUDA — and a scan pays up to 3 s more
+on top (`scanned_chart_table` 1.96 s → 6.52 s). Nothing in the corpus
 amortizes that any more:
 
 | segment | CUDA speedup (best) |
 |---|---|
-| 9–39-page digital (arXiv papers, redp5110, elsevier) | 0.85–1.19× |
-| 4–5-page digital | 0.4–0.6× |
-| 1–2-page digital | 0.25–0.4× |
-| scanned / OCR-heavy | 0.3–0.6× |
+| 9–39-page digital (arXiv papers, redp5110, elsevier) | 0.82–1.34× |
+| 4–5-page digital | 0.5–0.7× |
+| 1–2-page digital | 0.25–0.46× |
+| scanned / OCR-heavy | 0.30–0.52× |
 
 **Against Python docling, both on CUDA** (`performance.sh` under
 `DOCLING_DEVICE=cuda` / `DOCLING_RS_EP=cuda`, five runs, docling 2.159.2):
@@ -754,16 +754,17 @@ memory (2.3–2.7 GB → 1.1–1.4 GB). On the same machine without a GPU the
 first is 9.8× warm and 18.1× end to end at an eighth of the memory. The GPU
 itself held 1.8–2.3 GiB at its peak.
 
-**Output under CUDA.** The snapshot run under `DOCLING_RS_EP=cuda`
-(`pdf_conformance.sh`, whose baselines are fp32 CPU renders) leaves 93 of
-101 snapshots byte-identical. Of the eight that move, one is a corpus PDF
-(`redp5110_sampled`, 3 lines); the rest are figure pages of the LaTeX
-papers, an HTML image, an old newspaper scan and a page of equations
-(2–27 lines) — the pages whose labels sit on the model's thresholds, where
-fp32 CUDA kernels, not bit-identical to fp32 CPU kernels, tip them. The
-benchmark's own output column had been comparing the GPU run with the
-*int8* CPU run, and so reported the quantization (11 of 36 files): it is
-taken against an fp32 CPU run now.
+**Output under CUDA.** Against a CPU run on the same fp32 models
+(`DOCLING_RS_FP32=1`), **34 of the 36 PDFs come out byte-identical**; the
+two that do not are the heaviest layouts, `2203.01017v2` (6 Markdown lines)
+and `elsevier-00` (4) — fp32 CUDA kernels are not bit-identical to fp32 CPU
+kernels, and a label on a threshold tips. (The column compared the GPU run
+with the timed *int8* CPU run before this measurement, and so reported the
+quantization: 11 of 36 files.) The snapshot run under `DOCLING_RS_EP=cuda`
+(`pdf_conformance.sh`, the conformance model set against its fp32 CPU
+baselines) says the same over the wider fixture set: 93 of 101
+byte-identical, the eight being one corpus PDF (`redp5110_sampled`,
+3 lines) and seven figure pages, images and scans (2–27 lines).
 
 Practical guidance: **a GPU build pays in a long-lived process and does not
 pay per file.** For one conversion per process stay on the CPU provider
@@ -776,49 +777,49 @@ mid-benchmark.)
 <details>
 <summary>Per-file one-shot results, December 2026 (seconds, best of 5; cold = run 1 incl. model/EP init)</summary>
 
-| file | cpu cold | cpu best | cuda cold | cuda best | speedup (best) |
-|---|---|---|---|---|---|
-| 2203.01017v2 | 6.56 | 5.92 | 7.14 | 6.98 | 0.85x |
-| 2206.01062 | 5.48 | 5.48 | 4.70 | 4.60 | 1.19x |
-| 2305.03393v1-pg9 | 1.13 | 1.08 | 2.74 | 2.68 | 0.40x |
-| 2305.03393v1 | 3.83 | 3.83 | 4.12 | 4.05 | 0.95x |
-| acroform_sample | 0.48 | 0.48 | 1.93 | 1.89 | 0.25x |
-| amt_handbook_sample | 0.76 | 0.76 | 2.18 | 2.12 | 0.36x |
-| base14_fonts | 0.48 | 0.48 | 1.94 | 1.93 | 0.25x |
-| base14_fonts_rot180 | 0.49 | 0.49 | 2.00 | 1.90 | 0.26x |
-| base14_fonts_rot270 | 0.48 | 0.48 | 1.91 | 1.90 | 0.25x |
-| base14_fonts_rot90 | 0.50 | 0.48 | 1.93 | 1.90 | 0.25x |
-| code_and_formula | 0.79 | 0.78 | 2.05 | 1.96 | 0.40x |
-| docling-rs-demotion-repro | 1.97 | 1.97 | 6.39 | 6.27 | 0.31x |
-| elsevier-00 | 6.40 | 6.39 | 7.41 | 7.28 | 0.88x |
-| multi_page | 1.37 | 1.37 | 2.30 | 2.18 | 0.63x |
-| newspaper-00 | 0.72 | 0.72 | 2.24 | 2.20 | 0.33x |
-| normal_4pages | 1.63 | 1.63 | 3.97 | 3.89 | 0.42x |
-| picture_classification | 0.79 | 0.79 | 2.04 | 1.99 | 0.40x |
-| redp5110_sampled | 6.63 | 6.63 | 5.94 | 5.83 | 1.14x |
-| right_to_left_01 | 0.51 | 0.50 | 1.94 | 1.93 | 0.26x |
-| right_to_left_02 | 0.54 | 0.53 | 2.03 | 1.96 | 0.27x |
-| right_to_left_03 | 0.98 | 0.98 | 2.76 | 2.76 | 0.36x |
-| skipped_1page | 1.42 | 1.41 | 3.35 | 3.33 | 0.42x |
-| skipped_2pages | 1.47 | 1.47 | 3.55 | 3.49 | 0.42x |
-| table_misidentified_as_form | 1.47 | 1.46 | 2.91 | 2.85 | 0.51x |
-| table_mislabeled_as_picture | 1.12 | 1.10 | 2.89 | 2.81 | 0.39x |
-| nemotron_multipage | 2.55 | 2.55 | 4.57 | 4.37 | 0.58x |
-| ocr_test | 1.07 | 1.07 | 3.17 | 3.11 | 0.34x |
-| ocr_test_raster | 0.96 | 0.96 | 3.14 | 3.14 | 0.31x |
-| ocr_test_raster_rot_180 | 1.18 | 1.15 | 3.78 | 3.71 | 0.31x |
-| ocr_test_raster_rot_270 | 1.34 | 1.34 | 3.95 | 3.75 | 0.36x |
-| ocr_test_raster_rot_90 | 1.36 | 1.36 | 3.86 | 3.74 | 0.36x |
-| ocr_test_rotated_180 | 1.08 | 1.07 | 3.09 | 3.09 | 0.35x |
-| ocr_test_rotated_270 | 1.11 | 1.10 | 3.29 | 3.24 | 0.34x |
-| ocr_test_rotated_90 | 1.14 | 1.11 | 3.24 | 3.24 | 0.34x |
-| sample_with_rotation_mismatch | 2.87 | 2.87 | 8.14 | 7.65 | 0.38x |
-| scanned_chart_table | 2.52 | 2.45 | 8.87 | 6.41 | 0.38x |
+| file | cpu cold | cpu best | cuda cold | cuda best | speedup (best) | output vs cpu fp32 |
+|---|---|---|---|---|---|---|
+| 2203.01017v2 | 5.94 | 5.59 | 6.89 | 6.78 | 0.82x | 6 diff lines |
+| 2206.01062 | 6.93 | 6.47 | 5.15 | 4.83 | 1.34x | identical |
+| 2305.03393v1-pg9 | 1.32 | 1.22 | 3.02 | 2.88 | 0.42x | identical |
+| 2305.03393v1 | 4.52 | 4.38 | 4.29 | 4.22 | 1.04x | identical |
+| acroform_sample | 0.55 | 0.53 | 2.20 | 1.89 | 0.28x | identical |
+| amt_handbook_sample | 0.81 | 0.77 | 2.12 | 2.05 | 0.38x | identical |
+| base14_fonts | 0.49 | 0.48 | 1.92 | 1.88 | 0.26x | identical |
+| base14_fonts_rot180 | 0.55 | 0.55 | 2.21 | 2.10 | 0.26x | identical |
+| base14_fonts_rot270 | 0.57 | 0.56 | 2.23 | 2.22 | 0.25x | identical |
+| base14_fonts_rot90 | 0.59 | 0.57 | 2.12 | 2.12 | 0.27x | identical |
+| code_and_formula | 1.00 | 0.96 | 2.52 | 2.43 | 0.40x | identical |
+| docling-rs-demotion-repro | 2.93 | 2.72 | 7.94 | 7.39 | 0.37x | identical |
+| elsevier-00 | 7.24 | 7.24 | 7.51 | 7.51 | 0.96x | 4 diff lines |
+| multi_page | 1.59 | 1.59 | 2.58 | 2.31 | 0.69x | identical |
+| newspaper-00 | 0.79 | 0.79 | 2.49 | 2.32 | 0.34x | identical |
+| normal_4pages | 1.91 | 1.91 | 4.14 | 4.08 | 0.47x | identical |
+| picture_classification | 0.93 | 0.90 | 2.18 | 2.15 | 0.42x | identical |
+| redp5110_sampled | 7.83 | 7.30 | 6.03 | 5.74 | 1.27x | identical |
+| right_to_left_01 | 0.56 | 0.56 | 2.17 | 2.11 | 0.27x | identical |
+| right_to_left_02 | 0.60 | 0.56 | 2.06 | 2.06 | 0.27x | identical |
+| right_to_left_03 | 1.04 | 1.04 | 2.87 | 2.87 | 0.36x | identical |
+| skipped_1page | 1.60 | 1.49 | 3.45 | 3.45 | 0.43x | identical |
+| skipped_2pages | 1.69 | 1.64 | 3.60 | 3.60 | 0.46x | identical |
+| table_misidentified_as_form | 1.64 | 1.64 | 2.96 | 2.85 | 0.58x | identical |
+| table_mislabeled_as_picture | 1.15 | 1.15 | 2.85 | 2.82 | 0.41x | identical |
+| nemotron_multipage | 3.19 | 2.74 | 5.47 | 5.32 | 0.52x | identical |
+| ocr_test | 1.32 | 1.12 | 3.59 | 3.34 | 0.34x | identical |
+| ocr_test_raster | 1.14 | 1.05 | 3.46 | 3.26 | 0.32x | identical |
+| ocr_test_raster_rot_180 | 1.26 | 1.26 | 4.16 | 3.85 | 0.33x | identical |
+| ocr_test_raster_rot_270 | 1.46 | 1.46 | 4.42 | 4.42 | 0.33x | identical |
+| ocr_test_raster_rot_90 | 1.53 | 1.53 | 4.80 | 4.48 | 0.34x | identical |
+| ocr_test_rotated_180 | 1.29 | 1.27 | 3.82 | 3.77 | 0.34x | identical |
+| ocr_test_rotated_270 | 1.33 | 1.23 | 3.29 | 3.12 | 0.39x | identical |
+| ocr_test_rotated_90 | 1.12 | 1.11 | 3.07 | 3.07 | 0.36x | identical |
+| sample_with_rotation_mismatch | 2.52 | 2.52 | 6.78 | 6.16 | 0.41x | identical |
+| scanned_chart_table | 1.96 | 1.96 | 6.61 | 6.52 | 0.30x | identical |
 
 </details>
 
 <details>
-<summary>The first measurement (#108) — a CPU path 3.5× slower than today's</summary>
+<summary>The first measurement (#108) — a CPU path more than 3× slower than today's</summary>
 
 Kept for the record: every ratio below is against the CPU path of that
 time, and the 1913-page run has not been repeated since.

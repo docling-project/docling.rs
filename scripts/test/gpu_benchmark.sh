@@ -10,7 +10,8 @@
 # one extra untimed run per file): the same models on both sides, so any
 # drift is EP-kernel-level and we want to see it, not average it away.
 # Against the timed int8 run the difference would be the quantization's —
-# ten of 36 corpus PDFs differ there — and say nothing about the GPU.
+# eleven of 36 corpus PDFs differed there, two against the fp32 run — and
+# say nothing about the GPU.
 #
 #   scripts/test/gpu_benchmark.sh [runs-per-file]     # default: 3
 #
