@@ -333,3 +333,33 @@ fn json_round_trip_streaming_and_the_option() {
     );
     assert_eq!(ConvertOptions::default().metadata_output().unwrap(), None);
 }
+
+/// A Markdown file's own YAML is the source's to choose: a title holding
+/// `[x](javascript:…)` must not come out as a live link for a renderer that
+/// reads the front matter as a paragraph, and must still read back as the
+/// same title.
+#[test]
+fn front_matter_does_not_revive_an_unsafe_link() {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let src = b"---\ntitle: \"[x](javascript:alert(1))\"\n---\n\nhi\n".to_vec();
+    let doc = DocumentConverter::new()
+        .metadata_output(MetadataOutput::Frontmatter)
+        .convert(SourceDocument::from_bytes(
+            "f.md",
+            docling::InputFormat::Md,
+            src,
+        ))
+        .unwrap()
+        .document;
+    assert_eq!(
+        doc.metadata.title.as_deref(),
+        Some("[x](javascript:alert(1))")
+    );
+    let md = doc.export_to_markdown();
+    assert!(
+        md.starts_with("---\ntitle: \"\\x5Bx\\x5D(javascript:alert(1))\"\n---\n"),
+        "{md}"
+    );
+    let live = Parser::new(&md).any(|e| matches!(e, Event::Start(Tag::Link { .. })));
+    assert!(!live, "{md}");
+}

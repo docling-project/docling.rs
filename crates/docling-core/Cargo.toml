@@ -57,3 +57,10 @@ preserve-order = ["serde_json/preserve_order"]
 # Tokenization-aware chunking (HybridChunker's HuggingFaceTokenizer) and the
 # Markdown window chunker (WindowChunker).
 chunking = ["dep:tokenizers", "dep:pulldown-cmark"]
+
+[dev-dependencies]
+# The front-matter tests read the block back as YAML and as Markdown
+# (`metadata.rs`); both already in the tree (docling-serve, the Markdown
+# backend), and `cargo check` — the MSRV gate — does not build them.
+pulldown-cmark = { version = "0.13", default-features = false }
+serde_norway = "0.9"

@@ -159,7 +159,10 @@ HTML, and an HTML `href` is attribute-escaped. The JSON export keeps the raw
 applies its own policy. Markdown export also neutralizes literal CommonMark
 inline links (`]\(`), block-level link reference definitions (`]\:`), and §6.5
 autolinks (`\<scheme:…>`) with non-allowlisted schemes in prose, Markdown
-table cells, and display formulas (`Node::Formula`) (a deliberate divergence
+table cells, display formulas (`Node::Formula`) and the YAML front matter —
+there a value holding such a link is double-quoted with `[`, `]`, `<` as
+`\x5B`, `\x5D`, `\x3C`, which a YAML parser reads back as the same string
+and a front-matter-unaware renderer shows as text (a deliberate divergence
 from upstream `docling-core`; non-SVG `data:image/` images, single-line code
 spans, fenced code blocks, plain text, and JSON are unchanged). This pass does
 not cover code blocks (`Node::Code`), raw HTML in table cells or CSV where `<`
