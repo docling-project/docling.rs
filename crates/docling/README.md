@@ -99,6 +99,14 @@ and OCR sessions load once; they are freed with the converter.
 `.warm_pipeline(&WarmPipeline)` lends several converters one set —
 streamed conversions included.
 
+Kept sessions keep ONNX Runtime's CPU arena too, and the arena never
+shrinks: a process that converts many different documents on one converter
+climbs to the largest page it has seen and stays there (4.9 GB after 70
+mixed pages, measured). Call `docling::prefer_no_arena()` once at startup
+to build the sessions without it — 1.1 GB at the peak for about 10 % more
+time; the Python, Node and C bindings and the servers do. The environment
+decides when it is set (`DOCLING_RS_NO_ARENA=0` keeps the arena).
+
 A failed conversion is a `ConversionError`; when the document is encrypted,
 `err.encryption()` returns the typed reason (#636) — `NeedPassword` and
 `WrongPassword` are worth prompting for a password (`needs_password()`),

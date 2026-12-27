@@ -1795,6 +1795,11 @@ fn mcp_main(
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // A converter keeps its pipeline warm between calls (#1430), so the CPU
+    // arena would never be handed back: 4.9 GB after 70 mixed pages where
+    // v2.117.3, which rebuilt the pipeline per call, fell back to 0.17 GB.
+    // `DOCLING_RS_NO_ARENA=0` restores it.
+    docling::prefer_no_arena();
     m.add_class::<PyDocumentConverter>()?;
     m.add_class::<PyNativeResult>()?;
     m.add_class::<PyNativeArchiveItem>()?;
