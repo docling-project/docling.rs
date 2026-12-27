@@ -64,7 +64,12 @@ GATE
 }
 
 # Build the optimized Rust CLI once and echo the binary path.
+# DOCLING_RS_BUILD_FEATURES (e.g. `cuda`) adds cargo features: a script that
+# rebuilt the default binary under a run that asked for a GPU provider would
+# measure the CPU and call it the GPU (scripts/test/local_measure.sh sets it).
 build_rust_release() {
-  cargo build --release --quiet --manifest-path "$MANIFEST" -p docling-cli >&2
+  # shellcheck disable=SC2086
+  cargo build --release --quiet --manifest-path "$MANIFEST" -p docling-cli \
+    ${DOCLING_RS_BUILD_FEATURES:+--features "$DOCLING_RS_BUILD_FEATURES"} >&2
   echo "$WORKSPACE_DIR/target/release/docling-rs"
 }

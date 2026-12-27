@@ -685,6 +685,12 @@ every remaining PDF would fail identically, so they are reported as
 
 #### Measured on real hardware (issue #108)
 
+(`scripts/test/local_measure.sh cuda` runs this benchmark together with warm
+per-PDF timings on both providers, peak GPU memory, the head-to-head against
+Python docling on CUDA and the PDF conformance scripts under
+`DOCLING_RS_EP=cuda`, after checking that the build registered the CUDA
+provider — a request the binary cannot serve converts on the CPU.)
+
 `scripts/test/gpu_benchmark.sh` — every corpus PDF (+ the scanned set)
 under `cpu` and `cuda`, best of 3 cold CLI runs each, outputs
 byte-compared. Machine: **NVIDIA GeForce RTX 3080 Laptop (16 GB), driver

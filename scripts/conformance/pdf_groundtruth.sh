@@ -63,7 +63,9 @@ if [ "$DOCLING_RS_RENDERER" = docling-parse ]; then
   done
 fi
 
-cargo build --release --quiet -p docling-cli
+# DOCLING_RS_BUILD_FEATURES: see scripts/_common.sh (a `cuda` run keeps its build).
+cargo build --release --quiet -p docling-cli \
+  ${DOCLING_RS_BUILD_FEATURES:+--features "$DOCLING_RS_BUILD_FEATURES"}
 BIN=./target/release/docling-rs
 # Upstream generates tests/data/pdf/groundtruth with `do_ocr=False`
 # (tests/test_e2e_conversion.py: layout + TableFormer with cell matching, no

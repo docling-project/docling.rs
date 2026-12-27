@@ -201,6 +201,11 @@ scripts/conformance/compare.sh tests/data/html/sources/example_03.html
 
 # benchmark time / CPU / memory: Python docling vs Rust
 scripts/test/performance.sh tests/data/html/sources/wiki_duck.html 10
+
+# all of it in one run, with one report: PDF conformance, the declarative
+# sweep, the README's performance table and warm per-PDF timings — on the CPU,
+# on CUDA (a `--features cuda` build, checked to really run on the GPU), or both
+scripts/test/local_measure.sh [cpu|cuda|all] [--quick] [--against other/docling-rs]
 ```
 
 The comparison scripts install the latest published Python `docling` from PyPI
