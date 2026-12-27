@@ -179,7 +179,7 @@ impl DeclarativeBackend for DocBackend {
                     table.len()
                 ))
             })?;
-        let pieces = parse_piece_table(clx, None).ok_or_else(|| {
+        let pieces = parse_piece_table(clx, word.len(), None).ok_or_else(|| {
             ConversionError::Parse(format!(
                 "doc: bad piece table (fcClx {fc_clx}, lcbClx {lcb_clx} in {table_name})"
             ))
@@ -436,6 +436,7 @@ impl Story<'_> {
         let mut order: Vec<usize> = (0..names.len().min(starts.len())).collect();
         order.sort_by_key(|&i| starts[i]);
         let is_mark = |c: char| matches!(c, '\r' | '\u{0007}' | '\u{000C}');
+        let mut last_para: Option<(u64, u64, bool)> = None;
         for i in order {
             let name = names[i].trim();
             if name.is_empty() || name == "_GoBack" || by_name.contains_key(name) {
@@ -443,19 +444,29 @@ impl Story<'_> {
             }
             let cp = starts[i].min(ccp_text);
             // The paragraph holding the start: back to the previous mark,
-            // forward to its own.
-            let mut start = cp;
-            while start > 0 && self.char_at(start - 1).is_some_and(|(c, _)| !is_mark(c)) {
-                start -= 1;
-            }
-            let mut end = cp;
-            while end < ccp_text && self.char_at(end).is_some_and(|(c, _)| !is_mark(c)) {
-                end += 1;
-            }
-            let heading = self
-                .char_at(end)
-                .map(|(_, fc)| paragraph_props(self.word, self.bte, self.data, fc, self.format))
-                .is_some_and(|props| style_heading_level(self.stis, props.istd).is_some());
+            // forward to its own. Since `order` is sorted by `starts[i]`,
+            // consecutive bookmarks inside one paragraph reuse the bounds.
+            let (start, end, heading) = match last_para {
+                Some((ps, pe, h)) if ps <= cp && cp <= pe => (ps, pe, h),
+                _ => {
+                    let mut s = cp;
+                    while s > 0 && self.char_at(s - 1).is_some_and(|(c, _)| !is_mark(c)) {
+                        s -= 1;
+                    }
+                    let mut e = cp;
+                    while e < ccp_text && self.char_at(e).is_some_and(|(c, _)| !is_mark(c)) {
+                        e += 1;
+                    }
+                    let h = self
+                        .char_at(e)
+                        .map(|(_, fc)| {
+                            paragraph_props(self.word, self.bte, self.data, fc, self.format)
+                        })
+                        .is_some_and(|props| style_heading_level(self.stis, props.istd).is_some());
+                    last_para = Some((s, e, h));
+                    (s, e, h)
+                }
+            };
             if heading {
                 if let Some(id) = heading_ids.get(&start) {
                     by_name.insert(name.to_string(), id.clone());
@@ -503,7 +514,29 @@ impl Story<'_> {
         let k = self.pieces.partition_point(|p| p.cp_end <= cp);
         let piece = self.pieces.get(k).filter(|p| p.cp_start <= cp)?;
         let i = cp - piece.cp_start;
-        Some((piece_char(self.word, piece, i), piece_fc(piece, i)))
+        Some((piece_char(self.word, piece, i)?, piece_fc(piece, i)))
+    }
+
+    /// Yield `(cp, ch, fc)` for every readable character in `from..to` by
+    /// iterating directly over the overlapping pieces, jumping over any CP
+    /// gaps left when a damaged piece is clamped or skipped.
+    fn for_each_char(&self, from: u64, to: u64, mut f: impl FnMut(u64, char, u64)) {
+        if from >= to {
+            return;
+        }
+        let start_idx = self.pieces.partition_point(|p| p.cp_end <= from);
+        for piece in &self.pieces[start_idx..] {
+            if piece.cp_start >= to {
+                break;
+            }
+            for cp in piece.cp_start.max(from)..piece.cp_end.min(to) {
+                let i = cp - piece.cp_start;
+                let Some(ch) = piece_char(self.word, piece, i) else {
+                    break;
+                };
+                f(cp, ch, piece_fc(piece, i));
+            }
+        }
     }
 
     /// A text character into the paragraph, as Word shows it (#588): an
@@ -595,40 +628,35 @@ impl Story<'_> {
                 .map(|(_, id)| id.clone())
                 .collect()
         };
-        for cp in from..to {
-            let Some((ch, fc)) = self.char_at(cp) else {
-                break;
-            };
-            match ch {
-                '\r' | '\u{0007}' | '\u{000C}' => {
-                    // Paragraph / cell / page mark: property lookup is by
-                    // the mark's own FC.
-                    let props = paragraph_props(self.word, self.bte, self.data, fc, self.format);
-                    para.comments = comments_in(para_start, cp);
-                    para.anchors = anchors_in(para_start, cp);
-                    para_start = cp + 1;
-                    para.finish(ch, props, self.stis, &mut builder, doc);
+        self.for_each_char(from, to, |cp, ch, fc| match ch {
+            '\r' | '\u{0007}' | '\u{000C}' => {
+                // Paragraph / cell / page mark: property lookup is by
+                // the mark's own FC.
+                let props = paragraph_props(self.word, self.bte, self.data, fc, self.format);
+                para.comments = comments_in(para_start, cp);
+                para.anchors = anchors_in(para_start, cp);
+                para_start = cp + 1;
+                para.finish(ch, props, self.stis, &mut builder, doc);
+            }
+            // Inline picture anchor: the run's CHPX locates the PICF —
+            // unless it sits in a field's instruction, where Word
+            // keeps a `HYPERLINK`'s data behind the same anchor (#852:
+            // it printed a picture placeholder per link).
+            '\u{0001}' if para.in_field_code() => {}
+            '\u{0001}' => {
+                if let Some(pic_fc) = cache.props(self.word, self.btec, fc, self.format).pic_fc {
+                    para.add_picture(inline_picture(self.data, pic_fc));
                 }
-                // Inline picture anchor: the run's CHPX locates the PICF —
-                // unless it sits in a field's instruction, where Word
-                // keeps a `HYPERLINK`'s data behind the same anchor (#852:
-                // it printed a picture placeholder per link).
-                '\u{0001}' if para.in_field_code() => {}
-                '\u{0001}' => {
-                    if let Some(pic_fc) = cache.props(self.word, self.btec, fc, self.format).pic_fc
-                    {
-                        para.add_picture(inline_picture(self.data, pic_fc));
+            }
+            // Floating-shape anchor: PlcfSpa maps this CP to a shape — its
+            // pictures, and its text box story (#535).
+            '\u{0008}' => {
+                if let Some(spid) = spa_shape_at(self.spa, cp) {
+                    for image in self.drawings.shape_pictures(spid, 0) {
+                        para.add_picture(image);
                     }
-                }
-                // Floating-shape anchor: PlcfSpa maps this CP to a shape — its
-                // pictures, and its text box story (#535).
-                '\u{0008}' => {
-                    if let Some(spid) = spa_shape_at(self.spa, cp) {
-                        for image in self.drawings.shape_pictures(spid, 0) {
-                            para.add_picture(image);
-                        }
-                        if let Some(&(a, b)) = self.textboxes.get(&spid).filter(|_| textboxes) {
-                            self.placed.borrow_mut().insert(spid);
+                    if let Some(&(a, b)) = self.textboxes.get(&spid).filter(|_| textboxes) {
+                        if self.placed.borrow_mut().insert(spid) {
                             let mut inner = DoclingDocument::new("");
                             self.walk(cache, a, b, false, &mut inner);
                             if !inner.nodes().is_empty() {
@@ -637,13 +665,13 @@ impl Story<'_> {
                         }
                     }
                 }
-                _ => self.push_char(
-                    &mut para,
-                    ch,
-                    cache.props(self.word, self.btec, fc, self.format),
-                ),
             }
-        }
+            _ => self.push_char(
+                &mut para,
+                ch,
+                cache.props(self.word, self.btec, fc, self.format),
+            ),
+        });
         para.comments = comments_in(para_start, to);
         para.anchors = anchors_in(para_start, to);
         para.finish('\r', ParaProps::default(), self.stis, &mut builder, doc);
@@ -656,26 +684,21 @@ impl Story<'_> {
     fn paragraphs(&self, cache: &mut ChpxCache, from: u64, to: u64) -> Vec<String> {
         let mut out = Vec::new();
         let mut para = ParaAccum::default();
-        for cp in from..to {
-            let Some((ch, fc)) = self.char_at(cp) else {
-                break;
-            };
-            match ch {
-                '\r' | '\u{0007}' | '\u{000C}' => {
-                    let text = para.plain().trim().to_string();
-                    para.segments.clear();
-                    para.field_stack.clear();
-                    if !text.is_empty() {
-                        out.push(text);
-                    }
+        self.for_each_char(from, to, |_, ch, fc| match ch {
+            '\r' | '\u{0007}' | '\u{000C}' => {
+                let text = para.plain().trim().to_string();
+                para.segments.clear();
+                para.field_stack.clear();
+                if !text.is_empty() {
+                    out.push(text);
                 }
-                _ => self.push_char(
-                    &mut para,
-                    ch,
-                    cache.props(self.word, self.btec, fc, self.format),
-                ),
             }
-        }
+            _ => self.push_char(
+                &mut para,
+                ch,
+                cache.props(self.word, self.btec, fc, self.format),
+            ),
+        });
         let text = para.plain().trim().to_string();
         if !text.is_empty() {
             out.push(text);
@@ -695,6 +718,7 @@ fn parse_textboxes(plc: &[u8], base: u64, len: u64) -> std::collections::HashMap
         return out;
     }
     let n = (plc.len() - 4) / (4 + 22);
+    let mut prev = 0u64;
     for i in 0..n {
         let (Some(a), Some(b)) = (u32_at(plc, i * 4), u32_at(plc, i * 4 + 4)) else {
             break;
@@ -702,8 +726,10 @@ fn parse_textboxes(plc: &[u8], base: u64, len: u64) -> std::collections::HashMap
         let Some(lid) = u32_at(plc, (n + 1) * 4 + i * 22 + 14) else {
             break;
         };
-        let (a, b) = (a as u64, (b as u64).min(len));
+        let a = (a as u64).min(len).max(prev);
+        let b = (b as u64).min(len);
         if lid != 0 && lid != u32::MAX && b > a {
+            prev = b;
             out.insert(lid, (base + a, base + b));
         }
     }
@@ -861,9 +887,14 @@ fn header_footer_texts(
     boxes: &HeaderBoxes,
     shown: &StorySelection,
 ) -> Vec<(bool, Vec<String>)> {
+    let mut hi = 0u64;
     let cps: Vec<u64> = plc
         .chunks_exact(4)
-        .filter_map(|c| u32_at(c, 0).map(u64::from))
+        .filter_map(|c| {
+            let v = u32_at(c, 0).map(u64::from)?.min(len);
+            hi = hi.max(v);
+            Some(hi)
+        })
         .collect();
     let mut out = FurnitureStories::default();
     let mut placed: std::collections::HashSet<u32> = Default::default();
@@ -965,11 +996,17 @@ fn note_texts(
         return Vec::new();
     }
     let n = (refs.len() - 4) / 6;
+    let mut prev = 0u64;
     (0..n)
         .filter_map(|i| {
-            let a = u32_at(txt, i * 4)? as u64;
+            let a = (u32_at(txt, i * 4)? as u64).min(len).max(prev);
             let b = (u32_at(txt, i * 4 + 4)? as u64).min(len);
-            (a < b).then(|| story.paragraphs(cache, base + a, base + b).join(" "))
+            if a < b {
+                prev = b;
+                Some(story.paragraphs(cache, base + a, base + b).join(" "))
+            } else {
+                None
+            }
         })
         .filter(|t| !t.is_empty())
         .collect()
@@ -1096,11 +1133,13 @@ fn comment_texts(
         return Vec::new();
     }
     let owners = layout.owners(owners);
+    let mut prev = 0u64;
     (0..n)
         .filter_map(|i| {
-            let a = u32_at(txt, i * 4)? as u64;
+            let a = (u32_at(txt, i * 4)? as u64).min(len).max(prev);
             let b = (u32_at(txt, i * 4 + 4)? as u64).min(len);
             let text = if a < b {
+                prev = b;
                 story.paragraphs(cache, base + a, base + b).join(" ")
             } else {
                 String::new()
@@ -1344,17 +1383,19 @@ fn convert_word6(
                     word.len()
                 ))
             })?;
-        parse_piece_table(clx, Some(unicode)).ok_or_else(|| {
+        parse_piece_table(clx, word.len(), Some(unicode)).ok_or_else(|| {
             ConversionError::Parse(format!(
                 "doc: bad piece table (fcClx {fc_clx}, lcbClx {lcb_clx} in WordDocument)"
             ))
         })?
     } else {
         // One piece over every story: `fcMin..fcMac` holds them all.
-        let chars = (fc_mac.saturating_sub(fc_min) / if unicode { 2 } else { 1 }) as u64;
+        let unit = if unicode { 2 } else { 1 };
+        let avail = (word.len().saturating_sub(fc_min) / unit) as u64;
+        let chars = (fc_mac.min(word.len()).saturating_sub(fc_min) / unit) as u64;
         vec![Piece {
             cp_start: 0,
-            cp_end: total_cp.max(ccp_text).min(chars.max(ccp_text)),
+            cp_end: total_cp.max(ccp_text).min(chars.max(ccp_text)).min(avail),
             fc: fc_min as u64,
             compressed: !unicode,
         }]
@@ -1487,9 +1528,14 @@ fn word6_header_footer_texts(
     len: u64,
     shown: &StorySelection,
 ) -> Vec<(bool, Vec<String>)> {
+    let mut hi = 0u64;
     let cps: Vec<u64> = plc
         .chunks_exact(4)
-        .filter_map(|c| u32_at(c, 0).map(u64::from))
+        .filter_map(|c| {
+            let v = u32_at(c, 0).map(u64::from)?.min(len);
+            hi = hi.max(v);
+            Some(hi)
+        })
         .collect();
     let mut out = FurnitureStories::default();
     let mut next = 0usize;
@@ -1761,15 +1807,17 @@ struct Piece {
     compressed: bool,
 }
 
-/// The `i`-th character of a piece (bounds-safe; U+FFFD off the end).
-fn piece_char(word: &[u8], piece: &Piece, i: u64) -> char {
+/// The `i`-th character of a piece, or `None` past the end of `word`.
+fn piece_char(word: &[u8], piece: &Piece, i: u64) -> Option<char> {
     if piece.compressed {
-        let b = word.get((piece.fc + i) as usize).copied().unwrap_or(0);
-        cp1252(b)
+        let o = usize::try_from(piece.fc.checked_add(i)?).ok()?;
+        let b = *word.get(o)?;
+        Some(cp1252(b))
     } else {
-        let o = (piece.fc + 2 * i) as usize;
-        let u = u16_at(word, o).unwrap_or(0xFFFD);
-        char::from_u32(u as u32).unwrap_or('\u{FFFD}')
+        let byte_off = i.checked_mul(2).and_then(|d| piece.fc.checked_add(d))?;
+        let o = usize::try_from(byte_off).ok()?;
+        let u = u16_at(word, o)?;
+        Some(char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
     }
 }
 
@@ -1788,23 +1836,33 @@ fn piece_fc(piece: &Piece, i: u64) -> u64 {
 /// `word6`: a Word 6.0/95 CLX — `Some(unicode)` — whose PCD `fc` is a plain
 /// byte offset (bit 30 carries no meaning there) to text that is 8-bit, or
 /// UTF-16LE throughout when the FIB's `fExtChar` says so.
-fn parse_piece_table(clx: &[u8], word6: Option<bool>) -> Option<Vec<Piece>> {
+fn parse_piece_table(clx: &[u8], word_len: usize, word6: Option<bool>) -> Option<Vec<Piece>> {
+    let max_total_cps = (word_len as u64).saturating_mul(2).max(1024);
     let mut pos = 0usize;
     loop {
         match clx.get(pos)? {
             0x01 => {
                 let cb = u16_at(clx, pos + 1)? as usize;
-                pos += 3 + cb;
+                pos = pos.checked_add(3)?.checked_add(cb)?;
             }
             0x02 => {
                 let lcb = u32_at(clx, pos + 1)? as usize;
-                let plc = clx.get(pos + 5..(pos + 5).checked_add(lcb)?)?;
+                let data_start = pos.checked_add(5)?;
+                let plc = clx.get(data_start..data_start.checked_add(lcb)?)?;
                 // n pieces: (n+1) CPs (4 bytes) + n PCDs (8 bytes).
                 let n = (lcb.checked_sub(4)?) / 12;
+                let mut prev_cp_end = 0u64;
+                let mut total_cps = 0u64;
                 let mut pieces = Vec::with_capacity(n);
                 for i in 0..n {
+                    if total_cps >= max_total_cps {
+                        break;
+                    }
                     let cp_start = u32_at(plc, i * 4)? as u64;
                     let cp_end = u32_at(plc, (i + 1) * 4)? as u64;
+                    if cp_end <= cp_start || cp_start < prev_cp_end {
+                        continue;
+                    }
                     let pcd = (n + 1) * 4 + i * 8;
                     let fc_raw = u32_at(plc, pcd + 2)?;
                     let compressed = match word6 {
@@ -1818,9 +1876,22 @@ fn parse_piece_table(clx: &[u8], word6: Option<bool>) -> Option<Vec<Piece>> {
                     } else {
                         fc_raw as u64
                     };
+                    let unit = if compressed { 1usize } else { 2usize };
+                    let avail = usize::try_from(fc)
+                        .ok()
+                        .map_or(0, |start| word_len.saturating_sub(start) / unit)
+                        as u64;
+                    let remaining = max_total_cps.saturating_sub(total_cps);
+                    let span = (cp_end - cp_start).min(avail).min(remaining);
+                    if span == 0 {
+                        continue;
+                    }
+                    let clamped_end = cp_start.saturating_add(span);
+                    total_cps += span;
+                    prev_cp_end = clamped_end;
                     pieces.push(Piece {
                         cp_start,
-                        cp_end,
+                        cp_end: clamped_end,
                         fc,
                         compressed,
                     });
@@ -5414,5 +5485,262 @@ mod tests {
                 "nfc {nfc:#x}"
             );
         }
+    }
+
+    #[test]
+    fn word6_declared_lengths_past_stream_do_not_fabricate_nuls() {
+        let mut word = vec![0u8; 0x208];
+        word[0..2].copy_from_slice(&0xA5DCu16.to_le_bytes());
+        word[2..4].copy_from_slice(&105u16.to_le_bytes());
+        word[0x18..0x1C].copy_from_slice(&0x200u32.to_le_bytes()); // fcMin
+        word[0x1C..0x20].copy_from_slice(&500_000_000u32.to_le_bytes()); // fcMac
+        word[0x34..0x38].copy_from_slice(&10_000_000u32.to_le_bytes()); // ccpText
+        word[0x200..0x208].copy_from_slice(b"Hello!!\r");
+
+        let doc = convert_word6("trunc.doc", &word, 0, None, true).expect("converts");
+        let text: String = doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "Hello!!");
+    }
+
+    #[test]
+    fn piece_table_clamps_to_stream_and_caps_total_cps() {
+        // (a) Single piece declaring cp_end = 10_000_000 past a 16-byte stream.
+        let mut clx = vec![0x02];
+        let lcb = 4 + 12u32;
+        clx.extend_from_slice(&lcb.to_le_bytes());
+        clx.extend_from_slice(&0u32.to_le_bytes());
+        clx.extend_from_slice(&10_000_000u32.to_le_bytes());
+        let mut pcd = [0u8; 8];
+        let fc_compressed = 0x4000_0000u32 | (4 * 2); // compressed byte offset 4
+        pcd[2..6].copy_from_slice(&fc_compressed.to_le_bytes());
+        clx.extend_from_slice(&pcd);
+
+        let pieces = parse_piece_table(&clx, 16, None).expect("parses");
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].cp_start, 0);
+        assert_eq!(pieces[0].cp_end, 12);
+
+        // (b) Many pieces reusing fc = 0 on a 64-byte stream (cap is max(2 * 64, 1024) = 1024).
+        let n = 50usize;
+        let lcb = (4 + n * 12) as u32;
+        let mut clx = vec![0x02];
+        clx.extend_from_slice(&lcb.to_le_bytes());
+        for i in 0..=n {
+            clx.extend_from_slice(&((i * 64) as u32).to_le_bytes());
+        }
+        for _ in 0..n {
+            let mut pcd = [0u8; 8];
+            pcd[2..6].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+            clx.extend_from_slice(&pcd);
+        }
+        let pieces = parse_piece_table(&clx, 64, None).expect("parses");
+        let total: u64 = pieces.iter().map(|p| p.cp_end - p.cp_start).sum();
+        assert_eq!(total, 1024);
+
+        // piece_char returns None past EOF instead of synthesizing NULs / U+FFFD.
+        let p_comp = Piece {
+            cp_start: 0,
+            cp_end: 10,
+            fc: 0,
+            compressed: true,
+        };
+        assert_eq!(piece_char(b"ab", &p_comp, 2), None);
+        let p_wide = Piece {
+            cp_start: 0,
+            cp_end: 10,
+            fc: 0,
+            compressed: false,
+        };
+        assert_eq!(piece_char(b"abc", &p_wide, 1), None);
+    }
+
+    #[test]
+    fn non_monotonic_story_plcs_and_duplicate_textbox_anchors_emit_once() {
+        // PlcftxbxTxt: [0, 10, 0, 10, 0] with lids 1 and 2 — second range overlaps first.
+        let mut txbx = Vec::new();
+        for cp in [0u32, 10, 0] {
+            txbx.extend_from_slice(&cp.to_le_bytes());
+        }
+        let mut f1 = [0u8; 22];
+        f1[14..18].copy_from_slice(&1u32.to_le_bytes());
+        let mut f2 = [0u8; 22];
+        f2[14..18].copy_from_slice(&2u32.to_le_bytes());
+        txbx.extend_from_slice(&f1);
+        txbx.extend_from_slice(&f2);
+        let map = parse_textboxes(&txbx, 100, 10);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&1), Some(&(100, 110)));
+
+        // Non-monotonic PlcfHdd and duplicate floating textbox anchor (spid 1).
+        let text = b"Header\rBoxText\r\x08\x08\r";
+        let pieces = [Piece {
+            cp_start: 0,
+            cp_end: text.len() as u64,
+            fc: 0,
+            compressed: true,
+        }];
+        let mut textboxes = HashMap::new();
+        textboxes.insert(1u32, (7u64, 15u64));
+        let spa = vec![(15u64, 1u32), (16u64, 1u32)];
+        let lists = ListTables::default();
+        let drawings = Drawings::default();
+        let story = Story {
+            format: DocFormat::Word97,
+            word: text,
+            pieces: &pieces,
+            bte: &[],
+            btec: &[],
+            stis: &[],
+            data: &[],
+            spa: &spa,
+            drawings: &drawings,
+            textboxes,
+            placed: Default::default(),
+            fonts: &[],
+            lists: &lists,
+            comment_cps: &[],
+            track_changes: None,
+            bookmarks: HashMap::new(),
+            anchor_cps: Vec::new(),
+        };
+        let mut cache = ChpxCache::default();
+        let mut doc = DoclingDocument::new("t");
+        story.walk(&mut cache, 15, text.len() as u64, true, &mut doc);
+        let box_count = doc
+            .nodes()
+            .iter()
+            .filter(|n| matches!(n, Node::Group { name: Some(nm), .. } if nm == "textbox"))
+            .count();
+        assert_eq!(box_count, 1);
+
+        // Two sections' odd-header slots (slot 1) claiming the same non-monotonic range [0, 7].
+        let mut hdd_cps = [0u32; 19];
+        hdd_cps[7] = 0;
+        hdd_cps[8] = 7;
+        hdd_cps[13] = 0;
+        hdd_cps[14] = 7;
+        let hdd: Vec<u8> = hdd_cps.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let boxes = HeaderBoxes {
+            anchors: Vec::new(),
+            stories: HashMap::new(),
+        };
+        let shown = StorySelection {
+            title_pages: vec![false, false],
+            facing_pages: false,
+        };
+        let hf = header_footer_texts(&story, &mut cache, &hdd, 0, 7, &boxes, &shown);
+        assert_eq!(hf, vec![(false, vec!["Header".to_string()])]);
+
+        // Non-monotonic PlcfFndTxt: two notes claiming [0, 7].
+        let fnd_refs = vec![0u8; 4 + 2 * 6];
+        let fnd_txt: Vec<u8> = [0u32, 7, 7].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(
+            note_texts(&story, &mut cache, &fnd_refs, &fnd_txt, 0, 7),
+            vec!["Header".to_string()]
+        );
+        let fnd_txt_dup: Vec<u8> = [0u32, 7, 0, 7]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        // With 3 refs (0..7, 7..0, 0..7) only the first emits.
+        let fnd_refs3 = vec![0u8; 4 + 3 * 6];
+        assert_eq!(
+            note_texts(&story, &mut cache, &fnd_refs3, &fnd_txt_dup, 0, 7),
+            vec!["Header".to_string()]
+        );
+    }
+
+    #[test]
+    fn story_walk_and_paragraphs_skip_piece_gaps() {
+        let word = b"Hello\rWorld!\r";
+        // Piece 0: cp 0..6 -> fc 0 ("Hello\r")
+        // Piece 1: cp 6..1_000_000_006 -> fc 999_999 (out of bounds, skipped)
+        // Piece 2: cp 1_000_000_006..1_000_000_013 -> fc 6 ("World!\r")
+        let mut clx = vec![0x02];
+        let lcb = (4 + 3 * 12) as u32;
+        clx.extend_from_slice(&lcb.to_le_bytes());
+        for cp in [0u32, 6, 1_000_000_006, 1_000_000_013] {
+            clx.extend_from_slice(&cp.to_le_bytes());
+        }
+        for fc in [0u32, 999_999, 6] {
+            let mut pcd = [0u8; 8];
+            let fc_raw = 0x4000_0000u32 | (fc * 2);
+            pcd[2..6].copy_from_slice(&fc_raw.to_le_bytes());
+            clx.extend_from_slice(&pcd);
+        }
+        let pieces = parse_piece_table(&clx, word.len(), None).expect("parses");
+        assert_eq!(pieces.len(), 2);
+
+        let lists = ListTables::default();
+        let drawings = Drawings::default();
+        let story = Story {
+            format: DocFormat::Word97,
+            word,
+            pieces: &pieces,
+            bte: &[],
+            btec: &[],
+            stis: &[],
+            data: &[],
+            spa: &[],
+            drawings: &drawings,
+            textboxes: HashMap::new(),
+            placed: Default::default(),
+            fonts: &[],
+            lists: &lists,
+            comment_cps: &[],
+            track_changes: None,
+            bookmarks: HashMap::new(),
+            anchor_cps: Vec::new(),
+        };
+        let mut cache = ChpxCache::default();
+        assert_eq!(
+            story.paragraphs(&mut cache, 0, 1_000_000_013),
+            vec!["Hello".to_string(), "World!".to_string()]
+        );
+        let mut doc = DoclingDocument::new("gap");
+        story.walk(&mut cache, 0, 1_000_000_013, false, &mut doc);
+        let paras: Vec<&str> = doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras, vec!["Hello", "World!"]);
+
+        // Leading gap: `from = 0` starts before the first piece at cp 1_000_000.
+        let leading = [Piece {
+            cp_start: 1_000_000,
+            cp_end: 1_000_007,
+            fc: 6,
+            compressed: true,
+        }];
+        let leading_story = Story {
+            pieces: &leading,
+            ..story
+        };
+        assert_eq!(
+            leading_story.paragraphs(&mut cache, 0, 1_000_007),
+            vec!["World!".to_string()]
+        );
+        let mut doc = DoclingDocument::new("leading");
+        leading_story.walk(&mut cache, 0, 1_000_007, false, &mut doc);
+        let paras: Vec<&str> = doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras, vec!["World!"]);
     }
 }

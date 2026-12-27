@@ -329,53 +329,110 @@ pub(crate) fn any_marks() -> bool {
 /// each of the five is itself in a JSON string.
 pub(crate) struct MarkFilter<W> {
     inner: W,
-    pending: Vec<u8>,
+    pending: [u8; 2],
+    pending_len: usize,
 }
 
 impl<W: std::io::Write> MarkFilter<W> {
     pub(crate) fn new(inner: W) -> Self {
         MarkFilter {
             inner,
-            pending: Vec::new(),
+            pending: [0; 2],
+            pending_len: 0,
         }
     }
 }
 
 impl<W: std::io::Write> std::io::Write for MarkFilter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut data = std::mem::take(&mut self.pending);
-        data.extend_from_slice(buf);
-        let mut out = Vec::with_capacity(data.len());
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pending_len == 0 && !buf.contains(&0xEF) {
+            self.inner.write_all(buf)?;
+            return Ok(buf.len());
+        }
+
         let mut i = 0;
-        while i < data.len() {
-            if data[i] == 0xEF {
-                // An incomplete sequence at the end waits for the next write.
-                if data.len() - i < 3 {
-                    self.pending = data[i..].to_vec();
-                    break;
-                }
-                if data[i + 1] == 0xB7 && (0x90..=0x95).contains(&data[i + 2]) {
-                    i += 3;
-                    continue;
-                }
-                if data[i + 1] == 0xB7 && (0x96..=0x9A).contains(&data[i + 2]) {
-                    // U+FDD6–U+FDDA, in the order of `LITERALS`.
-                    out.push(b"*`[~]"[usize::from(data[i + 2] - 0x96)]);
-                    i += 3;
-                    continue;
+        if self.pending_len == 1 {
+            if buf[0] != 0xB7 {
+                self.pending_len = 0;
+                self.inner.write_all(&[0xEF])?;
+            } else if buf.len() == 1 {
+                self.pending = [0xEF, 0xB7];
+                self.pending_len = 2;
+                return Ok(1);
+            } else {
+                let b2 = buf[1];
+                self.pending_len = 0;
+                if (0x90..=0x95).contains(&b2) {
+                    i = 2;
+                } else if (0x96..=0x9A).contains(&b2) {
+                    self.inner.write_all(&[b"*`[~]"[usize::from(b2 - 0x96)]])?;
+                    i = 2;
+                } else {
+                    self.inner.write_all(&[0xEF, 0xB7])?;
+                    i = 1;
                 }
             }
-            out.push(data[i]);
-            i += 1;
+        } else if self.pending_len == 2 {
+            let b2 = buf[0];
+            self.pending_len = 0;
+            if (0x90..=0x95).contains(&b2) {
+                i = 1;
+            } else if (0x96..=0x9A).contains(&b2) {
+                self.inner.write_all(&[b"*`[~]"[usize::from(b2 - 0x96)]])?;
+                i = 1;
+            } else {
+                self.inner.write_all(&[0xEF, 0xB7])?;
+            }
         }
-        self.inner.write_all(&out)?;
+
+        while i < buf.len() {
+            let rest = &buf[i..];
+            let Some(rel) = rest.iter().position(|&b| b == 0xEF) else {
+                self.inner.write_all(rest)?;
+                break;
+            };
+            if rel > 0 {
+                self.inner.write_all(&rest[..rel])?;
+            }
+            let at = i + rel;
+            let tail = &buf[at..];
+            if tail.len() == 1 {
+                self.pending[0] = 0xEF;
+                self.pending_len = 1;
+                break;
+            }
+            if tail[1] != 0xB7 {
+                self.inner.write_all(&[0xEF])?;
+                i = at + 1;
+                continue;
+            }
+            if tail.len() == 2 {
+                self.pending = [0xEF, 0xB7];
+                self.pending_len = 2;
+                break;
+            }
+            let b2 = tail[2];
+            if (0x90..=0x95).contains(&b2) {
+                i = at + 3;
+            } else if (0x96..=0x9A).contains(&b2) {
+                self.inner.write_all(&[b"*`[~]"[usize::from(b2 - 0x96)]])?;
+                i = at + 3;
+            } else {
+                self.inner.write_all(&[0xEF, 0xB7])?;
+                i = at + 2;
+            }
+        }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if !self.pending.is_empty() {
-            let rest = std::mem::take(&mut self.pending);
-            self.inner.write_all(&rest)?;
+        if self.pending_len > 0 {
+            let n = self.pending_len;
+            self.pending_len = 0;
+            self.inner.write_all(&self.pending[..n])?;
         }
         self.inner.flush()
     }
@@ -485,5 +542,58 @@ mod tests {
         assert_eq!("HTML".parse(), Ok(FormattingFallback::Html));
         assert_eq!("none".parse(), Ok(FormattingFallback::None));
         assert!("tags".parse::<FormattingFallback>().is_err());
+    }
+
+    #[test]
+    fn mark_filter_handles_boundaries_and_consecutive_ef() {
+        use std::io::Write;
+        let run = |chunks: &[&[u8]]| {
+            let mut out = Vec::new();
+            {
+                let mut w = MarkFilter::new(&mut out);
+                for c in chunks {
+                    assert_eq!(w.write(c).unwrap(), c.len());
+                }
+                w.flush().unwrap();
+            }
+            out
+        };
+
+        // Fast path without 0xEF.
+        assert_eq!(run(&[b"hello ", b"world"]), b"hello world");
+        // Consecutive 0xEF before a dropped mark (single write and split).
+        assert_eq!(run(&[&[0xEF, 0xEF, 0xB7, 0x90]]), &[0xEF]);
+        assert_eq!(run(&[&[0xEF, 0xEF], &[0xB7, 0x90]]), &[0xEF]);
+        // Consecutive 0xEF before a literal mark (split across the boundary).
+        assert_eq!(run(&[&[0xEF, 0xEF], &[0xB7, 0x96]]), &[0xEF, b'*']);
+        // 0xEF followed by non-0xB7, then a literal mark.
+        assert_eq!(
+            run(&[&[0xEF, 0x41], &[0xEF, 0xB7, 0x96]]),
+            &[0xEF, 0x41, b'*']
+        );
+        // Incomplete 0xEF B7 followed immediately by a real mark.
+        assert_eq!(
+            run(&[&[0xEF, 0xB7], &[0xEF, 0xB7, 0x96]]),
+            &[0xEF, 0xB7, b'*']
+        );
+        // Trailing incomplete sequences flushed as-is.
+        assert_eq!(run(&[&[b'a', 0xEF]]), &[b'a', 0xEF]);
+        assert_eq!(run(&[&[b'a', 0xEF, 0xB7]]), &[b'a', 0xEF, 0xB7]);
+        // Every split point of a mixed input produces the same output.
+        let src: &[u8] = &[
+            b'x', 0xEF, 0xB7, 0x90, 0xEF, 0xEF, 0xB7, 0x97, 0xEF, 0xB7, 0x41, 0xEF, 0xB7, 0x9A,
+            0xEF,
+        ];
+        let expected: &[u8] = &[b'x', 0xEF, b'`', 0xEF, 0xB7, 0x41, b']', 0xEF];
+        assert_eq!(run(&[src]), expected);
+        for split in 0..=src.len() {
+            assert_eq!(
+                run(&[&src[..split], &src[split..]]),
+                expected,
+                "split={split}"
+            );
+        }
+        let byte_chunks: Vec<&[u8]> = src.chunks(1).collect();
+        assert_eq!(run(&byte_chunks), expected);
     }
 }
