@@ -221,6 +221,24 @@ assets_ready() {
   [ "$DO_PERF$DO_CONF" != 00 ]
 }
 
+# The docling-parse renderer draws a font that has no program in the PDF (the
+# standard 14) with a host font, looked up in the system font directories and
+# ~/.fonts — Liberation first. The baselines are renders with Liberation:
+# with another face in its place (DejaVu on a bare desktop) the rotated
+# base-14 fixture loses a heading, one snapshot and one groundtruth file.
+fonts_note() {
+  local d
+  for d in /usr/share/fonts /usr/local/share/fonts "$HOME/.fonts"; do
+    [ -d "$d" ] && find "$d" -name 'LiberationSans-Regular.ttf' 2>/dev/null | grep -q . && return 0
+  done
+  say "Note: no Liberation fonts in /usr/share/fonts, /usr/local/share/fonts or ~/.fonts. The docling-parse"
+  say "renderer draws PDFs without embedded fonts in whatever it finds instead, and the baselines were"
+  say "rendered with Liberation: expect \`base14_fonts_rot90\` to drift (one heading read as text) in the"
+  say "snapshots and in the groundtruth ratchet. \`sudo apt install fonts-liberation\`, or copy the family"
+  say "into \`~/.fonts\`."
+  say ""
+}
+
 build() { # "" | cuda
   export DOCLING_RS_BUILD_FEATURES=$1
   local what=${1:-default}
@@ -310,6 +328,7 @@ PY
 
 conformance_pdf() { # <tag> — the three PDF scripts; under cuda as reports
   local tag=$1 check=--check
+  fonts_note
   [ "$tag" = cuda ] && check=""
   # The regenerated tree is kept, so a drifted file can be diffed.
   step "PDF snapshots" "conf-$tag-pdf-snapshots.log" \

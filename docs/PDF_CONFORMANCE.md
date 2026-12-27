@@ -14,7 +14,14 @@ references, both run the way docling's `tests/test_e2e_conversion.py` runs
   model inputs rendered by docling-parse's renderer
   (`DOCLING_RS_RENDERER=docling-parse`, #478) and the conformance model set
   pinned (fp32 layout, the `ch` OCR pair). This is the headline, and what
-  CI checks the headline against.
+  CI checks the headline against. One input is the host's: that renderer
+  draws a font without a program (the standard 14) with a system font, from
+  `/usr/share/fonts`, `/usr/local/share/fonts` or `~/.fonts`, Liberation
+  first, and the baselines are renders with Liberation. On a machine that
+  has DejaVu alone, `base14_fonts_rot90` reads its Helvetica line as text
+  instead of a heading — 100/101 snapshots and 9/21 here, with nothing
+  wrong in the tree; `fonts-liberation` (or the family in `~/.fonts`)
+  restores both. `scripts/test/local_measure.sh` says so before it scores.
 * **live docling** — the latest published release on the same files with
   the same options (`scripts/conformance/setup-docling.sh`, then
   `scripts/conformance/pdf_live_docling.py OUTDIR tests/data/pdf/sources/*.pdf`
