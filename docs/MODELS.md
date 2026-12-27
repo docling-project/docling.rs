@@ -772,17 +772,22 @@ release — or build from source with `npm run build:cuda`, see
 `crates/docling-node/README.md`), and `docling-serve`/`docling-rag` take
 `--features cuda` like the CLI.
 
-Measured (RTX 3080 Laptop vs Ryzen 9 5900HX, cold CLI runs): **1.5–2.1×**
-end-to-end on multi-page digital PDFs (`2305.03393v1`: 13.6 s → 7.0 s) and
-**8.7×** on a 1913-page reference manual (15 min 13 s → 1 min 45 s) — the
-bigger the document, the closer to pure ONNX-stage speedup. Break-even for
-a cold run sits around 3–4 pages: 1–2-page and OCR-heavy documents stay
-faster on CPU unless you amortize EP init with the warm
-`Pipeline`/`docling-serve`.
-Output is byte-identical to the CPU run on 21 of 22 corpus fixtures (fp32
-GPU kernels aren't bit-exact, one heavy fixture drifts by 2 lines). Details
-+ per-file table: [`PERFORMANCE.md`](PERFORMANCE.md#measured-on-real-hardware-issue-108);
-reproduce with `scripts/test/gpu_benchmark.sh`.
+Measured (RTX 3080 Laptop vs Ryzen 9 5900HX, v2.126.2): with the pipeline
+loaded once — `docling-serve`, a batch, the warm `Pipeline` — CUDA is
+**1.1–4.8× faster on every one of fifteen corpus PDFs, 1.84× over the set**
+(`2305.03393v1`: 3.05 s → 1.50 s). As one process per file it is **slower**:
+starting the provider costs about 1.4 s, more on scans, and the CPU path is
+fast enough now that nothing in the corpus earns it back (36 PDFs: 69.9 s on
+the CPU, 132.0 s on CUDA). So a GPU build pays in a long-lived process;
+for one-shot conversions `DOCLING_RS_EP=cpu` keeps the default build's
+speed. (The first measurement, for #108, had CUDA ahead on cold runs of
+multi-page PDFs and 8.7× on a 1913-page manual — against a CPU path more
+than 3× slower than today's; the manual has not been re-run.)
+Output is byte-identical to an fp32 CPU run on 34 of 36 corpus PDFs (fp32
+GPU kernels aren't bit-exact; the two heaviest layouts drift by 4 and 6
+lines). Details + per-file tables:
+[`PERFORMANCE.md`](PERFORMANCE.md#measured-on-real-hardware-issue-108);
+reproduce with `scripts/test/local_measure.sh cuda`.
 
 > **Link fails with an undefined `…basic_string…_M_replace_cold` (Ubuntu ≤
 > 22.04, Debian ≤ 12)?** The static ONNX Runtime binaries `ort` downloads are

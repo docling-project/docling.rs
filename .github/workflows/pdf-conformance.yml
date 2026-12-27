@@ -14,7 +14,10 @@ name: "CI: PDF conformance"
 #
 # Determinism: the scripts pin the scalar resize (`DOCLING_RS_SLOW_RESIZE=1`)
 # and the fp32 models, and ONNX Runtime's CPU kernels agree across x86_64
-# runners. Should this job ever drift on master alone — a borderline table
+# runners. One input is the host's: the docling-parse renderer draws a font
+# without a program (the standard 14) with a system font, Liberation first —
+# the runner image has it, and the baselines are renders with it (a machine
+# with DejaVu alone reads `base14_fonts_rot90`'s Helvetica line as text). Should this job ever drift on master alone — a borderline table
 # cell flipping with the runner's CPU, not with any PR — refresh the baseline
 # from the artifact, or mark the job `continue-on-error` until it settles.
 

@@ -42,6 +42,7 @@ __pycache__/
 
 # Benchmarks for GPU (not committed, large and reproducible)
 /bench-gpu/
+/bench-local/
 
 # docling-py is a standalone crate (own workspace) — its build dirs
 crates/docling-py/target/

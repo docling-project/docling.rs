@@ -904,8 +904,10 @@ ONNX Runtime provider, not the CUDA toolkit. The wheel is tagged **`manylinux_2_
 Runtime static binaries carry glibc-2.38 symbols, so this floor is inherent —
 it is also why the CI job builds on plain `ubuntu-24.04` instead of the
 manylinux_2_28 container the CPU wheels use (linking there fails on
-`__isoc23_*`). Measured end-to-end on an RTX 3080 Laptop: 1.5–2.1× on
-multi-page digital PDFs, 8.7× on a 1913-page manual (see
+`__isoc23_*`). Measured on an RTX 3080 Laptop: 1.1–4.8× over the CPU on
+every PDF once the pipeline is loaded (a `Pipeline` kept across calls),
+slower than the CPU for a single short conversion in a fresh process —
+starting the provider costs about 1.4 s (see
 [`PERFORMANCE.md`](../../docs/PERFORMANCE.md#measured-on-real-hardware-issue-108)).
 
 Local build mirroring the CI wheel (order matters — the provider libraries

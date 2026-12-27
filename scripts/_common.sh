@@ -47,7 +47,19 @@ GATE
     echo "       or create $VENV and 'pip install \"$DOCLING_PKG\"' yourself." >&2
     return 1
   fi
-  [[ -x "$PYBIN" ]] || uv venv "$VENV" >&2
+  # The interpreter is named: a bare `uv venv` takes the newest Python on the
+  # machine, and docling's dependencies ship no wheels for a release that
+  # young (torch has none, lxml falls back to a source build that wants the
+  # libxml2 headers) — on a host with CPython 3.16 the resolver reported that
+  # no docling version at all could be installed. uv fetches the named one
+  # when the host lacks it. A venv left behind by such an attempt is replaced
+  # (`--clear`; a uv too old to know the flag replaces it without).
+  local py="${DOCLING_COMPARE_PYTHON:-3.13}"
+  if [[ -x "$PYBIN" ]] && ! "$PYBIN" -c 'import sys; sys.exit(not (3, 10) <= sys.version_info[:2] <= (3, 13))'; then
+    echo ">> $VENV runs $("$PYBIN" -V 2>&1), which docling's dependencies do not support yet; rebuilding it on Python $py" >&2
+    uv venv --python "$py" --clear "$VENV" >&2 || uv venv --python "$py" "$VENV" >&2
+  fi
+  [[ -x "$PYBIN" ]] || uv venv --python "$py" "$VENV" >&2
   uv pip install --quiet --python "$PYBIN" "$DOCLING_PKG" >&2
   # The msword backend imports these unconditionally (image rendering + OMML→LaTeX).
   uv pip install --quiet --python "$PYBIN" pypdfium2 pylatexenc >&2
@@ -64,7 +76,12 @@ GATE
 }
 
 # Build the optimized Rust CLI once and echo the binary path.
+# DOCLING_RS_BUILD_FEATURES (e.g. `cuda`) adds cargo features: a script that
+# rebuilt the default binary under a run that asked for a GPU provider would
+# measure the CPU and call it the GPU (scripts/test/local_measure.sh sets it).
 build_rust_release() {
-  cargo build --release --quiet --manifest-path "$MANIFEST" -p docling-cli >&2
+  # shellcheck disable=SC2086
+  cargo build --release --quiet --manifest-path "$MANIFEST" -p docling-cli \
+    ${DOCLING_RS_BUILD_FEATURES:+--features "$DOCLING_RS_BUILD_FEATURES"} >&2
   echo "$WORKSPACE_DIR/target/release/docling-rs"
 }

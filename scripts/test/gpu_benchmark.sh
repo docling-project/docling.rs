@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 #
 # CPU-vs-GPU benchmark over the PDF corpus (issue #108): per-file wall time
-# for each execution provider plus an output-equivalence check (the GPU run
-# must produce the same markdown as the CPU run — both use the fp32 models,
-# so any drift is EP-kernel-level and we want to see it, not average it away).
+# for each execution provider plus an output-equivalence check.
+#
+# Each provider is timed as a user runs it: `cpu` on the int8 layout and
+# TableFormer models when they are fetched, a GPU provider on fp32 (the int8
+# graphs are calibrated for CPU kernels). The equivalence check therefore
+# compares the GPU output with a CPU run forced to fp32 (`DOCLING_RS_FP32=1`,
+# one extra untimed run per file): the same models on both sides, so any
+# drift is EP-kernel-level and we want to see it, not average it away.
+# Against the timed int8 run the difference would be the quantization's —
+# eleven of 36 corpus PDFs differed there, two against the fp32 run — and
+# say nothing about the GPU.
 #
 #   scripts/test/gpu_benchmark.sh [runs-per-file]     # default: 3
 #
@@ -67,6 +75,11 @@ echo "file,ep,cold_s,best_s" > "$csv"
 declare -A BEST COLD
 for pdf in "${pdfs[@]}"; do
   base="$(basename "$pdf" .pdf)"
+  # The fp32 CPU reference of the equivalence column (see the header).
+  if [ "$EPS" != "${EPS%% *}" ]; then
+    DOCLING_RS_EP=cpu DOCLING_RS_FP32=1 "$BIN" "$pdf" > "$OUT/$base.cpu-fp32.md" 2> "$OUT/$base.cpu-fp32.err" ||
+      rm -f "$OUT/$base.cpu-fp32.md"
+  fi
   for ep in $EPS; do
     best=""; cold=""
     for r in $(seq "$RUNS"); do
@@ -97,7 +110,7 @@ first_ep=${EPS%% *}
   echo
   hdr="| file |"; sep="|---|"
   for ep in $EPS; do hdr+=" $ep cold | $ep best |"; sep+="---|---|"; done
-  [ "$EPS" != "$first_ep" ] && { hdr+=" speedup (best) | output |"; sep+="---|---|"; }
+  [ "$EPS" != "$first_ep" ] && { hdr+=" speedup (best) | output vs cpu fp32 |"; sep+="---|---|"; }
   echo "$hdr"; echo "$sep"
 
   total_first=0; total_last=0; last_ep=${EPS##* }
@@ -114,10 +127,12 @@ first_ep=${EPS%% *}
       if [ "$bf" != "fail" ] && [ "$bl" != "fail" ]; then
         row+=" $(awk "BEGIN{printf \"%.2fx\", $bf/$bl}") |"
         total_first=$((total_first + bf)); total_last=$((total_last + bl))
-        if cmp -s "$OUT/$base.$first_ep.md" "$OUT/$base.$last_ep.md"; then
+        if [ ! -f "$OUT/$base.cpu-fp32.md" ]; then
+          row+=" — (no fp32 reference) |"
+        elif cmp -s "$OUT/$base.cpu-fp32.md" "$OUT/$base.$last_ep.md"; then
           row+=" identical |"
         else
-          row+=" **$(diff "$OUT/$base.$first_ep.md" "$OUT/$base.$last_ep.md" | grep -c '^[<>]') diff lines** |"
+          row+=" **$(diff "$OUT/$base.cpu-fp32.md" "$OUT/$base.$last_ep.md" | grep -c '^[<>]') diff lines** |"
         fi
       else
         row+=" — | — |"

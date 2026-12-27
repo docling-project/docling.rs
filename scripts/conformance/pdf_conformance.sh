@@ -49,7 +49,10 @@ else
   trap 'rm -rf "$tmp"' EXIT
 fi
 echo "regenerating PDF output ..."
-cargo run --release -q -p docling-pdf --example snapshot -- tests/data "$tmp" 1>&2
+# DOCLING_RS_BUILD_FEATURES (e.g. `cuda`, with DOCLING_RS_EP=cuda) regenerates
+# on another provider: a report of that provider's drift, not the gate.
+cargo run --release -q -p docling-pdf --example snapshot \
+  ${DOCLING_RS_BUILD_FEATURES:+--features "$DOCLING_RS_BUILD_FEATURES"} -- tests/data "$tmp" 1>&2
 
 exact=0; drift=0; tot=0
 while IFS= read -r snap; do
