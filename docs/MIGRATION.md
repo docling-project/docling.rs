@@ -2198,6 +2198,13 @@ a word. Every emitted chunk still stays within budget, reassembles losslessly
 (modulo the carried-over `\n` prefix), and breaks at spaces whenever a space
 is available.
 
+**Divergence (nested rich table depth/size bound):** To prevent exponential
+amplification in `TripletTableSerializer` / `MarkdownTableSerializer` on
+deeply nested HTML tables inside rich cells, nested `Node::Table` cells are
+recursively serialized to depth 1 (`MAX_RICH_TABLE_DEPTH = 1`) and capped at
+64 KiB expanded text (`MAX_NESTED_TABLE_BYTES`); deeper or oversized nested
+tables fall back to flattened unique cell text.
+
 On the large-document benchmark (`wiki_duck.html`, 89 hierarchical / 115 hybrid
 groundtruth chunks) **100% / 100% of docling's chunk records were reproduced
 identically** (order-aligned; 89 / 90 and 79 / 116 against the docling
