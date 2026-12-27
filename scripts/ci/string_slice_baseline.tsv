@@ -2,7 +2,7 @@
 # Checked by scripts/ci/string_slice_ratchet.py in CI's lint job; a count may
 # not move in either direction without this file. Record a move with --write;
 # a raised count keeps its reason in a third, `# …` column.
-# total	535
+# total	534
 crates/docling-core/src/chunker/markdown_table.rs	3
 crates/docling-core/src/doclang.rs	2
 crates/docling-core/src/doclang_tree.rs	1
@@ -54,7 +54,7 @@ crates/docling/src/backend/odf.rs	8
 crates/docling/src/backend/odf_drawing.rs	2
 crates/docling/src/backend/ooxml.rs	7
 crates/docling/src/backend/palmdoc.rs	9
-crates/docling/src/backend/rtf.rs	4
+crates/docling/src/backend/rtf.rs	3
 crates/docling/src/backend/styled.rs	2
 crates/docling/src/backend/svg.rs	4
 crates/docling/src/backend/symbol_fonts.rs	1
