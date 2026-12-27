@@ -378,3 +378,117 @@ fn literal_unsafe_markdown_links_are_neutralized_in_markdown_export() {
     assert!(json.contains("[click](javascript:alert(1))"), "{json}");
     assert!(!json.contains("]\\\\("), "{json}");
 }
+
+#[test]
+fn cross_block_fence_and_html_block_desync_is_neutralized() {
+    let converter = DocumentConverter::new();
+
+    // Cases converted through real backends.
+    let backend_cases: &[(&str, docling::InputFormat, &[u8])] = &[
+        (
+            "doctags_cdata.dt",
+            docling::InputFormat::DocTags,
+            b"<doctag><text><![CDATA[x]></text><code><![CDATA[y]]></code><code><javascript:alert(1)></code></doctag>",
+        ),
+        (
+            "doctags_comment.dt",
+            docling::InputFormat::DocTags,
+            b"<doctag><text><!-- unclosed</text><code>--></code><code><javascript:alert(1)></code></doctag>",
+        ),
+        (
+            "doctags_pi.dt",
+            docling::InputFormat::DocTags,
+            b"<doctag><text><?php unclosed</text><code>?></code><code><javascript:alert(1)></code></doctag>",
+        ),
+        (
+            "doctags_doctype.dt",
+            docling::InputFormat::DocTags,
+            b"<doctag><text><!DOCTYPE unclosed</text><code>></code><code><javascript:alert(1)></code></doctag>",
+        ),
+        (
+            "html_unclosed_fence.html",
+            docling::InputFormat::Html,
+            b"<p>```</p><pre><code>&lt;javascript:alert(1)&gt;</code></pre>",
+        ),
+    ];
+
+    let check_doc = |name: &str, doc: &docling_core::DoclingDocument| {
+        for strict in [false, true] {
+            let md = doc.export_to_markdown_with(strict);
+            assert_no_unsafe_markdown_links(&md);
+
+            // Single-push streamer parity.
+            let mut single =
+                docling_core::MarkdownStreamer::new(strict, ImageMode::Placeholder, false);
+            let mut streamed_single = single.push(doc.nodes(), &[]);
+            streamed_single.push_str(&single.finish());
+            assert_eq!(
+                streamed_single, md,
+                "single-push diverged for {name} (strict={strict})"
+            );
+
+            // One-node-per-push streamer parity.
+            let mut multi =
+                docling_core::MarkdownStreamer::new(strict, ImageMode::Placeholder, false);
+            let mut streamed_multi = String::new();
+            for node in doc.nodes() {
+                streamed_multi.push_str(&multi.push(std::slice::from_ref(node), &[]));
+            }
+            streamed_multi.push_str(&multi.finish());
+            assert_eq!(
+                streamed_multi, md,
+                "multi-push diverged for {name} (strict={strict})"
+            );
+        }
+    };
+
+    for (name, fmt, bytes) in backend_cases {
+        let source = SourceDocument::from_bytes(*name, *fmt, bytes.to_vec());
+        let doc = converter.convert(source).expect("convert").document;
+        check_doc(name, &doc);
+    }
+
+    // Direct DoclingDocument cases: <script> HTML block, Type 6 <div> swallowing
+    // a fence, bare CR line ending, and backtick in a strict-mode code fence language.
+    let mut script_doc = docling_core::DoclingDocument::new("script");
+    script_doc.push(docling_core::Node::Paragraph {
+        text: "<script>unclosed".into(),
+    });
+    script_doc.push(docling_core::Node::Code {
+        language: None,
+        text: "</script>".into(),
+        orig: None,
+        pretty: None,
+    });
+    script_doc.push(docling_core::Node::Code {
+        language: None,
+        text: "<javascript:alert(1)>".into(),
+        orig: None,
+        pretty: None,
+    });
+    check_doc("script_block", &script_doc);
+
+    let mut div_doc = docling_core::DoclingDocument::new("div");
+    div_doc.push(docling_core::Node::Paragraph {
+        text: "<div>\n```".into(),
+    });
+    div_doc.push(docling_core::Node::Paragraph {
+        text: "[click](javascript:alert(1))".into(),
+    });
+    check_doc("div_swallows_fence", &div_doc);
+
+    let mut cr_doc = docling_core::DoclingDocument::new("cr");
+    cr_doc.push(docling_core::Node::Paragraph {
+        text: "a ` b\r# [click](javascript:alert(1)) `".into(),
+    });
+    check_doc("bare_cr_span", &cr_doc);
+
+    let mut lang_doc = docling_core::DoclingDocument::new("lang");
+    lang_doc.push(docling_core::Node::Code {
+        language: Some("foo`bar".into()),
+        text: "<javascript:alert(1)>".into(),
+        orig: None,
+        pretty: None,
+    });
+    check_doc("backtick_in_code_lang", &lang_doc);
+}

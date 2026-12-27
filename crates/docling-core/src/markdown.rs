@@ -78,6 +78,80 @@ struct Ctx {
     chunking: bool,
 }
 
+#[derive(Clone, Copy)]
+enum BlockKind {
+    Prose,
+    List,
+    Raw,
+}
+
+struct RenderedBlock {
+    text: String,
+    kind: BlockKind,
+}
+
+impl RenderedBlock {
+    fn prose(text: String) -> Self {
+        Self {
+            text,
+            kind: BlockKind::Prose,
+        }
+    }
+
+    fn list(text: String) -> Self {
+        Self {
+            text,
+            kind: BlockKind::List,
+        }
+    }
+
+    fn raw(text: String) -> Self {
+        Self {
+            text,
+            kind: BlockKind::Raw,
+        }
+    }
+}
+
+fn join_blocks(blocks: &[RenderedBlock]) -> String {
+    let total: usize =
+        blocks.iter().map(|b| b.text.len()).sum::<usize>() + blocks.len().saturating_sub(1) * 2;
+    let mut out = String::with_capacity(total);
+    for (idx, block) in blocks.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(&block.text);
+    }
+    out
+}
+
+fn sanitize_blocks(
+    blocks: &mut [RenderedBlock],
+    state: &mut crate::hyperlink::MarkdownBlockState,
+    had_prior_block: bool,
+) {
+    for (idx, block) in blocks.iter_mut().enumerate() {
+        if idx > 0 || had_prior_block {
+            state.step_blank();
+        }
+        let resolved = crate::fallback::literals_as_text(&block.text);
+        match block.kind {
+            BlockKind::Prose => {
+                if let std::borrow::Cow::Owned(s) = state.neutralize_block(&resolved, false) {
+                    block.text = s;
+                }
+            }
+            BlockKind::List => {
+                if let std::borrow::Cow::Owned(s) = state.neutralize_block(&resolved, true) {
+                    block.text = s;
+                }
+            }
+            BlockKind::Raw => state.advance(&resolved),
+        }
+    }
+}
+
 impl Ctx {
     /// Serializer state for `options` (the page-break setting is the
     /// document's, the strictness the caller's).
@@ -155,13 +229,15 @@ impl Ctx {
         }
     }
 
-    /// Push a rendered prose block, neutralizing any literal unsafe Markdown
-    /// hyperlink syntax unless this is the plain-text export or an internal
-    /// export preserving literal marks for a caller backend.
-    fn push_prose(&self, blocks: &mut Vec<String>, text: String) {
-        if self.plain || crate::fallback::is_keeping_literals() {
-            blocks.push(text);
-        } else {
+    /// Push a rendered prose block. Neutralization normally runs once across
+    /// the whole document (or streaming with persistent block state) so
+    /// CommonMark fences and HTML blocks stay synchronized across blocks;
+    /// table-cell and chunker sub-renders still run locally.
+    fn push_prose(&self, blocks: &mut Vec<RenderedBlock>, text: String) {
+        if (self.in_table_cell || self.chunking)
+            && !self.plain
+            && !crate::fallback::is_keeping_literals()
+        {
             let resolved = crate::fallback::literals_as_text(&text);
             let neutralized = if self.in_table_cell {
                 crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&resolved)
@@ -169,18 +245,21 @@ impl Ctx {
                 crate::hyperlink::neutralize_unsafe_markdown_links(&resolved)
             };
             match neutralized {
-                std::borrow::Cow::Borrowed(_) => blocks.push(text),
-                std::borrow::Cow::Owned(s) => blocks.push(s),
+                std::borrow::Cow::Borrowed(_) => blocks.push(RenderedBlock::prose(text)),
+                std::borrow::Cow::Owned(s) => blocks.push(RenderedBlock::prose(s)),
             }
+        } else {
+            blocks.push(RenderedBlock::prose(text));
         }
     }
 
     /// Like [`Self::push_prose`], for list runs whose folded code blocks may
     /// be indented 4+ columns after a blank line.
-    fn push_list(&self, blocks: &mut Vec<String>, text: String) {
-        if self.plain || crate::fallback::is_keeping_literals() {
-            blocks.push(text);
-        } else {
+    fn push_list(&self, blocks: &mut Vec<RenderedBlock>, text: String) {
+        if (self.in_table_cell || self.chunking)
+            && !self.plain
+            && !crate::fallback::is_keeping_literals()
+        {
             let resolved = crate::fallback::literals_as_text(&text);
             let neutralized = if self.in_table_cell {
                 crate::hyperlink::neutralize_unsafe_markdown_links_in_cell(&resolved)
@@ -188,9 +267,11 @@ impl Ctx {
                 crate::hyperlink::neutralize_unsafe_markdown_links_in_list(&resolved)
             };
             match neutralized {
-                std::borrow::Cow::Borrowed(_) => blocks.push(text),
-                std::borrow::Cow::Owned(s) => blocks.push(s),
+                std::borrow::Cow::Borrowed(_) => blocks.push(RenderedBlock::list(text)),
+                std::borrow::Cow::Owned(s) => blocks.push(RenderedBlock::list(s)),
             }
+        } else {
+            blocks.push(RenderedBlock::list(text));
         }
     }
 
@@ -296,11 +377,15 @@ pub fn to_markdown_with_options(
     options: &MarkdownExportOptions,
 ) -> (String, Vec<(String, Vec<u8>)>) {
     let mut ctx = Ctx::new(doc, strict, options);
-    let mut blocks: Vec<String> = Vec::new();
+    let mut blocks: Vec<RenderedBlock> = Vec::new();
     // A run at a time (#1448): a document that owes its nodes to its tree
     // is rendered as they are lowered, and never holds the list.
     doc.for_each_node_run(&mut |run| render(run, &mut blocks, &mut ctx));
-    let mut body = blocks.join("\n\n");
+    if !options.plain_text && !crate::fallback::is_keeping_literals() {
+        let mut state = crate::hyperlink::MarkdownBlockState::new(false);
+        sanitize_blocks(&mut blocks, &mut state, false);
+    }
+    let mut body = join_blocks(&blocks);
     // Strict mode only: turn recovered source hyperlinks into Markdown links.
     // docling's standard pipeline drops them, so doing this in legacy mode would
     // diverge from docling — hence strict-only, leaving conformance output intact.
@@ -310,17 +395,18 @@ pub fn to_markdown_with_options(
     // The YAML front matter (#679) opens the document when its output mode
     // asks for it; never in the plain-text export.
     let front = if doc.metadata_output.front_matter() && !options.plain_text {
-        doc.metadata.to_front_matter()
+        fallback_tags(doc.metadata.to_front_matter(), false)
     } else {
         String::new()
     };
+    let body = fallback_tags(body, options.plain_text);
     let md = match (front.is_empty(), body.is_empty()) {
         (true, true) => String::new(),
         (true, false) => format!("{body}\n"),
         (false, true) => front,
         (false, false) => format!("{front}\n{body}\n"),
     };
-    (fallback_tags(md, options.plain_text), ctx.artifacts)
+    (md, ctx.artifacts)
 }
 
 /// The Markdown-fallback marks (#1205) a conversion wrote as `<u>`, `<sub>`
@@ -354,9 +440,9 @@ pub fn to_markdown_table_cell(doc: &DoclingDocument, strict: bool) -> String {
     // boundaries and docling's `_iterate_items` runs the page-break scan
     // over the document root only.
     ctx.page_break = None;
-    let mut blocks: Vec<String> = Vec::new();
+    let mut blocks: Vec<RenderedBlock> = Vec::new();
     render(doc.nodes(), &mut blocks, &mut ctx);
-    blocks.join("\n\n")
+    join_blocks(&blocks)
 }
 
 /// Wrap each recovered link's anchor text in Markdown `[anchor](href)`. Anchors
@@ -488,6 +574,7 @@ pub struct MarkdownStreamer {
     escape_underscores: bool,
     image_placeholder: String,
     plain: bool,
+    block_state: crate::hyperlink::MarkdownBlockState,
 }
 
 impl MarkdownStreamer {
@@ -534,6 +621,7 @@ impl MarkdownStreamer {
             escape_underscores: true,
             image_placeholder: "<!-- image -->".to_string(),
             plain: false,
+            block_state: crate::hyperlink::MarkdownBlockState::new(true),
         }
     }
 
@@ -642,7 +730,7 @@ impl MarkdownStreamer {
             plain: self.plain,
             chunking: false,
         };
-        let mut blocks: Vec<String> = Vec::new();
+        let mut blocks: Vec<RenderedBlock> = Vec::new();
         render(nodes, &mut blocks, &mut ctx);
         self.image_placeholder = std::mem::take(&mut ctx.image_placeholder);
         self.artifacts_dir = std::mem::take(&mut ctx.artifacts_dir);
@@ -654,11 +742,16 @@ impl MarkdownStreamer {
         if blocks.is_empty() {
             return String::new();
         }
-        let mut body = blocks.join("\n\n");
+        if !self.plain && !crate::fallback::is_keeping_literals() {
+            sanitize_blocks(&mut blocks, &mut self.block_state, self.emitted_any);
+        }
+        let mut body = join_blocks(&blocks);
         if self.strict && !self.plain && !self.links.is_empty() {
             body = apply_links_chunk(&body, &mut self.links);
         }
+        let body = fallback_tags(body, self.plain);
         let chunk = if let Some(front) = self.front_matter.take() {
+            let front = fallback_tags(front, false);
             format!("{front}\n{body}")
         } else if self.emitted_any {
             format!("\n\n{body}")
@@ -666,7 +759,7 @@ impl MarkdownStreamer {
             body
         };
         self.emitted_any = true;
-        fallback_tags(chunk, self.plain)
+        chunk
     }
 
     /// Emit the trailing newline that finishes the document (empty if no content
@@ -998,7 +1091,7 @@ fn heading_line_breaks(text: &str) -> String {
     text.replace('\n', " ")
 }
 
-fn render(nodes: &[Node], blocks: &mut Vec<String>, ctx: &mut Ctx) {
+fn render(nodes: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
     let mut i = 0;
     while i < nodes.len() {
         let before = blocks.len();
@@ -1069,7 +1162,10 @@ fn render(nodes: &[Node], blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // upstream's page-break marker sits between the *items* of two
             // pages and is never empty itself, so the placeholder below still
             // goes in (an empty placeholder keeps its doubled delimiter).
-            let kept: Vec<String> = blocks.drain(before..).filter(|b| !b.is_empty()).collect();
+            let kept: Vec<RenderedBlock> = blocks
+                .drain(before..)
+                .filter(|b| !b.text.is_empty())
+                .collect();
             blocks.extend(kept);
             if ctx.pending_page_break {
                 // The placeholder is a block of its own, joined by the document
@@ -1077,7 +1173,7 @@ fn render(nodes: &[Node], blocks: &mut Vec<String>, ctx: &mut Ctx) {
                 // empty placeholder therefore leaves the doubled `\n\n`
                 // upstream leaves too.
                 if let Some(placeholder) = &ctx.page_break {
-                    blocks.insert(before, placeholder.clone());
+                    blocks.insert(before, RenderedBlock::raw(placeholder.clone()));
                 }
                 ctx.pending_page_break = false;
             }
@@ -1109,7 +1205,7 @@ fn render(nodes: &[Node], blocks: &mut Vec<String>, ctx: &mut Ctx) {
 ///   sub-list, which Markdown cannot express (an indented line with no item
 ///   before it is an indented code block) — hangs that sub-list on an empty
 ///   item of the outer list: `-   - inner a`.
-fn render_list_run(items: &[Node], blocks: &mut Vec<String>, ctx: &Ctx) {
+fn render_list_run(items: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &Ctx) {
     /// An open item that later, deeper items nest under.
     struct Open {
         level: usize,
@@ -1462,7 +1558,7 @@ pub(crate) fn chunk_list_text(items: &[Node]) -> String {
     ctx.chunking = true;
     let mut blocks = Vec::new();
     render_list_run(items, &mut blocks, &ctx);
-    blocks.join("\n\n")
+    join_blocks(&blocks)
 }
 
 /// The block children folded after a list item's own first line, when
@@ -1512,7 +1608,7 @@ fn folded_child_blocks(tail: &str) -> Option<Vec<String>> {
 /// (the group's or wrapper's it sits in, else the body) is outside the set
 /// renders nothing, while a container still walks its children — then the
 /// item itself.
-fn render_one(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
+fn render_one(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
     match node {
         // Containers and layer wrappers decide for their children.
         Node::Group { .. }
@@ -1537,13 +1633,13 @@ fn render_one(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
     render_item(node, blocks, ctx)
 }
 
-fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
+fn render_item(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
     match node {
         Node::Heading { level, text } => {
             if ctx.plain {
                 // `PlainTextTextSerializer`: the heading's text as it is —
                 // no `#`, its newlines kept.
-                blocks.push(ctx.text(text));
+                blocks.push(RenderedBlock::raw(ctx.text(text)));
                 return;
             }
             let text = heading_line_breaks(&ctx.text(text));
@@ -1607,9 +1703,9 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             // The plain export (`format_code_blocks=False`) prints the code
             // as it is.
             blocks.push(if ctx.plain {
-                body.to_string()
+                RenderedBlock::raw(body.to_string())
             } else {
-                code_fence(lang, body)
+                RenderedBlock::prose(code_fence(lang, body))
             });
         }
         // A decoded display formula renders as docling's `$$…$$`. Without
@@ -1621,7 +1717,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
             if !latex.is_empty() {
                 ctx.push_prose(blocks, format!("$${latex}$$"));
             } else if !orig.is_empty() {
-                blocks.push(FORMULA_NOT_DECODED.to_string());
+                blocks.push(RenderedBlock::raw(FORMULA_NOT_DECODED.to_string()));
             }
         }
         Node::Table(table) => {
@@ -1638,7 +1734,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
                 render_table_inner(table, ctx.compact_tables, false)
             };
             if !rendered.is_empty() {
-                blocks.push(rendered);
+                blocks.push(RenderedBlock::raw(rendered));
             }
             // docling-core#675: the footnotes follow the grid, one paragraph
             // each (`serialize_footnotes` with a `\n\n` delimiter).
@@ -1681,7 +1777,7 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
                     ctx.push_prose(blocks, ctx.breaks(&ctx.text(&desc.text)));
                 }
             }
-            blocks.push(marker);
+            blocks.push(RenderedBlock::raw(marker));
             if let Some(desc) = native {
                 ctx.push_prose(blocks, ctx.breaks(&ctx.text(&desc.text)));
             }
@@ -1700,15 +1796,15 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
                     ctx.push_prose(blocks, ctx.caption(cap));
                 }
             }
-            blocks.push(picture_marker(None, ctx, None));
-            blocks.push(humanize_label(kind));
+            blocks.push(RenderedBlock::raw(picture_marker(None, ctx, None)));
+            blocks.push(RenderedBlock::raw(humanize_label(kind)));
             let rendered = if ctx.plain {
                 render_table_inner(&ctx.plain_table(table), false, true)
             } else {
                 render_table_inner(table, false, false)
             };
             if !rendered.is_empty() {
-                blocks.push(rendered);
+                blocks.push(RenderedBlock::raw(rendered));
             }
         }
         // A DocLang-only node is omitted from Markdown.
@@ -1770,7 +1866,9 @@ fn render_item(node: &Node, blocks: &mut Vec<String>, ctx: &mut Ctx) {
         }
         // docling's Markdown serializer has no component for a `KeyValueItem`
         // and writes its fallback placeholder in the item's place.
-        Node::KeyValueGraph { .. } => blocks.push(MISSING_KEY_VALUE_ITEM.to_string()),
+        Node::KeyValueGraph { .. } => {
+            blocks.push(RenderedBlock::raw(MISSING_KEY_VALUE_ITEM.to_string()))
+        }
         // A rich inline group renders exactly like a paragraph of its Markdown
         // text — the structured runs are DocLang-only.
         Node::InlineGroup { md_text, .. } => ctx.push_prose(blocks, ctx.breaks(&ctx.text(md_text))),

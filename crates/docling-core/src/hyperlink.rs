@@ -145,24 +145,37 @@ pub fn html_href(uri: &str) -> String {
 /// blocks, safe links, and ordinary prose untouched. Literal unsafe links
 /// inside 4-space indented code blocks also receive the backslash.
 ///
-/// Runs in `O(n)` worst-case time (backtick runs are precomputed) and returns
-/// [`std::borrow::Cow::Borrowed`] without allocating when nothing changes.
+/// Runs in `O(n)` worst-case time (backtick runs are indexed per line) and
+/// returns [`std::borrow::Cow::Borrowed`] without allocating when nothing
+/// changes.
 pub(crate) fn neutralize_unsafe_markdown_links(text: &str) -> std::borrow::Cow<'_, str> {
-    neutralize_inner(text, true, false)
+    let mut state = MarkdownBlockState::new(false);
+    neutralize_with_state(text, true, &mut state)
 }
 
 /// Like [`neutralize_unsafe_markdown_links`], but skips link reference
 /// definition (`[label]: url`) checks for contexts where GFM does not allow
 /// them (e.g., table cells, which may hold format codes like `[h]:mm:ss`).
 pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borrow::Cow<'_, str> {
-    neutralize_inner(text, false, false)
+    let mut state = MarkdownBlockState::new(false);
+    neutralize_with_state(text, false, &mut state)
 }
 
 /// Like [`neutralize_unsafe_markdown_links`], but allows 4+-column indented
 /// code fences when they do not immediately follow a prose line (the form
 /// `render_list_run` emits for code blocks folded inside list items).
 pub(crate) fn neutralize_unsafe_markdown_links_in_list(text: &str) -> std::borrow::Cow<'_, str> {
-    neutralize_inner(text, true, true)
+    let mut state = MarkdownBlockState::new(true);
+    neutralize_with_state(text, true, &mut state)
+}
+
+#[cfg(test)]
+/// Document-level variant of [`neutralize_unsafe_markdown_links`] that tracks
+/// CommonMark fenced code blocks and HTML blocks Types 1–7 across the whole
+/// serialized document, matching how `pulldown-cmark` parses it.
+pub(crate) fn neutralize_unsafe_markdown_links_document(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut state = MarkdownBlockState::new(true);
+    state.neutralize(text)
 }
 
 fn push_slice<R>(buf: &mut String, text: &str, range: R)
@@ -179,60 +192,54 @@ where
     }
 }
 
-fn neutralize_inner(
-    text: &str,
+/// Split the line starting at `pos` using CommonMark §2.2 line endings
+/// (`\r\n`, `\n`, or bare `\r`). Returns `(line_end, next_pos)`.
+fn next_line(bytes: &[u8], pos: usize) -> (usize, usize) {
+    let len = bytes.len();
+    let mut p = pos;
+    while p < len {
+        match bytes[p] {
+            b'\n' => return (p, p + 1),
+            b'\r' => {
+                let next = if bytes.get(p + 1) == Some(&b'\n') {
+                    p + 2
+                } else {
+                    p + 1
+                };
+                return (p, next);
+            }
+            _ => p += 1,
+        }
+    }
+    (len, len)
+}
+
+fn neutralize_with_state<'a>(
+    text: &'a str,
     check_ref_defs: bool,
-    allow_indented_fences: bool,
-) -> std::borrow::Cow<'_, str> {
+    state: &mut MarkdownBlockState,
+) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
 
-    if (!text.contains(':') && !text.contains('&'))
-        || (!text.contains("](")
-            && !text.contains('<')
-            && (!check_ref_defs || !text.contains("]:")))
-    {
+    let has_candidate = (text.contains(':') || text.contains('&'))
+        && (text.contains("](") || text.contains('<') || (check_ref_defs && text.contains("]:")));
+    if !has_candidate {
+        if state.is_open() || text.contains(['`', '~', '<']) {
+            state.advance(text);
+        } else {
+            state.prev_was_prose = last_line_is_prose(text.as_bytes());
+        }
         return Cow::Borrowed(text);
     }
 
     let bytes = text.as_bytes();
     let len = bytes.len();
 
-    // Precompute maximal backtick runs grouped by `(segment, length)` so
-    // matching an opener of length `n` to the next closer of exact length `n`
-    // within the same paragraph/prose segment is O(1) amortized and cannot
-    // cross blank lines or fenced code block boundaries.
-    let mut backtick_runs: std::collections::HashMap<(usize, usize), (Vec<usize>, usize)> =
+    // Per-line maximal backtick runs grouped by run length so matching an
+    // opener of length `n` to the next closer of exact length `n` within the
+    // same line is O(1) amortized. Reused across lines to keep memory O(line).
+    let mut backtick_runs: std::collections::HashMap<usize, (Vec<usize>, usize)> =
         std::collections::HashMap::new();
-    if text.contains('`') {
-        let mut tracker = FenceTracker::new(allow_indented_fences);
-        let mut pos = 0usize;
-        while pos < len {
-            let line_end = bytes[pos..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(len, |p| pos + p);
-            let line = &bytes[pos..line_end];
-            if matches!(tracker.step(line), LineKind::Prose) {
-                let mut k = pos;
-                while k < line_end {
-                    if bytes[k] == b'`' {
-                        let start = k;
-                        while k < line_end && bytes[k] == b'`' {
-                            k += 1;
-                        }
-                        backtick_runs
-                            .entry((tracker.segment, k - start))
-                            .or_default()
-                            .0
-                            .push(start);
-                    } else {
-                        k += 1;
-                    }
-                }
-            }
-            pos = (line_end + 1).min(len);
-        }
-    }
 
     #[derive(Clone, Copy)]
     struct Bracket {
@@ -241,27 +248,41 @@ fn neutralize_inner(
     }
 
     let mut stack: Vec<Bracket> = Vec::new();
-    let mut tracker = FenceTracker::new(allow_indented_fences);
     let mut at_line_start = true;
     let mut line_allows_ref_def = false;
+    let mut line_end = 0usize;
     let mut out: Option<String> = None;
     let mut copied = 0usize;
     let mut i = 0usize;
 
     while i < len {
         if at_line_start {
-            let line_end = bytes[i..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(len, |p| i + p);
+            let (end, line_next) = next_line(bytes, i);
+            line_end = end;
             let line = &bytes[i..line_end];
-            match tracker.step(line) {
-                LineKind::InFence | LineKind::Blank => {
+            match state.step(line) {
+                LineKind::InBlock | LineKind::Blank => {
                     stack.clear();
-                    i = (line_end + 1).min(len);
+                    i = line_next;
                     continue;
                 }
                 LineKind::Prose => {}
+            }
+
+            backtick_runs.clear();
+            if line.contains(&b'`') {
+                let mut k = i;
+                while k < line_end {
+                    if bytes[k] == b'`' {
+                        let start = k;
+                        while k < line_end && bytes[k] == b'`' {
+                            k += 1;
+                        }
+                        backtick_runs.entry(k - start).or_default().0.push(start);
+                    } else {
+                        k += 1;
+                    }
+                }
             }
 
             at_line_start = false;
@@ -269,11 +290,9 @@ fn neutralize_inner(
             i += prefix_len;
             line_allows_ref_def = true;
             if i >= line_end {
-                if i < len && bytes[i] == b'\n' {
-                    i += 1;
-                    at_line_start = true;
-                    line_allows_ref_def = false;
-                }
+                i = line_next;
+                at_line_start = true;
+                line_allows_ref_def = false;
                 continue;
             }
         }
@@ -285,6 +304,15 @@ fn neutralize_inner(
                 at_line_start = true;
                 line_allows_ref_def = false;
             }
+            b'\r' => {
+                i = if bytes.get(i + 1) == Some(&b'\n') {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                at_line_start = true;
+                line_allows_ref_def = false;
+            }
             b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
                 line_allows_ref_def = false;
                 i += 2;
@@ -292,10 +320,10 @@ fn neutralize_inner(
             b'`' => {
                 line_allows_ref_def = false;
                 let mut n = 0;
-                while i + n < len && bytes[i + n] == b'`' {
+                while i + n < line_end && bytes[i + n] == b'`' {
                     n += 1;
                 }
-                if let Some((positions, cursor)) = backtick_runs.get_mut(&(tracker.segment, n)) {
+                if let Some((positions, cursor)) = backtick_runs.get_mut(&n) {
                     while *cursor < positions.len() && positions[*cursor] < i + n {
                         *cursor += 1;
                     }
@@ -380,6 +408,16 @@ fn neutralize_inner(
     }
 }
 
+fn last_line_is_prose(bytes: &[u8]) -> bool {
+    let start = bytes
+        .iter()
+        .rposition(|&b| b == b'\n' || b == b'\r')
+        .map_or(0, |p| p + 1);
+    !bytes[start..]
+        .iter()
+        .all(|&b| matches!(b, b' ' | b'\t' | b'\r'))
+}
+
 /// Skip optional spaces, tabs, blockquote `>` markers, and list item markers
 /// (`-`, `*`, `+`, or digits + `.`/`)`) at the start of a line.
 fn ref_def_prefix_len(line: &[u8]) -> usize {
@@ -419,102 +457,574 @@ fn ref_def_prefix_len(line: &[u8]) -> usize {
     i
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum LineKind {
-    InFence,
+    InBlock,
     Blank,
     Prose,
 }
 
-#[derive(Clone, Copy)]
-struct OpenFence {
-    ch: u8,
-    len: usize,
-    quote_depth: usize,
-    /// For fences indented 4+ columns (e.g., folded inside list items), exit
-    /// as soon as a non-blank line drops below this indent.
-    min_indent: usize,
+#[derive(Clone, Copy, Debug)]
+enum HtmlBlockKind {
+    Type1(&'static [u8]),
+    Type2,
+    Type3,
+    Type4,
+    Type5,
+    BlankTerminated,
 }
 
-/// Shared line-level tracker for fenced code blocks and prose segment IDs.
-/// Both the backtick pre-pass and the main scan advance through this identical
-/// state machine so inline code spans pair within one line only and never
-/// cross list items, headings, block quotes, blank lines, or fences.
-struct FenceTracker {
-    fence: Option<OpenFence>,
-    segment: usize,
+impl HtmlBlockKind {
+    fn matches_end(self, line: &[u8]) -> bool {
+        match self {
+            HtmlBlockKind::Type1(end) => contains_ignore_ascii_case(line, end),
+            HtmlBlockKind::Type2 => contains_bytes(line, b"-->"),
+            HtmlBlockKind::Type3 => contains_bytes(line, b"?>"),
+            HtmlBlockKind::Type4 => line.contains(&b'>'),
+            HtmlBlockKind::Type5 => contains_bytes(line, b"]]>"),
+            HtmlBlockKind::BlankTerminated => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OpenBlock {
+    Fence {
+        ch: u8,
+        len: usize,
+        quote_depth: usize,
+        /// Minimum indent for continuing the container (for 4+ indented fences
+        /// or list-scoped fences).
+        min_indent: usize,
+        list_scoped: bool,
+    },
+    Html {
+        kind: HtmlBlockKind,
+        quote_depth: usize,
+        min_indent: usize,
+    },
+}
+
+/// Persistent line-level tracker for CommonMark §4.5 fenced code blocks and
+/// §4.6 HTML blocks Types 1–7, shared by buffered document export and
+/// [`crate::MarkdownStreamer`] so streaming and buffered output stay
+/// byte-identical.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MarkdownBlockState {
+    open: Option<OpenBlock>,
     allow_indented_fences: bool,
     prev_was_prose: bool,
 }
 
-impl FenceTracker {
-    fn new(allow_indented_fences: bool) -> Self {
+impl MarkdownBlockState {
+    pub(crate) fn new(allow_indented_fences: bool) -> Self {
         Self {
-            fence: None,
-            segment: 0,
+            open: None,
             allow_indented_fences,
             prev_was_prose: false,
         }
     }
 
+    fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Advance across a blank line separating two emitted blocks or chunks.
+    pub(crate) fn step_blank(&mut self) {
+        self.step(b"");
+    }
+
+    /// Advance block state across `text` without allocating or rewriting.
+    pub(crate) fn advance(&mut self, text: &str) {
+        let prev_allow = self.allow_indented_fences;
+        self.allow_indented_fences = false;
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut pos = 0usize;
+        while pos < len {
+            let (end, next) = next_line(bytes, pos);
+            self.step(&bytes[pos..end]);
+            pos = next;
+        }
+        self.allow_indented_fences = prev_allow;
+    }
+
+    #[cfg(test)]
+    /// Neutralize literal unsafe Markdown link syntax in `text`, updating
+    /// this state machine so subsequent chunks see the same fence/HTML-block
+    /// state as buffered serialization.
+    pub(crate) fn neutralize<'a>(&mut self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        neutralize_with_state(text, true, self)
+    }
+
+    /// Like [`Self::neutralize`], overriding `allow_indented_fences` for this
+    /// block (e.g., `true` for list blocks, `false` for prose/code blocks).
+    pub(crate) fn neutralize_block<'a>(
+        &mut self,
+        text: &'a str,
+        allow_indented_fences: bool,
+    ) -> std::borrow::Cow<'a, str> {
+        let prev_allow = self.allow_indented_fences;
+        self.allow_indented_fences = allow_indented_fences;
+        let out = neutralize_with_state(text, true, self);
+        self.allow_indented_fences = prev_allow;
+        out
+    }
+
     fn step(&mut self, line: &[u8]) -> LineKind {
         let is_blank = line.iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r'));
-        let (quote_depth, indent_cols, content_start) = quote_depth_and_indent(line);
 
-        if let Some(open) = self.fence {
-            if is_blank {
-                if open.quote_depth > 0 {
-                    // A blank line ends a blockquote in CommonMark.
-                    self.fence = None;
-                    self.segment += 1;
-                    self.prev_was_prose = false;
-                    return LineKind::Blank;
+        if let Some(open) = self.open {
+            match open {
+                OpenBlock::Fence {
+                    ch,
+                    len,
+                    quote_depth: open_qd,
+                    min_indent,
+                    list_scoped,
+                } => {
+                    if is_blank {
+                        if open_qd > 0 {
+                            // A blank line ends a blockquote in CommonMark.
+                            self.open = None;
+                            self.prev_was_prose = false;
+                            return LineKind::Blank;
+                        }
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    }
+                    let (matched_qd, indent_cols, content_start) = strip_n_quotes(line, open_qd);
+                    if matched_qd < open_qd || (list_scoped && indent_cols < min_indent) {
+                        // Container ended without a closing fence; re-process as prose.
+                        self.open = None;
+                    } else if matched_qd == open_qd
+                        && (!list_scoped || indent_cols >= min_indent)
+                        && (min_indent < 4 || indent_cols >= min_indent.saturating_sub(3))
+                        && is_closing_fence(&line[content_start..], ch, len)
+                    {
+                        self.open = None;
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    } else if min_indent >= 4 && indent_cols < min_indent {
+                        // Indented fence ended without a closing fence; re-process.
+                        self.open = None;
+                    } else {
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    }
                 }
-                self.prev_was_prose = false;
-                return LineKind::InFence;
-            }
-            if quote_depth < open.quote_depth
-                || (open.min_indent >= 4 && indent_cols < open.min_indent)
-            {
-                // Container ended without a closing fence; re-process as prose.
-                self.fence = None;
-                self.segment += 1;
-            } else {
-                if is_closing_fence(&line[content_start..], open.ch, open.len) {
-                    self.fence = None;
-                    self.segment += 1;
+                OpenBlock::Html {
+                    kind,
+                    quote_depth: open_qd,
+                    min_indent,
+                } => {
+                    if is_blank {
+                        if matches!(kind, HtmlBlockKind::BlankTerminated) || open_qd > 0 {
+                            self.open = None;
+                            self.prev_was_prose = false;
+                            return LineKind::Blank;
+                        }
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    }
+                    let (matched_qd, indent_cols, content_start) = strip_n_quotes(line, open_qd);
+                    let html_content = &line[content_start..];
+                    let content_is_blank = html_content
+                        .iter()
+                        .all(|&b| matches!(b, b' ' | b'\t' | b'\r'));
+                    if matched_qd < open_qd || (min_indent > 0 && indent_cols < min_indent) {
+                        // Container ended without closing the HTML block; re-process.
+                        self.open = None;
+                    } else if matches!(kind, HtmlBlockKind::BlankTerminated) && content_is_blank {
+                        self.open = None;
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    } else {
+                        if kind.matches_end(html_content) {
+                            self.open = None;
+                        }
+                        self.prev_was_prose = false;
+                        return LineKind::InBlock;
+                    }
                 }
-                self.prev_was_prose = false;
-                return LineKind::InFence;
             }
         }
 
         if is_blank {
-            self.segment += 1;
             self.prev_was_prose = false;
             return LineKind::Blank;
         }
+
+        let (quote_depth, indent_cols, content_start) = quote_depth_and_indent(line);
+
+        let content = &line[content_start..];
         let can_open_fence =
             indent_cols <= 3 || (self.allow_indented_fences && !self.prev_was_prose);
         if can_open_fence {
-            if let Some((ch, len)) = opening_fence(&line[content_start..]) {
-                self.fence = Some(OpenFence {
+            if let Some((marker_bytes, content_col)) = list_marker_prefix(content, indent_cols) {
+                let item_content = &content[marker_bytes..];
+                if let Some((ch, len)) = opening_fence(item_content) {
+                    self.open = Some(OpenBlock::Fence {
+                        ch,
+                        len,
+                        quote_depth,
+                        min_indent: content_col,
+                        list_scoped: true,
+                    });
+                    self.prev_was_prose = false;
+                    return LineKind::InBlock;
+                }
+                if let Some(kind) = opening_html_block(item_content, true) {
+                    if !kind.matches_end(item_content) {
+                        self.open = Some(OpenBlock::Html {
+                            kind,
+                            quote_depth,
+                            min_indent: content_col,
+                        });
+                    }
+                    self.prev_was_prose = false;
+                    return LineKind::InBlock;
+                }
+            }
+
+            if let Some((ch, len)) = opening_fence(content) {
+                self.open = Some(OpenBlock::Fence {
                     ch,
                     len,
                     quote_depth,
                     min_indent: indent_cols,
+                    list_scoped: false,
                 });
-                self.segment += 1;
                 self.prev_was_prose = false;
-                return LineKind::InFence;
+                return LineKind::InBlock;
             }
         }
-        // A code span is paired within one line only: a list item, a heading,
-        // or a block quote on the next line ends the inline content.
-        self.segment += 1;
+
+        if indent_cols <= 3 {
+            if let Some(kind) = opening_html_block(content, !self.prev_was_prose) {
+                // For Type 4 (`<!ALPHA`), `pulldown-cmark` scans for `>`
+                // starting at `line_start_ix`, so an opening line like
+                // `<!DOCTYPE unclosed` does not match itself. For all other
+                // Types 1–5, check the end delimiter on the full content.
+                if !kind.matches_end(content) {
+                    self.open = Some(OpenBlock::Html {
+                        kind,
+                        quote_depth,
+                        min_indent: 0,
+                    });
+                }
+                self.prev_was_prose = false;
+                return LineKind::InBlock;
+            }
+        }
+
         self.prev_was_prose = true;
         LineKind::Prose
     }
+}
+
+/// If `content` starts with a CommonMark list item marker followed by spaces
+/// or tabs, return `(byte_len_consumed, content_indent_col)`.
+fn list_marker_prefix(content: &[u8], base_col: usize) -> Option<(usize, usize)> {
+    let n = content.len();
+    let mut i = 0usize;
+    let mut col = base_col;
+    if i < n && matches!(content[i], b'-' | b'*' | b'+') {
+        i += 1;
+        col += 1;
+    } else {
+        let start = i;
+        while i < n && content[i].is_ascii_digit() && i - start < 9 {
+            i += 1;
+            col += 1;
+        }
+        if i == start || i >= n || !matches!(content[i], b'.' | b')') {
+            return None;
+        }
+        i += 1;
+        col += 1;
+    }
+    let ws_start = i;
+    while i < n && matches!(content[i], b' ' | b'\t') {
+        col += if content[i] == b'\t' {
+            4 - (col % 4)
+        } else {
+            1
+        };
+        i += 1;
+    }
+    if i == ws_start {
+        return None;
+    }
+    Some((i, col))
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// Fixed 62-tag table defined verbatim by CommonMark 0.31.2 §4.6 (HTML blocks,
+/// condition 6), matching `pulldown-cmark` 0.13's `HTML_TAGS`. This list is
+/// spec-frozen (only `search` was added between 0.30 and 0.31) and kept locally
+/// because `pulldown-cmark` is optional behind the `chunking` feature.
+///
+/// Must stay strictly sorted lowercase ASCII for binary search.
+const HTML_BLOCK_TYPE6_TAGS: [&[u8]; 62] = [
+    b"address",
+    b"article",
+    b"aside",
+    b"base",
+    b"basefont",
+    b"blockquote",
+    b"body",
+    b"caption",
+    b"center",
+    b"col",
+    b"colgroup",
+    b"dd",
+    b"details",
+    b"dialog",
+    b"dir",
+    b"div",
+    b"dl",
+    b"dt",
+    b"fieldset",
+    b"figcaption",
+    b"figure",
+    b"footer",
+    b"form",
+    b"frame",
+    b"frameset",
+    b"h1",
+    b"h2",
+    b"h3",
+    b"h4",
+    b"h5",
+    b"h6",
+    b"head",
+    b"header",
+    b"hr",
+    b"html",
+    b"iframe",
+    b"legend",
+    b"li",
+    b"link",
+    b"main",
+    b"menu",
+    b"menuitem",
+    b"nav",
+    b"noframes",
+    b"ol",
+    b"optgroup",
+    b"option",
+    b"p",
+    b"param",
+    b"search",
+    b"section",
+    b"summary",
+    b"table",
+    b"tbody",
+    b"td",
+    b"tfoot",
+    b"th",
+    b"thead",
+    b"title",
+    b"tr",
+    b"track",
+    b"ul",
+];
+
+/// Detect CommonMark §4.6 HTML block start conditions (Types 1–7) matching
+/// `pulldown-cmark` 0.13.
+fn opening_html_block(content: &[u8], allow_type7: bool) -> Option<HtmlBlockKind> {
+    let rest = content.strip_prefix(b"<")?;
+
+    // Type 1: <pre, <script, <style, <textarea (followed by whitespace, >, or EOL)
+    const TYPE1: [(&[u8], &[u8]); 4] = [
+        (b"pre", b"</pre>"),
+        (b"style", b"</style>"),
+        (b"script", b"</script>"),
+        (b"textarea", b"</textarea>"),
+    ];
+    for (open, close) in TYPE1 {
+        if rest.len() >= open.len()
+            && rest[..open.len()].eq_ignore_ascii_case(open)
+            && (rest.len() == open.len()
+                || matches!(rest[open.len()], b' ' | b'\t' | b'\r' | b'\n' | b'>'))
+        {
+            return Some(HtmlBlockKind::Type1(close));
+        }
+    }
+
+    // Types 2, 3, 5
+    if rest.starts_with(b"!--") {
+        return Some(HtmlBlockKind::Type2);
+    }
+    if rest.starts_with(b"?") {
+        return Some(HtmlBlockKind::Type3);
+    }
+    if rest.starts_with(b"![CDATA[") {
+        return Some(HtmlBlockKind::Type5);
+    }
+
+    // Type 4: <! followed by ASCII letter (pulldown-cmark matches any ASCII alpha)
+    if rest.len() >= 2 && rest[0] == b'!' && rest[1].is_ascii_alphabetic() {
+        return Some(HtmlBlockKind::Type4);
+    }
+
+    // Type 6: known block tag name (optionally preceded by '/')
+    if starts_html_block_type6(rest) {
+        return Some(HtmlBlockKind::BlankTerminated);
+    }
+
+    // Type 7: complete open or close tag followed only by horizontal whitespace
+    // until end of line (cannot interrupt a paragraph).
+    if allow_type7 && starts_html_block_type7(rest) {
+        return Some(HtmlBlockKind::BlankTerminated);
+    }
+
+    None
+}
+
+fn starts_html_block_type6(rest: &[u8]) -> bool {
+    let tail = rest.strip_prefix(b"/").unwrap_or(rest);
+    let name_len = tail
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    if name_len == 0 {
+        return false;
+    }
+    let name = &tail[..name_len];
+    let is_tag = HTML_BLOCK_TYPE6_TAGS
+        .binary_search_by(|probe| {
+            probe
+                .iter()
+                .zip(name.iter())
+                .find_map(|(&a, &b)| match a.cmp(&b.to_ascii_lowercase()) {
+                    std::cmp::Ordering::Equal => None,
+                    ord => Some(ord),
+                })
+                .unwrap_or_else(|| probe.len().cmp(&name.len()))
+        })
+        .is_ok();
+    if !is_tag {
+        return false;
+    }
+    let after = &tail[name_len..];
+    after.is_empty()
+        || matches!(after[0], b' ' | b'\t' | b'\r' | b'\n' | b'>')
+        || after.starts_with(b"/>")
+}
+
+/// Scan a single-line CommonMark Type 7 HTML open or closing tag (followed only
+/// by spaces, tabs, or `\r` to end of line).
+fn starts_html_block_type7(rest: &[u8]) -> bool {
+    let n = rest.len();
+    let (closing, mut i) = match rest.first().copied() {
+        Some(b'/') => (true, 1),
+        _ => (false, 0),
+    };
+    if !rest.get(i).is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    i += 1;
+    while i < n && (rest[i].is_ascii_alphanumeric() || rest[i] == b'-') {
+        i += 1;
+    }
+    if closing {
+        while i < n && matches!(rest[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if rest.get(i) != Some(&b'>') {
+            return false;
+        }
+        i += 1;
+    } else {
+        loop {
+            let ws_start = i;
+            while i < n && matches!(rest[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i >= n {
+                return false;
+            }
+            if rest[i] == b'>' {
+                i += 1;
+                break;
+            }
+            if rest[i..].starts_with(b"/>") {
+                i += 2;
+                break;
+            }
+            if i == ws_start {
+                return false;
+            }
+            // Attribute name: [A-Za-z_:][A-Za-z0-9_.:-]*
+            if !(rest[i].is_ascii_alphabetic() || matches!(rest[i], b'_' | b':')) {
+                return false;
+            }
+            i += 1;
+            while i < n
+                && (rest[i].is_ascii_alphanumeric() || matches!(rest[i], b'_' | b'.' | b':' | b'-'))
+            {
+                i += 1;
+            }
+            // Optional attribute value specification
+            let eq_ws = i;
+            while i < n && matches!(rest[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if rest.get(i) == Some(&b'=') {
+                i += 1;
+                while i < n && matches!(rest[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                match rest.get(i).copied() {
+                    Some(q @ (b'"' | b'\'')) => {
+                        i += 1;
+                        let Some(rel) = rest[i..].iter().position(|&b| b == q) else {
+                            return false;
+                        };
+                        i += rel + 1;
+                    }
+                    Some(b)
+                        if !matches!(
+                            b,
+                            b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'=' | b'<' | b'>' | b'`'
+                        ) =>
+                    {
+                        while i < n
+                            && !matches!(
+                                rest[i],
+                                b' ' | b'\t'
+                                    | b'\r'
+                                    | b'\n'
+                                    | b'"'
+                                    | b'\''
+                                    | b'='
+                                    | b'<'
+                                    | b'>'
+                                    | b'`'
+                            )
+                        {
+                            i += 1;
+                        }
+                    }
+                    _ => return false,
+                }
+            } else {
+                i = eq_ws;
+            }
+        }
+    }
+    rest[i..].iter().all(|&b| matches!(b, b' ' | b'\t' | b'\r'))
 }
 
 /// Whether `bytes` (immediately after `](`) starts with a literal
@@ -544,9 +1054,10 @@ fn is_data_image(bytes: &[u8]) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case(b"svg"))
 }
 
-/// Count leading CommonMark blockquote `>` markers, the indentation columns
-/// after the last `>`, and the byte index of the first content byte.
-fn quote_depth_and_indent(line: &[u8]) -> (usize, usize, usize) {
+/// Consume up to `max_quotes` leading CommonMark blockquote `>` markers (each
+/// preceded by at most 3 indentation columns) and return `(matched_quotes,
+/// indent_cols_after_last_quote, content_start)`.
+fn strip_n_quotes(line: &[u8], max_quotes: usize) -> (usize, usize, usize) {
     let mut i = 0;
     let mut quote_depth = 0;
     let mut indent_cols = 0;
@@ -560,7 +1071,7 @@ fn quote_depth_and_indent(line: &[u8]) -> (usize, usize, usize) {
                 indent_cols += 4 - (indent_cols % 4);
                 i += 1;
             }
-            b'>' if indent_cols <= 3 => {
+            b'>' if quote_depth < max_quotes && indent_cols <= 3 => {
                 quote_depth += 1;
                 indent_cols = 0;
                 i += 1;
@@ -569,6 +1080,12 @@ fn quote_depth_and_indent(line: &[u8]) -> (usize, usize, usize) {
         }
     }
     (quote_depth, indent_cols, i)
+}
+
+/// Count leading CommonMark blockquote `>` markers, the indentation columns
+/// after the last `>`, and the byte index of the first content byte.
+fn quote_depth_and_indent(line: &[u8]) -> (usize, usize, usize) {
+    strip_n_quotes(line, usize::MAX)
 }
 
 /// Return `(byte, len)` for a CommonMark opening code fence (` ``` ` with no
@@ -616,14 +1133,18 @@ fn dest_has_unsafe_scheme(bytes: &[u8], is_ref_def: bool) -> Option<(usize, bool
     let mut saw_newline = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\n' {
+        if b == b'\n' || b == b'\r' {
             if is_ref_def {
                 if saw_newline {
                     return None;
                 }
                 saw_newline = true;
             }
-            i += 1;
+            if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
         } else if b < 0x21 {
             i += 1;
         } else {
@@ -1090,5 +1611,144 @@ mod tests {
             neutralize_unsafe_markdown_links_in_cell("<javascript:alert(1)>").as_ref(),
             "\\<javascript:alert(1)>"
         );
+    }
+
+    #[test]
+    fn block_state_tracks_html_blocks_fences_and_cr() {
+        use std::borrow::Cow;
+
+        let neutralized = &[
+            // Type 5 CDATA desync (finding 6d06d47a9bbb)
+            (
+                "<![CDATA[print\0]>\n\n```\n<![CDATA[print(\"Hi\")]]>\n```\n\n```\n<javascript:alert(1)>\n```",
+                "<![CDATA[print\0]>\n\n```\n<![CDATA[print(\"Hi\")]]>\n```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            // Type 1 <script>, Type 2 <!--, Type 3 <?, Type 4 <!DOCTYPE
+            (
+                "<script>x\n\n```\n</script>\n```\n\n```\n<javascript:alert(1)>\n```",
+                "<script>x\n\n```\n</script>\n```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            (
+                "<!-- unclosed\n\n```\n-->\n```\n\n```\n<javascript:alert(1)>\n```",
+                "<!-- unclosed\n\n```\n-->\n```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            (
+                "<?php unclosed\n\n```\n?>\n```\n\n```\n<javascript:alert(1)>\n```",
+                "<?php unclosed\n\n```\n?>\n```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            (
+                "<!DOCTYPE unclosed\n\n```\n>\n```\n\n```\n<javascript:alert(1)>\n```",
+                "<!DOCTYPE unclosed\n\n```\n>\n```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            // Blockquote `>` vs content `>` closing a Type 4 HTML block
+            (
+                "> <!DOCTYPE unclosed\n>\n> ```\n> >\n> ```\n>\n> ```\n> <javascript:alert(1)>\n> ```",
+                "> <!DOCTYPE unclosed\n>\n> ```\n> >\n> ```\n>\n> ```\n> \\<javascript:alert(1)>\n> ```",
+            ),
+            // Type 6 and Type 7 HTML blocks swallowing opening fence before blank line
+            (
+                "<div>\n```\n\n[click](javascript:alert(1))",
+                "<div>\n```\n\n[click]\\(javascript:alert(1))",
+            ),
+            (
+                "<span id=\"a\">\n```\n\n[click](javascript:alert(1))",
+                "<span id=\"a\">\n```\n\n[click]\\(javascript:alert(1))",
+            ),
+            // Unclosed fence inverting polarity of subsequent code block
+            (
+                "```\n\n```\n<javascript:alert(1)>\n```",
+                "```\n\n```\n\\<javascript:alert(1)>\n```",
+            ),
+            // Backtick in backtick-fence info string does not open a fence
+            (
+                "```foo`bar\n<javascript:alert(1)>\n```",
+                "```foo`bar\n\\<javascript:alert(1)>\n```",
+            ),
+            // Indented closing fence inside list item does not re-open a fence
+            (
+                "- item\n\n    ```\n    foo\n  ```\n\n    [x](javascript:alert(1))",
+                "- item\n\n    ```\n    foo\n  ```\n\n    [x]\\(javascript:alert(1))",
+            ),
+            // List-scoped and blockquote-scoped unclosed blocks
+            (
+                "- <![CDATA[x]>\n\n  ```\n  <![CDATA[y]]>\n  ```\n\n  ```\n  <javascript:alert(1)>\n  ```",
+                "- <![CDATA[x]>\n\n  ```\n  <![CDATA[y]]>\n  ```\n\n  ```\n  \\<javascript:alert(1)>\n  ```",
+            ),
+            (
+                "> ```\n>\n> ```\n> <javascript:alert(1)>\n> ```",
+                "> ```\n>\n> ```\n> \\<javascript:alert(1)>\n> ```",
+            ),
+            // Bare CR line ending terminates inline code span
+            (
+                "a ` b\r# [click](javascript:alert(1)) `",
+                "a ` b\r# [click]\\(javascript:alert(1)) `",
+            ),
+        ];
+        for (input, want) in neutralized {
+            let got = neutralize_unsafe_markdown_links_document(input);
+            assert_eq!(got.as_ref(), *want, "input={input:?}");
+            assert!(
+                matches!(
+                    neutralize_unsafe_markdown_links_document(&got),
+                    Cow::Borrowed(_)
+                ),
+                "not idempotent for {got:?}"
+            );
+        }
+
+        // Single-line HTML blocks and properly closed code blocks stay untouched.
+        let untouched = &[
+            "<!-- image -->\n\n```\n<javascript:alert(1)>\n```",
+            "<![CDATA[ok]]>\n\n```\n<javascript:alert(1)>\n```",
+            "<script></script>\n\n```\n<javascript:alert(1)>\n```",
+            "<!DOCTYPE html>\n\n```\n<javascript:alert(1)>\n```",
+            "<?xml version=\"1.0\"?>\n\n```\n<javascript:alert(1)>\n```",
+        ];
+        for input in untouched {
+            let got = neutralize_unsafe_markdown_links_document(input);
+            assert!(
+                matches!(got, Cow::Borrowed(_)),
+                "expected Borrowed for {input:?}, got {got:?}"
+            );
+        }
+
+        // Streaming MarkdownBlockState matches buffered document pass across chunk splits.
+        let chunks = [
+            "<![CDATA[unclosed]>",
+            "```\n<![CDATA[ok]]>\n```",
+            "```\n<javascript:alert(1)>\n```",
+        ];
+        let full = chunks.join("\n\n");
+        let want = neutralize_unsafe_markdown_links_document(&full);
+        let mut st = MarkdownBlockState::new(true);
+        let mut streamed = String::new();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if idx > 0 {
+                st.step_blank();
+                streamed.push_str("\n\n");
+            }
+            streamed.push_str(&st.neutralize(chunk));
+        }
+        assert_eq!(streamed, want.as_ref());
+    }
+
+    #[test]
+    fn html_block_type6_tags_are_sorted_lowercase_ascii() {
+        for tag in HTML_BLOCK_TYPE6_TAGS {
+            assert!(!tag.is_empty(), "empty tag in HTML_BLOCK_TYPE6_TAGS");
+            assert!(
+                tag.iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+                "tag must be lowercase ASCII alphanumeric: {tag:?}"
+            );
+        }
+        for pair in HTML_BLOCK_TYPE6_TAGS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "HTML_BLOCK_TYPE6_TAGS is not strictly sorted: {:?} >= {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
     }
 }
