@@ -294,12 +294,31 @@ PY
   say ""
 }
 
+# Python docling in .venv-compare, installed on first use — tried once a run,
+# its output in a log of its own (a failed dependency resolution prints
+# hundreds of lines), and one line in the report when it is not there.
+PYTHON_STATE=""
+python_ready() {
+  if [ -z "$PYTHON_STATE" ]; then
+    note "Python docling (.venv-compare) …"
+    if ensure_docling >"$OUT/python-setup.log" 2>&1; then
+      PYTHON_STATE=ok
+    else
+      PYTHON_STATE=missing
+      say "- Python docling could not be installed — the comparisons against it are skipped (\`python-setup.log\`):"
+      grep -aE '^(error|hint):' "$OUT/python-setup.log" | tail -3 | cut -c1-200 | sed 's/^/      /' | tee -a "$REPORT"
+      say ""
+    fi
+  fi
+  [ "$PYTHON_STATE" = ok ]
+}
+
 # performance.sh on each fixture, and one row per fixture in the report.
 versus_python() { # <tag> <fixture…>
   local tag=$1; shift
   local f name log
   [ $# -gt 0 ] || { say "(no fixture selected)"; say ""; return 0; }
-  ensure_docling || { say "- Python docling: not installed, comparison skipped"; return 0; }
+  python_ready || return 0
   say "| fixture | end-to-end | peak memory | warm conversion | python e2e | rust e2e |"
   say "|---|---:|---:|---:|---:|---:|"
   for f in "$@"; do
@@ -361,7 +380,7 @@ section_cpu() {
       fmts=$(ls -d tests/data/*/groundtruth_dclx 2>/dev/null | cut -d/ -f3 | grep -vx pdf | tr "\n" " ")
       bash scripts/conformance/dclx_conformance.sh $fmts'
     quote conf-cpu-dclx.log 'avg similarity' 2
-    if [ "$PYTHON" = 1 ] && ensure_docling; then
+    if [ "$PYTHON" = 1 ] && python_ready; then
       step "declarative sweep against the installed docling" conf-cpu-declarative.log \
         env DOCLING_RS_BIN="$BIN" "$PYBIN" scripts/conformance/full_conformance.py
       say '      (per-format table: `conf-cpu-declarative.log`; rows: `target/full_conformance.json`)'
