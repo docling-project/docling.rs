@@ -691,6 +691,138 @@ Python docling on CUDA and the PDF conformance scripts under
 `DOCLING_RS_EP=cuda`, after checking that the build registered the CUDA
 provider — a request the binary cannot serve converts on the CPU.)
 
+Machine, both times: **NVIDIA GeForce RTX 3080 Laptop (16 GB) · AMD Ryzen 9
+5900HX, 16 logical cores**. Measured twice: in December 2026 on v2.126.2
+(driver 621.47, `scripts/test/local_measure.sh all`), below, and first for
+#108 (driver 566.07), kept at the end. Between the two the CPU path became
+3.5× faster on this machine (`2305.03393v1`, a whole CLI run: 13.6 s → 3.8 s)
+and the CUDA path 1.7× (7.0 s → 4.1 s) — which turned the conclusion about
+one-shot runs around.
+
+**Warm conversion** — the pipeline loaded once (`--bench-warm`), the regime
+of `docling-serve`, a batch, a library caller: **CUDA is faster on every
+file, 1.1–4.8×, 1.84× over the fifteen**. Median of three rounds of five;
+the default build (int8 layout on the CPU, what a user without the feature
+runs) and the cuda build on the GPU, timed in the same interleaved rounds.
+
+| PDF | default build, CPU | cuda build, CUDA | CPU ÷ CUDA |
+|---|---:|---:|---:|
+| amt_handbook_sample | 0.55 s | 0.40 s | 1.38× |
+| picture_classification | 0.64 s | 0.13 s | 4.77× |
+| code_and_formula | 0.57 s | 0.12 s | 4.68× |
+| newspaper-00 | 0.52 s | 0.30 s | 1.70× |
+| right_to_left_03 | 0.59 s | 0.23 s | 2.56× |
+| ocr_test (scan) | 0.73 s | 0.57 s | 1.29× |
+| multi_page | 0.99 s | 0.25 s | 3.91× |
+| normal_4pages | 1.15 s | 0.35 s | 3.25× |
+| nemotron_multipage (scan) | 2.05 s | 1.89 s | 1.08× |
+| 2305.03393v1 | 3.05 s | 1.50 s | 2.04× |
+| 2206.01062 | 4.59 s | 1.88 s | 2.44× |
+| 2203.01017v2 | 4.84 s | 3.43 s | 1.41× |
+| redp5110_sampled | 5.74 s | 2.10 s | 2.73× |
+| elsevier-00 | 5.58 s | 3.87 s | 1.44× |
+| skipped_2pages | 1.08 s | 0.72 s | 1.50× |
+
+One-page digital pages with pictures or formulas and the table-heavy
+papers gain most; scans gain least — their time is the page render and the
+OCR pre/post-processing, which stay on the CPU. The cuda build's own `cpu`
+provider measured within 2 % of the default build in the same rounds: a GPU
+build costs a CPU run nothing. (A first pass, with the two builds timed an
+hour apart, had shown that column 20–50 % slower — a laptop an hour warmer,
+not the build. Hence the interleaving.)
+
+**One-shot CLI runs** (`scripts/test/gpu_benchmark.sh`: each of the 36
+corpus PDFs as a process of its own, best of five): **CPU 69.9 s · CUDA
+132.0 s → 0.53×** (64.2 s · 126.1 s in a second run the same day). Starting
+the CUDA provider costs about 1.4 s a process — a one-page file takes 0.48 s
+on the CPU and 1.90 s on CUDA — and a scan pays 2–5 s more on top
+(`sample_with_rotation_mismatch` 2.87 s → 7.65 s). Nothing in the corpus
+amortizes that any more:
+
+| segment | CUDA speedup (best) |
+|---|---|
+| 9–39-page digital (arXiv papers, redp5110, elsevier) | 0.85–1.19× |
+| 4–5-page digital | 0.4–0.6× |
+| 1–2-page digital | 0.25–0.4× |
+| scanned / OCR-heavy | 0.3–0.6× |
+
+**Against Python docling, both on CUDA** (`performance.sh` under
+`DOCLING_DEVICE=cuda` / `DOCLING_RS_EP=cuda`, five runs, docling 2.159.2):
+`picture_classification` 6.4× faster warm and 5.5× end to end (12.5 s →
+2.3 s), `2305.03393v1` 5.1× and 4.4× (20.0 s → 4.6 s), at half the host
+memory (2.3–2.7 GB → 1.1–1.4 GB). On the same machine without a GPU the
+first is 9.8× warm and 18.1× end to end at an eighth of the memory. The GPU
+itself held 1.8–2.3 GiB at its peak.
+
+**Output under CUDA.** The snapshot run under `DOCLING_RS_EP=cuda`
+(`pdf_conformance.sh`, whose baselines are fp32 CPU renders) leaves 93 of
+101 snapshots byte-identical. Of the eight that move, one is a corpus PDF
+(`redp5110_sampled`, 3 lines); the rest are figure pages of the LaTeX
+papers, an HTML image, an old newspaper scan and a page of equations
+(2–27 lines) — the pages whose labels sit on the model's thresholds, where
+fp32 CUDA kernels, not bit-identical to fp32 CPU kernels, tip them. The
+benchmark's own output column had been comparing the GPU run with the
+*int8* CPU run, and so reported the quantization (11 of 36 files): it is
+taken against an fp32 CPU run now.
+
+Practical guidance: **a GPU build pays in a long-lived process and does not
+pay per file.** For one conversion per process stay on the CPU provider
+(`DOCLING_RS_EP=cpu` on a cuda build is the default build's speed); for
+batches and services use the warm `Pipeline` / `docling-serve`, which
+starts the provider once. (Timing methodology: the script reads the
+monotonic clock — wall-clock `date` proved able to step backwards under NTP
+mid-benchmark.)
+
+<details>
+<summary>Per-file one-shot results, December 2026 (seconds, best of 5; cold = run 1 incl. model/EP init)</summary>
+
+| file | cpu cold | cpu best | cuda cold | cuda best | speedup (best) |
+|---|---|---|---|---|---|
+| 2203.01017v2 | 6.56 | 5.92 | 7.14 | 6.98 | 0.85x |
+| 2206.01062 | 5.48 | 5.48 | 4.70 | 4.60 | 1.19x |
+| 2305.03393v1-pg9 | 1.13 | 1.08 | 2.74 | 2.68 | 0.40x |
+| 2305.03393v1 | 3.83 | 3.83 | 4.12 | 4.05 | 0.95x |
+| acroform_sample | 0.48 | 0.48 | 1.93 | 1.89 | 0.25x |
+| amt_handbook_sample | 0.76 | 0.76 | 2.18 | 2.12 | 0.36x |
+| base14_fonts | 0.48 | 0.48 | 1.94 | 1.93 | 0.25x |
+| base14_fonts_rot180 | 0.49 | 0.49 | 2.00 | 1.90 | 0.26x |
+| base14_fonts_rot270 | 0.48 | 0.48 | 1.91 | 1.90 | 0.25x |
+| base14_fonts_rot90 | 0.50 | 0.48 | 1.93 | 1.90 | 0.25x |
+| code_and_formula | 0.79 | 0.78 | 2.05 | 1.96 | 0.40x |
+| docling-rs-demotion-repro | 1.97 | 1.97 | 6.39 | 6.27 | 0.31x |
+| elsevier-00 | 6.40 | 6.39 | 7.41 | 7.28 | 0.88x |
+| multi_page | 1.37 | 1.37 | 2.30 | 2.18 | 0.63x |
+| newspaper-00 | 0.72 | 0.72 | 2.24 | 2.20 | 0.33x |
+| normal_4pages | 1.63 | 1.63 | 3.97 | 3.89 | 0.42x |
+| picture_classification | 0.79 | 0.79 | 2.04 | 1.99 | 0.40x |
+| redp5110_sampled | 6.63 | 6.63 | 5.94 | 5.83 | 1.14x |
+| right_to_left_01 | 0.51 | 0.50 | 1.94 | 1.93 | 0.26x |
+| right_to_left_02 | 0.54 | 0.53 | 2.03 | 1.96 | 0.27x |
+| right_to_left_03 | 0.98 | 0.98 | 2.76 | 2.76 | 0.36x |
+| skipped_1page | 1.42 | 1.41 | 3.35 | 3.33 | 0.42x |
+| skipped_2pages | 1.47 | 1.47 | 3.55 | 3.49 | 0.42x |
+| table_misidentified_as_form | 1.47 | 1.46 | 2.91 | 2.85 | 0.51x |
+| table_mislabeled_as_picture | 1.12 | 1.10 | 2.89 | 2.81 | 0.39x |
+| nemotron_multipage | 2.55 | 2.55 | 4.57 | 4.37 | 0.58x |
+| ocr_test | 1.07 | 1.07 | 3.17 | 3.11 | 0.34x |
+| ocr_test_raster | 0.96 | 0.96 | 3.14 | 3.14 | 0.31x |
+| ocr_test_raster_rot_180 | 1.18 | 1.15 | 3.78 | 3.71 | 0.31x |
+| ocr_test_raster_rot_270 | 1.34 | 1.34 | 3.95 | 3.75 | 0.36x |
+| ocr_test_raster_rot_90 | 1.36 | 1.36 | 3.86 | 3.74 | 0.36x |
+| ocr_test_rotated_180 | 1.08 | 1.07 | 3.09 | 3.09 | 0.35x |
+| ocr_test_rotated_270 | 1.11 | 1.10 | 3.29 | 3.24 | 0.34x |
+| ocr_test_rotated_90 | 1.14 | 1.11 | 3.24 | 3.24 | 0.34x |
+| sample_with_rotation_mismatch | 2.87 | 2.87 | 8.14 | 7.65 | 0.38x |
+| scanned_chart_table | 2.52 | 2.45 | 8.87 | 6.41 | 0.38x |
+
+</details>
+
+<details>
+<summary>The first measurement (#108) — a CPU path 3.5× slower than today's</summary>
+
+Kept for the record: every ratio below is against the CPU path of that
+time, and the 1913-page run has not been repeated since.
+
 `scripts/test/gpu_benchmark.sh` — every corpus PDF (+ the scanned set)
 under `cpu` and `cuda`, best of 3 cold CLI runs each, outputs
 byte-compared. Machine: **NVIDIA GeForce RTX 3080 Laptop (16 GB), driver
@@ -763,6 +895,8 @@ wall-clock `date` proved able to step backwards under NTP mid-benchmark.)
 | ocr_test_rotated_270 | 2.35 | 2.29 | 3.50 | 3.50 | 0.65x | identical |
 | ocr_test_rotated_90 | 2.37 | 2.35 | 5.46 | 3.48 | 0.68x | identical |
 | sample_with_rotation_mismatch | 4.54 | 4.54 | 4.74 | 3.92 | 1.16x | identical |
+
+</details>
 
 </details>
 
