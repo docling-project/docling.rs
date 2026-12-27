@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "docling"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "aes 0.9.2",
  "base64 0.22.1",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "docling-asr"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "docling-core",
  "docling-onnx",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "docling-cli"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "axum",
  "docling",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "docling-core"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "libc",
  "png",
@@ -1731,7 +1731,7 @@ dependencies = [
 
 [[package]]
 name = "docling-ffi"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "docling",
  "serde",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "docling-node"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "docling",
  "napi",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "docling-onnx"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "docling-core",
  "libloading 0.8.9",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "docling-pdf"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "ctutils",
  "docling-core",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "docling-rag"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "docling-serve"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "axum",
  "docling",
@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "docling-wasm"
-version = "2.126.5"
+version = "2.126.6"
 dependencies = [
  "console_error_panic_hook",
  "docling",
