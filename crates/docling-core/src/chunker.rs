@@ -1445,6 +1445,149 @@ fn humanize_label(label: &str) -> String {
     }
 }
 
+/// Maximum depth for recursively serializing nested `Node::Table` cells inside
+/// `Table::cell_blocks` (`0` = top-level table, `1` = first nested table).
+/// Deeper tables fall back to linear [`flat_table_text`] to prevent exponential
+/// blowup.
+const MAX_RICH_TABLE_DEPTH: usize = 1;
+
+/// Maximum expanded byte size for a nested table serialized at `table_depth > 0`.
+/// Exceeding this falls back to linear [`flat_table_text`].
+const MAX_NESTED_TABLE_BYTES: usize = 64 * 1024;
+
+/// Maximum recursion depth for non-table wrapper/group nodes in
+/// [`block_chunk_text`].
+const MAX_BLOCK_CHUNK_DEPTH: usize = 64;
+
+/// Maximum nodes visited by [`flat_table_text`]'s fallback walk over
+/// `Table::cell_blocks` when `rows` has no text.
+const MAX_FLAT_TABLE_VISITS: usize = 4096;
+
+/// Non-recursive, linear fallback serialization for deeply nested or oversized
+/// nested tables: joins unique anchor cells' flattened text with `". "`.
+fn flat_table_text(t: &Table) -> String {
+    let anchors = t.span_anchors();
+    let mut parts: Vec<String> = Vec::new();
+    for (ri, row) in t.rows.iter().enumerate() {
+        for (ci, cell) in row.iter().enumerate() {
+            if anchors
+                .get(ri)
+                .and_then(|r| r.get(ci))
+                .is_some_and(|&(ar, ac)| (ar, ac) != (ri, ci))
+            {
+                continue;
+            }
+            let cleaned = unescape_text(cell).replace("<!-- image -->", "");
+            let trimmed = cleaned.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(cell_blocks) = t.cell_blocks.as_ref() {
+            let mut stack: Vec<&Node> = Vec::new();
+            for row in cell_blocks.iter().rev() {
+                for cell in row.iter().rev() {
+                    for node in cell.iter().rev() {
+                        stack.push(node);
+                    }
+                }
+            }
+            let mut visits = 0usize;
+            while let Some(node) = stack.pop() {
+                visits += 1;
+                if visits > MAX_FLAT_TABLE_VISITS {
+                    break;
+                }
+                match node {
+                    Node::Table(inner) => {
+                        let inner_anchors = inner.span_anchors();
+                        let mut any_row_text = false;
+                        for (ri, row) in inner.rows.iter().enumerate() {
+                            for (ci, cell) in row.iter().enumerate() {
+                                if inner_anchors
+                                    .get(ri)
+                                    .and_then(|r| r.get(ci))
+                                    .is_some_and(|&(ar, ac)| (ar, ac) != (ri, ci))
+                                {
+                                    continue;
+                                }
+                                let cleaned = unescape_text(cell).replace("<!-- image -->", "");
+                                let trimmed = cleaned.trim();
+                                if !trimmed.is_empty() {
+                                    parts.push(trimmed.to_string());
+                                    any_row_text = true;
+                                }
+                            }
+                        }
+                        if !any_row_text {
+                            if let Some(cb) = inner.cell_blocks.as_ref() {
+                                for row in cb.iter().rev() {
+                                    for cell in row.iter().rev() {
+                                        for n in cell.iter().rev() {
+                                            stack.push(n);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Node::Paragraph { text }
+                    | Node::ListText { text, .. }
+                    | Node::Heading { text, .. }
+                    | Node::TextDump(text)
+                    | Node::Code { text, .. }
+                    | Node::ListItem { text, .. }
+                    | Node::CheckboxItem { text, .. } => {
+                        let cleaned = unescape_text(text);
+                        let trimmed = cleaned.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_string());
+                        }
+                    }
+                    Node::LabeledText { text, .. } => {
+                        let cleaned = unescape_text(text);
+                        let trimmed = cleaned.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_string());
+                        }
+                    }
+                    Node::InlineGroup { md_text, .. } => {
+                        let cleaned = unescape_text(md_text);
+                        let trimmed = cleaned.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_string());
+                        }
+                    }
+                    Node::Picture { caption, .. } | Node::Chart { caption, .. } => {
+                        if let Some(cap) = caption.as_deref() {
+                            let cleaned = unescape_text(cap);
+                            let trimmed = cleaned.trim();
+                            if !trimmed.is_empty() {
+                                parts.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                    Node::Located { inner, .. }
+                    | Node::Prov { inner, .. }
+                    | Node::Track { inner, .. }
+                    | Node::ScriptText { inner, .. }
+                    | Node::Commented { inner, .. } => stack.push(inner),
+                    Node::Group { layer: Some(_), .. } => {}
+                    Node::Group { children, .. } | Node::TrackItem { children, .. } => {
+                        for child in children.iter().rev() {
+                            stack.push(child);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    parts.join(". ")
+}
+
 /// docling's `TripletTableSerializer` over `export_to_dataframe` semantics: the
 /// leading rows carrying column-header cells become the dataframe's column
 /// names (multiple header rows join per column with `.`; no header rows at all
@@ -1452,14 +1595,29 @@ fn humanize_label(label: &str) -> String {
 /// is then rendered as `row, column = value` sentences (with the header-only /
 /// single-column special cases and the plain-text flatten fallback).
 fn triplet_table_text(t: &Table) -> String {
+    triplet_table_text_inner(t, 0)
+}
+
+fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
     let anchors = t.span_anchors();
+    let mut rich_cache: HashMap<(usize, usize), String> = HashMap::new();
     let rows: Vec<Vec<String>> = t
         .rows
         .iter()
         .enumerate()
         .map(|(ri, r)| {
             (0..r.len())
-                .map(|ci| cell_chunk_text(t, &anchors, ri, ci, TableFormat::Triplet))
+                .map(|ci| {
+                    cell_chunk_text_cached(
+                        t,
+                        &anchors,
+                        ri,
+                        ci,
+                        TableFormat::Triplet,
+                        table_depth,
+                        &mut rich_cache,
+                    )
+                })
                 .collect()
         })
         .collect();
@@ -1529,22 +1687,43 @@ fn triplet_table_text(t: &Table) -> String {
         if n_data == 1 {
             col_name
         } else {
-            (1..n_data)
-                .map(|r| format!("{col_name} = {}", data(r, 0).trim()))
-                .collect::<Vec<_>>()
-                .join(". ")
+            let mut parts = Vec::with_capacity(n_data - 1);
+            let mut total_bytes = 0usize;
+            for r in 1..n_data {
+                let val = data(r, 0).trim();
+                if table_depth > 0 {
+                    total_bytes = total_bytes
+                        .saturating_add(col_name.len())
+                        .saturating_add(val.len())
+                        .saturating_add(5);
+                    if total_bytes > MAX_NESTED_TABLE_BYTES {
+                        return flat_table_text(t);
+                    }
+                }
+                parts.push(format!("{col_name} = {val}"));
+            }
+            parts.join(". ")
         }
     } else {
         // Triplets over the dataframe with the column names copied as row 0.
         let mut parts = Vec::new();
+        let mut total_bytes = 0usize;
         for r in 0..n_data {
+            let r0 = data(r, 0).trim();
             for (c, col_name) in columns.iter().enumerate().skip(1) {
-                parts.push(format!(
-                    "{}, {} = {}",
-                    data(r, 0).trim(),
-                    col_name.trim(),
-                    data(r, c).trim()
-                ));
+                let col = col_name.trim();
+                let val = data(r, c).trim();
+                if table_depth > 0 {
+                    total_bytes = total_bytes
+                        .saturating_add(r0.len())
+                        .saturating_add(col.len())
+                        .saturating_add(val.len())
+                        .saturating_add(7);
+                    if total_bytes > MAX_NESTED_TABLE_BYTES {
+                        return flat_table_text(t);
+                    }
+                }
+                parts.push(format!("{r0}, {col} = {val}"));
             }
         }
         parts.join(". ")
@@ -1571,20 +1750,44 @@ fn triplet_table_text(t: &Table) -> String {
 /// prints its blocks, a nested table as a Markdown table of its own, which
 /// the grid then folds onto one line.
 fn markdown_table_text(t: &Table) -> String {
+    markdown_table_text_inner(t, 0)
+}
+
+fn markdown_table_text_inner(t: &Table, table_depth: usize) -> String {
     let anchors = t.span_anchors();
+    let mut rich_cache: HashMap<(usize, usize), String> = HashMap::new();
     let mut grid = t.clone();
     grid.cell_blocks = None;
     for (ri, row) in grid.rows.iter_mut().enumerate() {
         for (ci, cell) in row.iter_mut().enumerate() {
             // The Markdown-fallback marks (#1205) go before the widths are
             // measured — the chunk text drops them.
-            *cell = crate::fallback::strip_owned(cell_chunk_text(
+            *cell = crate::fallback::strip_owned(cell_chunk_text_cached(
                 t,
                 &anchors,
                 ri,
                 ci,
                 TableFormat::Markdown,
+                table_depth,
+                &mut rich_cache,
             ));
+        }
+    }
+    if table_depth > 0 {
+        let num_cols = grid.rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut row_width = 4usize;
+        for c in 0..num_cols {
+            let col_max = grid
+                .rows
+                .iter()
+                .map(|r| r.get(c).map_or(0, String::len))
+                .max()
+                .unwrap_or(0);
+            row_width = row_width.saturating_add(col_max).saturating_add(3);
+        }
+        let est_bytes = row_width.saturating_mul(grid.rows.len().saturating_add(2));
+        if est_bytes > MAX_NESTED_TABLE_BYTES {
+            return flat_table_text(t);
         }
     }
     crate::markdown::render_table(&grid, false)
@@ -2107,18 +2310,17 @@ fn split_plain_by_runs(segment: &str, runs: &[crate::InlineRun]) -> Option<Vec<S
     None
 }
 
-/// A table cell's text for the triplet serializer. A *rich* cell (one carrying
-/// block content) is re-serialized the way docling's chunking serializer sees
-/// it: paragraphs joined with blank lines, a nested table as its own triplet
-/// sentences, pictures as an empty placeholder. Plain cells use the flat text
-/// with the markdown image placeholder stripped (the chunking serializer's
-/// `image_placeholder` is empty).
-fn cell_chunk_text(
+/// A table cell's text for the triplet/markdown serializer, memoizing rich
+/// cell anchors in `rich_cache` so a spanned rich cell is rendered at most
+/// once per unique `(anchor_row, anchor_col)`.
+fn cell_chunk_text_cached(
     t: &Table,
     anchors: &[Vec<(usize, usize)>],
     r: usize,
     c: usize,
     tables: TableFormat,
+    table_depth: usize,
+    rich_cache: &mut HashMap<(usize, usize), String>,
 ) -> String {
     // A rich cell's blocks live on its anchor; every position it covers
     // reads them (docling-core#857, #777).
@@ -2134,25 +2336,12 @@ fn cell_chunk_text(
         .and_then(|row| row.get(ac))
         .filter(|b| !b.is_empty())
     {
-        let mut parts: Vec<String> = Vec::new();
-        let mut i = 0;
-        while i < blocks.len() {
-            // A run of list items is one list, serialized as one part.
-            let run = blocks[i..]
-                .iter()
-                .take_while(|n| matches!(n, Node::ListItem { .. }))
-                .count();
-            let part = if run > 0 {
-                render_list(&blocks[i..i + run])
-            } else {
-                block_chunk_text(&blocks[i], tables)
-            };
-            i += run.max(1);
-            if !part.is_empty() {
-                parts.push(part);
-            }
+        if let Some(cached) = rich_cache.get(&(ar, ac)) {
+            return cached.clone();
         }
-        return parts.join("\n\n");
+        let rendered = cell_blocks_chunk_text(blocks, tables, table_depth);
+        rich_cache.insert((ar, ac), rendered.clone());
+        return rendered;
     }
     let flat = t
         .rows
@@ -2166,8 +2355,38 @@ fn cell_chunk_text(
         .to_string()
 }
 
+fn cell_blocks_chunk_text(blocks: &[Node], tables: TableFormat, table_depth: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        // A run of list items is one list, serialized as one part.
+        let run = blocks[i..]
+            .iter()
+            .take_while(|n| matches!(n, Node::ListItem { .. }))
+            .count();
+        let part = if run > 0 {
+            render_list(&blocks[i..i + run])
+        } else {
+            block_chunk_text(&blocks[i], tables, table_depth, 0)
+        };
+        i += run.max(1);
+        if !part.is_empty() {
+            parts.push(part);
+        }
+    }
+    parts.join("\n\n")
+}
+
 /// One block of a rich cell, serialized for chunking.
-fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
+fn block_chunk_text(
+    node: &Node,
+    tables: TableFormat,
+    table_depth: usize,
+    node_depth: usize,
+) -> String {
+    if node_depth > MAX_BLOCK_CHUNK_DEPTH {
+        return String::new();
+    }
     match node {
         Node::Paragraph { text } | Node::ListText { text, .. } => unescape_text(text),
         Node::LabeledText {
@@ -2175,16 +2394,27 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
             level: Some(_),
             ..
         } => unescape_text(text),
-        Node::LabeledText { .. } => block_chunk_text(&node.labeled_as_paragraph(), tables),
+        Node::LabeledText { .. } => block_chunk_text(
+            &node.labeled_as_paragraph(),
+            tables,
+            table_depth,
+            node_depth + 1,
+        ),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
         Node::Code { language, text, .. } => crate::markdown::code_fence(
             &crate::markdown::fence_language(language.as_deref()),
             &unescape_text(text),
         ),
-        Node::Table(inner) => match tables {
-            TableFormat::Triplet => triplet_table_text(inner),
-            TableFormat::Markdown => markdown_table_text(inner),
-        },
+        Node::Table(inner) => {
+            if table_depth >= MAX_RICH_TABLE_DEPTH {
+                flat_table_text(inner)
+            } else {
+                match tables {
+                    TableFormat::Triplet => triplet_table_text_inner(inner, table_depth + 1),
+                    TableFormat::Markdown => markdown_table_text_inner(inner, table_depth + 1),
+                }
+            }
+        }
         Node::Picture { caption, .. } => caption
             .as_deref()
             .filter(|c| !c.is_empty())
@@ -2233,11 +2463,13 @@ fn block_chunk_text(node: &Node, tables: TableFormat) -> String {
         | Node::Prov { inner, .. }
         | Node::Track { inner, .. }
         | Node::ScriptText { inner, .. }
-        | Node::Commented { inner, .. } => block_chunk_text(inner, tables),
+        | Node::Commented { inner, .. } => {
+            block_chunk_text(inner, tables, table_depth, node_depth + 1)
+        }
         Node::Group { layer: Some(_), .. } => String::new(),
         Node::Group { children, .. } | Node::TrackItem { children, .. } => children
             .iter()
-            .map(|n| block_chunk_text(n, tables))
+            .map(|n| block_chunk_text(n, tables, table_depth, node_depth + 1))
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
@@ -2604,7 +2836,20 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
         if m.window.is_empty() {
             // The headings' overhead around the joined text is shared by every
             // candidate of this window (it may be negative).
-            m.overhead = self.count_chunk_tokens(&chunk) as i64 - tokens as i64;
+            let overhead = if chunk.headings.as_ref().is_none_or(Vec::is_empty) {
+                0
+            } else if let Some((_, cached)) = m
+                .last_overhead
+                .as_ref()
+                .filter(|(h, _)| *h == chunk.headings)
+            {
+                *cached
+            } else {
+                let ov = self.count_chunk_tokens(&chunk) as i64 - tokens as i64;
+                m.last_overhead = Some((chunk.headings.clone(), ov));
+                ov
+            };
+            m.overhead = overhead;
             m.running = tokens as i64;
             m.window.push((chunk, tokens));
             return Ok(());
@@ -2701,6 +2946,7 @@ struct PeerMerger {
     running: i64,
     overhead: i64,
     delim: Option<i64>,
+    last_overhead: Option<(Option<Vec<String>>, i64)>,
 }
 
 /// Stream split text segments back into [`DocChunk`]s one at a time, moving
@@ -3182,7 +3428,9 @@ fn split_after_preceder(text: &str, preceder: &str) -> Option<(String, Vec<Strin
 #[cfg(feature = "chunking")]
 mod hf {
     use super::ChunkTokenizer;
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::SystemTime;
 
@@ -3223,7 +3471,15 @@ mod hf {
         /// Shared with every other `HuggingFaceTokenizer` loaded from the
         /// same file — see [`load_cached`].
         tok: Arc<tokenizers::Tokenizer>,
+        id: u64,
+        splits_on_newline: bool,
         max_tokens: usize,
+    }
+
+    struct CachedTokenizer {
+        tok: Arc<tokenizers::Tokenizer>,
+        id: u64,
+        splits_on_newline: bool,
     }
 
     /// How many distinct `tokenizer.json` files [`load_cached`] keeps
@@ -3237,7 +3493,80 @@ mod hf {
     /// served stale.
     type CacheKey = (PathBuf, u64, Option<SystemTime>);
 
-    type TokenizerCache = Mutex<Vec<(CacheKey, Arc<tokenizers::Tokenizer>)>>;
+    type TokenizerCache = Mutex<Vec<(CacheKey, CachedTokenizer)>>;
+
+    const LINE_CACHE_SLOTS: usize = 256;
+    const LINE_CACHE_MAX_BYTES: usize = 4096;
+    const MAX_HEAD_LINES: usize = 8;
+    const MAX_TAIL_NEWLINES: usize = 8;
+
+    struct LineCacheEntry {
+        tok_id: u64,
+        hash: u64,
+        text: String,
+        count: usize,
+    }
+
+    thread_local! {
+        static LINE_CACHE: RefCell<Vec<Option<LineCacheEntry>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn fnv1a_tok_line(tok_id: u64, bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in tok_id.to_le_bytes().iter().chain(bytes.iter()) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+
+    fn normalizer_preserves_newline_boundary(n: &tokenizers::NormalizerWrapper) -> bool {
+        use tokenizers::NormalizerWrapper;
+        match n {
+            NormalizerWrapper::BertNormalizer(_)
+            | NormalizerWrapper::StripAccents(_)
+            | NormalizerWrapper::NFC(_)
+            | NormalizerWrapper::NFD(_)
+            | NormalizerWrapper::NFKC(_)
+            | NormalizerWrapper::NFKD(_)
+            | NormalizerWrapper::Lowercase(_) => true,
+            NormalizerWrapper::Sequence(seq) => seq
+                .get_normalizers()
+                .iter()
+                .all(normalizer_preserves_newline_boundary),
+            _ => false,
+        }
+    }
+
+    /// True when encoding `a + "\n" + b` produces the exact same token count
+    /// as `count(a) + count(b)` (no cross-newline merging, stripping, or
+    /// whitespace-bearing added tokens).
+    fn is_newline_independent(tok: &tokenizers::Tokenizer) -> bool {
+        use tokenizers::PreTokenizerWrapper;
+        let pre_ok = matches!(
+            tok.get_pre_tokenizer(),
+            Some(
+                PreTokenizerWrapper::BertPreTokenizer(_)
+                    | PreTokenizerWrapper::Whitespace(_)
+                    | PreTokenizerWrapper::WhitespaceSplit(_)
+            )
+        );
+        if !pre_ok {
+            return false;
+        }
+        let norm_ok = tok
+            .get_normalizer()
+            .is_none_or(normalizer_preserves_newline_boundary);
+        if !norm_ok {
+            return false;
+        }
+        tok.get_added_tokens_decoder().values().all(|at| {
+            !at.content.is_empty()
+                && !at.lstrip
+                && !at.rstrip
+                && !at.content.chars().any(char::is_whitespace)
+        })
+    }
 
     /// Parse `path` once per process (#1355). The bindings' `chunk()` builds
     /// a fresh [`HuggingFaceTokenizer`] for every document — the Python and
@@ -3250,8 +3579,9 @@ mod hf {
     /// The cached tokenizer is already configured for counting (no
     /// truncation, no padding), which is all a `HuggingFaceTokenizer` uses
     /// it for, so sharing it is safe.
-    fn load_cached(path: &Path) -> Result<Arc<tokenizers::Tokenizer>, String> {
+    fn load_cached(path: &Path) -> Result<CachedTokenizer, String> {
         static CACHE: OnceLock<TokenizerCache> = OnceLock::new();
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let key: Option<CacheKey> = std::fs::metadata(path).ok().map(|m| {
             let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             (canon, m.len(), m.modified().ok())
@@ -3259,8 +3589,12 @@ mod hf {
         let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
         if let Some(key) = &key {
             let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, tok)) = entries.iter().find(|(k, _)| k == key) {
-                return Ok(Arc::clone(tok));
+            if let Some((_, entry)) = entries.iter().find(|(k, _)| k == key) {
+                return Ok(CachedTokenizer {
+                    tok: Arc::clone(&entry.tok),
+                    id: entry.id,
+                    splits_on_newline: entry.splits_on_newline,
+                });
             }
         }
         // Parse outside the lock: a slow load must not block chunkers
@@ -3273,6 +3607,8 @@ mod hf {
         // short string count as the padded length).
         let _ = tok.with_truncation(None);
         tok.with_padding(None);
+        let splits_on_newline = is_newline_independent(&tok);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let tok = Arc::new(tok);
         if let Some(key) = key {
             let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -3281,9 +3617,20 @@ mod hf {
             if entries.len() >= TOKENIZER_CACHE_CAP {
                 entries.remove(0);
             }
-            entries.push((key, Arc::clone(&tok)));
+            entries.push((
+                key,
+                CachedTokenizer {
+                    tok: Arc::clone(&tok),
+                    id,
+                    splits_on_newline,
+                },
+            ));
         }
-        Ok(tok)
+        Ok(CachedTokenizer {
+            tok,
+            id,
+            splits_on_newline,
+        })
     }
 
     impl HuggingFaceTokenizer {
@@ -3303,8 +3650,13 @@ mod hf {
             path: impl AsRef<std::path::Path>,
             max_tokens: usize,
         ) -> Result<Self, String> {
-            let tok = load_cached(path.as_ref())?;
-            Ok(Self { tok, max_tokens })
+            let cached = load_cached(path.as_ref())?;
+            Ok(Self {
+                tok: cached.tok,
+                id: cached.id,
+                splits_on_newline: cached.splits_on_newline,
+                max_tokens,
+            })
         }
 
         /// Load a `tokenizer.json` with docling's auto-detected budget:
@@ -3327,14 +3679,85 @@ mod hf {
                 .get_post_processor()
                 .map_or(0, |p| p.added_tokens(false))
         }
-    }
 
-    impl ChunkTokenizer for HuggingFaceTokenizer {
-        fn count_tokens(&self, text: &str) -> usize {
+        fn encode_len(&self, text: &str) -> usize {
             self.tok
                 .encode(text, false)
                 .map(|e| e.get_tokens().len())
                 .unwrap_or(0)
+        }
+
+        fn count_line_cached(&self, line: &str) -> usize {
+            if line.is_empty() {
+                return 0;
+            }
+            if line.len() > LINE_CACHE_MAX_BYTES {
+                return self.encode_len(line);
+            }
+            let hash = fnv1a_tok_line(self.id, line.as_bytes());
+            let idx = (hash as usize) & (LINE_CACHE_SLOTS - 1);
+            let hit = LINE_CACHE.with(|cell| {
+                let slots = cell.borrow();
+                slots
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .filter(|e| e.tok_id == self.id && e.hash == hash && e.text == line)
+                    .map(|e| e.count)
+            });
+            if let Some(count) = hit {
+                return count;
+            }
+            let count = self.encode_len(line);
+            LINE_CACHE.with(|cell| {
+                let mut slots = cell.borrow_mut();
+                if slots.is_empty() {
+                    slots.resize_with(LINE_CACHE_SLOTS, || None);
+                }
+                if let Some(slot) = slots.get_mut(idx) {
+                    *slot = Some(LineCacheEntry {
+                        tok_id: self.id,
+                        hash,
+                        text: line.to_string(),
+                        count,
+                    });
+                }
+            });
+            count
+        }
+    }
+
+    impl ChunkTokenizer for HuggingFaceTokenizer {
+        fn count_tokens(&self, text: &str) -> usize {
+            if text.is_empty() {
+                return 0;
+            }
+            if !self.splits_on_newline || !text.contains('\n') {
+                return self.count_line_cached(text);
+            }
+            let mut total = 0usize;
+            let mut rest = text;
+            let mut peeled = 0usize;
+            while let Some((line, after)) = rest.split_once('\n') {
+                if !line.is_empty() {
+                    total += self.count_line_cached(line);
+                }
+                rest = after;
+                peeled += 1;
+                if peeled >= MAX_HEAD_LINES
+                    && rest
+                        .bytes()
+                        .filter(|&b| b == b'\n')
+                        .take(MAX_TAIL_NEWLINES + 1)
+                        .count()
+                        > MAX_TAIL_NEWLINES
+                {
+                    return total + self.encode_len(rest);
+                }
+            }
+            if !rest.is_empty() {
+                total += self.count_line_cached(rest);
+            }
+            total
         }
         fn max_tokens(&self) -> usize {
             self.max_tokens
@@ -3408,6 +3831,77 @@ mod hf {
             let c = HuggingFaceTokenizer::from_file_auto(&path).unwrap();
             assert!(!Arc::ptr_eq(&a.tok, &c.tok), "stale tokenizer served");
             assert_eq!(c.max_tokens(), 256);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn line_cache_matches_raw_encode_on_tricky_inputs() {
+            let tok_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/chunks/tokenizer.json");
+            let tok = HuggingFaceTokenizer::from_file_auto(&tok_path).expect("load tokenizer.json");
+            assert!(tok.splits_on_newline, "MiniLM should split on newlines");
+
+            let long_heading = format!("Title {}", "äöüß".repeat(40));
+            let many_lines = (0..35)
+                .map(|i| format!("line {i} hello world"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let samples = [
+                "",
+                "\n",
+                "\n\n",
+                "hello world",
+                "hello\nworld",
+                "\nleading newline",
+                "trailing newline\n",
+                "a\n\nb\n\n\nc",
+                "Hello [CLS] [SEP] test\nbody line",
+                "CJK 你好世界\naccented café naïve",
+                long_heading.as_str(),
+                many_lines.as_str(),
+            ];
+            let multi_with_heading = format!("{long_heading}\nhello");
+            let multi_with_many = format!("{long_heading}\n{many_lines}");
+            for text in samples
+                .into_iter()
+                .chain([multi_with_heading.as_str(), multi_with_many.as_str()])
+            {
+                let expected = tok.encode_len(text);
+                // Check both cold miss and warm hit.
+                assert_eq!(tok.count_tokens(text), expected, "cold mismatch: {text:?}");
+                assert_eq!(tok.count_tokens(text), expected, "warm mismatch: {text:?}");
+            }
+        }
+
+        #[test]
+        fn non_newline_independent_tokenizers_bypass_line_split() {
+            let dir =
+                std::env::temp_dir().join(format!("docling-tok-non-nl-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let byte_level = r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],
+                "normalizer":null,"pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":true},
+                "post_processor":null,"decoder":null,
+                "model":{"type":"BPE","vocab":{"a":0,"\u010a":1,"b":2},"merges":[]}}"#;
+            let bl_path = dir.join("bytelevel.json");
+            std::fs::write(&bl_path, byte_level).unwrap();
+            let bl_tok = HuggingFaceTokenizer::from_file(&bl_path, 256).unwrap();
+            assert!(!bl_tok.splits_on_newline);
+            assert_eq!(bl_tok.count_tokens("a\nb"), bl_tok.encode_len("a\nb"));
+
+            let lstrip_added = r#"{"version":"1.0","truncation":null,"padding":null,
+                "added_tokens":[{"id":4,"content":"<sep>","single_word":false,"lstrip":true,"rstrip":false,"normalized":false,"special":true}],
+                "normalizer":null,"pre_tokenizer":{"type":"Whitespace"},"post_processor":null,
+                "decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"a":1,"b":2},"unk_token":"[UNK]"}}"#;
+            let ls_path = dir.join("lstrip.json");
+            std::fs::write(&ls_path, lstrip_added).unwrap();
+            let ls_tok = HuggingFaceTokenizer::from_file(&ls_path, 256).unwrap();
+            assert!(!ls_tok.splits_on_newline);
+            assert_eq!(
+                ls_tok.count_tokens("a\n<sep>\nb"),
+                ls_tok.encode_len("a\n<sep>\nb")
+            );
+
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -5406,5 +5900,225 @@ mod tests {
             seen < 3
         });
         assert_eq!(seen, 3);
+    }
+
+    #[test]
+    fn deeply_nested_tables_stay_bounded() {
+        let mut inner = Table {
+            rows: vec![
+                vec!["H0".into(), "H1".into(), "H2".into(), "H3".into()],
+                vec!["deep_leaf".into(), "v1".into(), "v2".into(), "v3".into()],
+            ],
+            ..Default::default()
+        };
+        for level in 0..9 {
+            let mut blocks = vec![vec![Vec::new(); 4]; 2];
+            blocks[1][0] = vec![Node::Table(inner)];
+            inner = Table {
+                rows: vec![
+                    vec!["A".into(), "B".into(), "C".into(), "D".into()],
+                    vec![format!("lvl{level}"), "x".into(), "y".into(), "z".into()],
+                ],
+                cell_blocks: Some(blocks),
+                ..Default::default()
+            };
+        }
+
+        let triplet = triplet_table_text(&inner);
+        assert!(
+            triplet.len() < 64 * 1024,
+            "triplet expanded unexpectedly: {} bytes",
+            triplet.len()
+        );
+        assert!(triplet.contains("lvl6"), "expected lvl6 in {triplet:?}");
+
+        let md = markdown_table_text(&inner);
+        assert!(
+            md.len() < 64 * 1024,
+            "markdown expanded unexpectedly: {} bytes",
+            md.len()
+        );
+        assert!(md.contains("lvl6"), "expected lvl6 in {md:?}");
+
+        // Depth-1 nested table still serializes its inner structure normally.
+        let leaf = Table {
+            rows: vec![
+                vec!["K".into(), "V".into()],
+                vec!["r1".into(), "leaf_val".into()],
+            ],
+            structure: Some(crate::document::TableStructure {
+                col_header: vec![vec![true, true], vec![false, false]],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut blocks = vec![vec![Vec::new(); 2]; 2];
+        blocks[1][1] = vec![Node::Table(leaf)];
+        let one_deep = Table {
+            rows: vec![
+                vec!["Outer".into(), "Inner".into()],
+                vec!["row".into(), "ignored".into()],
+            ],
+            structure: Some(crate::document::TableStructure {
+                col_header: vec![vec![true, true], vec![false, false]],
+                ..Default::default()
+            }),
+            cell_blocks: Some(blocks),
+            ..Default::default()
+        };
+        assert!(triplet_table_text(&one_deep).contains("r1, V = leaf_val"));
+        let one_deep_md = markdown_table_text(&one_deep);
+        assert!(
+            one_deep_md.contains("&#124; r1  &#124; leaf_val &#124;"),
+            "unexpected one-deep markdown: {one_deep_md:?}"
+        );
+    }
+
+    #[test]
+    fn wide_nested_table_and_spanned_rich_cell_stay_bounded() {
+        let wide_inner = Table {
+            rows: vec![
+                (0..100).map(|c| format!("col{c}")).collect(),
+                (0..100).map(|c| format!("val{c}_payload")).collect(),
+            ],
+            ..Default::default()
+        };
+        let mut blocks = vec![vec![Vec::new(); 100]; 2];
+        blocks[1][0] = vec![Node::Table(wide_inner)];
+        let wide_outer = Table {
+            rows: vec![
+                (0..100).map(|c| format!("h{c}")).collect(),
+                (0..100).map(|c| format!("v{c}")).collect(),
+            ],
+            cell_blocks: Some(blocks),
+            ..Default::default()
+        };
+        let triplet_nested = triplet_table_text_inner(&wide_outer, 1);
+        assert!(
+            triplet_nested.len() < MAX_NESTED_TABLE_BYTES,
+            "nested triplet bypassed byte cap: {}",
+            triplet_nested.len()
+        );
+        let md_nested = markdown_table_text_inner(&wide_outer, 1);
+        assert!(
+            md_nested.len() < MAX_NESTED_TABLE_BYTES,
+            "nested markdown bypassed byte cap: {}",
+            md_nested.len()
+        );
+
+        // A 20x20 spanning rich cell should render its anchor once and stay identical.
+        let mut span_rows = vec![vec![String::new(); 20]; 20];
+        span_rows[0][0] = "anchor".into();
+        let mut span_blocks = vec![vec![Vec::new(); 20]; 20];
+        span_blocks[0][0] = vec![Node::Paragraph {
+            text: "Rich span text".into(),
+        }];
+        let mut col_cont = vec![vec![true; 20]; 20];
+        let mut row_cont = vec![vec![true; 20]; 20];
+        for row in &mut col_cont {
+            row[0] = false;
+        }
+        row_cont[0].fill(false);
+        let spanned = Table {
+            rows: span_rows,
+            structure: Some(crate::document::TableStructure {
+                col_header: vec![vec![false; 20]; 20],
+                row_header: vec![vec![false; 20]; 20],
+                col_continuation: col_cont,
+                row_continuation: row_cont,
+                ..Default::default()
+            }),
+            cell_blocks: Some(span_blocks),
+            ..Default::default()
+        };
+        let t_out = triplet_table_text(&spanned);
+        assert!(t_out.contains("Rich span text"));
+    }
+
+    #[test]
+    fn peer_merger_caches_heading_overhead_and_matches_quadratic() {
+        use std::cell::Cell;
+
+        struct CountingTok<'a> {
+            max: usize,
+            calls: &'a Cell<usize>,
+            heading_calls: &'a Cell<usize>,
+            needle: &'a str,
+        }
+        impl ChunkTokenizer for CountingTok<'_> {
+            fn count_tokens(&self, text: &str) -> usize {
+                self.calls.set(self.calls.get() + 1);
+                if text.contains(self.needle) {
+                    self.heading_calls.set(self.heading_calls.get() + 1);
+                }
+                text.split_whitespace().count()
+            }
+            fn max_tokens(&self) -> usize {
+                self.max
+            }
+        }
+
+        // Parity check against quadratic_merge on non-additive QuadCharTok.
+        let h_quad = HybridChunker::new(QuadCharTok(20));
+        let chunks = random_chunks(42, 120);
+        assert_eq!(
+            linear_merge(&h_quad, chunks.clone()),
+            quadratic_merge(&h_quad, chunks)
+        );
+
+        // 200 single-token chunks sharing a long heading: empty-window overhead
+        // should be computed once (overflow checks still count the heading).
+        let calls = Cell::new(0);
+        let heading_calls = Cell::new(0);
+        let needle = "LONG_HEADING_SENTINEL";
+        let heading = format!(
+            "{needle} {}",
+            (0..19)
+                .map(|i| format!("h{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let max_tokens = heading.split_whitespace().count() + 1;
+        let h = HybridChunker::new(CountingTok {
+            max: max_tokens,
+            calls: &calls,
+            heading_calls: &heading_calls,
+            needle,
+        });
+        let single_chunks: Vec<DocChunk> = (0..200)
+            .map(|i| DocChunk {
+                text: format!("w{i}"),
+                headings: Some(vec![heading.clone()]),
+                doc_items: Vec::new(),
+            })
+            .collect();
+        let _ = linear_merge(&h, single_chunks);
+        // Without caching overhead: ~400 heading calls (200 empty-window + 199 overflow).
+        // With caching overhead: 200 heading calls (1 empty-window + 199 overflow).
+        assert!(
+            heading_calls.get() <= 205,
+            "expected cached heading overhead, got {} heading calls",
+            heading_calls.get()
+        );
+
+        // Chunks without headings should never trigger an empty-window overhead count.
+        let no_h_calls = Cell::new(0);
+        let no_h_dummy = Cell::new(0);
+        let h_none = HybridChunker::new(CountingTok {
+            max: 1,
+            calls: &no_h_calls,
+            heading_calls: &no_h_dummy,
+            needle: "never",
+        });
+        let plain_chunks: Vec<DocChunk> = (0..10)
+            .map(|i| DocChunk {
+                text: format!("a{i}b"),
+                headings: None,
+                doc_items: Vec::new(),
+            })
+            .collect();
+        let _ = linear_merge(&h_none, plain_chunks);
+        // 10 token counts + 3 delim probes + 9 overflow checks = 22 (would be 32 without skip).
+        assert_eq!(no_h_calls.get(), 22);
     }
 }
