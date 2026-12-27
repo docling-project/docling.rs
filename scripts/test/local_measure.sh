@@ -41,9 +41,9 @@
 #                reports: the baselines are the CPU's (INT8 layout, CPU
 #                kernels), so drift here is the provider's, not a regression
 #
-# Needs: the models and the docling-parse shim
-# (scripts/install/download_dependencies.sh --with-docling-parse), GNU time,
-# `uv` for the Python side; for cuda, an NVIDIA driver with CUDA 12/13 + cuDNN
+# Needs: the models and, for conformance, the docling-parse shim — both
+# fetched when missing (scripts/install/download_dependencies.sh
+# --with-docling-parse) — GNU time, `uv` for the Python side; for cuda, an NVIDIA driver with CUDA 12/13 + cuDNN
 # (docs/MODELS.md "GPU execution providers"). Switching between the two
 # builds relinks the binary (a minute or two), nothing more.
 #
@@ -191,18 +191,34 @@ PY
   } | tee "$REPORT"
 }
 
-# Models and the shim, or the PDF scripts would each stop on their own.
+# The models, which everything needs, and the docling-parse shim, which the
+# conformance half needs (its baselines are that renderer's). What is missing
+# is fetched — the download script skips what is already there; without a
+# shim after that, conformance is left out and the performance half runs.
 assets_ready() {
-  local missing=0 f
+  local need=() f
   for f in .models/layout_heron.onnx .models/tableformer/encoder.onnx; do
-    [ -e "$f" ] || { say "MISSING $f — run scripts/install/download_dependencies.sh"; missing=1; }
+    [ -e "$f" ] || need=(models)
   done
-  ls .docling-parse/lib/libdparse_render.* >/dev/null 2>&1 || {
-    say "MISSING .docling-parse/lib/libdparse_render.so — run scripts/install/download_dependencies.sh --with-docling-parse"
-    say "(the PDF baselines are that renderer's; without it the conformance steps stop)"
-    missing=1
-  }
-  return "$missing"
+  has_shim() { ls .docling-parse/lib/libdparse_render.* >/dev/null 2>&1; }
+  [ "$DO_CONF" = 1 ] && ! has_shim && need+=(shim)
+  if [ ${#need[@]} -gt 0 ]; then
+    note "fetching: ${need[*]} (scripts/install/download_dependencies.sh --with-docling-parse)"
+    bash scripts/install/download_dependencies.sh --with-docling-parse >"$OUT/download.log" 2>&1 ||
+      say "download_dependencies.sh failed — see \`download.log\`"
+  fi
+  for f in .models/layout_heron.onnx .models/tableformer/encoder.onnx; do
+    [ -e "$f" ] || { say "MISSING $f — run scripts/install/download_dependencies.sh"; return 1; }
+  done
+  if [ "$DO_CONF" = 1 ] && ! has_shim; then
+    say "No docling-parse renderer (\`.docling-parse/lib/libdparse_render.*\`) and none could be fetched for this"
+    say "platform: the conformance steps are skipped — their baselines are that renderer's."
+    say "(\`scripts/install/download_dependencies.sh --with-docling-parse\` fetches it,"
+    say "\`scripts/install/build_docling_parse_render.sh\` builds it; see \`download.log\`.)"
+    say ""
+    DO_CONF=0
+  fi
+  [ "$DO_PERF$DO_CONF" != 00 ]
 }
 
 build() { # "" | cuda
@@ -422,7 +438,7 @@ section_cuda() {
 header
 if ! assets_ready; then
   say ""
-  say "Fetch the assets and run again."
+  say "Nothing left to run without those assets."
   exit 1
 fi
 case "$MODE" in
