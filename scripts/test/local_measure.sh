@@ -84,6 +84,7 @@ mkdir -p "$OUT"
 OUT=$(realpath "$OUT")
 REPORT="$OUT/report.md"
 BIN="$WORKSPACE_DIR/target/release/docling-rs"
+DEFAULT_BIN="$OUT/docling-rs-default"
 export DOCLING_RS_MODELS_DIR="${DOCLING_RS_MODELS_DIR:-$WORKSPACE_DIR/.models}"
 
 # The PDFs timed warm: one-page text, pictures, formulas, a newspaper, RTL,
@@ -166,23 +167,6 @@ header() {
       nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>/dev/null
     else
       echo "nvidia-smi: not found"
-    fi
-    if [ "$PYTHON" = 1 ] && [ -x "$PYBIN" ]; then
-      "$PYBIN" - 2>/dev/null <<'PY'
-from importlib.metadata import version, PackageNotFoundError
-def v(name):
-    try:
-        return version(name)
-    except PackageNotFoundError:
-        return "-"
-line = f"python docling {v('docling')} (docling-core {v('docling-core')}, docling-parse {v('docling-parse')})"
-try:
-    import torch
-    line += f", torch {torch.__version__}, cuda available: {torch.cuda.is_available()}"
-except Exception:
-    line += ", torch: not installed"
-print(line)
-PY
     fi
     echo "runs per file: $RUNS · warm rounds: $ROUNDS"
     [ -n "$AGAINST" ] && echo "against: $AGAINST ($("$AGAINST" --version 2>/dev/null | head -1))"
@@ -303,6 +287,23 @@ python_ready() {
     note "Python docling (.venv-compare) …"
     if ensure_docling >"$OUT/python-setup.log" 2>&1; then
       PYTHON_STATE=ok
+      say "- $("$PYBIN" - 2>/dev/null <<'PY'
+from importlib.metadata import version, PackageNotFoundError
+def v(name):
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "-"
+line = f"Python docling {v('docling')} (docling-core {v('docling-core')}, docling-parse {v('docling-parse')})"
+try:
+    import torch
+    line += f", torch {torch.__version__}, cuda available: {torch.cuda.is_available()}"
+except Exception:
+    line += ", torch: not installed"
+print(line)
+PY
+)"
+      say ""
     else
       PYTHON_STATE=missing
       say "- Python docling could not be installed — the comparisons against it are skipped (\`python-setup.log\`):"
@@ -371,6 +372,9 @@ section_cpu() {
   say ""
   unset DOCLING_RS_EP
   build "" || { say "the default build failed — see build-default.log"; return 1; }
+  # The cuda build replaces target/release/docling-rs: a copy of this one is
+  # timed beside it there (the runtime is linked in, the copy stands alone).
+  cp "$BIN" "$DEFAULT_BIN"
   say ""
   if [ "$DO_CONF" = 1 ]; then
     say "### Conformance"
@@ -462,7 +466,12 @@ section_cuda() {
     say ""
     say "Warm conversion (pipeline loaded once), best and median of $ROUNDS rounds of $RUNS:"
     say ""
-    local entries=("cpu|cpu|$BIN" "cuda|cuda|$BIN")
+    # In `all` mode the default build's binary is timed in the same rounds:
+    # what a user without the feature runs (int8 layout, the CPU runtime),
+    # under the same load and temperature as the two columns beside it. The
+    # last column is the first entry over cuda.
+    local entries=("cuda build, cpu|cpu|$BIN" "cuda|cuda|$BIN")
+    [ -x "$DEFAULT_BIN" ] && entries=("default build|cpu|$DEFAULT_BIN" "${entries[@]}")
     [ -n "$AGAINST" ] && entries=("against (cuda)|cuda|$AGAINST" "cuda|cuda|$BIN")
     warm_table cuda "${entries[@]}"
     if [ "$PYTHON" = 1 ]; then
