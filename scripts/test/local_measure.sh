@@ -169,6 +169,8 @@ header() {
       echo "nvidia-smi: not found"
     fi
     echo "runs per file: $RUNS · warm rounds: $ROUNDS"
+    # Every knob the run inherits, so two reports can be told apart.
+    env | grep -E '^DOCLING_(RS_|[A-Z_]*ONNX|DEVICE)' | grep -v '^DOCLING_RS_MODELS_DIR=' | sort | sed 's/^/env: /'
     [ -n "$AGAINST" ] && echo "against: $AGAINST ($("$AGAINST" --version 2>/dev/null | head -1))"
     echo '```'
     echo
