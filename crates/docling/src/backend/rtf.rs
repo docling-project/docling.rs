@@ -646,6 +646,13 @@ impl<'a> Parser<'a> {
     /// text alone. The result is inline RTF, so it runs through a nested
     /// parser — formatting inside the link stays baked (`[**docs**](url)`).
     fn read_field(&mut self) {
+        // Too deep for one more nested parser: the group is left to the main
+        // loop, which skips a bare `\fldinst` and reads a bare `\fldrslt` as
+        // text — the words survive, the link around them does not. (Not in
+        // a skipped destination, where `\fldrslt` would switch text back on.)
+        if self.field_depth >= MAX_FIELD_DEPTH && !self.state.skip {
+            return;
+        }
         let start = self.pos;
         let mut depth = 0usize;
         while let Some(b) = self.next_byte() {
@@ -667,7 +674,7 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
-        if self.state.skip || self.field_depth >= MAX_FIELD_DEPTH {
+        if self.state.skip {
             return;
         }
         let raw = &self.bytes[start..self.pos];
@@ -1782,6 +1789,25 @@ mod tests {
                 text: "[nested](https://x)".into()
             }]
         );
+    }
+
+    #[test]
+    fn text_past_the_field_depth_limit_is_kept() {
+        // 20 nested hyperlink fields: the words come out, with as many links
+        // as the limit allows.
+        let mut bytes = b"{\\rtf1\\ansi ".to_vec();
+        for _ in 0..20 {
+            bytes.extend_from_slice(br#"{\field{\*\fldinst HYPERLINK "https://e/"}{\fldrslt "#);
+        }
+        bytes.extend_from_slice(b"deep");
+        for _ in 0..20 {
+            bytes.extend_from_slice(b"}}");
+        }
+        bytes.extend_from_slice(b"\\par}");
+        let src = SourceDocument::from_bytes("deep.rtf", InputFormat::Rtf, bytes);
+        let md = RtfBackend.convert(&src).unwrap().export_to_markdown();
+        assert!(md.contains("deep"), "{md}");
+        assert_eq!(md.matches("](https://e/)").count(), MAX_FIELD_DEPTH);
     }
 
     #[test]
