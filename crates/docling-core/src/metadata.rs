@@ -268,7 +268,29 @@ fn yaml_plain(s: &str) -> bool {
         word.as_str(),
         "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n"
     );
-    starts_ok && clean && !reserved
+    starts_ok && clean && !reserved && !holds_unsafe_link(s)
+}
+
+/// Whether `s`, read as Markdown, holds link syntax with an unsafe
+/// destination — what the body's neutralizer would rewrite
+/// ([`crate::hyperlink`]). The front matter is metadata the source chose
+/// (a Markdown file's own YAML, a `<title>`), and a renderer that does not
+/// know front matter (plain CommonMark, many viewers) reads the block as a
+/// paragraph, so `title: "[x](javascript:…)"` would be a live link there.
+/// The text is also checked behind a `[`: a link's text may open in one
+/// value and close in the next line's.
+fn holds_unsafe_link(s: &str) -> bool {
+    use crate::hyperlink::neutralize_unsafe_markdown_links;
+    use std::borrow::Cow;
+    if !s.contains([':', '&']) {
+        // Every unsafe scheme ends in `:`, spelled out or as an entity.
+        return false;
+    }
+    matches!(neutralize_unsafe_markdown_links(s), Cow::Owned(_))
+        || matches!(
+            neutralize_unsafe_markdown_links(&format!("[{s}")),
+            Cow::Owned(_)
+        )
 }
 
 fn yaml_scalar(s: &str) -> String {
@@ -280,12 +302,20 @@ fn yaml_scalar(s: &str) -> String {
 }
 
 /// A double-quoted YAML scalar: `\` and `"` escaped, control characters
-/// as `\n`, `\t` or `\uXXXX`.
+/// as `\n`, `\t` or `\uXXXX`. A value holding an unsafe link
+/// ([`holds_unsafe_link`]) also writes `[`, `]` and `<` as `\x5B`, `\x5D`,
+/// `\x3C`: a YAML parser reads the same string back, while a Markdown
+/// renderer sees no link or autolink at all. The body's `]\(` cannot be
+/// used — `\(` is not an escape a double-quoted YAML scalar accepts.
 fn yaml_quote(s: &str) -> String {
+    let defuse = holds_unsafe_link(s);
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
         match c {
+            '[' if defuse => out.push_str("\\x5B"),
+            ']' if defuse => out.push_str("\\x5D"),
+            '<' if defuse => out.push_str("\\x3C"),
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
@@ -366,6 +396,84 @@ mod tests {
         assert_eq!(
             DocumentMetadata::from_json(&serde_json::json!({"title": "T", "unknown": 1})).title,
             Some("T".into())
+        );
+    }
+
+    /// Every link a CommonMark/GFM reader finds in `md` whose destination
+    /// is unsafe.
+    fn unsafe_links(md: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        let gfm = Options::ENABLE_TABLES | Options::ENABLE_GFM | Options::ENABLE_FOOTNOTES;
+        [Options::empty(), gfm]
+            .into_iter()
+            .flat_map(|o| Parser::new_ext(md, o))
+            .filter_map(|e| match e {
+                Event::Start(Tag::Link { dest_url, .. })
+                    if !crate::hyperlink::is_safe_hyperlink(&dest_url) =>
+                {
+                    Some(dest_url.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn front_matter_holds_no_live_unsafe_link_and_reads_back_unchanged() {
+        let hostile = [
+            "[x](javascript:alert(1))",
+            "<javascript:alert(1)>",
+            "[x](&#106;avascript:alert(1))",
+            "see [x](JaVaScRiPt:alert(1)) here",
+            "b](javascript:alert(1))",
+            "[a](https://ok.example/) [b](vbscript:x)",
+        ];
+        let mut m = DocumentMetadata {
+            title: Some(hostile[0].into()),
+            authors: vec!["[a".into(), hostile[4].into()],
+            description: Some(hostile[1].into()),
+            subject: Some(hostile[2].into()),
+            keywords: hostile.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        m.properties.insert(hostile[0].into(), hostile[3].into());
+        m.exif.insert("Note".into(), hostile[5].into());
+        let fm = m.to_front_matter();
+        assert_eq!(unsafe_links(&fm), Vec::<String>::new(), "{fm}");
+        // Also inside a document: front matter, then a body paragraph.
+        assert!(unsafe_links(&format!("{fm}\ntext\n")).is_empty(), "{fm}");
+        assert!(
+            fm.contains("title: \"\\x5Bx\\x5D(javascript:alert(1))\"\n"),
+            "{fm}"
+        );
+
+        // A front-matter parser gets the strings the metadata held.
+        let body = fm
+            .strip_prefix("---\n")
+            .and_then(|s| s.strip_suffix("---\n"));
+        let y: serde_norway::Value = serde_norway::from_str(body.unwrap()).unwrap();
+        let s = |v: &serde_norway::Value| v.as_str().unwrap().to_string();
+        assert_eq!(s(&y["title"]), hostile[0]);
+        assert_eq!(s(&y["description"]), hostile[1]);
+        assert_eq!(s(&y["subject"]), hostile[2]);
+        assert_eq!(s(&y["authors"][1]), hostile[4]);
+        let kw: Vec<String> = y["keywords"].as_sequence().unwrap().iter().map(s).collect();
+        assert_eq!(kw, hostile);
+        assert_eq!(s(&y["properties"][hostile[0]]), hostile[3]);
+        assert_eq!(s(&y["exif"]["Note"]), hostile[5]);
+    }
+
+    #[test]
+    fn safe_brackets_in_front_matter_print_as_before() {
+        let m = DocumentMetadata {
+            title: Some("[1] Intro: <b> and [doc](https://ok.example/)".into()),
+            keywords: vec!["a[1]".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            m.to_front_matter(),
+            "---\ntitle: \"[1] Intro: <b> and [doc](https://ok.example/)\"\n\
+             keywords:\n  - a[1]\n---\n"
         );
     }
 
