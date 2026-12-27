@@ -311,12 +311,19 @@ PY
 conformance_pdf() { # <tag> — the three PDF scripts; under cuda as reports
   local tag=$1 check=--check
   [ "$tag" = cuda ] && check=""
-  step "PDF snapshots" "conf-$tag-pdf-snapshots.log" bash scripts/conformance/pdf_conformance.sh
+  # The regenerated tree is kept, so a drifted file can be diffed.
+  step "PDF snapshots" "conf-$tag-pdf-snapshots.log" \
+    env PDF_CONFORMANCE_OUT="$OUT/snapshots-$tag" bash scripts/conformance/pdf_conformance.sh
   quote "conf-$tag-pdf-snapshots.log" '^PDF snapshot conformance'
+  if grep -aqE '^  [^ ]+\.md +[0-9A-Z]+$' "$OUT/conf-$tag-pdf-snapshots.log" 2>/dev/null; then
+    say "      drifted (diff lines) — \`diff tests/snapshots/<file> $(basename "$OUT")/snapshots-$tag/<file>\`:"
+    quote "conf-$tag-pdf-snapshots.log" '^  [^ ]+\.md +[0-9A-Z]+$' 12
+  fi
   # shellcheck disable=SC2086
   step "PDF groundtruth${check:+ (ratchet)}" "conf-$tag-pdf-groundtruth.log" \
     bash scripts/conformance/pdf_groundtruth.sh $check
   quote "conf-$tag-pdf-groundtruth.log" 'Fully conformant|Whitespace-normalized|groundtruth matches|groundtruth differs' 3
+  quote "conf-$tag-pdf-groundtruth.log" '^(WORSE|BETTER|NEW|MISSING) ' 12
   step "DocLang archives (PDF)" "conf-$tag-dclx-pdf.log" bash scripts/conformance/dclx_conformance.sh pdf
   quote "conf-$tag-dclx-pdf.log" 'avg similarity' 2
 }
@@ -406,7 +413,8 @@ section_cuda() {
     say "Whole process per PDF, cpu and cuda on this build, with the outputs compared (\`gpu_benchmark.sh\`):"
     say ""
     local only=$ONLY
-    [ "$QUICK" = 1 ] && only='^(amt_handbook_sample|code_and_formula|multi_page)$'
+    # (gpu_benchmark.sh matches the file name, extension included.)
+    [ "$QUICK" = 1 ] && only='^(amt_handbook_sample|code_and_formula|multi_page)\.pdf$'
     with_gpu_peak "gpu_benchmark.sh" \
       step "cpu vs cuda, every corpus PDF" gpu-benchmark.log \
       env DOCLING_RS_BENCH_ONLY="$only" bash scripts/test/gpu_benchmark.sh "$RUNS"
