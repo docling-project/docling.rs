@@ -961,6 +961,30 @@ read as 90 picture-wide 4-px "lines", one such picture's speculative OCR
 took ~10 GB and two minutes (#1250); the pure-Rust repro
 (`tests/clipped_strips.rs`) now splits it like the unclipped control.
 
+#### A process that keeps its converter: the arena is off in the bindings
+
+Since #1430 a converter keeps its pipeline loaded between calls, which is
+where the bindings' speed on a second document comes from — and it keeps
+ONNX Runtime's CPU arena alive with the sessions. The arena grows a slab for
+every tensor shape it meets and never returns one, so a long-lived process
+climbs to its largest page and stays there. olmOCR-bench's 70-page speed
+selection (10 PDFs of each of its seven categories, one page at a time, one
+Python converter; v2.127.0, 4 vCPU, no GPU):
+
+| | peak RSS | RSS after the last page | total time | median page |
+|---|---:|---:|---:|---:|
+| v2.117.3 (pipeline rebuilt per call) | 2.7 GB | 0.17 GB | 139 s | 1.49 s |
+| v2.127.0, arena on | 4.9 GB | 4.9 GB | 106–113 s | 1.05–1.08 s |
+| v2.127.0, arena off | **1.1 GB** | 0.56 GB | 125 s | 1.11 s |
+
+Over the benchmark's whole 1,403 pages in one process the arena took
+v2.127.0 to 8.3 GB. So the Python, Node and C bindings now build their
+sessions without it (`docling::prefer_no_arena()`, a process default rather
+than an environment write), as `serve` and `mcp` already did: a quarter of
+the memory for about a tenth more time, and still faster than rebuilding
+the pipeline per call. `DOCLING_RS_NO_ARENA=0` keeps the arena; the CLI's
+default is unchanged — a batch run prefers the speed and ends anyway.
+
 ### Determinism note (pre-existing, worth knowing)
 
 Multi-threaded ONNX Runtime float reductions are **not deterministic

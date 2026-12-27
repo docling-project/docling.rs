@@ -130,6 +130,18 @@ pub fn reexec_for_provider_libraries() {
     docling_pdf::ep::reexec_for_provider_libraries();
 }
 
+/// Make "ONNX Runtime's CPU arena off" this process's default — for a host
+/// that keeps a converter, and so its warm pipeline, across many documents
+/// (the bindings call it; `serve` and `mcp` default the same). The arena
+/// never shrinks: a long-lived process otherwise climbs to the largest page
+/// it has converted and stays there. `DOCLING_RS_NO_ARENA=0` keeps the
+/// arena. Call it before the first PDF or image conversion; see
+/// `docling_onnx::prefer_no_arena` for the measurement.
+pub fn prefer_no_arena() {
+    #[cfg(feature = "pdf")]
+    docling_pdf::ep::prefer_no_arena();
+}
+
 /// The ONNX Runtime the ML stages run on, as `(major, minor)` — the
 /// statically linked one (1.31 since #523), or the library an
 /// `ort-load-dynamic` build loaded. `None` without the `pdf` feature or

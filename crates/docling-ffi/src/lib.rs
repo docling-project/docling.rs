@@ -307,6 +307,10 @@ pub unsafe extern "C" fn docling_convert_with_progress(
 /// [`docling_pipeline_free`].
 #[no_mangle]
 pub extern "C" fn docling_pipeline_new() -> *mut DoclingPipeline {
+    // A handle exists to keep the models loaded between conversions, and
+    // with them the CPU arena, which never shrinks: off for this process
+    // unless `DOCLING_RS_NO_ARENA=0` (see `docling::prefer_no_arena`).
+    docling::prefer_no_arena();
     catch_unwind(AssertUnwindSafe(|| {
         Box::into_raw(Box::new(DoclingPipeline {
             warm: docling::WarmPipeline::new(),

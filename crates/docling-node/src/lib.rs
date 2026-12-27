@@ -1598,6 +1598,10 @@ pub struct DocumentConverter {
 impl DocumentConverter {
     #[napi(constructor)]
     pub fn new(options: Option<ConverterOptions>) -> Result<Self> {
+        // The converter keeps its pipeline warm between calls (#1430), and
+        // with it ONNX Runtime's CPU arena, which never shrinks: off for
+        // this process unless `DOCLING_RS_NO_ARENA=0`.
+        docling::prefer_no_arena();
         let o = options.unwrap_or_default();
         let show_progress = o.show_progress.unwrap_or(false);
         let allowed = match &o.allowed_formats {
@@ -1999,6 +2003,8 @@ impl Pipeline {
     /// to the PDF/image pipeline.
     #[napi(constructor)]
     pub fn new(options: Option<ConverterOptions>) -> Result<Self> {
+        // Warm models across calls — see `DocumentConverter::new`.
+        docling::prefer_no_arena();
         let options = options.unwrap_or_default();
         let show_progress = options.show_progress.unwrap_or(false);
         // This class exists to keep the ONNX models warm across calls. The VLM

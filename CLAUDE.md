@@ -179,8 +179,11 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   0.27, `video_frame_max_side` 0 = source size, `video_frame_dedupe` unset —
   frames stream one at a time through the picture-OCR hook, `video_frames=all`
   keeps every distinct cut), `DOCLING_RS_PDF_WORKERS/_THREADS/_INTRA`, `DOCLING_RS_TF_INTRA` (#262),
-  `DOCLING_RS_NO_ARENA` (#263; serve and `docling-rs mcp` default it on —
-  both also pin glibc's mmap threshold and trim after each conversion,
+  `DOCLING_RS_NO_ARENA` (#263; serve and `docling-rs mcp` default it on, and
+  the Python / Node / C bindings do through `docling::prefer_no_arena()` — a
+  process default the variable overrides, `0` keeping the arena: a converter
+  keeps its pipeline warm since #1430, and the arena never shrinks. serve
+  and mcp also pin glibc's mmap threshold and trim after each conversion,
   `docling::memory` = `docling_core::memory`, #669; since #871 docling-onnx
   pins it with the ONNX Runtime environment, so every model-loading process
   has it, and the Node/Python/FFI bindings trim after each conversion; the

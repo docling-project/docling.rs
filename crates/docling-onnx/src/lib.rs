@@ -59,6 +59,7 @@
 mod glibc_compat;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ort::ep::ExecutionProviderDispatch;
@@ -897,7 +898,36 @@ pub fn apply_host(builder: SessionBuilder) -> Result<SessionBuilder, String> {
     memory_opts(builder)
 }
 
-/// Session memory options (#263): with `DOCLING_RS_NO_ARENA` set, the CPU
+/// The process's own answer to "CPU arena off?" when `DOCLING_RS_NO_ARENA`
+/// is not set: see [`prefer_no_arena`].
+static NO_ARENA_DEFAULT: AtomicBool = AtomicBool::new(false);
+
+/// Make "CPU arena off" this process's default (`DOCLING_RS_NO_ARENA` still
+/// decides when it is set — `0` keeps the arena). For a host that keeps
+/// sessions alive between documents: a binding whose converter holds its
+/// pipeline warm, a service. The arena never shrinks, so such a process
+/// climbs to the largest page it has seen and stays there — measured on the
+/// Python binding (v2.127.0, 4 vCPU, 70 mixed pages, one converter): 4.9 GB
+/// resident with the arena, 1.1 GB peak and 0.56 GB afterwards without, for
+/// about 10 % more time over the set (median page 1.05 s → 1.11 s). Call it
+/// before the first session is built; sessions already built keep theirs.
+/// Not an environment write: a library loaded into another program's
+/// process has no business changing that, nor a safe moment to.
+pub fn prefer_no_arena() {
+    NO_ARENA_DEFAULT.store(true, Ordering::Relaxed);
+}
+
+/// Whether sessions built now go without the CPU arena: the variable when
+/// it is set, the process default otherwise.
+fn arena_off() -> bool {
+    match docling_core::env::nonempty("DOCLING_RS_NO_ARENA") {
+        Some(_) => docling_core::env::flag("DOCLING_RS_NO_ARENA"),
+        None => NO_ARENA_DEFAULT.load(Ordering::Relaxed),
+    }
+}
+
+/// Session memory options (#263): with the arena off ([`arena_off`] —
+/// `DOCLING_RS_NO_ARENA`, or the host's [`prefer_no_arena`]), the CPU
 /// execution provider registers with its memory arena disabled
 /// (`DisableCpuMemArena`) and initializers stay out of arena allocations.
 /// ONNX Runtime's CPU arena grows a slab for every new tensor shape it sees
@@ -908,7 +938,7 @@ pub fn apply_host(builder: SessionBuilder) -> Result<SessionBuilder, String> {
 /// prefer the arena's speed. Called at the *end* of [`apply`], so an explicit
 /// GPU execution provider (registered first) keeps priority.
 fn memory_opts(builder: SessionBuilder) -> Result<SessionBuilder, String> {
-    if !docling_core::env::flag("DOCLING_RS_NO_ARENA") {
+    if !arena_off() {
         return Ok(builder);
     }
     use ort::ep::{cpu::CPU, ExecutionProvider as _};
