@@ -52,11 +52,15 @@ pub(crate) struct CompoundFile<'a> {
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        d.get(o..o.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        d.get(o..o.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 impl<'a> CompoundFile<'a> {
@@ -66,7 +70,7 @@ impl<'a> CompoundFile<'a> {
     }
 
     pub(crate) fn open(data: &'a [u8]) -> Option<Self> {
-        if !Self::detect(data) {
+        if !Self::detect(data) || data.len() < 512 {
             return None;
         }
         let sector_shift = u16_at(data, 30)?; // 9 (512) for v3, 12 (4096) for v4
@@ -83,37 +87,63 @@ impl<'a> CompoundFile<'a> {
         } else {
             u64::MAX
         };
-        let sector_count = data.len() / sector_size; // bound for every chain walk
+        let header_size = sector_size.max(512);
+        let file_sectors = data.len().saturating_sub(header_size).div_ceil(sector_size);
+        let entries_per_sector = sector_size / 4;
+        let max_fat_sectors = file_sectors.div_ceil(entries_per_sector);
 
         // DIFAT: 109 entries in the header, then a chain of DIFAT sectors.
+        // Cap collection to the FAT sectors needed to address `file_sectors`
+        // and reject cyclic DIFAT chains so hostile headers cannot amplify
+        // FAT allocations beyond the input file size.
         let mut fat_sectors: Vec<u32> = Vec::new();
         for i in 0..109 {
+            if fat_sectors.len() >= max_fat_sectors {
+                break;
+            }
             let s = u32_at(data, 76 + i * 4)?;
             if s < MAXREGSECT {
                 fat_sectors.push(s);
             }
         }
         let mut difat_sector = u32_at(data, 68)?;
-        let mut difat_walked = 0usize;
-        while difat_sector < MAXREGSECT && difat_walked <= sector_count {
-            difat_walked += 1;
-            let base = sector_offset(difat_sector, sector_size);
-            let per = sector_size / 4 - 1;
+        let mut seen_difat = std::collections::HashSet::new();
+        while difat_sector < MAXREGSECT && fat_sectors.len() < max_fat_sectors {
+            if !seen_difat.insert(difat_sector) {
+                return None; // cyclic DIFAT
+            }
+            let base = sector_offset(difat_sector, sector_size)?;
+            let per = entries_per_sector - 1;
             for i in 0..per {
-                let s = u32_at(data, base + i * 4)?;
+                if fat_sectors.len() >= max_fat_sectors {
+                    break;
+                }
+                let s = u32_at(data, base.checked_add(i * 4)?)?;
                 if s < MAXREGSECT {
                     fat_sectors.push(s);
                 }
             }
-            difat_sector = u32_at(data, base + per * 4)?;
+            difat_sector = u32_at(data, base.checked_add(per * 4)?)?;
         }
 
-        // FAT: the concatenated entries of every FAT sector.
-        let mut fat: Vec<u32> = Vec::with_capacity(fat_sectors.len() * (sector_size / 4));
+        // FAT: the concatenated entries of every FAT sector, capped at
+        // `file_sectors` (higher indices start past EOF and cannot be read).
+        let fat_len = fat_sectors
+            .len()
+            .saturating_mul(entries_per_sector)
+            .min(file_sectors);
+        let mut fat: Vec<u32> = Vec::with_capacity(fat_len);
         for s in fat_sectors {
             let base = sector_offset(s, sector_size);
-            for i in 0..sector_size / 4 {
-                fat.push(u32_at(data, base + i * 4).unwrap_or(FREESECT));
+            for i in 0..entries_per_sector {
+                if fat.len() >= file_sectors {
+                    break;
+                }
+                let entry = base
+                    .and_then(|b| b.checked_add(i * 4))
+                    .and_then(|o| u32_at(data, o))
+                    .unwrap_or(FREESECT);
+                fat.push(entry);
             }
         }
 
@@ -313,32 +343,41 @@ impl<'a> CompoundFile<'a> {
             unit = 64;
             // The mini stream is the root entry's FAT chain.
             let root = self.entries.iter().find(|e| e.object_type == 5)?;
-            let root_sectors = fat_chain(&self.fat, root.start_sector);
+            let root_sectors = fat_chain(&self.fat, root.start_sector)?;
             let mut m = entry.start_sector;
+            let mut hare = Some(m);
             while sectors.len() * unit < entry.size as usize {
-                if m >= MAXREGSECT || sectors.len() > self.mini_fat.len() {
+                if m >= MAXREGSECT {
                     return None;
                 }
-                let off = m as usize * 64;
+                let off = (m as usize).checked_mul(64)?;
                 let sector = *root_sectors.get(off / self.sector_size)?;
-                sectors.push(sector_offset(sector, self.sector_size) + off % self.sector_size);
+                sectors.push(
+                    sector_offset(sector, self.sector_size)?.checked_add(off % self.sector_size)?,
+                );
                 m = *self.mini_fat.get(m as usize)?;
+                if let Some(h) = hare {
+                    hare = advance_hare(&self.mini_fat, h);
+                    if hare == Some(m) {
+                        return None;
+                    }
+                }
             }
         } else {
             unit = self.sector_size;
-            let chain = fat_chain(&self.fat, entry.start_sector);
+            let chain = fat_chain(&self.fat, entry.start_sector)?;
             for s in chain {
                 if sectors.len() * unit >= entry.size as usize {
                     break;
                 }
-                sectors.push(sector_offset(s, self.sector_size));
+                sectors.push(sector_offset(s, self.sector_size)?);
             }
         }
         let mut left = entry.size as usize;
         let mut spans = Vec::with_capacity(sectors.len());
         for base in sectors {
             let n = left.min(unit);
-            if base + n > self.data.len() {
+            if base.checked_add(n).is_none_or(|end| end > self.data.len()) {
                 return None;
             }
             spans.push(base..base + n);
@@ -383,29 +422,51 @@ impl<'a> CompoundFile<'a> {
 /// sector 0 starts at 4096 there — `512 + n * 4096` read every v4 structure
 /// 3584 bytes early and rejected valid files as damaged (#623; PowerPoint
 /// writes v4 when an edited .ppt is saved in place).
-fn sector_offset(n: u32, sector_size: usize) -> usize {
-    sector_size.max(512) + n as usize * sector_size
+fn sector_offset(n: u32, sector_size: usize) -> Option<usize> {
+    (n as usize)
+        .checked_mul(sector_size)?
+        .checked_add(sector_size.max(512))
+}
+
+/// Advance Floyd's tortoise-and-hare fast pointer up to two steps along a FAT.
+/// Returns `None` once the fast pointer leaves the table or hits a marker.
+fn advance_hare(fat: &[u32], mut hare: u32) -> Option<u32> {
+    for _ in 0..2 {
+        let &next = fat.get(hare as usize)?;
+        if next >= MAXREGSECT {
+            return None;
+        }
+        hare = next;
+    }
+    Some(hare)
 }
 
 /// The sector numbers of the FAT chain from `start`, cut at the first
-/// special marker and bounded by the FAT length (a cycle ends the walk).
-fn fat_chain(fat: &[u32], start: u32) -> Vec<u32> {
+/// special marker. Returns `None` if the chain contains a cycle.
+fn fat_chain(fat: &[u32], start: u32) -> Option<Vec<u32>> {
     let mut out = Vec::new();
     let mut s = start;
-    while s < MAXREGSECT && out.len() <= fat.len() {
+    let mut hare = Some(start);
+    while s < MAXREGSECT {
         out.push(s);
-        match fat.get(s as usize) {
-            Some(&next) => s = next,
-            None => break,
+        let Some(&next) = fat.get(s as usize) else {
+            break;
+        };
+        s = next;
+        if let Some(h) = hare {
+            hare = advance_hare(fat, h);
+            if hare == Some(s) {
+                return None; // cycle
+            }
         }
     }
-    out
+    Some(out)
 }
 
 /// Follow a FAT chain from `start`, concatenating sectors, truncated to `size`
 /// (`u64::MAX` for the structural chains — directory, mini FAT — which run to
-/// `ENDOFCHAIN`). Bounded by the FAT length — a cyclic chain terminates
-/// instead of spinning.
+/// `ENDOFCHAIN`). Uses Floyd's cycle detection so a cyclic chain fails fast
+/// instead of reading `fat.len()` copies of the loop.
 ///
 /// The file's last sector may be short (#521): pre-97 writers (Word 6.0/95
 /// among them) did not pad the file to a whole sector, against [MS-CFB] 2.3
@@ -424,17 +485,13 @@ fn read_chain(
 ) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut sector = start;
-    let mut walked = 0usize;
+    let mut hare = Some(start);
     while sector < MAXREGSECT {
-        walked += 1;
-        if walked > fat.len() + 1 {
-            return None; // cycle
-        }
-        let base = sector_offset(sector, sector_size);
+        let base = sector_offset(sector, sector_size)?;
         if base >= data.len() {
             return None;
         }
-        let end = data.len().min(base + sector_size);
+        let end = data.len().min(base.saturating_add(sector_size));
         out.extend_from_slice(&data[base..end]);
         if out.len() as u64 >= size {
             break;
@@ -444,6 +501,12 @@ fn read_chain(
             return None; // the missing bytes were data
         }
         sector = next;
+        if let Some(h) = hare {
+            hare = advance_hare(fat, h);
+            if hare == Some(sector) {
+                return None; // cycle
+            }
+        }
     }
     if sector == ENDOFCHAIN || out.len() as u64 >= size {
         out.truncate(out.len().min(size.try_into().unwrap_or(usize::MAX)));
@@ -461,21 +524,23 @@ fn read_chain(
 fn read_mini_chain(mini_stream: &[u8], mini_fat: &[u32], start: u32, size: u64) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut sector = start;
-    let mut walked = 0usize;
+    let mut hare = Some(start);
     while sector < MAXREGSECT {
-        walked += 1;
-        if walked > mini_fat.len() + 1 {
-            return None; // cycle
-        }
-        let base = sector as usize * 64;
+        let base = (sector as usize).checked_mul(64)?;
         if base >= mini_stream.len() {
             return None;
         }
-        out.extend_from_slice(&mini_stream[base..(base + 64).min(mini_stream.len())]);
+        out.extend_from_slice(&mini_stream[base..base.saturating_add(64).min(mini_stream.len())]);
         if out.len() as u64 >= size {
             break;
         }
         sector = *mini_fat.get(sector as usize)?;
+        if let Some(h) = hare {
+            hare = advance_hare(mini_fat, h);
+            if hare == Some(sector) {
+                return None; // cycle
+            }
+        }
     }
     out.truncate(out.len().min(size.try_into().unwrap_or(usize::MAX)));
     Some(out)
@@ -541,7 +606,7 @@ mod tests {
         assert!(clean.is_some());
         // Poison the high half of every directory entry's size.
         let dir_start = u32_at(&data, 48).unwrap();
-        let base = sector_offset(dir_start, 512);
+        let base = sector_offset(dir_start, 512).unwrap();
         for e in 0..4 {
             data[base + e * 128 + 124..base + e * 128 + 128].copy_from_slice(&[0x9F; 4]);
         }
@@ -851,5 +916,75 @@ mod tests {
                 "cut at {cut}"
             );
         }
+    }
+
+    #[test]
+    fn cyclic_difat_and_cyclic_directory_chain_are_rejected_without_oom() {
+        // v3 header (512 bytes) + 3 sectors (DIFAT sector 0, FAT sector 1, dir sector 2).
+        let mut buf = vec![0u8; 512 * 4];
+        buf[..8].copy_from_slice(&HEADER_MAGIC);
+        buf[26..28].copy_from_slice(&3u16.to_le_bytes()); // major v3
+        buf[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        buf[30..32].copy_from_slice(&9u16.to_le_bytes()); // 512-byte sectors
+        buf[32..34].copy_from_slice(&6u16.to_le_bytes());
+        buf[48..52].copy_from_slice(&1u32.to_le_bytes()); // dir_start = 1
+        buf[60..64].copy_from_slice(&ENDOFCHAIN.to_le_bytes()); // mini_fat_start
+        buf[68..72].copy_from_slice(&0u32.to_le_bytes()); // first_difat = 0 (self-loop)
+        buf[76..512].fill(0xFF); // empty header DIFAT so the DIFAT chain is entered
+
+        // Sector 0: DIFAT referencing sector 0 repeatedly and linking back to 0.
+        buf[512..1024].fill(0);
+        // Sector 1: FAT with a self-loop on sector 1.
+        let fat_base = 512 * 2;
+        buf[fat_base + 4..fat_base + 8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(CompoundFile::open(&buf).is_none());
+    }
+
+    #[test]
+    fn oversized_difat_and_large_sector_shift_bound_fat_to_file_sectors() {
+        // sector_shift = 16 (64 KiB sectors) with only 1 sector after the header.
+        let sector_size = 1usize << 16;
+        let mut buf = vec![0u8; sector_size * 2];
+        buf[..8].copy_from_slice(&HEADER_MAGIC);
+        buf[26..28].copy_from_slice(&4u16.to_le_bytes());
+        buf[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        buf[30..32].copy_from_slice(&16u16.to_le_bytes()); // 64 KiB sectors
+        buf[32..34].copy_from_slice(&6u16.to_le_bytes());
+        buf[48..52].copy_from_slice(&0u32.to_le_bytes()); // dir_start = 0
+        buf[60..64].copy_from_slice(&ENDOFCHAIN.to_le_bytes()); // mini_fat_start
+        buf[68..72].copy_from_slice(&0u32.to_le_bytes()); // first_difat = 0 (self-loop)
+
+        // Populate all 109 header DIFAT entries pointing at sector 0.
+        for i in 0..109 {
+            buf[76 + i * 4..76 + (i + 1) * 4].copy_from_slice(&0u32.to_le_bytes());
+        }
+        // Sector 0: FAT[0] = ENDOFCHAIN so directory reads cleanly if opened.
+        buf[sector_size..sector_size + 4].copy_from_slice(&ENDOFCHAIN.to_le_bytes());
+        let cfb = CompoundFile::open(&buf).expect("valid bounded CFB");
+        assert!(
+            cfb.fat.len() <= 1,
+            "FAT grew past file_sectors: {}",
+            cfb.fat.len()
+        );
+    }
+
+    #[test]
+    fn cyclic_fat_and_mini_fat_chains_fail_fast() {
+        // 3 sectors of 512 bytes after a 512-byte header.
+        let data = vec![0u8; 512 * 4];
+        let self_loop = [0u32, 0, 0];
+        let two_cycle = [1u32, 0, ENDOFCHAIN];
+        // read_chain fails fast on self-loop and 2-cycle for both u64::MAX and finite sizes.
+        assert!(read_chain(&data, &self_loop, 0, 512, u64::MAX).is_none());
+        assert!(read_chain(&data, &self_loop, 0, 512, 1024).is_none());
+        assert!(read_chain(&data, &two_cycle, 0, 512, u64::MAX).is_none());
+        assert!(read_chain(&data, &two_cycle, 0, 512, 1536).is_none());
+        // fat_chain returns None on cycles.
+        assert!(fat_chain(&self_loop, 0).is_none());
+        assert!(fat_chain(&two_cycle, 0).is_none());
+        // read_mini_chain fails fast on mini-FAT cycles.
+        let mini_stream = vec![0u8; 64 * 4];
+        assert!(read_mini_chain(&mini_stream, &self_loop, 0, 128).is_none());
+        assert!(read_mini_chain(&mini_stream, &two_cycle, 0, 192).is_none());
     }
 }
