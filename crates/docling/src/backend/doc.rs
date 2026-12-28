@@ -616,7 +616,12 @@ impl Story<'_> {
             self.comment_cps
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| (a..=b).contains(c))
+                // `&c`, not the `&&u64` the pattern would bind: with that,
+                // `contains::<U>` got its `U = u64` only because `u64` had a
+                // single `PartialOrd` impl in sight — wasm-bindgen 0.2.131
+                // adds `PartialOrd<SafeInteger<u64>> for u64`, and the wasm
+                // build then read `U = &u64` and stopped compiling.
+                .filter(|&(_, &c)| (a..=b).contains(&c))
                 .map(|(i, _)| i)
                 .collect()
         };
