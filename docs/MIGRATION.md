@@ -2206,6 +2206,15 @@ recursively serialized to depth 1 (`MAX_RICH_TABLE_DEPTH = 1`) and capped at
 tables whose triplets referencing nested-table cells exceed that cap; deeper or
 oversized nested tables fall back to flattened unique cell text.
 
+**Divergence (triplet size bound):** A triplet repeats its row's label
+and its column's name, so a table's chunk text is its cells times its width —
+quadratic when a label is long and the row wide (160 KB of HTML, a 50 KB label
+in a row of 4000 cells, was 200 MB of chunk text; docling's serializer has no
+limit). A top-level table whose triplets would come to more than 256 KiB
+*and* more than 64× its own cell text is written as flattened unique cell
+text instead. Ordinary tables are under 10× and a 50-column matrix with
+sentence-long row labels about 45×; neither is affected.
+
 On the large-document benchmark (`wiki_duck.html`, 89 hierarchical / 115 hybrid
 groundtruth chunks) **100% / 100% of docling's chunk records were reproduced
 identically** (order-aligned; 89 / 90 and 79 / 116 against the docling
