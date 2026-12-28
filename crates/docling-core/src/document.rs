@@ -380,6 +380,10 @@ pub enum NoticeKind {
     /// or hOCR size is over the image cap); the other pages convert. The
     /// page keeps its number, so the pages after it keep theirs.
     PageSkipped { page_no: usize },
+    /// Part of a page of a multi-page source could not be read and was left
+    /// out (#1505: a spreadsheet cell the reader refuses, a sheet whose XML
+    /// breaks off); the rest of the page converted.
+    PageIncomplete { page_no: usize },
     /// The input was not what its name or declared format said (#556,
     /// #1432): the declared format's reader refused it, and it converted as
     /// the format its bytes name — a `.pdf` that is really HTML. The
@@ -410,6 +414,15 @@ impl Notice {
         Notice {
             kind: NoticeKind::PageSkipped { page_no },
             message: format!("Page {page_no} failed to parse: {}", reason.into()),
+        }
+    }
+
+    /// A [`NoticeKind::PageIncomplete`] notice: `message` says what page
+    /// `page_no` lacks and why.
+    pub fn page_incomplete(page_no: usize, message: impl Into<String>) -> Self {
+        Notice {
+            kind: NoticeKind::PageIncomplete { page_no },
+            message: message.into(),
         }
     }
 
