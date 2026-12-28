@@ -74,7 +74,22 @@ impl DeclarativeBackend for PptBackend {
         let cfb = CompoundFile::open(&source.bytes).ok_or_else(|| {
             ConversionError::Parse(CompoundFile::open_error("ppt", &source.bytes))
         })?;
-        let stream = cfb.stream("PowerPoint Document").ok_or_else(|| {
+        // PowerPoint 97 could save one file for 95 and 97 (#1510): the root
+        // streams are then PowerPoint 95's, which this reader does not know,
+        // and its own are in a storage beside them.
+        let root = cfb.children_of(None);
+        let dual = root
+            .into_iter()
+            .find(|&i| cfb.is_storage(i) && cfb.entry_name(i) == "PP97_DUALSTORAGE")
+            .map(|storage| cfb.children_of(Some(storage)));
+        let part = |name: &str| match &dual {
+            Some(entries) => entries
+                .iter()
+                .find(|&&i| cfb.entry_name(i) == name)
+                .and_then(|&i| cfb.stream_by_index(i)),
+            None => cfb.stream(name),
+        };
+        let stream = part("PowerPoint Document").ok_or_else(|| {
             ConversionError::Parse(cfb.stream_error("ppt", "PowerPoint Document"))
         })?;
         // #624: an encrypted presentation used to convert to an empty
@@ -85,7 +100,7 @@ impl DeclarativeBackend for PptBackend {
         // `EncryptedSummary` decides only when there is no edit chain to read:
         // a decrypted file (#625) keeps the stream, but no longer the
         // reference.
-        let current_user = cfb.stream("Current User").unwrap_or_default();
+        let current_user = part("Current User").unwrap_or_default();
         let edits = UserEdits::read(&current_user, &stream);
         let encrypted = match &edits {
             Some(edits) => edits.encrypted(),
@@ -95,30 +110,68 @@ impl DeclarativeBackend for PptBackend {
             return Err(crate::backend::offcrypto::encrypted("ppt"));
         }
 
+        // Every save appends the objects it changed, so the stream may hold
+        // several versions of the document and of a slide (#1509): the edit
+        // chain says which one counts. Without a readable chain the records
+        // are taken as they lie, the last document being the newest.
+        let document = edits
+            .as_ref()
+            .and_then(|e| e.object(&stream, e.document_ref, RT_DOCUMENT))
+            .or_else(|| {
+                Records::new(&stream)
+                    .filter(|(h, _)| h.rec_type == RT_DOCUMENT)
+                    .last()
+                    .map(|(_, body)| body)
+            })
+            .unwrap_or_default();
+
         // SLWT text blocks per slide, in presentation order.
-        let mut slwt: Vec<Vec<TextBlock>> = Vec::new();
-        for (header, body) in Records::new(&stream) {
-            if header.rec_type != RT_DOCUMENT {
-                continue;
+        let mut slwt: Vec<SlideText> = Vec::new();
+        for (h, body) in Records::new(document) {
+            // instance 0 = the slide list (1 = masters, 2 = notes).
+            if h.rec_type == RT_SLIDE_LIST_WITH_TEXT && h.instance == 0 {
+                collect_slwt_slides(body, &mut slwt);
             }
-            for (h2, b2) in Records::new(body) {
-                // instance 0 = the slide list (1 = masters, 2 = notes).
-                if h2.rec_type == RT_SLIDE_LIST_WITH_TEXT && h2.instance == 0 {
-                    collect_slwt_slides(b2, &mut slwt);
-                }
-            }
+        }
+
+        // Each listed slide's container, by its persist id. A slide is
+        // listed once; an object listed again is not read again.
+        let mut seen = std::collections::HashSet::new();
+        let mut slides: Vec<Option<&[u8]>> = slwt
+            .iter()
+            .map(|slide| {
+                let edits = edits.as_ref()?;
+                let offset = edits.persist.get(&slide.persist?)?;
+                let body = edits.object(&stream, slide.persist?, RT_SLIDE)?;
+                seen.insert(offset).then_some(body)
+            })
+            .collect();
+        if slides.iter().all(Option::is_none) {
+            slides = Records::new(&stream)
+                .filter(|(h, _)| h.rec_type == RT_SLIDE)
+                .map(|(_, body)| Some(body))
+                .collect();
+        }
+
+        if document.is_empty() && slides.is_empty() {
+            return Err(ConversionError::Parse(
+                "ppt: no PowerPoint 97–2003 presentation in the file (one saved by \
+                 PowerPoint 95 or earlier is not supported; save it as .pptx)"
+                    .into(),
+            ));
         }
 
         // Shape items per slide, from each Slide container's drawing, with
         // the text styles of the master the slide follows.
-        let masters = master_styles(&stream, edits.as_ref());
+        let masters = master_styles(&stream, document, edits.as_ref());
         let fallback = Records::new(&stream)
             .find(|(h, _)| h.rec_type == RT_MAIN_MASTER)
             .map(|(_, body)| MasterStyles::read(body))
             .unwrap_or_default();
-        let slide_shapes: Vec<(Vec<ShapeItem>, &MasterStyles)> = Records::new(&stream)
-            .filter(|(h, _)| h.rec_type == RT_SLIDE)
-            .map(|(_, body)| {
+        let slide_shapes: Vec<(Vec<ShapeItem>, &MasterStyles)> = slides
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .map(|body| {
                 let master = master_id_ref(body)
                     .and_then(|id| masters.get(&id))
                     .unwrap_or(&fallback);
@@ -130,7 +183,10 @@ impl DeclarativeBackend for PptBackend {
         let mut doc = DoclingDocument::new(&source.name);
         let mut first = true;
         for i in 0..n {
-            let blocks = slwt.get(i).cloned().unwrap_or_default();
+            let blocks = slwt
+                .get_mut(i)
+                .map(|s| std::mem::take(&mut s.blocks))
+                .unwrap_or_default();
             let (shapes, master) = slide_shapes
                 .get(i)
                 .map_or((Vec::new(), &fallback), |(s, m)| (s.clone(), *m));
@@ -166,6 +222,7 @@ fn master_id_ref(slide_body: &[u8]) -> Option<u32> {
 /// list) carries no text styles of its own and takes its main master's.
 fn master_styles(
     stream: &[u8],
+    document: &[u8],
     edits: Option<&UserEdits>,
 ) -> std::collections::HashMap<u32, MasterStyles> {
     let mut styles = std::collections::HashMap::new();
@@ -173,36 +230,20 @@ fn master_styles(
         return styles;
     };
     let mut title_masters = Vec::new();
-    for (header, body) in Records::new(stream) {
-        if header.rec_type != RT_DOCUMENT {
+    for (h, list) in Records::new(document) {
+        if h.rec_type != RT_SLIDE_LIST_WITH_TEXT || h.instance != 1 {
             continue;
         }
-        for (h, list) in Records::new(body) {
-            if h.rec_type != RT_SLIDE_LIST_WITH_TEXT || h.instance != 1 {
+        for (h2, atom) in Records::new(list) {
+            if h2.rec_type != RT_SLIDE_PERSIST_ATOM || atom.len() < 16 {
                 continue;
             }
-            for (h2, atom) in Records::new(list) {
-                if h2.rec_type != RT_SLIDE_PERSIST_ATOM || atom.len() < 16 {
-                    continue;
-                }
-                let persist = u32::from_le_bytes(atom[0..4].try_into().unwrap());
-                let id = u32::from_le_bytes(atom[12..16].try_into().unwrap());
-                let Some(&off) = edits.persist.get(&persist) else {
-                    continue;
-                };
-                let Some((h3, master)) = stream
-                    .get(off as usize..)
-                    .and_then(|d| Records::new(d).next())
-                else {
-                    continue;
-                };
-                match h3.rec_type {
-                    RT_MAIN_MASTER => {
-                        styles.insert(id, MasterStyles::read(master));
-                    }
-                    RT_SLIDE => title_masters.extend(master_id_ref(master).map(|m| (id, m))),
-                    _ => {}
-                }
+            let persist = u32::from_le_bytes(atom[0..4].try_into().unwrap());
+            let id = u32::from_le_bytes(atom[12..16].try_into().unwrap());
+            if let Some(master) = edits.object(stream, persist, RT_MAIN_MASTER) {
+                styles.insert(id, MasterStyles::read(master));
+            } else if let Some(master) = edits.object(stream, persist, RT_SLIDE) {
+                title_masters.extend(master_id_ref(master).map(|m| (id, m)));
             }
         }
     }
@@ -231,6 +272,8 @@ pub(crate) struct UserEdits {
     /// Every edit's (persist id, offset) pairs, superseded ones included —
     /// decryption (#625) must reach every object the stream holds.
     pub(crate) objects: Vec<(u32, u32)>,
+    /// The newest edit's `docPersistIdRef`: the current `DocumentContainer`.
+    document_ref: u32,
     /// The newest edit's `encryptSessionPersistIdRef` — present only when
     /// that `UserEditAtom` is 0x20 bytes long, i.e. the file is encrypted.
     encrypt_ref: Option<u32>,
@@ -247,6 +290,7 @@ impl UserEdits {
         let mut edits = Self {
             persist: std::collections::HashMap::new(),
             objects: Vec::new(),
+            document_ref: 0,
             encrypt_ref: None,
             encrypt_ref_at: None,
         };
@@ -257,9 +301,12 @@ impl UserEdits {
             if header.rec_type != RT_USER_EDIT_ATOM || body.len() < 28 {
                 return (hop > 0).then_some(edits);
             }
-            if hop == 0 && body.len() >= 32 {
-                edits.encrypt_ref = u32_at(body, 28);
-                edits.encrypt_ref_at = Some(off + 8 + 28);
+            if hop == 0 {
+                edits.document_ref = u32_at(body, 16)?;
+                if body.len() >= 32 {
+                    edits.encrypt_ref = u32_at(body, 28);
+                    edits.encrypt_ref_at = Some(off + 8 + 28);
+                }
             }
             let dir_off = u32_at(body, 12)? as usize;
             if let Some((h, dir)) = doc.get(dir_off..).and_then(|d| Records::new(d).next()) {
@@ -288,12 +335,18 @@ impl UserEdits {
         Some(edits)
     }
 
+    /// The body of persist object `id` as the newest save left it, when it
+    /// is a record of `rec_type`.
+    fn object<'a>(&self, doc: &'a [u8], id: u32, rec_type: u16) -> Option<&'a [u8]> {
+        let off = *self.persist.get(&id)? as usize;
+        let (header, body) = Records::new(doc.get(off..)?).next()?;
+        (header.rec_type == rec_type).then_some(body)
+    }
+
     /// The `CryptSession10Container` body the newest edit references — the
     /// file's `EncryptionInfo` ([MS-PPT] 2.3.7).
     pub(crate) fn crypt_session<'a>(&self, doc: &'a [u8]) -> Option<&'a [u8]> {
-        let off = *self.persist.get(&self.encrypt_ref?)? as usize;
-        let (header, body) = Records::new(doc.get(off..)?).next()?;
-        (header.rec_type == RT_CRYPT_SESSION10_CONTAINER).then_some(body)
+        self.object(doc, self.encrypt_ref?, RT_CRYPT_SESSION10_CONTAINER)
     }
 
     /// The stream offset of the `CryptSession10Container` (left in the
@@ -591,19 +644,28 @@ fn parse_para_styles9(body: &[u8]) -> Vec<Option<(u16, u16)>> {
     out
 }
 
+/// One slide of the slide list: its container's persist id and its text.
+struct SlideText {
+    persist: Option<u32>,
+    blocks: Vec<TextBlock>,
+}
+
 /// Walk a SlideListWithText body: `SlidePersistAtom` starts a new slide, a
 /// `TextHeaderAtom` starts a new text block, text atoms append to it.
-fn collect_slwt_slides(body: &[u8], slides: &mut Vec<Vec<TextBlock>>) {
+fn collect_slwt_slides(body: &[u8], slides: &mut Vec<SlideText>) {
     for (h, b) in Records::new(body) {
         match h.rec_type {
-            RT_SLIDE_PERSIST_ATOM => slides.push(Vec::new()),
+            RT_SLIDE_PERSIST_ATOM => slides.push(SlideText {
+                persist: b.first_chunk::<4>().copied().map(u32::from_le_bytes),
+                blocks: Vec::new(),
+            }),
             RT_TEXT_HEADER_ATOM => {
                 let tx = b
                     .get(..4)
                     .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
                     .unwrap_or(u32::MAX);
                 if let Some(slide) = slides.last_mut() {
-                    slide.push(TextBlock {
+                    slide.blocks.push(TextBlock {
                         is_title: tx == TX_TITLE || tx == TX_CENTER_TITLE,
                         text_type: tx,
                         ..TextBlock::default()
@@ -611,18 +673,18 @@ fn collect_slwt_slides(body: &[u8], slides: &mut Vec<Vec<TextBlock>>) {
                 }
             }
             RT_TEXT_CHARS_ATOM => {
-                if let Some(block) = slides.last_mut().and_then(|s| s.last_mut()) {
+                if let Some(block) = slides.last_mut().and_then(|s| s.blocks.last_mut()) {
                     block.text.push_str(&utf16_text(b));
                 }
             }
             RT_TEXT_BYTES_ATOM => {
-                if let Some(block) = slides.last_mut().and_then(|s| s.last_mut()) {
+                if let Some(block) = slides.last_mut().and_then(|s| s.blocks.last_mut()) {
                     block.text.push_str(&bytes_text(b));
                 }
             }
             RT_STYLE_TEXT_PROP_ATOM => {
-                if let Some(block) = slides.last_mut().and_then(|s| s.last_mut()) {
-                    let len = block.text.chars().count();
+                if let Some(block) = slides.last_mut().and_then(|s| s.blocks.last_mut()) {
+                    let len = utf16_len(&block.text);
                     block.styles.extend(parse_para_styles(b, len));
                 }
             }
@@ -770,7 +832,8 @@ fn group_items(group_body: &[u8], out: &mut Vec<ShapeItem>, depth: usize) {
             _ => {}
         }
     }
-    if let Some(table) = grid_table(&cells) {
+    let table = separate_cells(cells).and_then(|cells| grid_table(&cells));
+    if let Some(table) = table {
         out.push(ShapeItem::Table {
             table: Box::new(table),
         });
@@ -805,7 +868,7 @@ fn shape_item(sp_body: &[u8]) -> Option<ShapeItem> {
                         RT_TEXT_CHARS_ATOM => text.text.push_str(&utf16_text(b2)),
                         RT_TEXT_BYTES_ATOM => text.text.push_str(&bytes_text(b2)),
                         RT_STYLE_TEXT_PROP_ATOM => {
-                            let len = text.text.chars().count();
+                            let len = utf16_len(&text.text);
                             text.styles.extend(parse_para_styles(b2, len));
                         }
                         _ => {}
@@ -863,6 +926,58 @@ fn shape_anchor(sp_body: &[u8]) -> Option<Anchor> {
         }
     }
     None
+}
+
+/// The shapes of a group that can be a table's cells: cells do not overlap
+/// (#1522). A shape without text that overlaps one with text, or a smaller
+/// one without, is a frame or a background, and is left out; two texts that
+/// overlap are a drawing, and so is a group with fewer than two texts
+/// (`None`).
+fn separate_cells(mut cells: Vec<(Anchor, ShapeText)>) -> Option<Vec<(Anchor, ShapeText)>> {
+    // More than a quarter of the smaller one, in both directions: the edges
+    // of neighbouring cells may cross by a line's width.
+    let crosses = |a: (i32, i32), b: (i32, i32)| {
+        let (a0, a1) = (i64::from(a.0.min(a.1)), i64::from(a.0.max(a.1)));
+        let (b0, b1) = (i64::from(b.0.min(b.1)), i64::from(b.0.max(b.1)));
+        (a1.min(b1) - a0.max(b0)) * 4 > (a1 - a0).min(b1 - b0)
+    };
+    // By upper edge, so that a cell is held against those it can reach only.
+    cells.sort_by_key(|((_, t, _, b), _)| *t.min(b));
+    let has_text: Vec<bool> = cells
+        .iter()
+        .map(|(_, text)| text.outline_ref.is_some() || !text.text.trim().is_empty())
+        .collect();
+    let mut is_frame = vec![false; cells.len()];
+    for (i, &((l, t, r, b), _)) in cells.iter().enumerate() {
+        for (j, &((l2, t2, r2, b2), _)) in cells.iter().enumerate().skip(i + 1) {
+            if t2.min(b2) >= t.max(b) {
+                break;
+            }
+            if crosses((l, r), (l2, r2)) && crosses((t, b), (t2, b2)) {
+                if has_text[i] && has_text[j] {
+                    return None;
+                }
+                // Of two without text the larger is the frame, the other
+                // may be a blank cell on it.
+                let area = |l: i32, t: i32, r: i32, b: i32| {
+                    u64::from(l.abs_diff(r)) * u64::from(t.abs_diff(b))
+                };
+                let frame = match (has_text[i], has_text[j]) {
+                    (true, _) => j,
+                    (_, true) => i,
+                    _ if area(l, t, r, b) > area(l2, t2, r2, b2) => i,
+                    _ => j,
+                };
+                is_frame[frame] = true;
+            }
+        }
+    }
+    if has_text.iter().filter(|&&t| t).count() < 2 {
+        return None;
+    }
+    let mut frames = is_frame.into_iter();
+    cells.retain(|_| !frames.next().unwrap_or(false));
+    Some(cells)
 }
 
 /// Reconstruct a table from cell shapes when their anchors tile a grid:
@@ -1166,7 +1281,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
     let mut run_ix = 0usize;
     let mut run_left = styles.first().map(|s| s.count).unwrap_or(usize::MAX);
     for line in text.split('\r') {
-        let chars = line.chars().count() + 1; // + terminator
+        let chars = utf16_len(line) + 1; // + terminator
         let style = styles.get(run_ix).copied().unwrap_or_default();
         let autonum = autonums.get(run_ix).copied().flatten().or(style.autonum);
         // Advance the run cursor.
@@ -1255,11 +1370,17 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
 
 /// UTF-16LE text of a `TextCharsAtom` body.
 fn utf16_text(b: &[u8]) -> String {
-    b.chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .map(|u| char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+    // Surrogate pairs included: an emoji is two units.
+    let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or('\u{FFFD}'))
         .filter(|&c| c != '\u{0000}')
         .collect()
+}
+
+/// The length of `text` as style runs count it, in UTF-16 units.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// CP1252 text of a `TextBytesAtom` body (high bytes match Latin-1 closely
@@ -1354,6 +1475,63 @@ mod tests {
         assert!(s.col_continuation[0][1], "top row spans");
     }
 
+    /// #1522: frames behind or around text are not cells, and texts that
+    /// overlap are not a table — one was lost and another repeated. A table
+    /// keeps its blank cells, touching edges and all, with or without a
+    /// background.
+    #[test]
+    fn overlapping_shapes_are_not_table_cells() {
+        let cell = |anchor: Anchor, text: &str| {
+            let text = ShapeText {
+                text: text.into(),
+                ..ShapeText::default()
+            };
+            (anchor, text)
+        };
+        let table = |cells: &[(Anchor, ShapeText)]| {
+            separate_cells(cells.to_vec())
+                .and_then(|c| grid_table(&c))
+                .map(|t| t.rows)
+        };
+        let boxes = [
+            cell((0, 0, 1000, 500), ""),
+            cell((0, 0, 480, 500), ""),
+            cell((20, 20, 460, 480), "Left"),
+            cell((500, 0, 1000, 500), ""),
+            cell((520, 20, 980, 480), "Right"),
+        ];
+        assert_eq!(table(&boxes), None);
+
+        // A wide box over two others, in a full grid.
+        let texts = [
+            cell((0, 0, 100, 100), "a"),
+            cell((100, 0, 200, 100), "b"),
+            cell((0, 50, 200, 300), "over both"),
+            cell((0, 300, 100, 400), "c"),
+            cell((100, 300, 200, 400), "d"),
+        ];
+        assert_eq!(table(&texts), None);
+
+        let mut grid = vec![
+            cell((0, 0, 102, 100), "a"),
+            cell((100, 0, 200, 100), "b"),
+            cell((0, 98, 100, 200), "c"),
+            cell((100, 100, 200, 200), ""),
+        ];
+        let rows = [["a", "b"], ["c", ""]].map(|r| r.map(String::from).to_vec());
+        assert_eq!(table(&grid), Some(rows.to_vec()));
+        grid.insert(0, cell((-10, -10, 210, 210), ""));
+        assert_eq!(table(&grid), Some(rows.to_vec()));
+
+        // Four empty rectangles, or one label among them, are a drawing.
+        for (_, text) in &mut grid {
+            text.text.clear();
+        }
+        assert_eq!(table(&grid[1..]), None);
+        grid[1].1.text = "label".into();
+        assert_eq!(table(&grid[1..]), None);
+    }
+
     /// A record: header (version 0, `instance`, `rec_type`, length) + body.
     fn record(instance: u16, rec_type: u16, body: &[u8]) -> Vec<u8> {
         let mut out = (instance << 4).to_le_bytes().to_vec();
@@ -1361,6 +1539,177 @@ mod tests {
         out.extend((body.len() as u32).to_le_bytes());
         out.extend(body);
         out
+    }
+
+    fn atom(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    /// A `.ppt` of the given storage prefix, stream and newest edit.
+    fn put_ppt(
+        file: &mut cfb::CompoundFile<std::io::Cursor<Vec<u8>>>,
+        at: &str,
+        doc: &[u8],
+        edit: u32,
+    ) {
+        use std::io::Write;
+        let user = record(0, 0x0FF6, &atom(&[20, 0xE391_C05F, edit, 0, 0]));
+        for (name, bytes) in [("PowerPoint Document", doc), ("Current User", &user)] {
+            let mut stream = file.create_stream(format!("{at}/{name}")).unwrap();
+            stream.write_all(bytes).unwrap();
+        }
+    }
+
+    fn compound_file() -> cfb::CompoundFile<std::io::Cursor<Vec<u8>>> {
+        cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap()
+    }
+
+    fn convert(file: cfb::CompoundFile<std::io::Cursor<Vec<u8>>>) -> Result<String, String> {
+        let bytes = file.into_inner().into_inner();
+        let source = SourceDocument::from_bytes("t.ppt", InputFormat::Ppt, bytes);
+        match PptBackend.convert(&source) {
+            Ok(doc) => Ok(doc.export_to_markdown()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// The `PowerPoint Document` stream as saves append to it.
+    #[derive(Default)]
+    struct Saves {
+        stream: Vec<u8>,
+        last_edit: u32,
+    }
+
+    impl Saves {
+        /// Append `objects` (persist id, record) with their directory and
+        /// edit; object 1 is the document.
+        fn save(&mut self, objects: &[(u32, Vec<u8>)]) {
+            let mut directory = Vec::new();
+            for (id, object) in objects {
+                directory.extend(atom(&[id | 1 << 20, self.stream.len() as u32]));
+                self.stream.extend(object);
+            }
+            let directory_at = self.stream.len() as u32;
+            self.stream
+                .extend(record(0, RT_PERSIST_DIRECTORY_ATOM, &directory));
+            let edit = atom(&[0, 0, self.last_edit, directory_at, 1, 9, 0]);
+            self.last_edit = self.stream.len() as u32;
+            self.stream.extend(record(0, RT_USER_EDIT_ATOM, &edit));
+        }
+    }
+
+    /// A document listing `slides`: persist id and outline text.
+    fn document(slides: &[(u32, &str)]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for (id, text) in slides {
+            list.extend(record(
+                0,
+                RT_SLIDE_PERSIST_ATOM,
+                &atom(&[*id, 0, 0, 256 + id, 0]),
+            ));
+            if !text.is_empty() {
+                list.extend(record(0, RT_TEXT_HEADER_ATOM, &atom(&[4])));
+                list.extend(record(0, RT_TEXT_BYTES_ATOM, text.as_bytes()));
+            }
+        }
+        record(0, RT_DOCUMENT, &record(0, RT_SLIDE_LIST_WITH_TEXT, &list))
+    }
+
+    /// A slide with one text box holding `text`.
+    fn slide(text: &str) -> Vec<u8> {
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut frame = record(0, RT_TEXT_HEADER_ATOM, &atom(&[4]));
+        frame.extend(record(0, RT_TEXT_CHARS_ATOM, &units));
+        let shape = record(0, OA_SP_CONTAINER, &record(0, OA_CLIENT_TEXTBOX, &frame));
+        let group = record(0, OA_SPGR_CONTAINER, &shape);
+        record(0, RT_SLIDE, &record(0, OA_DG_CONTAINER, &group))
+    }
+
+    /// #1509: a save appends what it changed, so the slides are the newest
+    /// document's, in its order, each in its newest version — the text and
+    /// slides of earlier saves are gone, and padding between two saves that
+    /// no record accounts for changes nothing.
+    #[test]
+    fn a_presentation_saved_twice_reads_as_it_is_now() {
+        let mut saves = Saves::default();
+        saves.save(&[
+            (1, document(&[(2, "Old outline"), (3, ""), (4, "")])),
+            (2, slide("Old A")),
+            (3, slide("B")),
+            (4, slide("Deleted")),
+        ]);
+        saves.stream.extend([0; 487]);
+        saves.save(&[
+            (1, document(&[(3, ""), (2, "Outline")])),
+            (2, slide("New A")),
+        ]);
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &saves.stream, saves.last_edit);
+        assert_eq!(convert(file).unwrap().trim(), "B\n\nNew A\n\nOutline");
+    }
+
+    /// #1510: a "PowerPoint 95 and 97" file is read from the storage of its
+    /// 97 half; a PowerPoint 95 file is an error that says so, where both
+    /// were an empty document. A presentation without slides still is one.
+    #[test]
+    fn a_powerpoint_95_stream_is_not_an_empty_document() {
+        let old = record(0, 0x03E9, &[0; 24]);
+        let mut saves = Saves::default();
+        saves.save(&[(1, document(&[(2, "")])), (2, slide("Slide text"))]);
+
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &old, 0);
+        let error = convert(file).unwrap_err();
+        assert!(error.contains("PowerPoint 95"), "{error}");
+
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &old, 0);
+        file.create_storage("/PP97_DUALSTORAGE").unwrap();
+        put_ppt(
+            &mut file,
+            "/PP97_DUALSTORAGE",
+            &saves.stream,
+            saves.last_edit,
+        );
+        assert_eq!(convert(file).unwrap().trim(), "Slide text");
+
+        let mut saves = Saves::default();
+        saves.save(&[(1, document(&[]))]);
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &saves.stream, saves.last_edit);
+        assert_eq!(convert(file).unwrap().trim(), "");
+    }
+
+    /// A character outside the BMP is one character of two units, and the
+    /// style runs count the units: the bullet stays on its own paragraph.
+    #[test]
+    fn an_emoji_is_read_whole_and_keeps_the_styles_in_step() {
+        let text = "🚀🚀🚀\rItem\rEnd";
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(utf16_text(&units), text);
+        assert_eq!(utf16_text(&0xD83Du16.to_le_bytes()), "\u{FFFD}");
+
+        let run = |count, bullet| ParaStyle {
+            count,
+            bullet: Some(bullet),
+            ..ParaStyle::default()
+        };
+        let mut nodes = Vec::new();
+        push_text(
+            &mut nodes,
+            Paragraphs {
+                is_title: false,
+                text,
+                styles: &[run(7, false), run(5, true), run(4, false)],
+                autonums: &[],
+                inherited: |_| false,
+            },
+        );
+        let bullets: Vec<bool> = nodes
+            .iter()
+            .map(|n| matches!(n, Node::ListItem { .. }))
+            .collect();
+        assert_eq!(bullets, [false, true, false]);
     }
 
     /// #627: a paragraph without a bullet flag of its own inherits the
