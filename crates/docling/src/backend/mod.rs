@@ -142,6 +142,7 @@ mod xbrl_inline;
 #[cfg(feature = "vlm")]
 pub(crate) use doclang_tree::PAGE_SIZE as DOCLANG_PAGE_SIZE;
 pub(crate) use xbrl_inline::is_ixbrl;
+pub(crate) mod xhtml;
 mod xls;
 mod xlsx;
 mod xlsx_drawings;

@@ -63,10 +63,13 @@ impl DeclarativeBackend for EpubBackend {
             let Some(xhtml) = read_content(&mut pkg, file) else {
                 continue;
             };
+            // Before the bodies are joined: a `<script/>` HTML's rules leave
+            // open hides every later chapter (#1508).
+            let xhtml = super::xhtml::to_html(&xhtml);
             let body = body_re
                 .captures(&xhtml)
                 .map(|c| c[1].to_string())
-                .unwrap_or(xhtml);
+                .unwrap_or_else(|| xhtml.into_owned());
             let body = rewrite_internal_links(&body);
             // Each `<img src>` is relative to *this* spine file's directory, so
             // resolve + extract here, before the bodies are flattened together.
@@ -774,6 +777,28 @@ mod tests {
     /// docling#5170 (`test_epub_internal_links_in_either_quote_style`): a
     /// single-quoted cross-chapter link is reduced to its anchor like a
     /// double-quoted one, and a single-quoted absolute URL keeps its host.
+    /// #1508: a content document is XML, where `<script/>` is complete, and
+    /// CDATA text that looks like the end of the body is text.
+    #[test]
+    fn a_self_closed_script_does_not_hide_the_next_chapter() {
+        let doc = convert_epub(build_epub(
+            "OEBPS/content.opf",
+            "OEBPS/content.opf",
+            &[
+                (
+                    "a.xhtml",
+                    "<h1>One</h1><p>First <![CDATA[</body>]]> chapter.</p><script src=\"x.js\"/>",
+                ),
+                ("b.xhtml", "<h1>Two</h1><p>Second chapter.</p>"),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            doc.export_to_markdown().trim(),
+            "# One\n\nFirst &lt;/body&gt; chapter.\n\n# Two\n\nSecond chapter."
+        );
+    }
+
     /// #1506: a chapter before the first heading is text, not navigation.
     #[test]
     fn a_chapter_before_the_first_heading_is_kept() {
