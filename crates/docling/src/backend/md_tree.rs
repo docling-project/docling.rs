@@ -1069,40 +1069,43 @@ impl Walker<'_> {
                     parent = Some(group);
                 }
             }
-            El::ListItem(children) if matches!(children.first(), Some(El::Paragraph(c)) if !c.is_empty()) =>
-            {
-                let enumerated = parent
-                    .and_then(|p| self.list_ordered.get(&p).copied())
-                    .unwrap_or(false);
-                let mut marker = String::new();
-                if let (true, Some(p)) = (enumerated, parent) {
-                    let start = self.list_start.get(&p).copied().unwrap_or(1);
-                    let count = self.list_counter.get(&p).copied().unwrap_or(0);
-                    marker = format!("{}.", start + count);
-                }
-                let Some(El::Paragraph(para)) = children.first() else {
-                    unreachable!()
-                };
-                // The inline group is created further down; plain runs joined
-                // by line breaks merge into one item instead.
-                if is_inline_group(para) {
-                    let parent_ref = parent;
-                    let item = self.create_list_item(
-                        parent,
-                        "",
-                        enumerated,
-                        &marker,
-                        formatting,
-                        hyperlink.as_deref(),
-                    );
-                    parent = Some(item);
-                    if let Some(p) = parent_ref {
+            // Every item of a list that has a group is made, whatever it
+            // opens with: docling makes one only for a first paragraph, so an
+            // item starting with a code block, a table, a quote or a sub-list
+            // — or holding nothing — vanished, its blocks read as the item's
+            // before it, and the items after it were renumbered (#1499,
+            // docling#6217 / #5255).
+            El::ListItem(children) => {
+                if let Some((p, enumerated)) =
+                    parent.and_then(|p| Some((p, *self.list_ordered.get(&p)?)))
+                {
+                    let mut marker = String::new();
+                    if enumerated {
+                        let start = self.list_start.get(&p).copied().unwrap_or(1);
+                        let count = self.list_counter.get(&p).copied().unwrap_or(0);
+                        marker = format!("{}.", start + count);
+                    }
+                    let one_run = matches!(children.first(),
+                        Some(El::Paragraph(c)) if !c.is_empty() && !is_inline_group(c));
+                    if one_run {
+                        // Its first run is the item's text.
+                        self.creation_stack
+                            .push(Pending::ListItem { enumerated, marker });
+                    } else {
+                        // The blocks — or the inline group, created further
+                        // down — go under it.
+                        let item = self.create_list_item(
+                            parent,
+                            "",
+                            enumerated,
+                            &marker,
+                            formatting,
+                            hyperlink.as_deref(),
+                        );
                         self.list_last_item.insert(p, item);
                         *self.list_counter.entry(p).or_insert(0) += 1;
+                        parent = Some(item);
                     }
-                } else {
-                    self.creation_stack
-                        .push(Pending::ListItem { enumerated, marker });
                 }
             }
             El::Image {
@@ -1368,7 +1371,6 @@ impl Walker<'_> {
                 return;
             }
             El::Heading { .. }
-            | El::ListItem(_)
             | El::CodeBlock { .. }
             | El::Formula(_)
             | El::InlineFormula(_)
@@ -1394,7 +1396,7 @@ impl Walker<'_> {
             return;
         }
         for (k, child) in children.iter().enumerate() {
-            if matches!(el, El::ListItem(_)) && (k > 0 || matches!(child, El::List { .. })) {
+            if matches!(el, El::ListItem(_)) && k > 0 {
                 if let Some(last) = parent.and_then(|p| self.list_last_item.get(&p).copied()) {
                     // Every block after the item's text is a child of the
                     // item (#1496, docling#4513). docling moves the parent
@@ -1938,6 +1940,44 @@ mod tests {
                 (Some(12), "text", "all"),
                 (None, "text", "one"),
                 (None, "text", "a b"),
+            ]
+        );
+    }
+
+    /// #1499: an item that opens with a block, holds only a sub-list or is
+    /// empty is an item all the same — without text, its blocks under it —
+    /// and the ones after it keep their numbers.
+    #[test]
+    fn a_list_item_without_a_paragraph_is_an_item() {
+        let t = tree(concat!(
+            "1. first\n2. ```sh\n   make\n   ```\n3. third\n4.\n5. > quote\n6. - sub\n",
+            "7. | a |\n   |---|\n   | b |\n8. last\n",
+        ));
+        let list = t.body[0];
+        let items: Vec<(&str, &str, Vec<String>)> = (t.items[list].children.iter())
+            .map(|&c| {
+                let TreeKind::Text { list: Some(l), .. } = &t.items[c].kind else {
+                    panic!("{} is not a list item", label(&t.items[c]));
+                };
+                let children = &t.items[c].children;
+                (
+                    l.marker.as_str(),
+                    text(&t.items[c]),
+                    children.iter().map(|&c| label(&t.items[c])).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("1.", "first", vec![]),
+                ("2.", "", vec!["code".into()]),
+                ("3.", "third", vec![]),
+                ("4.", "", vec![]),
+                ("5.", "", vec!["text".into()]),
+                ("6.", "", vec!["list:list".into()]),
+                ("7.", "", vec!["table".into()]),
+                ("8.", "last", vec![]),
             ]
         );
     }
