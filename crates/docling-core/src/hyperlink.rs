@@ -242,14 +242,21 @@ fn neutralize_with_state<'a>(
     // same line is O(1) amortized. Reused across lines to keep memory O(line).
     let mut backtick_runs: std::collections::HashMap<usize, (Vec<usize>, usize)> =
         std::collections::HashMap::new();
+    // Per-line caches for `inline_link_end`.
+    let mut link_line = InlineLinkLineState::new();
 
     #[derive(Clone, Copy)]
     struct Bracket {
         is_image: bool,
         at_line_start: bool,
+        active: bool,
     }
 
     let mut stack: Vec<Bracket> = Vec::new();
+    // Prefix of `stack` in which every non-image bracket already has `active == false`,
+    // keeping link-nesting deactivation O(n) amortized across the whole input.
+    let mut deactivated_links_end: usize = 0;
+    let mut no_code_span_until = 0usize;
     let mut at_line_start = true;
     let mut line_allows_ref_def = false;
     let mut line_end = 0usize;
@@ -266,6 +273,7 @@ fn neutralize_with_state<'a>(
                 match st.step(line) {
                     LineKind::InBlock | LineKind::Blank => {
                         stack.clear();
+                        deactivated_links_end = 0;
                         i = line_next;
                         continue;
                     }
@@ -274,6 +282,8 @@ fn neutralize_with_state<'a>(
             }
 
             backtick_runs.clear();
+            link_line.reset();
+            no_code_span_until = 0;
             if line.contains(&b'`') {
                 let mut k = i;
                 while k < line_end {
@@ -328,6 +338,10 @@ fn neutralize_with_state<'a>(
                 while i + n < line_end && bytes[i + n] == b'`' {
                     n += 1;
                 }
+                if i < no_code_span_until {
+                    i += n;
+                    continue;
+                }
                 if let Some((positions, cursor)) = backtick_runs.get_mut(&n) {
                     while *cursor < positions.len() && positions[*cursor] < i + n {
                         *cursor += 1;
@@ -345,6 +359,7 @@ fn neutralize_with_state<'a>(
                 stack.push(Bracket {
                     is_image: true,
                     at_line_start: false,
+                    active: true,
                 });
                 i += 2;
             }
@@ -352,6 +367,7 @@ fn neutralize_with_state<'a>(
                 stack.push(Bracket {
                     is_image: false,
                     at_line_start: line_allows_ref_def,
+                    active: true,
                 });
                 line_allows_ref_def = false;
                 i += 1;
@@ -359,6 +375,7 @@ fn neutralize_with_state<'a>(
             b']' => {
                 line_allows_ref_def = false;
                 let top = stack.pop();
+                deactivated_links_end = deactivated_links_end.min(stack.len());
                 let next = bytes.get(i + 1).copied();
                 if next == Some(b'(')
                     && (top.is_none_or(|br| !br.is_image) || !is_data_image(&bytes[i + 2..]))
@@ -370,6 +387,24 @@ fn neutralize_with_state<'a>(
                     i += 2;
                     copied = i;
                     continue;
+                }
+                if next == Some(b'(') && top.is_some_and(|br| br.active) {
+                    if let Some(end) = inline_link_end(bytes, i + 1, line_end, &mut link_line) {
+                        if top.is_some_and(|br| !br.is_image) {
+                            // CommonMark §6.3: a link cannot contain another link.
+                            if let Some(pending) = stack.get_mut(deactivated_links_end..) {
+                                for br in pending {
+                                    if !br.is_image {
+                                        br.active = false;
+                                    }
+                                }
+                            }
+                            deactivated_links_end = stack.len();
+                        }
+                        no_code_span_until = no_code_span_until.max(end);
+                        i += 1;
+                        continue;
+                    }
                 }
                 if check_ref_defs
                     && next == Some(b':')
@@ -387,12 +422,17 @@ fn neutralize_with_state<'a>(
             }
             b'<' => {
                 line_allows_ref_def = false;
-                if unsafe_uri_autolink(&bytes[i..]) {
-                    let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
-                    push_slice(buf, text, copied..i);
-                    buf.push_str("\\<");
-                    i += 1;
-                    copied = i;
+                if let Some((end, is_unsafe)) = uri_autolink_end(&bytes[i..line_end]) {
+                    if is_unsafe {
+                        let buf = out.get_or_insert_with(|| String::with_capacity(len + 8));
+                        push_slice(buf, text, copied..i);
+                        buf.push_str("\\<");
+                        i += 1;
+                        copied = i;
+                    } else {
+                        no_code_span_until = no_code_span_until.max(i + end);
+                        i += 1;
+                    }
                     continue;
                 }
                 i += 1;
@@ -1286,14 +1326,174 @@ fn decode_scheme_entity(bytes: &[u8]) -> Option<(char, usize)> {
     Some((ch, total))
 }
 
-/// Whether `bytes` starts with a CommonMark §6.5 URI autolink `<scheme:rest>`
-/// whose scheme is rejected by [`is_safe_hyperlink`].
-fn unsafe_uri_autolink(bytes: &[u8]) -> bool {
+/// Per-line caches for [`inline_link_end`]: balanced `(...)` matches for bare
+/// inline link destinations plus unclosed title quote guards, guaranteeing O(n)
+/// worst-case time across the line.
+struct InlineLinkLineState {
+    bare_paren_matches: std::collections::HashMap<usize, usize>,
+    bare_token_scanned_end: usize,
+    no_title_close: [usize; 3],
+}
+
+impl InlineLinkLineState {
+    fn new() -> Self {
+        Self {
+            bare_paren_matches: std::collections::HashMap::new(),
+            bare_token_scanned_end: 0,
+            no_title_close: [usize::MAX; 3],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.bare_paren_matches.clear();
+        self.bare_token_scanned_end = 0;
+        self.no_title_close = [usize::MAX; 3];
+    }
+}
+
+/// If `bytes[open_paren..line_end]` starts a valid single-line CommonMark §6.3
+/// inline link `(destination title?)`, return the byte offset immediately
+/// after its closing `)`.
+///
+/// Suppressing code-span opening inside valid safe inline link
+/// destinations/titles prevents backticks inside them (e.g.
+/// `[a](/url`x) <data:image/svg+xml,/y> [b](/url`z)`) from being misread as
+/// CommonMark code-span delimiters that mask a subsequent unsafe link or
+/// autolink, while still scanning the interior in case the bracket stack
+/// missed a block boundary or multi-line code span.
+fn inline_link_end(
+    bytes: &[u8],
+    open_paren: usize,
+    line_end: usize,
+    line_state: &mut InlineLinkLineState,
+) -> Option<usize> {
+    if bytes.get(open_paren) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open_paren + 1;
+    while i < line_end && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= line_end {
+        return None;
+    }
+    if bytes[i] == b')' {
+        return Some(i + 1);
+    }
+
+    if bytes[i] == b'<' {
+        i += 1;
+        let mut closed = false;
+        while i < line_end {
+            match bytes[i] {
+                b'\\' if i + 1 < line_end && bytes[i + 1].is_ascii_punctuation() => i += 2,
+                b'>' => {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                b'<' | b'\n' | b'\r' => return None,
+                _ => i += 1,
+            }
+        }
+        if !closed {
+            return None;
+        }
+    } else {
+        if i >= line_state.bare_token_scanned_end {
+            let mut tok_end = i;
+            let mut paren_stack: Vec<usize> = Vec::new();
+            while tok_end < line_end && bytes[tok_end] > 0x20 && bytes[tok_end] != 0x7f {
+                match bytes[tok_end] {
+                    b'\\'
+                        if tok_end + 1 < line_end && bytes[tok_end + 1].is_ascii_punctuation() =>
+                    {
+                        tok_end += 2;
+                        continue;
+                    }
+                    b'(' => paren_stack.push(tok_end),
+                    b')' => {
+                        if let Some(open) = paren_stack.pop() {
+                            line_state.bare_paren_matches.insert(open, tok_end);
+                        }
+                    }
+                    _ => {}
+                }
+                tok_end += 1;
+            }
+            line_state.bare_token_scanned_end = tok_end;
+        }
+        while i < line_end && bytes[i] > 0x20 && bytes[i] != 0x7f {
+            match bytes[i] {
+                b'\\' if i + 1 < line_end && bytes[i + 1].is_ascii_punctuation() => {
+                    i += 2;
+                    continue;
+                }
+                b'(' => {
+                    if let Some(&close) = line_state.bare_paren_matches.get(&i) {
+                        i = close + 1;
+                        continue;
+                    }
+                    return None;
+                }
+                b')' => return Some(i + 1),
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    let ws_start = i;
+    while i < line_end && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= line_end {
+        return None;
+    }
+    if bytes[i] == b')' {
+        return Some(i + 1);
+    }
+    if i == ws_start {
+        return None;
+    }
+    let (close_quote, guard_idx) = match bytes[i] {
+        b'"' => (b'"', 0),
+        b'\'' => (b'\'', 1),
+        b'(' => (b')', 2),
+        _ => return None,
+    };
+    i += 1;
+    let title_start = i;
+    if title_start >= line_state.no_title_close[guard_idx] {
+        return None;
+    }
+    while i < line_end {
+        match bytes[i] {
+            b'\\' if i + 1 < line_end && bytes[i + 1].is_ascii_punctuation() => i += 2,
+            b if b == close_quote => {
+                i += 1;
+                while i < line_end && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                return (i < line_end && bytes[i] == b')').then_some(i + 1);
+            }
+            b'(' if close_quote == b')' => return None,
+            _ => i += 1,
+        }
+    }
+    line_state.no_title_close[guard_idx] = title_start;
+    None
+}
+
+/// If `bytes` starts with a CommonMark §6.5 URI autolink `<scheme:rest>`,
+/// return `(len_including_gt, is_unsafe)` where `is_unsafe` is `true` when
+/// the scheme is rejected by [`is_safe_hyperlink`].
+fn uri_autolink_end(bytes: &[u8]) -> Option<(usize, bool)> {
     if bytes.first() != Some(&b'<') {
-        return false;
+        return None;
     }
     if !bytes.get(1).is_some_and(u8::is_ascii_alphabetic) {
-        return false;
+        return None;
     }
     let mut i = 2;
     while i < bytes.len() && i <= 33 {
@@ -1304,26 +1504,27 @@ fn unsafe_uri_autolink(bytes: &[u8]) -> bool {
         if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-') {
             i += 1;
         } else {
-            return false;
+            return None;
         }
     }
     if i > 33 || bytes.get(i) != Some(&b':') || i <= 2 {
-        return false;
+        return None;
     }
     let mut j = i + 1;
     while j < bytes.len() {
         let b = bytes[j];
         if b == b'>' {
-            return !SAFE_HYPERLINK_SCHEMES
+            let is_unsafe = !SAFE_HYPERLINK_SCHEMES
                 .iter()
                 .any(|s| s.as_bytes().eq_ignore_ascii_case(&bytes[1..i]));
+            return Some((j + 1, is_unsafe));
         }
         if b <= 0x20 || b == 0x7f || b == b'<' {
-            return false;
+            return None;
         }
         j += 1;
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -1524,6 +1725,59 @@ mod tests {
                 "text\n    ```\n    [x](javascript:alert(1))",
                 "text\n    ```\n    [x]\\(javascript:alert(1))",
             ),
+            // Backticks inside safe link destinations, titles, or autolinks
+            // must not pair as code-span delimiters and mask an unsafe link.
+            (
+                "[a](https://example.com/`x) <data:image/svg+xml,/y> [b](https://example.com/`z)",
+                "[a](https://example.com/`x) \\<data:image/svg+xml,/y> [b](https://example.com/`z)",
+            ),
+            (
+                "[a](<https://example.com/ `x>) <javascript:alert(1)> [b](<https://example.com/ `z>)",
+                "[a](<https://example.com/ `x>) \\<javascript:alert(1)> [b](<https://example.com/ `z>)",
+            ),
+            (
+                "[a](https://example.com/(p)`x) <javascript:alert(1)> [b](https://example.com/(p)`z)",
+                "[a](https://example.com/(p)`x) \\<javascript:alert(1)> [b](https://example.com/(p)`z)",
+            ),
+            (
+                "[a](https://example.com/ \"`x\") <javascript:alert(1)> [b](https://example.com/ \"`z\")",
+                "[a](https://example.com/ \"`x\") \\<javascript:alert(1)> [b](https://example.com/ \"`z\")",
+            ),
+            (
+                "<https://example.com/`x> <data:image/svg+xml,/y> <https://example.com/`z>",
+                "<https://example.com/`x> \\<data:image/svg+xml,/y> <https://example.com/`z>",
+            ),
+            (
+                "![img](https://example.com/`x) <data:image/svg+xml,/y> ![img2](https://example.com/`z)",
+                "![img](https://example.com/`x) \\<data:image/svg+xml,/y> ![img2](https://example.com/`z)",
+            ),
+            (
+                "[a](https://example.com/\\)`x) <javascript:alert(1)> [b](https://example.com/`z)",
+                "[a](https://example.com/\\)`x) \\<javascript:alert(1)> [b](https://example.com/`z)",
+            ),
+            // Block boundary or multi-line code span between `[` and `](` (or inside a
+            // safe-looking autolink): suppress backticks inside the range without
+            // skipping unsafe links/autolinks inside it.
+            (
+                "[\n# x](/u \"t [k](javascript:alert(1)) \")",
+                "[\n# x](/u \"t [k]\\(javascript:alert(1)) \")",
+            ),
+            (
+                "[\n- x](/u<javascript:alert(1)>)",
+                "[\n- x](/u\\<javascript:alert(1)>)",
+            ),
+            (
+                "a [\n# b](/u<data:image/svg+xml,x>)",
+                "a [\n# b](/u\\<data:image/svg+xml,x>)",
+            ),
+            (
+                "`[x\n](https://a/`<javascript:alert(1)>)",
+                "`[x\n](https://a/`\\<javascript:alert(1)>)",
+            ),
+            (
+                "`a\n<https://a/`[x](javascript:alert(1))>",
+                "`a\n<https://a/`[x]\\(javascript:alert(1))>",
+            ),
         ];
         for (input, want) in changed {
             let got = neutralize_unsafe_markdown_links(input);
@@ -1554,6 +1808,12 @@ mod tests {
             "<!-- image -->",
             "<https://example.com>",
             "<a@b.c>",
+            // Backtick inside link text still starts a code span (precedes `](`).
+            "[a `b](https://example.com/) <javascript:alert(1)> `",
+            // Unmatched `](` is not a link, so its backtick still opens a code span.
+            "arr](https://example.com/`x) <javascript:alert(1)> `",
+            // Nested outer link deactivated by inner link is not a link.
+            "[outer [inner](https://x) ](https://y/`a) <javascript:alert(1)> `",
         ];
         for input in untouched {
             let got = neutralize_unsafe_markdown_links(input);
@@ -1597,6 +1857,12 @@ mod tests {
         let start = std::time::Instant::now();
         let out = neutralize_unsafe_markdown_links(&brackets);
         assert_eq!(out.as_ref(), brackets);
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+
+        let nested = format!("{}{}", "[".repeat(50_000), "[a](b)".repeat(50_000));
+        let start = std::time::Instant::now();
+        let out = neutralize_unsafe_markdown_links(&nested);
+        assert_eq!(out.as_ref(), nested);
         assert!(start.elapsed() < std::time::Duration::from_secs(30));
     }
 
