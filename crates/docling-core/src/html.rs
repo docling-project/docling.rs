@@ -43,6 +43,7 @@ use serde_json::Value;
 use crate::document::{ContentLayers, DoclingDocument, HtmlExportOptions};
 use crate::json::{TableData, TableView};
 use crate::markdown::ImageMode;
+use crate::tree::IMAGE_SOURCE_META;
 
 /// docling-core's `_get_css_for_single_column()`, verbatim.
 const CSS_SINGLE_COLUMN: &str = r##"<style>
@@ -1182,7 +1183,15 @@ impl<'a> Serializer<'a> {
                 .filter(|_| self.alt_text_meta)
                 .map(|t| format!(" alt=\"{}\"", escape(t, true)))
                 .unwrap_or_default();
-            if let Some(img) = self.image_tag(uri, &alt) {
+            // An image that was not read is named by its address (#1524), in
+            // every mode: they are about the pixels the document holds.
+            let source = item
+                .get("meta")
+                .and_then(|m| m.get(IMAGE_SOURCE_META))
+                .and_then(Value::as_str)
+                .filter(|_| uri.is_none())
+                .map(|source| format!("<img src=\"{}\"{alt}>", img_src(source)));
+            if let Some(img) = self.image_tag(uri, &alt).or(source) {
                 res_parts.push(img);
             }
         }
@@ -1311,7 +1320,8 @@ impl<'a> Serializer<'a> {
         names.extend(
             meta.keys()
                 .map(String::as_str)
-                .filter(|k| !ORDER.contains(k)),
+                // The address is the `<img>`'s.
+                .filter(|k| !ORDER.contains(k) && *k != IMAGE_SOURCE_META),
         );
         let mut fields = String::new();
         for name in names {

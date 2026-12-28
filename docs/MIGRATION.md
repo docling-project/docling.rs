@@ -401,6 +401,7 @@ converted once more as that format with a warning.
   - in a table cell `<br>` is a line break and any other inline tag is markup (#1500, **a divergence**: `H<sub>2</sub>O` is `H2O`; docling keeps the tags as text in a plain cell and drops a `<br>` in a formatted one, gluing the words)
   - text after a line break that follows an inline formula is a run of its own, never more of the LaTeX (#1494)
   - a fenced block a `code` with `detect_code_language(hint)`
+  - an image the policy does not read (`--image-sources none`, a missing file) keeps its address (#1524, **an extension**: docling drops it): `meta.docling_rs__image_source` in the JSON, a custom field in docling's `namespace__name` form that our reader takes back, and the target of the `<img>` in HTML and of the Pandoc `Image`. It is not the picture's `image.uri`: docling-core raises on a local path there when it exports with embedded images. The Markdown placeholder stays `<!-- image -->`
   - an image a `picture` whose `"title"` is a caption under it, in its `captions` (#1184, docling#5272 — it was a body-level item; paragraphs, list items, inline groups and table cells alike), and whose alt runs follow as text
   - a nested list hangs off the outer list's last item
   - a GFM table (one that may interrupt a paragraph, as docling's `_GfmParagraph` lets it) sits under the current parent — a list group, the body — with row 0 the column header, rows cut/padded to the header's width and each cell's text its stripped plain text

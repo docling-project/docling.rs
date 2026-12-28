@@ -2988,6 +2988,59 @@ mod tests {
         (texts, groups)
     }
 
+    /// #1524: an image whose file is not read keeps its address — in the
+    /// JSON's `meta`, which reads back, and as the target in HTML and Pandoc.
+    #[test]
+    fn an_unread_image_keeps_its_address() {
+        let md = "Text with ![a small logo](logo.png \"Logo\") inside.\n\n\
+                  ![A diagram](img/my%20diagram.png)\n\n\
+                  | a |\n|---|\n| ![x](https://e.org/x.png?a=1&b=2) |\n\n\
+                  ![](data:image/png;base64,AAAA)\n\n![]()\n";
+        let doc = convert(md);
+        let json = doc.export_to_json_value();
+        let sources = |json: &serde_json::Value| -> Vec<Option<String>> {
+            (json["pictures"].as_array().unwrap().iter())
+                .map(|p| p["meta"]["docling_rs__image_source"].as_str())
+                .map(|s| s.map(str::to_string))
+                .collect()
+        };
+        let want = [
+            Some("logo.png"),
+            Some("img/my%20diagram.png"),
+            Some("https://e.org/x.png?a=1&b=2"),
+            None,
+            None,
+        ]
+        .map(|s| s.map(str::to_string));
+        assert_eq!(sources(&json), want);
+        assert!(json["pictures"][0]["image"].is_null());
+
+        let html = doc.export_to_html();
+        assert!(
+            html.contains("</figcaption><img src=\"logo.png\">"),
+            "{html}"
+        );
+        assert!(html.contains("<img src=\"img/my%20diagram.png\">"));
+        assert!(html.contains("<img src=\"https://e.org/x.png?a=1&amp;b=2\">"));
+        assert!(!html.contains("docling-meta\"><summary"));
+        let pandoc = doc.export_to_pandoc_json();
+        assert!(pandoc.contains(r#"["logo.png",""]"#), "{pandoc}");
+        assert!(pandoc.contains(r#"["img/my%20diagram.png",""]"#));
+
+        // The Markdown placeholder is docling's.
+        let markdown = doc.export_to_markdown();
+        assert!(!markdown.contains("diagram.png"), "{markdown}");
+
+        // Read back from the JSON, and written the same.
+        let src = SourceDocument::from_bytes(
+            "t",
+            InputFormat::JsonDocling,
+            doc.export_to_json().into_bytes(),
+        );
+        let back = crate::DocumentConverter::new().convert(src).unwrap();
+        assert_eq!(sources(&back.document.export_to_json_value()), want);
+    }
+
     /// #1526: a code span keeps the space at its edge — CommonMark takes one
     /// only when both ends have it — or the words around it touch.
     #[test]

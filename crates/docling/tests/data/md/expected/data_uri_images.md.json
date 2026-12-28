@@ -312,6 +312,9 @@
       },
       "children": [],
       "content_layer": "body",
+      "meta": {
+        "docling_rs__image_source": "img/not-here.png"
+      },
       "label": "picture",
       "prov": [],
       "captions": [],

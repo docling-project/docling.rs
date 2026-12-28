@@ -932,6 +932,33 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The picture of an image, under `parent`: its pixels when the image
+    /// policy reads `dest`, else the address, which used to be lost (#1524).
+    fn picture(&mut self, parent: Option<usize>, dest: &str) -> usize {
+        let image = self.images.resolve(dest);
+        let unread = image.is_none();
+        let pic = self.tree.add(
+            parent,
+            None,
+            TreeKind::Picture {
+                captions: Vec::new(),
+                image,
+                extra_classes: Vec::new(),
+                classification: None,
+                description: None,
+                confidence: None,
+                chart: None,
+                dpi: None,
+            },
+        );
+        // A `data:` URI is no address but the image, and not a readable one.
+        let inline = (dest.get(..5)).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if unread && !dest.is_empty() && !inline {
+            self.tree.items[pic].image_source = Some(dest.to_string());
+        }
+        pic
+    }
+
     /// An image's `"title"` as a caption item under its picture, listed in
     /// the picture's `captions` (docling#5272); nothing for an empty title.
     fn caption_picture(
@@ -1037,20 +1064,7 @@ impl<'a> Walker<'a> {
                 self.pending_hard_breaks = 0;
                 // The picture, then its title caption under it (docling#5272,
                 // #1184), as in a paragraph.
-                let pic = self.tree.add(
-                    Some(parent),
-                    None,
-                    TreeKind::Picture {
-                        captions: Vec::new(),
-                        image: self.images.resolve(dest),
-                        extra_classes: Vec::new(),
-                        classification: None,
-                        description: None,
-                        confidence: None,
-                        chart: None,
-                        dpi: None,
-                    },
-                );
+                let pic = self.picture(Some(parent), dest);
                 self.caption_picture(pic, title, None, None);
                 *items += 1;
                 return;
@@ -1305,20 +1319,7 @@ impl<'a> Walker<'a> {
                 // afterwards. The payload is what the image policy resolves
                 // the destination to (#646) — nothing by default, as upstream
                 // fetches none.
-                let pic = self.tree.add(
-                    parent,
-                    None,
-                    TreeKind::Picture {
-                        captions: Vec::new(),
-                        image: self.images.resolve(dest),
-                        extra_classes: Vec::new(),
-                        classification: None,
-                        description: None,
-                        confidence: None,
-                        chart: None,
-                        dpi: None,
-                    },
-                );
+                let pic = self.picture(parent, dest);
                 self.caption_picture(pic, title, formatting, hyperlink.as_deref());
             }
             El::Emphasis(_) => {

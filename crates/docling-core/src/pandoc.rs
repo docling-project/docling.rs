@@ -72,6 +72,7 @@ use serde_json::Value;
 use crate::document::{ContentLayers, DoclingDocument};
 use crate::json::{TableData, TableView};
 use crate::markdown::ImageMode;
+use crate::tree::IMAGE_SOURCE_META;
 use crate::TrackChanges;
 
 /// The `pandoc-api-version` written — `pandoc-types` 1.23.1.1 (Pandoc 3.x).
@@ -2163,6 +2164,13 @@ impl<'a> Serializer<'a> {
             (ImageMode::Referenced, Some(uri)) => self
                 .reference_image(uri)
                 .or_else(|| (!uri.starts_with("data:")).then(|| uri.to_string())),
+            // An image that was not read keeps its address (#1524), as
+            // Pandoc's own readers write it.
+            (ImageMode::Embedded | ImageMode::Referenced, None) => item
+                .get("meta")
+                .and_then(|m| m.get(IMAGE_SOURCE_META))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             _ => None,
         };
         // #537: every picture is an `Image`, so it survives into whatever

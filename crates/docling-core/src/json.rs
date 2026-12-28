@@ -11,6 +11,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::document::{CaptionParent, ContentLayer, DoclingDocument, Node, Table};
+use crate::tree::IMAGE_SOURCE_META;
 
 /// docling-core 2.108's schema (docling-core#940): `TrackItem`, the
 /// top-level `tracks` list (written only when not empty, as docling-core
@@ -2402,6 +2403,14 @@ impl Builder {
                                 m.insert("code".into(), code);
                             }
                             _ => meta = Some(json!({ "code": code })),
+                        }
+                    }
+                    // Custom fields follow docling's own.
+                    if let Some(source) = &item.image_source {
+                        if let Some(Value::Object(m)) = meta.as_mut() {
+                            m.insert(IMAGE_SOURCE_META.into(), json!(source));
+                        } else {
+                            meta = Some(object([(IMAGE_SOURCE_META, json!(source))]));
                         }
                     }
                     let prov = self.take_prov(0);

@@ -241,6 +241,13 @@ pub enum TextEscape {
     Stars,
 }
 
+/// The `meta` key of [`TreeItem::image_source`]: a custom field in docling's
+/// `namespace__name` form. Not the picture's `image.uri`: docling's
+/// `ImageRef` wants the pixels' type and size beside it, and docling-core
+/// raises when it is to export a document with the path of a file there
+/// ("Reading local image files … is not enabled").
+pub(crate) const IMAGE_SOURCE_META: &str = "docling_rs__image_source";
+
 /// One item of an [`ItemTree`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeItem {
@@ -308,6 +315,11 @@ pub struct TreeItem {
     /// `language`): the LaTeX backend keeps a `tikzpicture`'s source there
     /// when no engine renders it (`("…", "Tikz")`).
     pub code_meta: Option<(String, String)>,
+    /// The address a picture without an image was written with (#1524): a
+    /// Markdown `![…](img/diagram.png)` whose file the image policy did not
+    /// read. The JSON writes it as the picture's
+    /// `meta.docling_rs__image_source`, HTML and Pandoc as the image's target.
+    pub image_source: Option<String>,
     /// The source block this item was made from (#903): an index into
     /// [`ItemTree::blocks`], set by a backend that enumerates its source's
     /// blocks (HTML). `None` when the backend does not, or for an item no
@@ -815,6 +827,7 @@ impl ItemTree {
             number: None,
             revision: None,
             code_meta: None,
+            image_source: None,
             block: None,
             language_hint: None,
             href_source: None,
