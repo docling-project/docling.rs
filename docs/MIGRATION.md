@@ -2707,6 +2707,13 @@ These are deliberate or unavoidable divergences, not bugs.
    which docling's test suite writes with `compact_tables=True` and `do_ocr=False`),
    so `scripts/conformance/pdf_groundtruth.sh` scores the pipeline with
    `--compact-tables --skip-ocr`; every other format's groundtruth is padded.
+   **Padding is bounded**, which `tabulate` is not: padding every row to the
+   widest cell of its column is quadratic in the input (a 100 KB cell above
+   2000 one-word rows, 145 KB of HTML, was 200 MB of Markdown). A table whose
+   padded form would be over 256 KiB *and* more than 8× its unpadded one is
+   written unpadded, as under `compact_tables` — the same table to a
+   renderer. Ordinary tables are 1–3× and are not affected; none of the
+   corpus is.
 
 5. **The PDF pipeline is discriminative and byte-measured.** Ported from
    docling's standard pipeline:
