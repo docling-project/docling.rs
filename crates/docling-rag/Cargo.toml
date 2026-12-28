@@ -70,7 +70,7 @@ docling-pdf = { path = "../docling-pdf", version = "=2.128.9" }
 # session through the same switch as the rest of the stack.
 docling-onnx = { path = "../docling-onnx", version = "=2.128.9" }
 # Counting slides/sheets in OOXML containers for page metrics (names only).
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time", "signal"] }
 axum = { version = "0.8", features = ["ws"] }
