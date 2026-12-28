@@ -893,6 +893,58 @@ fn normalize_table_edge_pipes(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out.join("\n"))
 }
 
+/// GFM lets spaces *or tabs* stand around a delimiter row's dashes;
+/// pulldown-cmark (0.13) takes a tab for "no table", and the rows came out as
+/// one paragraph (#1514). A tab in a delimiter row under a header with as
+/// many cells becomes a space — in a quote or a list item too, outside code.
+/// Input without one borrows unchanged.
+fn untab_delimiter_rows(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\t') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let quote = [' ', '\t', '>'];
+    let cells = |line: &str| line.trim().trim_matches('|').split('|').count();
+    // The header's row without the quote and list markers it stands behind;
+    // none when it is indented as code.
+    let header = |line: &'_ str| -> Option<usize> {
+        let columns: usize = (line.bytes())
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .map(|b| if b == b'\t' { 4 } else { 1 })
+            .sum();
+        let marker = cached_regex!(r"^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+");
+        let row = line.trim_start_matches(quote);
+        let row = marker.replace(row, "");
+        (columns < 4 && row.contains('|')).then(|| cells(&row))
+    };
+    let mut out: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut above: Option<usize> = None;
+    let mut changed = false;
+    for line in text.split('\n') {
+        let body = line.trim_start_matches(quote);
+        let mark = ["```", "~~~"].into_iter().find(|m| body.starts_with(m));
+        let fenced = fence.is_some() || mark.is_some();
+        match (fence, mark) {
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(m)) if open == m => fence = None,
+            _ => {}
+        }
+        if !fenced && body.contains('\t') && is_delimiter_row(body) && above == Some(cells(body)) {
+            let prefix = line.strip_suffix(body).unwrap_or_default();
+            out.push(format!("{prefix}{}", body.replace('\t', " ")).into());
+            changed = true;
+        } else {
+            out.push(line.into());
+        }
+        above = if fenced { None } else { header(line) };
+    }
+    if changed {
+        out.join("\n").into()
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// TeX's own math delimiters (#1274): `\(…\)` is rewritten to `$…$` and a
 /// `\[…\]` display — `\[` opening a line, `\]` closing one — to `$$…$$`, so
 /// pulldown's `ENABLE_MATH` reads them exactly as the dollar spellings (a
@@ -1481,7 +1533,8 @@ impl MarkdownBackend {
         // docling#4596 (#1022): a leading YAML frontmatter block is metadata,
         // not content — dropped before either walk parses the text.
         let text = strip_frontmatter(&text);
-        let normalized = normalize_table_edge_pipes(text);
+        let untabbed = untab_delimiter_rows(text);
+        let normalized = normalize_table_edge_pipes(untabbed.as_ref());
         let math = normalize_tex_math(normalized.as_ref());
         let text = math.as_ref();
         let mut opts = Options::empty();
@@ -2933,6 +2986,45 @@ mod tests {
             .map(|g| g["label"].as_str().unwrap().to_string())
             .collect();
         (texts, groups)
+    }
+
+    /// #1514: a tab in the delimiter row — GFM's own whitespace — leaves the
+    /// table a table; in code the tab stays.
+    #[test]
+    fn a_tab_in_the_delimiter_row_keeps_the_table() {
+        let rows = vec![
+            vec!["a".to_string(), "b".into()],
+            vec!["1".into(), "2".into()],
+        ];
+        for md in [
+            "| a | b |\n|---\t|---\t|\n| 1 | 2 |\n",
+            "| a | b |\r\n|\t:---\t|\t---:|\t\r\n| 1 | 2 |\r\n",
+            "a | b\n---\t|\t---\n1 | 2\n",
+            "> | a | b |\n> |---\t|---\t|\n> | 1 | 2 |\n",
+            "- | a | b |\n  |---\t|---\t|\n  | 1 | 2 |\n",
+            "```\nx\n```\n\n| a | b |\n|---\t|---\t|\n| 1 | 2 |\n",
+        ] {
+            for doc in [convert(md), convert_strict(md)] {
+                let table = doc.nodes().iter().find_map(|n| match n {
+                    Node::Table(t) => Some(t.rows.clone()),
+                    _ => None,
+                });
+                if !md.starts_with('-') {
+                    assert_eq!(table.as_ref(), Some(&rows), "{md:?}");
+                }
+            }
+            let json = convert(md).export_to_json_value();
+            assert_eq!(json["tables"][0]["data"]["num_rows"], 2, "{md:?}");
+        }
+        for md in [
+            "```\n| a | b |\n|---\t|---\t|\n```\n",
+            "    | a | b |\n    |---\t|---\t|\n",
+        ] {
+            let code = convert(md).export_to_markdown();
+            assert!(code.contains("|---\t|---\t|"), "{code:?}");
+        }
+        // Not under a header of as many cells: no table, no change.
+        assert_eq!(untab_delimiter_rows("a\n\n|---\t|\n"), "a\n\n|---\t|\n");
     }
 
     /// #1022, docling#4991 (`test_backslash_escape_stays_in_its_text_run`):
