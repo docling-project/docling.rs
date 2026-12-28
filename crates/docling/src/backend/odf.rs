@@ -1102,8 +1102,10 @@ fn collect_runs_linked(
                 "annotation" | "annotation-end" => {}
                 // A `<draw:text-box>` (#831) holds blocks of its own —
                 // paragraphs, lists, tables — not this paragraph's text;
-                // the walkers emit them after it, see [`text_boxes`].
+                // the walkers emit them after it, see [`text_boxes`]. So do
+                // a drawing shape's (#1515).
                 "text-box" => {}
+                _ if is_shape_block(child) => {}
                 // docling's `_odf_text_runs` recurses into every child, so an
                 // image's `<svg:desc>`/`<svg:title>` text is picked up too —
                 // kept for parity (docling's groundtruth has it in the
@@ -1157,6 +1159,7 @@ pub(super) fn note_calls(el: XmlNode) -> (String, Vec<(usize, roxmltree::NodeId)
                 "object" | "binary-data" => {}
                 "note" => out.push((text.chars().count(), child.id())),
                 "annotation" | "annotation-end" | "text-box" => {}
+                _ if is_shape_block(child) => {}
                 _ => walk(child, text, out),
             }
         }
@@ -1717,6 +1720,7 @@ fn add_style_list_paragraph(
     collect_runs(el, styles, Fmt::default(), &mut runs);
     let text = clean_lines(&runs_to_text(runs));
     if text.is_empty() {
+        walk_text_boxes(el, styles, doc);
         return;
     }
     let fresh = run.as_ref().is_none_or(|r| r.style != style);
@@ -1860,11 +1864,16 @@ fn handle_shown_block(
             walk_text_boxes(el, styles, doc);
         }
         // #1382: a drawing anchored to the page, among the body's blocks.
-        _ => emit_drawings(
-            || OdfDrawings::starting_at(el).into_iter().collect(),
-            styles,
-            doc,
-        ),
+        _ => {
+            emit_drawings(
+                || OdfDrawings::starting_at(el).into_iter().collect(),
+                styles,
+                doc,
+            );
+            if super::odf_drawing::is_drawing(el) {
+                walk_text_boxes(el, styles, doc);
+            }
+        }
     }
 }
 
@@ -1900,13 +1909,46 @@ fn emit_drawings<'a, 'i: 'a>(
     }
 }
 
-/// Whether `n` sits inside a `<draw:text-box>` below `root` (#831): such a
-/// node belongs to the box's blocks, which walk on their own.
+/// Whether `n` is a paragraph or a list a drawing shape holds (#1515): text
+/// that floats on the page with the shape, as a text box's does.
+fn is_shape_block(n: XmlNode) -> bool {
+    let name = n.tag_name().name();
+    (matches!(name, "p" | "h") || is_list_tag(name))
+        && n.parent().is_some_and(super::odf_drawing::holds_text)
+}
+
+/// A `<draw:text-box>`, or a drawing shape with content of its own (#1515).
+/// Writer gives every shape a `<text:p>`; an empty one makes no box.
+pub(super) fn is_text_box(n: XmlNode) -> bool {
+    n.has_tag_name("text-box")
+        || super::odf_drawing::holds_text(n)
+            && box_blocks(n).any(|b| element_has_text(b) || cell_has_image(b))
+}
+
+/// The blocks of a text box ([`is_text_box`]): a shape also has its
+/// geometry, title and glue points beside them.
+pub(super) fn box_blocks<'a, 'i>(tb: XmlNode<'a, 'i>) -> impl Iterator<Item = XmlNode<'a, 'i>> {
+    let shape = !tb.has_tag_name("text-box");
+    tb.children()
+        .filter(move |c| c.is_element() && (!shape || is_shape_block(*c)))
+}
+
+/// Whether a paragraph or list of the table cell `tc` anchors a box with
+/// text (#1515): the cell is then more than the paragraph.
+pub(super) fn cell_has_text_box(tc: XmlNode) -> bool {
+    tc.children()
+        .filter(|c| c.has_tag_name("p") || c.has_tag_name("h") || is_list_tag(c.tag_name().name()))
+        .flat_map(text_boxes)
+        .any(element_has_text)
+}
+
+/// Whether `n` sits inside a text box below `root` (#831): such a node
+/// belongs to the box's blocks, which walk on their own.
 pub(super) fn in_text_box(n: XmlNode, root: XmlNode) -> bool {
     n.ancestors()
         .skip(1)
         .take_while(|a| *a != root)
-        .any(|a| a.has_tag_name("text-box"))
+        .any(is_text_box)
 }
 
 /// The text boxes a paragraph, heading or frame anchors (#831): every
@@ -1920,17 +1962,20 @@ pub(super) fn in_text_box(n: XmlNode, root: XmlNode) -> bool {
 /// reporter's corpus: 187 of 632 files). Its blocks now walk as blocks
 /// after the anchoring paragraph, as the DOCX backend emits a
 /// `w:txbxContent`'s — a table in a box stays a table here, where that
-/// backend flattens it to its cells' paragraphs (docling's `.//w:p`).
+/// backend flattens it to its cells' paragraphs (docling's `.//w:p`). A
+/// shape with text (`draw:custom-shape`, `draw:rect`, …) is such a box
+/// (#1515): `Anchor.First shape.Second shape.` was one sentence, as it is in
+/// docling.
 pub(super) fn text_boxes<'a, 'i>(el: XmlNode<'a, 'i>) -> Vec<XmlNode<'a, 'i>> {
     el.descendants()
-        .filter(|n| n.has_tag_name("text-box") && !in_text_box(*n, el))
+        .filter(|n| is_text_box(*n) && !in_text_box(*n, el) && (*n == el || !is_text_box(el)))
         .collect()
 }
 
 /// The blocks of the text boxes `el` anchors (#831), after it.
 fn walk_text_boxes(el: XmlNode, styles: &Styles, doc: &mut DoclingDocument) {
     for tb in text_boxes(el) {
-        walk_blocks(tb.children().filter(XmlNode::is_element), styles, doc);
+        walk_blocks(box_blocks(tb), styles, doc);
     }
 }
 
@@ -2618,7 +2663,7 @@ pub(super) fn is_rich_cell(tc: XmlNode, styles: &Styles) -> bool {
 }
 
 fn is_rich_cell_as(tc: XmlNode, styles: &Styles, styled_rich: bool) -> bool {
-    if cell_has_image(tc) {
+    if cell_has_image(tc) || cell_has_text_box(tc) {
         return true;
     }
     let mut non_empty_paragraphs = 0;
@@ -2667,7 +2712,7 @@ pub(super) fn table_has_content(table: XmlNode) -> bool {
     table
         .descendants()
         .filter(|n| n.has_tag_name("table-cell"))
-        .any(|c| !plain_cell_text(c).trim().is_empty() || cell_has_image(c))
+        .any(|c| !plain_cell_text(c).trim().is_empty() || cell_has_image(c) || cell_has_text_box(c))
 }
 
 /// A plain cell's text: its paragraphs' unformatted text, blank-line-joined
@@ -2731,8 +2776,10 @@ fn para_plain_into(el: XmlNode, out: &mut String) {
                 // A reviewer comment's metadata and text (#829), see
                 // [`annotations`].
                 "annotation" | "annotation-end" => {}
-                // A text box's blocks (#831) are their own items.
+                // A text box's blocks (#831) and a shape's (#1515) are
+                // their own items.
                 "text-box" => {}
+                _ if is_shape_block(child) => {}
                 _ => para_plain_into(child, out),
             }
         }
