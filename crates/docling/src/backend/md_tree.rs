@@ -1378,10 +1378,14 @@ impl Walker<'_> {
         if matches!(el, El::CodeBlock { .. } | El::Text(_)) {
             return;
         }
-        for child in children {
-            if matches!(el, El::ListItem(_)) && matches!(child, El::List { .. }) {
+        for (k, child) in children.iter().enumerate() {
+            if matches!(el, El::ListItem(_)) && (k > 0 || matches!(child, El::List { .. })) {
                 if let Some(last) = parent.and_then(|p| self.list_last_item.get(&p).copied()) {
-                    // A nested list hangs off the outer list's last item.
+                    // Every block after the item's text is a child of the
+                    // item (#1496, docling#4513). docling moves the parent
+                    // from the list to the item only when it meets a nested
+                    // list, so a paragraph before the sub-list comes out
+                    // after it.
                     parent = Some(last);
                 }
             }
@@ -1673,9 +1677,8 @@ mod tests {
                 "text",
             ]
         );
-        // A list item is made lazily, from its first run, so the table after
-        // that run is a child of the list, as in docling.
-        assert_eq!(t.items[2].parent, Some(0));
+        // The table is a block of its item (#1496), not of the list.
+        assert_eq!(t.items[2].parent, Some(1));
         let TreeKind::Table {
             table, rich_cells, ..
         } = &t.items[2].kind
@@ -1854,6 +1857,34 @@ mod tests {
             .map(text)
             .collect();
         assert_eq!(runs, ["one", "\ntwo", "\n", "three", "x"]);
+    }
+
+    /// #1496: the blocks of a list item are the item's children in source
+    /// order, those before a nested list too — whether the item's text is one
+    /// run or several.
+    #[test]
+    fn list_item_blocks_stay_in_the_item_in_order() {
+        for first in ["Step one:", "**Step** one:"] {
+            let t = tree(&format!(
+                "1. {first}\n\n   First.\n\n   - choice\n\n   Second.\n\n2. Two.\n"
+            ));
+            let item = (t.items.iter())
+                .position(|it| label(it) == "list_item")
+                .unwrap();
+            let children: Vec<(String, &str)> = (t.items[item].children.iter())
+                .map(|&c| (label(&t.items[c]), text(&t.items[c])))
+                .filter(|(l, _)| l != "inline:group")
+                .collect();
+            assert_eq!(
+                children,
+                [
+                    ("text".into(), "First."),
+                    ("list:list".into(), ""),
+                    ("text".into(), "Second.")
+                ],
+                "{first}"
+            );
+        }
     }
 
     /// A raw HTML block sends the document through the HTML backend: its
