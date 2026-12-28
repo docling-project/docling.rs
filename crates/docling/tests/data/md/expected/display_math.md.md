@@ -10,4 +10,4 @@ A one-line block:
 $$\mbox{KL}(y~||~\hat{y}) = \sum_i y_i \log \frac{y_i}{\hat{y}_i}$$
 
 - a list item with $x^2$ inline
-- and a block in an item: $$a^2 + b^2 = c^2$$
+- and a block in an item: $a^2 + b^2 = c^2$

@@ -19,17 +19,20 @@
 //! `_iterate_elements` call for call into a
 //! [`docling_core::tree::ItemTree`].
 //!
-//! A document with a raw HTML block takes upstream's detour: each block is
-//! a `code` item of its source between two markers, the tree is exported
-//! to HTML (docling's `serialize_markdown_for_html`, every picture an
-//! `<img>` keyed by its `self_ref`), the markers and the `<pre><code>`
-//! around them are cut so the block is markup again, and the HTML item
-//! tree ([`super::html_tree`], no furniture inference, no `<title>` item)
-//! is the document's — its pictures resolved back through the keys.
+//! A raw HTML block is converted on its own — the HTML item tree
+//! ([`super::html_tree`], no furniture inference, no `<title>` item) of the
+//! block's source — and its items are inserted at its place (#1495,
+//! docling#4848). Upstream instead takes the whole document on a detour as
+//! soon as it holds one: the tree is exported to HTML with the raw blocks in
+//! it and read back by the HTML backend, which costs every *Markdown* block
+//! what that round trip does not keep. The detour is left for the one case
+//! that needs it, and for that stretch of the document alone: a `<table>`
+//! or list that one block opens and a later one closes with Markdown in
+//! between ([`El::HtmlSpan`], [`reparse_as_html`]).
 
 use std::collections::HashMap;
 
-use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind};
+use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind};
 use docling_core::{Table, TableCell};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -60,11 +63,15 @@ enum El {
         lang: Option<String>,
         text: String,
     },
-    /// The block's source lines (marko's `HTMLBlock.body`).
+    /// The block's source lines (marko's `HTMLBlock.body`), those of the
+    /// blocks right after it included ([`join_html_blocks`]).
     HtmlBlock(String),
+    /// Raw HTML blocks and the Markdown between them that are one HTML
+    /// table or list ([`join_html_blocks`]).
+    HtmlSpan(Vec<El>),
     /// `RawText` or `Literal` (an escaped character is a node of its own).
     Text(String),
-    /// `InlineHTML`: walked as nothing, but part of a table cell's text.
+    /// `InlineHTML`: walked as nothing, but for a `<br>`, a hard break.
     InlineHtml(String),
     Emphasis(Vec<El>),
     Strong(Vec<El>),
@@ -103,6 +110,7 @@ impl El {
             | El::Paragraph(c)
             | El::ListItem(c)
             | El::Other(c)
+            | El::HtmlSpan(c)
             | El::Emphasis(c)
             | El::Strong(c)
             | El::Strike(c) => c,
@@ -190,7 +198,89 @@ fn parse(text: &str) -> El {
         }
     }
     let mut i = 0;
-    El::Document(parse_children(&events, &mut i, 0))
+    El::Document(join_html_blocks(parse_children(&events, &mut i, 0)))
+}
+
+/// How many tables and lists `html` leaves open: opening tags less closing
+/// ones, comments apart.
+fn open_containers(html: &str) -> i64 {
+    let tag = cached_regex!(r"(?is)<!--.*?-->|<(/?)(?:table|ul|ol|dl)(?:\s[^>]*)?>");
+    tag.captures_iter(html)
+        .map(|c| match c.get(1).map(|slash| slash.is_empty()) {
+            Some(true) => 1,
+            Some(false) => -1,
+            None => 0,
+        })
+        .sum()
+}
+
+/// The raw HTML blocks among sibling blocks that belong together. CommonMark
+/// ends a block at a blank line, so one piece of markup is often several:
+/// blocks with nothing between them are one, and a table or list still open
+/// after that is an [`El::HtmlSpan`] up to the block that closes it, with
+/// the Markdown in its cells or items. One that is never closed stays a
+/// block of its own.
+fn join_html_blocks(blocks: Vec<El>) -> Vec<El> {
+    if !blocks.iter().any(|b| matches!(b, El::HtmlBlock(_))) {
+        return blocks;
+    }
+    let mut joined: Vec<El> = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match (joined.last_mut(), block) {
+            (Some(El::HtmlBlock(body)), El::HtmlBlock(next)) => {
+                body.push('\n');
+                body.push_str(&next);
+            }
+            (_, block) => joined.push(block),
+        }
+    }
+    let opens: Vec<i64> = (joined.iter())
+        .map(|b| match b {
+            El::HtmlBlock(body) => open_containers(body),
+            _ => 0,
+        })
+        .collect();
+    // The blocks still open, as (index, containers open), matched like
+    // parentheses — one that is never closed hides nothing after it. A span
+    // is dropped for the one found around it.
+    let mut open: Vec<(usize, i64)> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (k, &n) in opens.iter().enumerate() {
+        if n > 0 {
+            open.push((k, n));
+        }
+        let mut closes = -n;
+        while closes > 0 {
+            let Some((from, count)) = open.last_mut() else {
+                break;
+            };
+            let closed = closes.min(*count);
+            closes -= closed;
+            *count -= closed;
+            if *count == 0 {
+                let from = *from;
+                open.pop();
+                while spans.last().is_some_and(|&(inner, _)| inner >= from) {
+                    spans.pop();
+                }
+                spans.push((from, k));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(joined.len());
+    let mut spans = spans.into_iter().peekable();
+    let mut blocks = joined.into_iter().enumerate();
+    while let Some((k, block)) = blocks.next() {
+        match spans.next_if(|&(from, _)| from == k) {
+            Some((from, to)) => {
+                let mut span = vec![block];
+                span.extend(blocks.by_ref().take(to - from).map(|(_, b)| b));
+                out.push(El::HtmlSpan(span));
+            }
+            None => out.push(block),
+        }
+    }
+    out
 }
 
 /// Deepest container nesting rebuilt — `markdown.rs`'s `MAX_NESTING`
@@ -290,9 +380,9 @@ fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El 
             if !para.is_empty() {
                 wrapped.push(El::Paragraph(para));
             }
-            El::ListItem(wrapped)
+            El::ListItem(join_html_blocks(wrapped))
         }
-        Tag::BlockQuote(_) => El::Other(parse_children(events, i, depth)),
+        Tag::BlockQuote(_) => El::Other(join_html_blocks(parse_children(events, i, depth))),
         Tag::CodeBlock(kind) => {
             let lang = match kind {
                 CodeBlockKind::Fenced(info) => {
@@ -399,11 +489,39 @@ fn only_plain_line_breaks(children: &[El]) -> bool {
             .all(|c| matches!(c, El::Text(_)) || is_break(c))
 }
 
+/// Whether a block's inline content is several runs, which an `inline`
+/// group holds. docling counts the direct children, so a line that is
+/// wholly bold, italic or a link counts as one run however many it has
+/// inside, and each of those became a block of its own (#1497,
+/// docling#4399): look through a wrapper that is the only child. A code
+/// span or formula that is all of the block is in a group as well (#1501,
+/// docling#6042): it is inline content — no code block, no display formula —
+/// and a heading or list item that took its text would lose its kind.
+fn is_inline_group(mut children: &[El]) -> bool {
+    while let [El::Emphasis(inner)
+    | El::Strong(inner)
+    | El::Strike(inner)
+    | El::Link {
+        children: inner, ..
+    }] = children
+    {
+        children = inner;
+    }
+    match children {
+        [El::CodeSpan(t) | El::InlineFormula(t)] => !t.trim().is_empty(),
+        _ => children.len() > 1 && !only_plain_line_breaks(children),
+    }
+}
+
 /// `_cell_plain_text`: a cell's text with its markers dropped — a code
-/// span literal, other text unescaped, a link's or an image's text kept.
+/// span literal, other text unescaped, a link's or an image's text kept. A
+/// `<br>` — the only way to break a line in a GFM cell — is a line break
+/// there as in a paragraph and any other inline tag is dropped (#1500);
+/// docling keeps both as text (docling#6118).
 fn cell_plain_text(el: &El, out: &mut String) {
     match el {
-        El::Text(t) | El::InlineHtml(t) => out.push_str(&unescape_entities(t)),
+        El::Text(t) => out.push_str(&unescape_entities(t)),
+        El::InlineHtml(t) if super::markdown::is_html_break(t) => out.push('\n'),
         El::CodeSpan(t) => out.push_str(t),
         El::Formula(t) => {
             out.push_str("$$");
@@ -437,6 +555,21 @@ fn is_rich(el: &El) -> bool {
     ) || el.children().iter().any(is_rich)
 }
 
+/// A code block's text: its lines as written but for the blank ones around
+/// them — docling's `re.sub(r"\A(?:[ \t]*\r?\n)+", "", code).rstrip()`
+/// (docling#4487 / #4543, #1498). Trimming it whole took the indentation of
+/// the first line alone, and the lines no longer lined up.
+fn code_block_text(code: &str) -> &str {
+    let mut rest = code;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    rest.trim_end()
+}
+
 /// A lazily created container, made when its first text run arrives.
 enum Pending {
     Heading(u8),
@@ -449,6 +582,9 @@ struct Walker<'a> {
     tree: ItemTree,
     pending_hard_breaks: usize,
     pending_soft_break: bool,
+    /// Walking a stretch of the document that is read back as HTML
+    /// ([`reparse_as_html`]): a raw HTML block is a marked `code` item.
+    detour: bool,
     html_blocks: usize,
     creation_stack: Vec<Pending>,
     list_ordered: HashMap<usize, bool>,
@@ -461,60 +597,14 @@ struct Walker<'a> {
 const HTML_START: &str = "#_#_DOCLING_DOC_MD_HTML_EXPORT_START_#_#";
 const HTML_STOP: &str = "#_#_DOCLING_DOC_MD_HTML_EXPORT_STOP_#_#";
 
-/// Build docling's item tree for a Markdown document (through the HTML
-/// backend when it holds a raw HTML block, see the module docs); `None`
-/// when that detour fails, as upstream's conversion would — the flat
-/// export's JSON stays then.
-#[cfg(test)]
-pub(super) fn build_tree(
-    text: &str,
-    images: &dyn super::images::ImageResolver,
-) -> Option<ItemTree> {
-    build(text, images).map(|built| built.tree)
-}
-
-/// A Markdown document's item tree and how it was made.
-pub(super) struct Built {
-    pub tree: ItemTree,
-    /// The tree is this module's own walk of the Markdown — no raw HTML
-    /// block sent it through the HTML backend. Such a tree is the whole
-    /// document as Markdown describes it, and the flat nodes are lowered
-    /// from it (#1426); the HTML backend's still come from its own walk.
-    pub markdown: bool,
-}
-
-/// [`build_tree`], saying which walk built the tree.
-pub(super) fn build(text: &str, images: &dyn super::images::ImageResolver) -> Option<Built> {
+/// Build docling's item tree for a Markdown document.
+pub(super) fn build_tree(text: &str, images: &dyn super::images::ImageResolver) -> ItemTree {
     let root = parse(text);
-    let mut w = Walker {
-        images,
-        tree: ItemTree {
-            // The runs keep their boundary whitespace (schema 1.11.0, #997).
-            inline_whitespace: true,
-            ..ItemTree::default()
-        },
-        pending_hard_breaks: 0,
-        pending_soft_break: false,
-        html_blocks: 0,
-        creation_stack: Vec::new(),
-        list_ordered: HashMap::new(),
-        list_start: HashMap::new(),
-        list_counter: HashMap::new(),
-        list_last_item: HashMap::new(),
-    };
+    let mut w = Walker::new(images, false);
     w.iterate(&root, None, None, None);
-    if w.html_blocks == 0 {
-        w.tree.flavor = docling_core::tree::TreeFlavor::Markdown;
-        keep_source_hrefs(&root, &mut w.tree);
-        return Some(Built {
-            tree: w.tree,
-            markdown: true,
-        });
-    }
-    reparse_as_html(w.tree, w.html_blocks, images).map(|tree| Built {
-        tree,
-        markdown: false,
-    })
+    w.tree.flavor = TreeFlavor::Markdown;
+    keep_source_hrefs(&root, &mut w.tree);
+    w.tree
 }
 
 /// Give every linked item the destination its link was written with, where
@@ -575,10 +665,13 @@ fn keep_source_hrefs(root: &El, tree: &mut ItemTree) {
 /// source's own markup from colliding with a key; one constant does that.
 const PICTURE_KEY: &str = "data:application/x-docling-md-picture,docling-rs/";
 
-/// Upstream's `convert` past the walk when it met a raw HTML block: the tree
-/// exported to HTML, each block's markers cut together with the `<pre><code>`
-/// the code item rendered as (a count other than the blocks' is upstream's
-/// internal error: `None`), and the HTML backend's tree over the result.
+/// Upstream's `convert` past the walk when it met a raw HTML block, here for
+/// one [`El::HtmlSpan`]: the tree exported to HTML (docling's
+/// `serialize_markdown_for_html`, every picture an `<img>` keyed by its
+/// `self_ref`), each block's markers cut together with the `<pre><code>` the
+/// code item rendered as (a count other than the blocks' is upstream's
+/// internal error: `None`), and the HTML backend's tree over the result, the
+/// pictures resolved back through the keys.
 fn reparse_as_html(
     tree: ItemTree,
     blocks: usize,
@@ -603,6 +696,19 @@ fn reparse_as_html(
     if start.find_iter(&html).count() != blocks || stop.find_iter(&html).count() != blocks {
         return None;
     }
+    // A formula is exported as MathML with its TeX in an `<annotation>`; the
+    // HTML backend reads the text of both. Its own form of an inline formula
+    // is docling#5536's `data-math-tex` span.
+    let math = cached_regex!(
+        r#"(?s)<math\b[^>]*>.*?<annotation encoding="TeX">(.*?)</annotation></math>"#
+    );
+    let html = math.replace_all(&html, |c: &regex::Captures| {
+        let tex = &c[1];
+        format!(
+            "<span data-math-tex=\"{}\">{tex}</span>",
+            tex.replace('"', "&quot;")
+        )
+    });
     let html = start.replace_all(&html, "");
     let html = stop.replace_all(&html, "");
     struct Keys<'a> {
@@ -642,7 +748,86 @@ fn text_kind(
     }
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
+    fn new(images: &'a dyn super::images::ImageResolver, detour: bool) -> Self {
+        Walker {
+            images,
+            tree: ItemTree {
+                // The runs keep their boundary whitespace (schema 1.11.0,
+                // #997).
+                inline_whitespace: true,
+                ..ItemTree::default()
+            },
+            pending_hard_breaks: 0,
+            pending_soft_break: false,
+            detour,
+            html_blocks: 0,
+            creation_stack: Vec::new(),
+            list_ordered: HashMap::new(),
+            list_start: HashMap::new(),
+            list_counter: HashMap::new(),
+            list_last_item: HashMap::new(),
+        }
+    }
+
+    /// Insert what the HTML backend made of raw HTML under `parent`, marked
+    /// as its own. Its items stand as Markdown's do — a heading does not
+    /// hold what follows it, only the group of its own runs, and there is no
+    /// `section` group for a skipped heading level. A list group without an
+    /// item is what a `<ul>` that never closes leaves.
+    fn insert_html(&mut self, mut html: ItemTree, parent: Option<usize>) {
+        // The block numbering (#903) is an HTML document's, not a block's.
+        html.blocks.clear();
+        html.containers.clear();
+        for item in &mut html.items {
+            item.block = None;
+        }
+        html.wrap_misplaced_list_items();
+        let mut body = Vec::new();
+        let mut stack: Vec<usize> = html.body.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let empty = html.items[id].children.is_empty();
+            match &html.items[id].kind {
+                TreeKind::Group { label, name }
+                    if label == "section" && name.starts_with("header-") =>
+                {
+                    html.items[id].deleted = true;
+                    let below = std::mem::take(&mut html.items[id].children);
+                    stack.extend(below.into_iter().rev());
+                    continue;
+                }
+                TreeKind::Group { label, .. } if label == "list" && empty => {
+                    html.items[id].deleted = true;
+                    continue;
+                }
+                _ => body.push(id),
+            }
+            let own_runs = match &html.items[id].kind {
+                TreeKind::Text { label, text, .. }
+                    if label == "title" || label == "section_header" =>
+                {
+                    let first = html.items[id].children.first().copied();
+                    usize::from(
+                        text.is_empty()
+                            && first.is_some_and(|c| {
+                                matches!(&html.items[c].kind,
+                                    TreeKind::Group { label, .. } if label == "inline")
+                            }),
+                    )
+                }
+                _ => continue,
+            };
+            let below = html.items[id].children.split_off(own_runs);
+            stack.extend(below.into_iter().rev());
+        }
+        for &id in &body {
+            html.items[id].parent = None;
+            html.items[id].flavor = Some(TreeFlavor::Html);
+        }
+        html.body = body;
+        self.tree.append_under(html, parent);
+    }
+
     /// `_parse_gfm_table`: the table under the current parent, then its
     /// cells row by row — row 0 the column header, each cell's text its
     /// stripped plain text. A formatted cell is a `RichTableCell`: its runs
@@ -691,9 +876,12 @@ impl Walker<'_> {
                         },
                     );
                     let mut items = 0;
+                    self.pending_hard_breaks = 0;
                     for el in content {
                         self.cell_inline(el, inline, &mut items, None, None);
                     }
+                    // A `<br>` at the cell's end breaks nothing.
+                    self.pending_hard_breaks = 0;
                     if items > 0 {
                         rich.push((r, c, group));
                     } else {
@@ -758,8 +946,10 @@ impl Walker<'_> {
     /// `_iterate_cell_inline`: one inline node of a rich cell, as items of
     /// the cell's `inline` group — every run its own text (no line-break
     /// merging), a code span a `code` item, an image a picture with its
-    /// title caption under it (its alt text is not walked). `items` counts
-    /// what was made.
+    /// title caption under it (its alt text is not walked). A `<br>` between
+    /// runs is a hard break as in a paragraph (#1500): it opens the next text
+    /// run, or is a plain run of its own ahead of a code span or a formula.
+    /// `items` counts what was made.
     fn cell_inline(
         &mut self,
         el: &El,
@@ -778,6 +968,7 @@ impl Walker<'_> {
                     _ => unescape_entities(raw),
                 };
                 if !text.is_empty() {
+                    let text = format!("{}{text}", self.take_cell_break(*items));
                     let kind =
                         text_kind("text", &text, formatting, hyperlink.as_deref(), None, None);
                     self.tree.add(Some(parent), None, kind);
@@ -787,6 +978,7 @@ impl Walker<'_> {
             }
             El::InlineFormula(latex) => {
                 if !latex.is_empty() {
+                    self.cell_break_run(parent, items);
                     let kind = text_kind(
                         "formula",
                         latex,
@@ -803,6 +995,7 @@ impl Walker<'_> {
             El::CodeSpan(code) => {
                 let text = code.trim();
                 if !text.is_empty() {
+                    self.cell_break_run(parent, items);
                     self.tree.add(
                         Some(parent),
                         None,
@@ -819,7 +1012,15 @@ impl Walker<'_> {
                 }
                 return;
             }
+            El::InlineHtml(t) => {
+                if super::markdown::is_html_break(t) {
+                    self.pending_hard_breaks += 1;
+                }
+                return;
+            }
             El::Image { title, dest, .. } => {
+                // A picture is a block of the cell: no break before it.
+                self.pending_hard_breaks = 0;
                 // The picture, then its title caption under it (docling#5272,
                 // #1184), as in a paragraph.
                 let pic = self.tree.add(
@@ -855,6 +1056,24 @@ impl Walker<'_> {
         }
         for child in el.children() {
             self.cell_inline(child, parent, items, formatting, hyperlink.clone());
+        }
+    }
+
+    /// The pending breaks of a rich cell as the newlines before its next run;
+    /// none before the first.
+    fn take_cell_break(&mut self, items: usize) -> String {
+        let breaks = std::mem::take(&mut self.pending_hard_breaks);
+        "\n".repeat(if items > 0 { breaks } else { 0 })
+    }
+
+    /// [`Self::take_cell_break`] ahead of a code span or a formula, whose own
+    /// text never holds the break: a plain run of its own.
+    fn cell_break_run(&mut self, parent: usize, items: &mut usize) {
+        let sep = self.take_cell_break(*items);
+        if !sep.is_empty() {
+            let kind = text_kind("text", &sep, None, None, None, None);
+            self.tree.add(Some(parent), None, kind);
+            *items += 1;
         }
     }
 
@@ -961,7 +1180,7 @@ impl Walker<'_> {
             El::Heading { level, children } if !children.is_empty() => {
                 // Runs joined only by breaks merge into the heading's own
                 // text (docling#5275's `_only_plain_line_breaks`).
-                if children.len() > 1 && !only_plain_line_breaks(children) {
+                if is_inline_group(children) {
                     // The inline group is created further down, under it.
                     parent = Some(self.create_heading_item(
                         parent,
@@ -998,40 +1217,43 @@ impl Walker<'_> {
                     parent = Some(group);
                 }
             }
-            El::ListItem(children) if matches!(children.first(), Some(El::Paragraph(c)) if !c.is_empty()) =>
-            {
-                let enumerated = parent
-                    .and_then(|p| self.list_ordered.get(&p).copied())
-                    .unwrap_or(false);
-                let mut marker = String::new();
-                if let (true, Some(p)) = (enumerated, parent) {
-                    let start = self.list_start.get(&p).copied().unwrap_or(1);
-                    let count = self.list_counter.get(&p).copied().unwrap_or(0);
-                    marker = format!("{}.", start + count);
-                }
-                let Some(El::Paragraph(para)) = children.first() else {
-                    unreachable!()
-                };
-                // The inline group is created further down; plain runs joined
-                // by line breaks merge into one item instead.
-                if para.len() > 1 && !only_plain_line_breaks(para) {
-                    let parent_ref = parent;
-                    let item = self.create_list_item(
-                        parent,
-                        "",
-                        enumerated,
-                        &marker,
-                        formatting,
-                        hyperlink.as_deref(),
-                    );
-                    parent = Some(item);
-                    if let Some(p) = parent_ref {
+            // Every item of a list that has a group is made, whatever it
+            // opens with: docling makes one only for a first paragraph, so an
+            // item starting with a code block, a table, a quote or a sub-list
+            // — or holding nothing — vanished, its blocks read as the item's
+            // before it, and the items after it were renumbered (#1499,
+            // docling#6217 / #5255).
+            El::ListItem(children) => {
+                if let Some((p, enumerated)) =
+                    parent.and_then(|p| Some((p, *self.list_ordered.get(&p)?)))
+                {
+                    let mut marker = String::new();
+                    if enumerated {
+                        let start = self.list_start.get(&p).copied().unwrap_or(1);
+                        let count = self.list_counter.get(&p).copied().unwrap_or(0);
+                        marker = format!("{}.", start + count);
+                    }
+                    let one_run = matches!(children.first(),
+                        Some(El::Paragraph(c)) if !c.is_empty() && !is_inline_group(c));
+                    if one_run {
+                        // Its first run is the item's text.
+                        self.creation_stack
+                            .push(Pending::ListItem { enumerated, marker });
+                    } else {
+                        // The blocks — or the inline group, created further
+                        // down — go under it.
+                        let item = self.create_list_item(
+                            parent,
+                            "",
+                            enumerated,
+                            &marker,
+                            formatting,
+                            hyperlink.as_deref(),
+                        );
                         self.list_last_item.insert(p, item);
                         *self.list_counter.entry(p).or_insert(0) += 1;
+                        parent = Some(item);
                     }
-                } else {
-                    self.creation_stack
-                        .push(Pending::ListItem { enumerated, marker });
                 }
             }
             El::Image {
@@ -1105,17 +1327,19 @@ impl Walker<'_> {
                             hyperlink.as_deref(),
                         );
                     } else {
-                        // A code span is its own item: text after a break
-                        // never joins it.
+                        // A code span is its own item, and so is an inline
+                        // formula (#1494) — a text item by its kind, whose
+                        // text is LaTeX: text after a break joins neither.
                         let last =
                             self.tree
                                 .last_text()
                                 .filter(|&id| match &self.tree.items[id].kind {
                                     TreeKind::Text {
+                                        label,
                                         formatting: f,
                                         hyperlink: h,
                                         ..
-                                    } => *f == formatting && *h == hyperlink,
+                                    } => label != "formula" && *f == formatting && *h == hyperlink,
                                     _ => false,
                                 });
                         let hard = "\n".repeat(self.pending_hard_breaks);
@@ -1240,7 +1464,7 @@ impl Walker<'_> {
                 );
             }
             El::CodeBlock { lang, text } if !text.trim().is_empty() => {
-                let snippet = text.trim().to_string();
+                let snippet = code_block_text(text).to_string();
                 // `detect_code_language(text, hint=lang)`: a known hint wins,
                 // else the content's own markers.
                 let language =
@@ -1271,6 +1495,21 @@ impl Walker<'_> {
             El::InlineHtml(t) if super::markdown::is_html_break(t) => {
                 self.pending_hard_breaks += 1;
             }
+            El::HtmlBlock(body) if !self.detour => {
+                let html = super::html::fragment_tree(body, self.images);
+                self.insert_html(html, parent);
+            }
+            El::HtmlSpan(blocks) if !self.detour => {
+                let mut w = Walker::new(self.images, true);
+                for block in blocks {
+                    w.iterate(block, None, None, None);
+                }
+                if let Some(html) = reparse_as_html(w.tree, w.html_blocks, self.images) {
+                    self.insert_html(html, parent);
+                    return;
+                }
+                // The blocks one by one, below.
+            }
             El::HtmlBlock(body) => {
                 self.html_blocks += 1;
                 // Wrapped in markers that `reparse_as_html` cuts again.
@@ -1295,21 +1534,18 @@ impl Walker<'_> {
                 return;
             }
             El::Heading { .. }
-            | El::ListItem(_)
             | El::CodeBlock { .. }
             | El::Formula(_)
             | El::InlineFormula(_)
             | El::Document(_)
             | El::Paragraph(_)
             | El::Other(_)
+            | El::HtmlSpan(_)
             | El::InlineHtml(_) => {}
         }
 
         let children = el.children();
-        if matches!(el, El::Paragraph(_) | El::Heading { .. })
-            && children.len() > 1
-            && !only_plain_line_breaks(children)
-        {
+        if matches!(el, El::Paragraph(_) | El::Heading { .. }) && is_inline_group(children) {
             parent = Some(self.tree.add(
                 parent,
                 None,
@@ -1323,10 +1559,14 @@ impl Walker<'_> {
         if matches!(el, El::CodeBlock { .. } | El::Text(_)) {
             return;
         }
-        for child in children {
-            if matches!(el, El::ListItem(_)) && matches!(child, El::List { .. }) {
+        for (k, child) in children.iter().enumerate() {
+            if matches!(el, El::ListItem(_)) && k > 0 {
                 if let Some(last) = parent.and_then(|p| self.list_last_item.get(&p).copied()) {
-                    // A nested list hangs off the outer list's last item.
+                    // Every block after the item's text is a child of the
+                    // item (#1496, docling#4513). docling moves the parent
+                    // from the list to the item only when it meets a nested
+                    // list, so a paragraph before the sub-list comes out
+                    // after it.
                     parent = Some(last);
                 }
             }
@@ -1364,7 +1604,7 @@ mod tests {
     use docling_core::tree::TreeItem;
 
     fn tree(md: &str) -> ItemTree {
-        build_tree(md, &super::super::images::NoFetch).expect("a tree")
+        build_tree(md, &super::super::images::NoFetch)
     }
 
     /// docling#5272 (#1184, `test_image_caption_is_parented_under_its_picture`):
@@ -1574,7 +1814,7 @@ mod tests {
     }
 
     /// A heading of several runs is created empty with an inline group of its
-    /// runs under it; a heading whose only run is a code span takes that text.
+    /// runs under it, one whose only run is a code span too (#1501).
     #[test]
     fn headings_with_runs_wrap_an_inline_group() {
         let t = tree("## See [docs](https://e.com/) now\n\n### `code head`\n");
@@ -1583,11 +1823,49 @@ mod tests {
         assert_eq!(label(&t.items[1]), "inline:group");
         assert_eq!(t.items[1].parent, Some(0));
         assert_eq!(text(&t.items[3]), "docs");
-        assert_eq!(text(&t.items[5]), "code head");
+        assert_eq!(text(&t.items[5]), "");
         assert!(matches!(
             &t.items[5].kind,
             TreeKind::Text { level: Some(2), .. }
         ));
+        assert_eq!(t.items[6].parent, Some(5));
+        assert_eq!(
+            (label(&t.items[7]), text(&t.items[7])),
+            ("code".into(), "code head")
+        );
+    }
+
+    /// #1501: a code span or formula alone in its paragraph, list item or
+    /// heading keeps its kind, in an `inline` group; `$$…$$` in running text
+    /// or a cell is a formula too, but not in a link's label.
+    #[test]
+    fn a_lone_code_span_or_formula_is_inline_content() {
+        for block in ["", "- ", "## "] {
+            for (span, kind, inner) in [
+                ("`make`", "code", "make"),
+                ("$x^2$", "formula", "x^2"),
+                ("**`make`**", "code", "make"),
+            ] {
+                let t = tree(&format!("{block}{span}\n"));
+                let last = t.items.last().unwrap();
+                assert_eq!((label(last).as_str(), text(last)), (kind, inner));
+                let group = last.parent.expect("in a group");
+                assert_eq!(label(&t.items[group]), "inline:group", "{block}{span}");
+            }
+        }
+        for md in [
+            "The sum $$a + b$$ is known.\n",
+            "- $$a + b$$\n",
+            "| f |\n|---|\n| $$a + b$$ |\n",
+        ] {
+            let t = tree(md);
+            assert!(
+                (t.items.iter()).any(|it| label(it) == "formula" && text(it) == "a + b"),
+                "{md}"
+            );
+        }
+        let t = tree("[$$E=mc^2$$](https://e.org)\n");
+        assert_eq!(text(&t.items[0]), "$$E=mc^2$$");
     }
 
     /// A GFM table sits under the current parent (docling#4488): a
@@ -1618,9 +1896,8 @@ mod tests {
                 "text",
             ]
         );
-        // A list item is made lazily, from its first run, so the table after
-        // that run is a child of the list, as in docling.
-        assert_eq!(t.items[2].parent, Some(0));
+        // The table is a block of its item (#1496), not of the list.
+        assert_eq!(t.items[2].parent, Some(1));
         let TreeKind::Table {
             table, rich_cells, ..
         } = &t.items[2].kind
@@ -1673,8 +1950,6 @@ mod tests {
         );
     }
 
-    /// A raw HTML block means upstream re-converts through the HTML backend;
-    /// no tree is built (the flat export stays).
     /// A standalone display formula is a `formula` item; prices in prose
     /// leave the runs as they were (one text run, not three around `$`),
     /// while an inline formula is a `formula` item of the paragraph's
@@ -1721,27 +1996,277 @@ mod tests {
         );
     }
 
-    /// A raw HTML block sends the document through the HTML backend: its
-    /// markup is parsed (a table, not text), the rest keeps its structure.
+    /// #1494: text after a line break never joins the inline formula before
+    /// it — the break opens the text's own run, as after a code span.
     #[test]
-    fn html_blocks_take_the_html_detour() {
-        let t = build_tree(
-            "# Title\n\npara\n\n<table><tr><th>a</th></tr><tr><td>b</td></tr></table>\n",
-            &super::super::images::NoFetch,
-        )
-        .expect("a tree");
-        let kinds: Vec<String> = t.items.iter().map(label).collect();
-        assert_eq!(kinds, ["title", "text", "table"], "{kinds:?}");
-        // The paragraph and the table nest under the title, as the HTML
-        // backend nests everything after a heading.
-        assert_eq!(t.items[1].parent, Some(0));
-        assert_eq!(t.items[2].parent, Some(0));
+    fn text_after_a_break_does_not_join_a_formula() {
+        let t = tree(concat!(
+            "Let $a$\nbe the first and $b$ the second.\n\n",
+            "Total: $47 = 470$  \nNext: $63 = 6$\n\n",
+            "- point $c$\n  continued\n",
+        ));
+        let items: Vec<(String, &str)> = t
+            .items
+            .iter()
+            .filter(|it| !matches!(it.kind, TreeKind::Group { .. }))
+            .map(|it| (label(it), text(it)))
+            .collect();
+        let items: Vec<(&str, &str)> = items.iter().map(|(l, t)| (l.as_str(), *t)).collect();
+        assert_eq!(
+            items,
+            [
+                ("text", "Let "),
+                ("formula", "a"),
+                ("text", " be the first and "),
+                ("formula", "b"),
+                ("text", " the second."),
+                ("text", "Total: "),
+                ("formula", "47 = 470"),
+                ("text", "\nNext: "),
+                ("formula", "63 = 6"),
+                ("list_item", ""),
+                ("text", "point "),
+                ("formula", "c"),
+                ("text", " continued"),
+            ]
+        );
+    }
+
+    /// #1498 (docling#4487): a code block, fenced or indented, keeps the
+    /// indentation of its first line; blank lines around the code go.
+    #[test]
+    fn a_code_block_keeps_its_first_lines_indentation() {
+        for (md, code) in [
+            (
+                "```python\n    def f():\n        return 1\n```\n",
+                "    def f():\n        return 1",
+            ),
+            ("```\n\n  \n  a\n b\n\n```\n", "  a\n b"),
+            ("para\n\n      a\n    b\n", "  a\nb"),
+        ] {
+            let t = tree(md);
+            let codes: Vec<&str> = (t.items.iter())
+                .filter(|it| label(it) == "code")
+                .map(text)
+                .collect();
+            assert_eq!(codes, [code], "{md}");
+        }
+    }
+
+    /// #1500: a `<br>` in a table cell is a line break — in a plain cell's
+    /// text and between a rich cell's runs — and any other tag is dropped.
+    #[test]
+    fn a_br_in_a_table_cell_is_a_line_break() {
+        let t = tree(concat!(
+            "| a | b |\n|---|---|\n",
+            "| one<br>two | **one**<br>two<br/>`three`<br> |\n",
+            "| H<sub>2</sub>O | <br>*x* |\n",
+        ));
+        let TreeKind::Table { table, .. } = &t.items[0].kind else {
+            panic!("a table")
+        };
+        assert_eq!(
+            table.rows[1..],
+            [["one\ntwo", "one\ntwo\nthree"], ["H2O", "x"]]
+        );
+        let runs: Vec<&str> = (t.items.iter())
+            .filter(|it| matches!(it.kind, TreeKind::Text { .. } | TreeKind::Code { .. }))
+            .map(text)
+            .collect();
+        assert_eq!(runs, ["one", "\ntwo", "\n", "three", "x"]);
+    }
+
+    /// #1496: the blocks of a list item are the item's children in source
+    /// order, those before a nested list too — whether the item's text is one
+    /// run or several.
+    #[test]
+    fn list_item_blocks_stay_in_the_item_in_order() {
+        for first in ["Step one:", "**Step** one:"] {
+            let t = tree(&format!(
+                "1. {first}\n\n   First.\n\n   - choice\n\n   Second.\n\n2. Two.\n"
+            ));
+            let item = (t.items.iter())
+                .position(|it| label(it) == "list_item")
+                .unwrap();
+            let children: Vec<(String, &str)> = (t.items[item].children.iter())
+                .map(|&c| (label(&t.items[c]), text(&t.items[c])))
+                .filter(|(l, _)| l != "inline:group")
+                .collect();
+            assert_eq!(
+                children,
+                [
+                    ("text".into(), "First."),
+                    ("list:list".into(), ""),
+                    ("text".into(), "Second.")
+                ],
+                "{first}"
+            );
+        }
+    }
+
+    /// #1497: a paragraph, list item or heading that is wholly bold, italic
+    /// or a link is one block however many runs it has inside; one run, or
+    /// runs only line breaks join, stay a plain item.
+    #[test]
+    fn a_wholly_formatted_line_is_one_block() {
+        let t = tree(concat!(
+            "**Run `make` now**\n\n",
+            "- **Use `make`**\n  - nested\n\n",
+            "## *[Build **all**](https://e.org)*\n\n",
+            "**one**\n\n**a\nb**\n",
+        ));
+        let items: Vec<(Option<usize>, String, &str)> = (t.items.iter())
+            .map(|it| (it.parent, label(it), text(it)))
+            .collect();
+        let items: Vec<(Option<usize>, &str, &str)> =
+            items.iter().map(|(p, l, t)| (*p, l.as_str(), *t)).collect();
+        assert_eq!(
+            items,
+            [
+                (None, "inline:group", ""),
+                (Some(0), "text", "Run "),
+                (Some(0), "code", "make"),
+                (Some(0), "text", " now"),
+                (None, "list:list", ""),
+                (Some(4), "list_item", ""),
+                (Some(5), "inline:group", ""),
+                (Some(6), "text", "Use "),
+                (Some(6), "code", "make"),
+                (Some(5), "list:list", ""),
+                (Some(9), "list_item", "nested"),
+                (None, "section_header", ""),
+                (Some(11), "inline:group", ""),
+                (Some(12), "text", "Build "),
+                (Some(12), "text", "all"),
+                (None, "text", "one"),
+                (None, "text", "a b"),
+            ]
+        );
+    }
+
+    /// #1499: an item that opens with a block, holds only a sub-list or is
+    /// empty is an item all the same — without text, its blocks under it —
+    /// and the ones after it keep their numbers.
+    #[test]
+    fn a_list_item_without_a_paragraph_is_an_item() {
+        let t = tree(concat!(
+            "1. first\n2. ```sh\n   make\n   ```\n3. third\n4.\n5. > quote\n6. - sub\n",
+            "7. | a |\n   |---|\n   | b |\n8. last\n",
+        ));
+        let list = t.body[0];
+        let items: Vec<(&str, &str, Vec<String>)> = (t.items[list].children.iter())
+            .map(|&c| {
+                let TreeKind::Text { list: Some(l), .. } = &t.items[c].kind else {
+                    panic!("{} is not a list item", label(&t.items[c]));
+                };
+                let children = &t.items[c].children;
+                (
+                    l.marker.as_str(),
+                    text(&t.items[c]),
+                    children.iter().map(|&c| label(&t.items[c])).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("1.", "first", vec![]),
+                ("2.", "", vec!["code".into()]),
+                ("3.", "third", vec![]),
+                ("4.", "", vec![]),
+                ("5.", "", vec!["text".into()]),
+                ("6.", "", vec!["list:list".into()]),
+                ("7.", "", vec!["table".into()]),
+                ("8.", "last", vec![]),
+            ]
+        );
+    }
+
+    /// What a tree shows of itself, one line per item, indented.
+    fn outline(t: &ItemTree) -> String {
+        fn show(t: &ItemTree, ids: &[usize], depth: usize, out: &mut String) {
+            for &id in ids {
+                let it = &t.items[id];
+                let line = format!("{}{} {}", "  ".repeat(depth), label(it), text(it));
+                out.push_str(line.trim_end());
+                out.push('\n');
+                show(t, &it.children, depth + 1, out);
+            }
+        }
+        let mut out = String::new();
+        show(t, &t.body, 0, &mut out);
+        out
+    }
+
+    /// #1495: a raw HTML block is parsed (a table, not text) into items of
+    /// its own at its place; the Markdown around it is what it is without
+    /// the block — formulas, code in a list step, a heading's runs, the
+    /// characters as written.
+    #[test]
+    fn an_html_block_leaves_the_markdown_alone() {
+        let markdown = concat!(
+            "## A *formatted* `heading`\n\n",
+            "“Quoted” — text… می\u{200c}خواهم $E = mc^2$.\n\n",
+            "1. Open **Settings**:\n\n   ```sh\n   first\n   second\n   ```\n\n   Then wait.\n\n",
+            "2. Close it.\n\n",
+        );
+        let alone = outline(&tree(markdown));
+        for html in ["<!-- comment -->", "<br>", "<div>\n</div>"] {
+            assert_eq!(outline(&tree(&format!("{markdown}{html}\n"))), alone);
+            assert_eq!(outline(&tree(&format!("{html}\n\n{markdown}"))), alone);
+        }
+        assert_eq!(
+            outline(&tree(&format!(
+                "{markdown}<table><tr><th>a</th></tr></table>\n\n<h2>H</h2><p>x</p>\n\nend\n"
+            ))),
+            format!("{alone}table\nsection_header H\ntext x\ntext end\n")
+        );
+        // Inside a list item or a quote the block's items go there.
+        assert_eq!(
+            outline(&tree("- item\n\n  <p>inner</p>\n\n  after\n")),
+            "list:list\n  list_item item\n    text inner\n    text after\n"
+        );
+    }
+
+    /// #1495: markup that blank lines cut into several blocks is one piece —
+    /// a table row by row, and a table or list with Markdown inside, which
+    /// is read back as HTML with its formulas.
+    #[test]
+    fn html_split_over_blocks_is_one_piece() {
+        let t = tree("<table>\n\n<tr><td>a</td></tr>\n\n<tr><td>b</td></tr>\n\n</table>\n\npara\n");
+        assert_eq!(outline(&t), "table\ntext para\n");
+        let TreeKind::Table { table, .. } = &t.items[0].kind else {
+            panic!("a table")
+        };
+        assert_eq!(table.rows, [["a"], ["b"]]);
+
+        // A `<details>` is a group, and so more than a skipped heading level.
+        let t = tree("<details><summary>More</summary><p>x</p></details>\n\nend\n");
+        assert_eq!(
+            outline(&t),
+            "section:details\n  text More\n  text x\ntext end\n"
+        );
+
+        let t = tree(concat!(
+            "<ul>\n\nopen\n\n",
+            "<ol>\n<li>\n\nsee *this* $x_1$\n\n</li>\n</ol>\n\nbetween\n\n",
+        ));
+        assert_eq!(
+            outline(&t),
+            concat!(
+                "text open\nlist:ordered list\n  list_item\n    inline:group\n      text see\n",
+                "      text this\n      formula x_1\ntext between\n"
+            ),
+            "the unclosed list before it takes nothing along"
+        );
     }
 
     /// Deep nesting is cut off instead of overflowing the stack.
     #[test]
     fn deep_nesting_is_bounded() {
         let deep = ">".repeat(50_000) + " x\n";
-        assert!(build_tree(&deep, &super::super::images::NoFetch).is_some());
+        build_tree(&deep, &super::super::images::NoFetch);
+        let deep = "<div>".repeat(50_000) + "x\n";
+        assert_eq!(outline(&tree(&deep)), "text x\n");
     }
 }

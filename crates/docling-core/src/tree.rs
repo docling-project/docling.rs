@@ -333,6 +333,12 @@ pub struct TreeItem {
     /// as the enrichment pipeline leaves them. A chart's kind is
     /// [`TreeKind::Picture`]'s `classification` instead.
     pub classes: Vec<crate::PictureClass>,
+    /// Whose description this item and everything below it is, where that is
+    /// not the tree's own [`ItemTree::flavor`]: what the HTML backend made of
+    /// a raw HTML block of a Markdown document (#1495). For the lowering to
+    /// the flat nodes; no JSON field.
+    #[doc(hidden)]
+    pub flavor: Option<TreeFlavor>,
 }
 
 /// A block of the source document (#903, #904): the original element an
@@ -813,6 +819,7 @@ impl ItemTree {
             language_hint: None,
             href_source: None,
             classes: Vec::new(),
+            flavor: None,
         });
         match parent {
             Some(p) => self.items[p].children.push(id),
@@ -1085,6 +1092,24 @@ impl ItemTree {
             }
         }
         self.containers.extend(other.containers);
+    }
+
+    /// [`Self::append`] with `other`'s body items under `parent` (`None` =
+    /// the body), after its children so far. Returns those items.
+    pub fn append_under(&mut self, other: ItemTree, parent: Option<usize>) -> Vec<usize> {
+        let before = self.body.len();
+        self.append(other);
+        let roots = self.body.split_off(before);
+        match parent {
+            Some(p) => {
+                for &id in &roots {
+                    self.items[id].parent = Some(p);
+                }
+                self.items[p].children.extend(&roots);
+            }
+            None => self.body.extend(&roots),
+        }
+        roots
     }
 
     /// Move `id` under `new_parent`, dropping it from its current parent's

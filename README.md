@@ -358,7 +358,7 @@ docling-core 2.110.0 (2026-12-26), over the test corpus mirrored from 2.156
 | XLSX | 17 | 16 ² | 16 ² | JATS | 7 | 5 ⁴ | 6 ⁹ |
 | ODF | 7 | ✅ all | ✅ all | DocLang | 15 | ✅ all | ✅ all |
 | CSV | 9 | ✅ all | ✅ all | AsciiDoc | 5 | ✅ all | ✅ all |
-| Markdown | 11 | ✅ all | ✅ all | USPTO | 9 | ✅ all | ✅ all |
+| Markdown | 11 | 10 ¹⁰ | 7 ¹⁰ | USPTO | 9 | ✅ all | ✅ all |
 | DeepSeek-OCR Markdown | 3 | ✅ all | n/a | EPUB | 1 | ✅ all | ✅ all |
 | WebVTT | 4 | ✅ all | ✅ all | LaTeX | 8 | 2 ⁹ | 2 ⁹ |
 | Email (`.eml`) | 2 | ✅ all | ✅ all | XBRL | 3 | 2 ⁸ | 0 ⁸ |
@@ -374,6 +374,8 @@ docling-core 2.110.0 (2026-12-26), over the test corpus mirrored from 2.156
 ⁸ Both instances are Markdown exact and their JSON is identical to upstream's committed groundtruth; the live library's fact graph has since gained `dimension` cells (not ported), and the inline report differs in 4 Markdown lines.
 
 ⁹ Upstream moved in 2.157 – 2.159 and the port has not followed yet: PPTX body text is labelled `text` with an explicit `formatting`, and a linked or bold run is an inline group; the six LaTeX arXiv projects read differently (footnotes, `~`, floats); one JATS file's group parents. Against 2.156 these were PPTX all, LaTeX all / 7, JATS JSON all.
+
+¹⁰ Deliberate (#1495, #1501): a code span alone in its paragraph stays inline code (`escaped_characters`), and a raw HTML block no longer nests the Markdown after it under its headings (three JSONs). Both columns matched before.
 
 The residuals, with the exact files: [`docs/MIGRATION.md`](./docs/MIGRATION.md).
 The PDF/image pipeline is pinned by a deterministic snapshot baseline and

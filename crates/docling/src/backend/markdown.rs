@@ -6,12 +6,10 @@
 //!   `MarkdownDocumentBackend` (marko) + docling-core serializer round-trip,
 //!   quirks and all: inline content split into "runs" that keep their own
 //!   boundary whitespace (docling#3891, `***x***.` stays `***x***.`),
-//!   `_`/`&<>` escaping, HTML entities
-//!   decoded then re-escaped, and a lone inline-code paragraph turned into a
-//!   code block.
+//!   `_`/`&<>` escaping, HTML entities decoded then re-escaped.
 //! * **strict** (`strict = true`) emits cleaner, more conformant Markdown:
 //!   inline text is kept verbatim (no run-spacing, no escaping), inline code is
-//!   left literal, and a lone code span stays an inline-code paragraph.
+//!   left literal.
 //!
 //! Table cells keep their inline formatting in both modes — `**bold**`,
 //! `*italic*`, `~~struck~~`, `` `code` ``, links — as docling prints a
@@ -238,22 +236,30 @@ enum BareUrl {
 /// events (`run`, a byte range of `text`): the bare URLs it links, as
 /// `(start, end, kind)` byte ranges of `text` (docling#4791, #773).
 ///
-/// marko matches over the paragraph's whole inline source, so a match may
-/// run past the text into the delimiters after it: `[^<\s]*` takes a closing
-/// `*` or `**` along, and only one trailing `?!.,:*_~` is trimmed. A URL
-/// whose trimmed end still overlaps that markup loses to the emphasis
-/// (`**https://x.y/z**` and `*https://x.y/z*.` are not linked,
-/// `*https://x.y/z* b` is), which here is a match ending past the run.
+/// The edges are the GFM specification's ("Autolinks (extension)"), not
+/// marko's (#1502). marko matches over the paragraph's whole inline source
+/// and trims one trailing character: a URL that closes an emphasis takes its
+/// `**` along and is no link then, and the `.` or `)` before the end stays
+/// in the address. Here the search ends with the run where an emphasis
+/// closes (`closed`), and the trailing punctuation is trimmed until none is
+/// left. A run that ends anywhere else — at an opening delimiter, a code
+/// span — is still matched past its end, and a URL going on there is not
+/// linked rather than cut short.
 fn find_bare_urls(
     text: &str,
     run: std::ops::Range<usize>,
     in_table: bool,
+    closed: bool,
 ) -> Vec<(usize, usize, BareUrl)> {
     // A URL holds no whitespace: nothing past the next one can be part of a
     // match that starts inside the run.
-    let hay_end = text[run.end..]
-        .find(|c: char| c.is_whitespace() || c == '<')
-        .map_or(text.len(), |k| run.end + k);
+    let hay_end = if closed {
+        run.end
+    } else {
+        text[run.end..]
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .map_or(text.len(), |k| run.end + k)
+    };
     // Each pattern needs a literal — `://`, `www.`, `@` — inside its match,
     // and every match lies in `run.start..hay_end`: a pattern whose literal
     // is absent there cannot match, so it is neither compiled nor run. The
@@ -362,16 +368,24 @@ fn find_bare_urls(
         if domain.is_some_and(|d| !domain_ok(d)) {
             continue;
         }
-        // The trailing trim: one `?!.,:*_~`, unbalanced `)`s, or an entity.
-        let link = &text[start..full_end];
-        let mut end = full_end;
-        if link.ends_with(['?', '!', '.', ',', ':', '*', '_', '~']) {
-            end -= 1;
-        } else if link.ends_with(')') && link.matches(')').count() > link.matches('(').count() {
-            end -= link.matches(')').count() - link.matches('(').count();
-        } else if let Some(m) = entity_tail.find(link) {
-            end -= m.len();
+        // The trailing trim, until it finds nothing: `?!.,:*_~`, a `)`
+        // without its `(`, an entity.
+        let whole = &text[start..full_end];
+        let mut link = whole;
+        let mut unmatched = (whole.matches(')').count()).saturating_sub(whole.matches('(').count());
+        loop {
+            if let Some(rest) = link.strip_suffix(['?', '!', '.', ',', ':', '*', '_', '~']) {
+                link = rest;
+            } else if let Some(rest) = link.strip_suffix(')').filter(|_| unmatched > 0) {
+                unmatched -= 1;
+                link = rest;
+            } else if let Some(m) = entity_tail.find(link) {
+                link = link.get(..m.start()).unwrap_or_default();
+            } else {
+                break;
+            }
         }
+        let end = start + link.len();
         if end <= run.end && end > start {
             found.push((start, end, kind));
         }
@@ -430,7 +444,14 @@ pub(super) fn link_bare_urls<'a>(
             k += 1;
         }
         let run = &raw[first..k];
-        let urls = find_bare_urls(text, run[0].1.start..run_end, in_table);
+        let closed = matches!(
+            raw.get(k),
+            Some((
+                Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough),
+                _
+            ))
+        );
+        let urls = find_bare_urls(text, run[0].1.start..run_end, in_table, closed);
         // A span must not cut through a resolved reference (`&amp;`), whose
         // text is not its source.
         let plain = |t: &str, r: &std::ops::Range<usize>| text.get(r.clone()) == Some(t);
@@ -558,11 +579,30 @@ pub(super) fn tex_math_dollars(text: &str, range: &std::ops::Range<usize>) -> bo
         && !text[..range.start].ends_with('$')
 }
 
+/// The LaTeX of a `$$…$$` at `range` that shares its block with other
+/// content — in a sentence, a list item, a heading, a table cell — when it
+/// reads as a formula (#1501): [`tex_math_dollars`]' rule for `$$`, so
+/// `$$ to $$$` and other runs of dollars stay the text they are.
+fn running_display_math<'a>(text: &'a str, range: &std::ops::Range<usize>) -> Option<&'a str> {
+    let inner = text
+        .get(range.clone())?
+        .strip_prefix("$$")?
+        .strip_suffix("$$")?;
+    let edge = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '$');
+    (edge(inner.chars().next())
+        && edge(inner.chars().next_back())
+        && !matches!(text.as_bytes().get(range.end), Some(b'0'..=b'9' | b'$'))
+        && !text[..range.start].ends_with('$'))
+    .then_some(inner)
+}
+
 /// Math (`ENABLE_MATH`): a display formula that is a paragraph of its own —
 /// `Start(Paragraph) DisplayMath End(Paragraph)` — stays an event for the
 /// block parser to make a formula item of; an inline formula `$x$` (#1377)
-/// is marked or kept as `inline` says; every other math event (a `$$…$$`
-/// run inside prose, a formula in a link, a `$` pulldown paired that
+/// is marked or kept as `inline` says, and so is a `$$…$$` among other
+/// content ([`running_display_math`]) — inline there, since the item model
+/// has one kind of formula run; every other math event (a `$$…$$` in a
+/// link's label, as upstream's corpus pins it, a `$` pulldown paired that
 /// Pandoc's rule does not) is folded back into a text event spelled exactly
 /// as the source — delimiters included — so the contiguity merge that
 /// follows, and every output, see the text they always did (`costs $5 and
@@ -584,22 +624,37 @@ pub(super) fn fold_math_into_text<'a>(
             Some((Event::Start(Tag::Paragraph), _))
         ) && matches!(raw.get(k + 1), Some((Event::End(TagEnd::Paragraph), _)))
     };
+    let marked = |source: String| Event::Text(format!("{MATH_OPEN}{source}{MATH_CLOSE}").into());
+    let mut links = 0usize;
     raw.iter()
         .enumerate()
-        .map(|(k, (event, range))| match event {
-            Event::DisplayMath(_) if standalone(k) => (event.clone(), range.clone()),
-            Event::InlineMath(_) if tex_math_dollars(text, range) => match inline {
-                InlineMath::Keep => (event.clone(), range.clone()),
-                InlineMath::Mark => (
-                    Event::Text(format!("{MATH_OPEN}{}{MATH_CLOSE}", &text[range.clone()]).into()),
-                    range.clone(),
-                ),
-            },
-            Event::InlineMath(_) | Event::DisplayMath(_) => (
-                Event::Text(text.get(range.clone()).unwrap_or("").into()),
-                range.clone(),
-            ),
-            _ => (event.clone(), range.clone()),
+        .map(|(k, (event, range))| {
+            let event = match event {
+                Event::DisplayMath(_) if standalone(k) => event.clone(),
+                Event::InlineMath(_) if tex_math_dollars(text, range) => match inline {
+                    InlineMath::Keep => event.clone(),
+                    InlineMath::Mark => {
+                        marked(text.get(range.clone()).unwrap_or_default().to_string())
+                    }
+                },
+                Event::InlineMath(_) | Event::DisplayMath(_) => {
+                    let display = matches!(event, Event::DisplayMath(_)) && links == 0;
+                    match running_display_math(text, range).filter(|_| display) {
+                        Some(latex) => match inline {
+                            InlineMath::Keep => Event::InlineMath(latex.into()),
+                            InlineMath::Mark => marked(format!("${latex}$")),
+                        },
+                        None => Event::Text(text.get(range.clone()).unwrap_or("").into()),
+                    }
+                }
+                _ => event.clone(),
+            };
+            match event {
+                Event::Start(Tag::Link { .. }) => links += 1,
+                Event::End(TagEnd::Link) => links = links.saturating_sub(1),
+                _ => {}
+            }
+            (event, range.clone())
         })
         .collect()
 }
@@ -1455,37 +1510,19 @@ impl MarkdownBackend {
         // serializer reads are lowered from it ([`super::lower`]), so the
         // two descriptions cannot drift apart.
         //
-        // The flat walk below still builds the nodes where the tree is not
-        // this document's own description yet: under `strict`, whose nodes
-        // differ by design (inline code, hard breaks, a code block's language
-        // as written); with a raw HTML block, where the tree is the HTML
-        // backend's over docling's detour and that backend still has two
-        // walks; and when no tree could be built at all.
-        let built = super::md_tree::build(text, images);
-        let detour = built.as_ref().is_some_and(|b| !b.markdown);
-        let one_walk = one_walk && !self.strict && built.is_some();
-        doc.tree = built.map(|b| b.tree);
-        if let (true, Some(tree)) = (detour && one_walk, doc.tree.as_mut()) {
-            // The detour's tree is the HTML backend's: lowered as a page's.
-            tree.flavor = TreeFlavor::Html;
-        }
+        // The flat walk below still builds the nodes under `strict`, whose
+        // nodes differ by design (inline code, hard breaks, a code block's
+        // language as written).
+        let tree = super::md_tree::build_tree(text, images);
+        // Straight from the tree ([`super::tree_lower`]); a tree it does not
+        // read is left to the flat walk.
+        let one_walk =
+            one_walk && !self.strict && super::tree_lower::reads(&tree, TreeFlavor::Markdown);
+        doc.tree = Some(tree);
         if one_walk {
-            // Straight from the tree ([`super::tree_lower`]); a tree it
-            // does not read is left to the flat walk.
-            let flavor = if detour {
-                TreeFlavor::Html
-            } else {
-                TreeFlavor::Markdown
-            };
-            let reads = doc
-                .tree
-                .as_ref()
-                .is_some_and(|tree| super::tree_lower::reads(tree, flavor));
-            if reads {
-                // Owed, not built: a conversion to JSON never lowers them.
-                super::lower::lower_tree(&mut doc, flavor);
-                return Ok(doc);
-            }
+            // Owed, not built: a conversion to JSON never lowers them.
+            super::lower::lower_tree(&mut doc, TreeFlavor::Markdown);
+            return Ok(doc);
         }
         // The flat walk parses the text itself — only now, so the one walk
         // above does not pay for a parse it has no use for.
@@ -1649,25 +1686,6 @@ impl MarkdownBackend {
                             continue;
                         }
                     }
-                    // Legacy: a lone inline code span becomes a code block.
-                    if !self.strict
-                        && matches!(events.get(*i + 1), Some(Event::Code(_)))
-                        && matches!(events.get(*i + 2), Some(Event::End(TagEnd::Paragraph)))
-                    {
-                        if let Some(Event::Code(c)) = events.get(*i + 1) {
-                            let text = unescape_entities(c.trim());
-                            if !text.is_empty() {
-                                out.push(Node::Code {
-                                    language: None,
-                                    text,
-                                    orig: None,
-                                    pretty: None,
-                                });
-                            }
-                        }
-                        *i += 3;
-                        continue;
-                    }
                     *i += 1;
                     // A paragraph that is one image is a picture — the flat
                     // chain's counterpart of the tree's `TreeKind::Picture`
@@ -1740,12 +1758,8 @@ impl MarkdownBackend {
                     }
                     consume_end(events, i);
                     let trimmed = code.trim_end();
-                    // Legacy decodes entities in code; strict keeps it literal.
-                    let text = if self.strict {
-                        trimmed.to_string()
-                    } else {
-                        unescape_entities(trimmed)
-                    };
+                    // Code is literal: an entity in it stays as written.
+                    let text = trimmed.to_string();
                     if !text.is_empty() {
                         out.push(Node::Code {
                             language,
@@ -2103,17 +2117,11 @@ impl MarkdownBackend {
                     *i += 1;
                 }
                 Event::Code(t) => {
-                    // Strict (non-table) keeps the code span literal; otherwise
-                    // entities are decoded as docling does.
-                    let content = if self.strict && !table {
-                        t.to_string()
-                    } else {
-                        unescape_entities(t)
-                    };
+                    // Code is literal: an entity in it stays as written.
                     // docling's backend strips a code span's text
                     // (`str(element.children).strip()`), as the item tree
                     // does — `` `  x  ` `` is the code `x`.
-                    runs.push(docling_core::code_span(content.trim()));
+                    runs.push(docling_core::code_span(t.trim()));
                     *i += 1;
                 }
                 Event::Start(Tag::Emphasis) => {
@@ -2443,8 +2451,7 @@ pub(crate) fn escape_underscores(text: &str) -> String {
 }
 
 /// Decode the HTML entities docling's `html.unescape` resolves for the cases we
-/// see (named common + numeric). Used for code spans/blocks, which pulldown
-/// leaves literal but docling decodes.
+/// see (named common + numeric).
 pub(super) fn unescape_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
@@ -2668,24 +2675,16 @@ mod tests {
 
     /// #1426: a Markdown document's nodes are lowered from its item tree —
     /// one walk — and print what the flat walk, which built them until now
-    /// and still does under `strict` and for a document with raw HTML,
-    /// prints: across Markdown, plain text, LaTeX, Typst and the chunks, on
-    /// every probe but the [`KNOWN`] four.
+    /// and still does under `strict`, prints: across Markdown, plain text,
+    /// LaTeX, Typst and the chunks, on every probe but the [`KNOWN`] four.
     #[test]
     fn the_tree_lowers_to_what_the_flat_walk_builds() {
         let mut failures = Vec::new();
         let mut one_walk = 0;
         for md in PROBES {
             let (flat, tree) = both(md);
-            // A probe with raw HTML takes the flat walk either way.
-            if !tree
-                .tree
-                .as_ref()
-                .is_some_and(|t| t.flavor == TreeFlavor::Markdown)
-            {
-                assert_eq!(flat.nodes(), tree.nodes(), "{md:?}");
-                continue;
-            }
+            let flavor = tree.tree.as_ref().map(|t| t.flavor);
+            assert!(flavor == Some(TreeFlavor::Markdown), "{md:?}");
             one_walk += 1;
             let (a, b) = (flat_exports(&flat), flat_exports(&tree));
             if let Some((_, expected)) = KNOWN.iter().find(|(probe, _)| probe == md) {
@@ -2757,9 +2756,8 @@ mod tests {
         assert!(lowered > 500, "only {lowered} Markdown trees found");
     }
 
-    /// One walk it is: the default conversion of a document without raw
-    /// HTML takes its nodes from the tree; `strict` and raw HTML keep the
-    /// flat walk.
+    /// One walk it is: the default conversion takes a document's nodes from
+    /// the tree, one with raw HTML too; `strict` keeps the flat walk.
     #[test]
     fn which_documents_take_their_nodes_from_the_tree() {
         let src =
@@ -2781,19 +2779,16 @@ mod tests {
             strict.export_to_markdown(),
             "**[bold link](https://e.org/y)**\n"
         );
-        // A document with a raw HTML block is the HTML backend's tree over
-        // docling's detour, lowered as an HTML page's is.
+        // A raw HTML block is items of the same tree (#1495), not a detour
+        // of the whole document through the HTML backend.
         let with_html = backend(false)
             .convert(&src(&format!("{md}\n<div>raw</div>\n")))
             .unwrap();
-        assert!(
-            with_html
-                .export_to_markdown()
-                .starts_with("[**bold link**](https://e.org/y)"),
-            "{}",
-            with_html.export_to_markdown()
+        assert_eq!(
+            with_html.export_to_markdown(),
+            "[**bold link**](https://e.org/y)\n\nraw\n"
         );
-        assert!(!with_html
+        assert!(with_html
             .tree
             .as_ref()
             .is_some_and(|t| t.flavor == TreeFlavor::Markdown));
@@ -3174,10 +3169,11 @@ mod tests {
         assert_eq!(strip_frontmatter("---\na: 1\n---\nrest"), "rest");
     }
 
-    /// #1040: a raw HTML block sends the document through the HTML backend
-    /// (upstream's detour); each following paragraph's inline group stays
-    /// its own — upstream's `<span class='inline-group'>`s parsed back as
-    /// one paragraph, merging `**2.1** First.` and `**2.2** Second.`.
+    /// #1040: each paragraph after a raw HTML block keeps an inline group of
+    /// its own. Upstream sends such a document through its HTML backend,
+    /// where the `<span class='inline-group'>`s are parsed back as one
+    /// paragraph, merging `**2.1** First.` and `**2.2** Second.`; here only
+    /// the block itself is HTML (#1495).
     #[test]
     fn paragraphs_after_a_raw_html_block_keep_their_own_inline_groups() {
         for prefix in [
@@ -3269,7 +3265,7 @@ mod tests {
                 "P:Costs $5 and $6, with $x^2$ inline and [$$E=mc^2$$](https://e.org) linked.",
                 "F:H(y) = -\\sum_i y_i \\log y_i|H(y) = -\\sum_i y_i \\log y_i",
                 "F:a + b|a + b",
-                "L:item with $$c$$ inside",
+                "L:item with $c$ inside",
             ]
         );
         let md = doc.export_to_markdown();
@@ -3362,7 +3358,7 @@ mod tests {
             "P:which continues.",
             "P:Separated by a blank line (already works):",
             "F:z = 3",
-            "P:mid a $$m$$ b and $i$ inline",
+            "P:mid a $m$ b and $i$ inline",
             "C:text\n$$\nc = 1\n$$",
         ];
         let doc = convert(src);
@@ -3421,17 +3417,60 @@ mod tests {
         );
     }
 
+    /// #1502: a bare URL that closes an emphasis is a link, and the
+    /// punctuation and the unmatched `)` after a URL are not in it.
     #[test]
-    fn lone_code_span_becomes_code_block_in_legacy() {
-        let doc = convert("`&amp; &lt;`\n");
+    fn bare_urls_end_where_gfm_ends_them() {
+        let links = |md: &str| -> Vec<String> {
+            convert(md).export_to_json_value()["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| Some(t["hyperlink"].as_str()?.to_string()))
+                .collect()
+        };
+        for (md, expected) in [
+            ("**https://e.org/bold**\n", vec!["https://e.org/bold"]),
+            ("*See https://e.org/page.*\n", vec!["https://e.org/page"]),
+            ("**https://e.org/a**: b\n", vec!["https://e.org/a"]),
+            ("***https://e.org/a***\n", vec!["https://e.org/a"]),
+            ("(see https://e.org/page).\n", vec!["https://e.org/page"]),
+            ("(see https://e.org/a_(b)).\n", vec!["https://e.org/a_(b)"]),
+            ("Really https://e.org/a?!.\n", vec!["https://e.org/a"]),
+            // The address goes on past the markup: no link, not half of one.
+            ("https://e.org/a*b*c\n", vec![]),
+            ("[https://e.org/list]\n", vec![]),
+        ] {
+            assert_eq!(links(md), expected, "{md}");
+        }
+    }
+
+    /// Code is literal: an entity in a code span or block stays as written,
+    /// in the Markdown as in the JSON, with raw HTML in the document or not.
+    #[test]
+    fn entities_in_code_stay_as_written() {
+        let md = "`&amp;` and `a &lt; b`\n\n```\nx &amp;&amp; y\n```\n";
+        assert_eq!(convert(md).export_to_markdown(), md);
+        let with_html = convert(&format!("{md}\n<!-- c -->\n"));
+        assert_eq!(with_html.export_to_markdown(), md);
+    }
+
+    /// #1501: a code span that is all of its block stays inline code — in a
+    /// paragraph (docling makes a code block of it), a list item and a
+    /// heading (where docling keeps its text alone) — and so does a formula;
+    /// `$$…$$` in running text, an item or a cell is a formula too.
+    #[test]
+    fn a_lone_code_span_or_formula_keeps_its_kind() {
+        let md = "`make all`\n\n- `start`\n- $x^2$\n- $$c = d$$\n\n## `config`\n\n### $E_0$\n";
+        let expected = "`make all`\n\n- `start`\n- $x^2$\n- $c = d$\n\n## `config`\n\n### $E_0$\n";
+        assert_eq!(convert(md).export_to_markdown(), expected);
+        let doc = convert("The sum $$a_1 + b$$ is known; $$ to $$$ and $$ x $$ is not.\n");
         assert_eq!(
-            doc.nodes(),
-            vec![Node::Code {
-                language: None,
-                text: "& <".into(),
-                orig: None,
-                pretty: None,
-            }]
+            doc.export_to_markdown(),
+            "The sum $a_1 + b$ is known; $$ to $$$ and $$ x $$ is not.\n"
         );
+        let doc = convert("| f |\n|---|\n| $$x^2$$ |\n");
+        assert!(doc.export_to_markdown().contains("| $x^2$"));
+        assert!(doc.export_to_latex().contains("$x^2$"));
     }
 }

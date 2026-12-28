@@ -19,6 +19,27 @@
     "children": [
       {
         "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      },
+      {
+        "$ref": "#/groups/0"
+      },
+      {
+        "$ref": "#/groups/11"
+      },
+      {
+        "$ref": "#/texts/20"
+      },
+      {
+        "$ref": "#/groups/12"
+      },
+      {
+        "$ref": "#/texts/26"
+      },
+      {
+        "$ref": "#/groups/14"
       }
     ],
     "content_layer": "body",
@@ -29,7 +50,7 @@
     {
       "self_ref": "#/groups/0",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [
         {
@@ -201,7 +222,7 @@
     {
       "self_ref": "#/groups/11",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [
         {
@@ -215,7 +236,7 @@
     {
       "self_ref": "#/groups/12",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [
         {
@@ -252,7 +273,7 @@
     {
       "self_ref": "#/groups/14",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [
         {
@@ -266,7 +287,7 @@
         }
       ],
       "content_layer": "body",
-      "name": "ordered list",
+      "name": "list",
       "label": "list"
     },
     {
@@ -283,7 +304,7 @@
         }
       ],
       "content_layer": "body",
-      "name": "ordered list",
+      "name": "list",
       "label": "list"
     }
   ],
@@ -293,29 +314,7 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [
-        {
-          "$ref": "#/texts/1"
-        },
-        {
-          "$ref": "#/groups/0"
-        },
-        {
-          "$ref": "#/groups/11"
-        },
-        {
-          "$ref": "#/texts/20"
-        },
-        {
-          "$ref": "#/groups/12"
-        },
-        {
-          "$ref": "#/texts/26"
-        },
-        {
-          "$ref": "#/groups/14"
-        }
-      ],
+      "children": [],
       "content_layer": "body",
       "label": "title",
       "prov": [],
@@ -325,7 +324,7 @@
     {
       "self_ref": "#/texts/1",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [],
       "content_layer": "body",
@@ -629,7 +628,7 @@
     {
       "self_ref": "#/texts/20",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [],
       "content_layer": "body",
@@ -715,7 +714,7 @@
     {
       "self_ref": "#/texts/26",
       "parent": {
-        "$ref": "#/texts/0"
+        "$ref": "#/body"
       },
       "children": [],
       "content_layer": "body",
