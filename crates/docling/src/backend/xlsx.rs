@@ -38,34 +38,47 @@ fn sheet_max_cells() -> u64 {
 /// (the same reader and value decoding `worksheet_range` uses), their
 /// bounding box is compared against [`sheet_max_cells`], and only then does
 /// `Range::from_sparse` lay them out. An oversized sheet is skipped with a
-/// warning (`None`), like an unreadable one.
+/// warning (`None`).
+///
+/// What cannot be read costs itself and nothing else (#1505, it used to cost
+/// the sheet without a word): a cell calamine refuses is left out, a sheet
+/// whose XML breaks off keeps the cells before the break, and the string
+/// returned says so. `clean` gives the workbook again with what calamine
+/// refuses without need taken out of this sheet ([`clean_sheet_xml`]) — asked
+/// for only once it did.
 fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     wb: &mut Xlsx<RS>,
     name: &str,
-) -> Option<Range<Data>> {
-    let mut reader = wb.worksheet_cells_reader(name).ok()?;
-    let mut cells: Vec<calamine::Cell<Data>> = Vec::new();
-    let (mut r0, mut r1, mut c0, mut c1) = (u32::MAX, 0u32, u32::MAX, 0u32);
-    loop {
-        match reader.next_cell() {
-            Ok(Some(cell)) if matches!(cell.get_value(), calamine::DataRef::Empty) => {}
-            Ok(Some(cell)) => {
-                let (r, c) = cell.get_position();
-                r0 = r0.min(r);
-                r1 = r1.max(r);
-                c0 = c0.min(c);
-                c1 = c1.max(c);
-                cells.push(calamine::Cell::new(
-                    (r, c),
-                    Data::from(cell.get_value().clone()),
-                ));
-            }
-            Ok(None) => break,
-            Err(_) => return None,
+    clean: impl FnOnce() -> Option<Xlsx<Cursor<Vec<u8>>>>,
+) -> Result<(Option<Range<Data>>, Option<String>), calamine::XlsxError> {
+    let mut read = read_cells(wb, name);
+    if read.as_ref().map_or(true, |c| c.refused_node) {
+        if let Some(again) = clean().and_then(|mut wb| read_cells(&mut wb, name).ok()) {
+            read = Ok(again);
         }
     }
+    let SheetCells {
+        mut cells,
+        lost,
+        broken,
+        ..
+    } = read?;
+    let mut problems = Vec::new();
+    if let Some((n, first)) = lost {
+        let s = if n == 1 { "" } else { "s" };
+        problems.push(format!("{n} cell{s} could not be read ({first})"));
+    }
+    problems.extend(broken.map(|e| format!("the sheet breaks off ({e})")));
+    let problem = (!problems.is_empty()).then(|| problems.join("; "));
     if cells.is_empty() {
-        return Some(Range::empty());
+        return Ok((Some(Range::empty()), problem));
+    }
+    let (mut r0, mut r1, mut c0, mut c1) = (u32::MAX, 0u32, u32::MAX, 0u32);
+    for (r, c) in cells.iter().map(calamine::Cell::get_position) {
+        r0 = r0.min(r);
+        r1 = r1.max(r);
+        c0 = c0.min(c);
+        c1 = c1.max(c);
     }
     let area = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
     if area > sheet_max_cells() {
@@ -76,21 +89,165 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
             c1 - c0 + 1,
             sheet_max_cells()
         );
-        return None;
+        return Ok((None, problem));
     }
     // `from_sparse` wants row order; a sheet's XML may list rows out of order.
     cells.sort_by_key(|c| c.get_position());
     // calamine ≥ 0.39 (#1271) caps the dense range itself at its `MAX_CELLS`
     // (100M) — only reachable when `DOCLING_RS_SHEET_MAX_CELLS` is raised
     // past it; that sheet is skipped like an oversized one.
-    match Range::from_sparse(cells) {
+    let range = match Range::from_sparse(cells) {
         Ok(range) => Some(range),
         Err(e) => {
             eprintln!("docling: sheet {name:?}: {e}; sheet skipped");
             None
         }
+    };
+    Ok((range, problem))
+}
+
+/// A sheet's non-empty cells as calamine's reader gives them, and what it
+/// could not read.
+#[derive(Default)]
+struct SheetCells {
+    cells: Vec<calamine::Cell<Data>>,
+    /// How many cells it refused, and where and why the first time.
+    lost: Option<(usize, String)>,
+    /// One of them for an element it does not know.
+    refused_node: bool,
+    /// Why the sheet ended before its end.
+    broken: Option<String>,
+}
+
+fn read_cells<RS: std::io::Read + std::io::Seek>(
+    wb: &mut Xlsx<RS>,
+    name: &str,
+) -> Result<SheetCells, calamine::XlsxError> {
+    use calamine::XlsxError;
+    let mut reader = wb.worksheet_cells_reader(name)?;
+    let mut out = SheetCells::default();
+    let mut last = None;
+    loop {
+        match reader.next_cell() {
+            Ok(Some(cell)) => {
+                last = Some(cell.get_position());
+                if !matches!(cell.get_value(), calamine::DataRef::Empty) {
+                    out.cells.push(calamine::Cell::new(
+                        cell.get_position(),
+                        Data::from(cell.get_value().clone()),
+                    ));
+                }
+            }
+            Ok(None) => return Ok(out),
+            // The XML itself: there is nothing to go on with.
+            Err(e @ (XlsxError::Xml(_) | XlsxError::XmlEof(_))) => {
+                out.broken = Some(e.to_string());
+                return Ok(out);
+            }
+            // One cell's: the reader stands inside it, and goes on from
+            // there to the next.
+            Err(e) => {
+                out.refused_node |= matches!(e, XlsxError::UnexpectedNode(_));
+                match &mut out.lost {
+                    Some((n, _)) => *n += 1,
+                    None => {
+                        let at = match last {
+                            Some((r, c)) => format!("after {}{}: ", column_name(c), r + 1),
+                            None => String::new(),
+                        };
+                        out.lost = Some((1, format!("{at}{e}")));
+                    }
+                }
+            }
+        }
     }
 }
+
+/// `A`, `Z`, `AA`, … for a zero-based column.
+fn column_name(col: u32) -> String {
+    let mut name = String::new();
+    let mut n = col + 1;
+    while n > 0 {
+        n -= 1;
+        name.insert(0, (b'A' + (n % 26) as u8) as char);
+        n /= 26;
+    }
+    name
+}
+
+/// `xml`, a worksheet part, without what calamine refuses though the values
+/// do not need it: a cell's children other than its formula and value — the
+/// `extLst` ECMA-376 allows there (Part 1, 18.3.1.4) — and the `dimension`,
+/// whose malformed `ref` costs it the sheet. `None` when there is neither.
+fn clean_sheet_xml(xml: &str) -> Option<String> {
+    let mut reader = XmlReader::from_str(xml);
+    let mut out = String::with_capacity(xml.len());
+    let (mut kept, mut in_cell) = (0usize, false);
+    loop {
+        let start = reader.buffer_position() as usize;
+        // A break in the XML ends the walk; the reading stops there too.
+        let Ok(event) = reader.read_event() else {
+            break;
+        };
+        let (tag, opens) = match &event {
+            Event::Start(e) => (e, true),
+            Event::Empty(e) => (e, false),
+            Event::End(e) => {
+                in_cell &= e.local_name().as_ref() != b"c";
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let local = tag.local_name();
+        let local = local.as_ref();
+        let keep = if in_cell {
+            matches!(local, b"f" | b"v" | b"is")
+        } else {
+            in_cell = opens && local == b"c";
+            local != b"dimension"
+        };
+        // Past the element, unless it is one to look into.
+        if opens && (in_cell && local != b"c" || !keep) && reader.read_to_end(tag.name()).is_err() {
+            break;
+        }
+        if !keep {
+            out.push_str(xml.get(kept..start)?);
+            kept = reader.buffer_position() as usize;
+        }
+    }
+    if kept == 0 {
+        return None;
+    }
+    out.push_str(xml.get(kept..)?);
+    Some(out)
+}
+
+/// The workbook in `bytes` with `sheet_xml` for its sheet part `part`,
+/// opened again. The other sheets and the media are left out: this one's
+/// cells do not need them.
+fn reopen_with_sheet(bytes: &[u8], part: &str, sheet_xml: &str) -> Option<Xlsx<Cursor<Vec<u8>>>> {
+    use std::io::Write;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut found = false;
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).ok()?;
+        let name = entry.name().ok()?.into_owned();
+        if name == part {
+            found = true;
+            out.start_file(name, stored).ok()?;
+            out.write_all(sheet_xml.as_bytes()).ok()?;
+        } else if !name.contains("/worksheets/") && !name.contains("/media/") {
+            out.raw_copy_file(entry).ok()?;
+        }
+    }
+    let bytes = out.finish().ok()?.into_inner();
+    found.then(|| Xlsx::new(Cursor::new(bytes)).ok())?
+}
+
 use docling_core::{DoclingDocument, Node, PictureDescription, Table, TableCell};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
@@ -147,9 +304,9 @@ impl DeclarativeBackend for XlsxBackend {
         {
             return convert_xlsb(source, self.skip_empty);
         }
-        let cursor = Cursor::new(source.bytes.clone());
-        let mut workbook: Xlsx<_> =
-            Xlsx::new(cursor).map_err(|e| ConversionError::with_source("xlsx", e))?;
+        let shared: Arc<[u8]> = Arc::from(source.bytes.as_slice());
+        let mut workbook: Xlsx<_> = Xlsx::new(Cursor::new(shared.clone()))
+            .map_err(|e| ConversionError::with_source("xlsx", e))?;
         let mut pkg = Package::open(&source.bytes)
             .ok_or_else(|| ConversionError::Parse("xlsx: bad zip".into()))?;
         // calamine finds the workbook through `_rels/.rels` itself; the
@@ -234,31 +391,56 @@ impl DeclarativeBackend for XlsxBackend {
         // dominates on many-sheet files). All ranges must be loaded before
         // any sheet's items assemble: chart series resolve by reference into
         // arbitrary sheets.
-        let shared: Arc<[u8]> = Arc::from(source.bytes.as_slice());
-        let mut ranges: HashMap<String, (Range<Data>, Merges, SheetFormats)> = metas
+        type Loaded = (Range<Data>, Merges, SheetFormats);
+        let load = |wb: &mut Xlsx<Cursor<Arc<[u8]>>>,
+                    pkg: &mut Package,
+                    page_no: usize,
+                    name: &str|
+         -> (Option<Loaded>, Option<docling_core::Notice>) {
+            let read = bounded_worksheet_range(wb, name, || {
+                let part = sheet_parts.get(name)?;
+                let xml = clean_sheet_xml(&pkg.read(part)?)?;
+                reopen_with_sheet(&shared, part, &xml)
+            });
+            match read {
+                Ok((range, problem)) => {
+                    let loaded = range.map(|range| {
+                        let formats = sheet_formats(pkg, name, &range);
+                        let merges = sheet_merges(wb, name);
+                        (range, merges, formats)
+                    });
+                    let notice = problem.map(|p| {
+                        let message = format!("sheet {name:?}: {p}; the rest was converted");
+                        docling_core::Notice::page_incomplete(page_no, message)
+                    });
+                    (loaded, notice)
+                }
+                Err(e) => (None, Some(unreadable_sheet(page_no, name, &e))),
+            }
+        };
+        let sheets: Vec<(usize, &String)> = metas
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, typ, _))| matches!(typ, calamine::SheetType::WorkSheet))
+            .map(|(ix, (name, _, _))| (ix + 1, name))
+            .collect();
+        let loaded: Vec<_> = sheets
             .par_iter()
-            .filter(|(_, typ, _)| matches!(typ, calamine::SheetType::WorkSheet))
             .map_init(
                 || (Xlsx::new(Cursor::new(shared.clone())).ok(), pkg.clone()),
-                |(wb, pkg), (name, _, _)| {
-                    let wb = wb.as_mut()?;
-                    let range = bounded_worksheet_range(wb, name)?;
-                    let formats = sheet_formats(pkg, name, &range);
-                    Some((name.clone(), (range, sheet_merges(wb, name), formats)))
-                },
+                |(wb, pkg), &(page_no, name)| Some(load(wb.as_mut()?, pkg, page_no, name)),
             )
-            .flatten()
             .collect();
-        // Safety net: a sheet whose parallel load failed (it shouldn't — the
-        // same bytes already opened once above) loads from the main reader.
-        for (name, typ, _) in &metas {
-            if matches!(typ, calamine::SheetType::WorkSheet) && !ranges.contains_key(name) {
-                if let Some(range) = bounded_worksheet_range(&mut workbook, name) {
-                    let merges = sheet_merges(&mut workbook, name);
-                    let formats = sheet_formats(&mut pkg, name, &range);
-                    ranges.insert(name.clone(), (range, merges, formats));
-                }
-            }
+        let mut ranges: HashMap<String, Loaded> = HashMap::new();
+        let mut notices = Vec::new();
+        for (&(page_no, name), sheet) in sheets.iter().zip(loaded) {
+            // Safety net: a sheet whose worker had no reader (it shouldn't —
+            // the same bytes already opened once above) loads from the main
+            // one.
+            let (sheet, notice) =
+                sheet.unwrap_or_else(|| load(&mut workbook, &mut pkg, page_no, name));
+            ranges.extend(sheet.map(|s| (name.clone(), s)));
+            notices.extend(notice);
         }
         // The merges of the workbook fit docling's load-time budget, in
         // workbook order (#1167).
@@ -347,6 +529,7 @@ impl DeclarativeBackend for XlsxBackend {
         }
 
         let mut doc = DoclingDocument::new(&source.name);
+        doc.notices = notices;
         // Every sheet's comments, in workbook order — the order they become
         // `comment_section` groups below, which is the order `Node::Commented`
         // indices refer to.
@@ -538,6 +721,16 @@ impl DeclarativeBackend for XlsxBackend {
     }
 }
 
+/// The notice for a sheet nothing could be read of (#1505): it is a page of
+/// the document, left out.
+pub(super) fn unreadable_sheet(
+    page_no: usize,
+    name: &str,
+    error: &dyn std::fmt::Display,
+) -> docling_core::Notice {
+    docling_core::Notice::page_skipped(page_no, format!("sheet {name:?}: {error}"))
+}
+
 /// docling's per-sheet group: `label: "sheet"`, named after the worksheet, on
 /// the invisible content layer when the sheet is hidden. DocLang has no group
 /// element, so this is transparent there; the JSON gets docling's `sheet` group
@@ -574,12 +767,16 @@ fn convert_xlsb(
     let mut prev_sheet_had_items = false;
     // One table fill budget for the workbook, in sheet order (#1167).
     let mut budget = FillBudget::default();
-    for (name, typ, visible) in &metas {
+    for (page_ix, (name, typ, visible)) in metas.iter().enumerate() {
         if !matches!(typ, calamine::SheetType::WorkSheet) {
             continue;
         }
-        let Ok(range) = workbook.worksheet_range(name) else {
-            continue;
+        let range = match workbook.worksheet_range(name) {
+            Ok(range) => range,
+            Err(e) => {
+                doc.notices.push(unreadable_sheet(page_ix + 1, name, &e));
+                continue;
+            }
         };
         // The binary reader exposes no merges, so the frame is the range itself.
         let frame = sheet_frame(&range, &Merges::new());
@@ -2097,6 +2294,96 @@ mod tests {
         let renamed = zw.finish().unwrap().into_inner();
         assert_eq!(crate::sniff::detect(&renamed), Some(InputFormat::Xlsx));
         assert_eq!(convert(renamed), convert(conventional));
+    }
+
+    /// [`tiny_xlsx`] with `sheet` for its worksheet part.
+    fn xlsx_with_sheet(sheet: &str) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(tiny_xlsx("B2"))).unwrap();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..zip.len() {
+            let mut part = zip.by_index(i).unwrap();
+            let name = part.name().unwrap().into_owned();
+            let mut body = Vec::new();
+            part.read_to_end(&mut body).unwrap();
+            if name.contains("worksheets/") {
+                body = sheet.as_bytes().to_vec();
+            }
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&body).unwrap();
+        }
+        zw.finish().unwrap().into_inner()
+    }
+
+    /// #1505: what cannot be read of a sheet costs itself, not the sheet, and
+    /// is said on the document — and a cell's `extLst`, which is valid, costs
+    /// nothing.
+    #[test]
+    fn an_unreadable_cell_does_not_drop_its_sheet() {
+        use docling_core::NoticeKind;
+        let convert = |sheet: &str| {
+            let src =
+                SourceDocument::from_bytes("t.xlsx", InputFormat::Xlsx, xlsx_with_sheet(sheet));
+            let doc = XlsxBackend::default().convert(&src).unwrap();
+            let rows = flatten(doc.nodes()).into_iter().find_map(|n| match n {
+                Node::Table(t) => Some(t.rows.clone()),
+                _ => None,
+            });
+            (rows.unwrap_or_default(), doc.notices)
+        };
+        let sheet = |head: &str, last: &str| {
+            format!(
+                "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">{head}<sheetData>\
+                 <row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row>\
+                 <row r=\"2\"><c r=\"A2\"><v>3</v></c>{last}</row>\
+                 <row r=\"3\"><c r=\"A3\"><v>5</v></c><c r=\"B3\"><v>6</v></c></row></sheetData></worksheet>"
+            )
+        };
+        let whole = [["1", "2"], ["3", "4"], ["5", "6"]];
+        let holed = [["1", "2"], ["3", ""], ["5", "6"]];
+
+        for (head, cell) in [
+            (
+                "",
+                "<c r=\"B2\"><v>4</v><extLst><ext uri=\"x\"><v>9</v></ext></extLst></c>",
+            ),
+            ("", "<c r=\"B2\"><extLst/><f>2+2</f><v>4</v></c>"),
+            ("<dimension ref=\"?\"/>", "<c r=\"B2\"><v>4</v></c>"),
+        ] {
+            let (rows, notices) = convert(&sheet(head, cell));
+            assert_eq!(rows, whole, "{head}{cell}");
+            assert!(notices.is_empty(), "{notices:?}");
+        }
+
+        let (rows, notices) = convert(&sheet("", "<c r=\"B\"><v>4</v></c>"));
+        assert_eq!(rows, holed);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].kind, NoticeKind::PageIncomplete { page_no: 1 });
+        let message = &notices[0].message;
+        assert!(
+            message.starts_with("sheet \"Sheet\": 1 cell could not be read (after A2: "),
+            "{message}"
+        );
+
+        // The XML breaks off: what came before it stays.
+        let cut = sheet("", "<c r=\"B2\"><v>4</v></c>");
+        let cut = cut.split("<row r=\"3\">").next().unwrap();
+        let (rows, notices) = convert(cut);
+        assert_eq!(rows, [["1", "2"], ["3", "4"]]);
+        assert!(notices[0].message.contains("breaks off"), "{notices:?}");
+
+        // No sheet at all: a page left out.
+        let (rows, notices) = convert("<worksheet/>");
+        assert!(rows.is_empty());
+        assert_eq!(notices[0].kind, NoticeKind::PageSkipped { page_no: 1 });
+    }
+
+    #[test]
+    fn columns_are_named_as_excel_does() {
+        let names = [0, 25, 26, 701, 702, 16383].map(column_name);
+        assert_eq!(names, ["A", "Z", "AA", "ZZ", "AAA", "XFD"]);
     }
 
     /// A 4 KB workbook with a value in `A1` and one in `XFD1048576` spans 17

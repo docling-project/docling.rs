@@ -59,7 +59,7 @@ impl DeclarativeBackend for XlsBackend {
         // The workbook's merge and table fill budgets, in sheet order (#1167).
         let mut merge_budget = super::xlsx::MergeBudget::default();
         let mut fill_budget = super::xlsx::FillBudget::default();
-        for (name, typ, visible) in &metas {
+        for (page_ix, (name, typ, visible)) in metas.iter().enumerate() {
             let formats = SheetFormats {
                 xfs: xfs.clone(),
                 cells: sheet_cells.next().unwrap_or_default(),
@@ -69,8 +69,13 @@ impl DeclarativeBackend for XlsBackend {
             if !matches!(typ, calamine::SheetType::WorkSheet) {
                 continue;
             }
-            let Ok(range) = workbook.worksheet_range(name) else {
-                continue;
+            let range = match workbook.worksheet_range(name) {
+                Ok(range) => range,
+                Err(e) => {
+                    let notice = super::xlsx::unreadable_sheet(page_ix + 1, name, &e);
+                    doc.notices.push(notice);
+                    continue;
+                }
             };
             let mut merges: Merges = workbook
                 .merge_cells_by_sheet_name(name)

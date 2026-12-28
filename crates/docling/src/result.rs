@@ -76,8 +76,10 @@ impl ErrorItem {
             docling_core::NoticeKind::DepthLimit { variable, .. } => {
                 ("document_backend", variable, None)
             }
-            // docling's backend error for a page it could not parse.
-            docling_core::NoticeKind::PageSkipped { page_no } => {
+            // docling's backend error for a page it could not parse,
+            // whole or in part.
+            docling_core::NoticeKind::PageSkipped { page_no }
+            | docling_core::NoticeKind::PageIncomplete { page_no } => {
                 ("document_backend", "page", Some(page_no))
             }
             // docling's component for a model stage (#1431).
