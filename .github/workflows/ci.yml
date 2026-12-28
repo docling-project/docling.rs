@@ -34,7 +34,11 @@ env:
   # backtraces just lose line numbers). Without this the cached target/ grew
   # past 6 GB compressed (~20 GB unpacked) and cache *restore* started dying
   # with ENOSPC on the runner disk — which is also why every cache key below
-  # carries a `v2` generation: the old oversized entries must never match.
+  # carries a generation: the old oversized entries must never match. `v3`
+  # came with `[profile.dev.package."*"] opt-level = 2` (root Cargo.toml):
+  # a key that hits exactly is not saved again, so under the `v2` keys the
+  # optimized dependencies would have been rebuilt on every run until
+  # Cargo.lock next changed.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
@@ -76,8 +80,8 @@ jobs:
             ~/.cache/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-lint-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-lint-
+          key: ${{ runner.os }}-cargo-v3-lint-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-lint-
 
       - name: Format
         run: cargo fmt --all --check
@@ -198,8 +202,8 @@ jobs:
             ~/.cache/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-test-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-test-
+          key: ${{ runner.os }}-cargo-v3-test-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-test-
 
       # The one model this job fetches (17 MB): the picture classifier, so
       # docling-pdf's `picture_classifier_tells_pictures_apart` runs on an
@@ -262,8 +266,8 @@ jobs:
             ~/.cargo/git/db
             target
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-test-windows-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-test-windows-
+          key: ${{ runner.os }}-cargo-v3-test-windows-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-test-windows-
 
       - name: Test docling-core and docling (lib)
         shell: bash
@@ -302,8 +306,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-cargo-v2-nodefault-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-nodefault-
+          key: ${{ runner.os }}-cargo-v3-nodefault-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-nodefault-
 
       - name: Test docling-core (no default features)
         run: cargo test -p docling-core --no-default-features --lib --tests --locked
@@ -357,8 +361,8 @@ jobs:
             ~/.cache/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-msrv-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-msrv-
+          key: ${{ runner.os }}-cargo-v3-msrv-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-msrv-
 
       - name: Check docling-core on ${{ env.MSRV_CORE }}
         run: cargo +${{ env.MSRV_CORE }} check -p docling-core --locked
@@ -438,8 +442,8 @@ jobs:
             ~/.cache/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-ep-${{ matrix.slug }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-ep-${{ matrix.slug }}-
+          key: ${{ runner.os }}-cargo-v3-ep-${{ matrix.slug }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-ep-${{ matrix.slug }}-
 
       - name: Check docling-cli with GPU features
         shell: bash
@@ -489,8 +493,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-cargo-v2-wasm-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-wasm-
+          key: ${{ runner.os }}-cargo-v3-wasm-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-wasm-
 
       - name: Check docling (no default features) on wasm32
         run: cargo check -p docling --no-default-features --target wasm32-unknown-unknown --locked
@@ -607,8 +611,8 @@ jobs:
             ~/.cache/ort.pyke.io
             ~/Library/Caches/ort.pyke.io
             ~/AppData/Local/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-s390x-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-s390x-
+          key: ${{ runner.os }}-cargo-v3-s390x-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-s390x-
 
       - name: Check docling (pdf-text) for s390x
         run: cargo check -p docling-core -p docling --no-default-features --features pdf-text --target s390x-unknown-linux-gnu --locked

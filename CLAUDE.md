@@ -92,6 +92,13 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
 
 - Prefer `--lib --tests` over bare `cargo test`: it skips example binaries,
   each of which statically links onnxruntime (~0.3–5 GB of `target/` churn).
+- Dependencies build optimized in dev and test (`[profile.dev.package."*"]
+  opt-level = 2`, root `Cargo.toml`); the workspace's own crates do not. The
+  tests convert real documents, and unoptimized image decoding, PNG encoding
+  and rasterizing was most of their time (the `docling` test binaries: 478 s
+  → 126 s). A change to that profile needs the CI cache generation bumped
+  (`cargo-v3-` in the workflows): a cache key that hits exactly is never
+  saved again.
 - **Disk discipline (remote container!):** `target/debug` balloons past 15 GB.
   When "No space left on device" hits, delete `target/debug/examples`,
   `target/debug/incremental`, oldest `target/debug/deps` files — deletes work
