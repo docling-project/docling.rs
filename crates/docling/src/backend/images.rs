@@ -817,41 +817,77 @@ pub(crate) fn build_picture(mimetype: impl Into<String>, data: Vec<u8>) -> Optio
 /// `ImageRef.from_pil` writes PNG anyway), width and height swapped for
 /// orientations 5–8; an untagged one — every image without EXIF — keeps
 /// its bytes, so outputs and digests do not move. An image that does not
-/// decode is left as it is. The office backends read their pictures
+/// decode, or whose pixels are over the decode budget, is left as it is.
+/// The office backends read their pictures
 /// without it, as docling's do.
 pub(crate) fn upright(pic: PictureImage) -> PictureImage {
     match upright_png(&pic.data) {
-        Some((width, height, data)) => PictureImage {
+        Ok((width, height, data)) => PictureImage {
             mimetype: "image/png".into(),
             width,
             height,
             data,
             ..pic
         },
-        None => pic,
+        Err(_) => pic,
     }
 }
 
-/// The upright PNG of a tagged image (`width`, `height`, bytes); `None` for
-/// an untagged or undecodable one.
-fn upright_png(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// The most a picture may decode to before it is turned (256 MiB, the image
+/// input's budget in `docling_pdf`).
+const UPRIGHT_MAX_ALLOC: u64 = 256 * 1024 * 1024;
+
+/// Why a picture keeps its bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum NotUpright {
+    /// No orientation tag, or the tag says "as stored": nothing to do.
+    Untagged,
+    /// Its pixels would not fit the budget ([`UPRIGHT_MAX_ALLOC`], or a side
+    /// over `DOCLING_RS_MAX_IMAGE_PIXELS`).
+    TooLarge,
+    Undecodable,
+}
+
+/// The upright PNG of a tagged image (`width`, `height`, bytes).
+///
+/// A tagged picture is decoded in full, so what it may decode to is bounded
+/// like an image input: `ImageReader::into_decoder` — needed to read the tag
+/// before the pixels — checks the sides but not the size of the buffer
+/// `DynamicImage::from_decoder` then allocates (`ImageReader::decode` does;
+/// the buffer is not the decoder's own). Without the check a 560 KB PNG
+/// declaring 12000×12000 was decoded, turned and re-encoded at 1.1 GB
+/// resident, and nothing but the 32 MiB cap on the *encoded* bytes stood
+/// between a document's picture and tens of GB.
+fn upright_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), NotUpright> {
     use image::metadata::Orientation;
     use image::ImageDecoder;
-    let mut decoder = image::ImageReader::new(Cursor::new(data))
+    let side = docling_core::env::parse("DOCLING_RS_MAX_IMAGE_PIXELS").unwrap_or(30_000);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(UPRIGHT_MAX_ALLOC);
+    let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
+        .map_err(|_| NotUpright::Undecodable)?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(|e| match e {
+        image::ImageError::Limits(_) => NotUpright::TooLarge,
+        _ => NotUpright::Undecodable,
+    })?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     if orientation == Orientation::NoTransforms {
-        return None;
+        return Err(NotUpright::Untagged);
     }
-    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|_| NotUpright::TooLarge)?;
+    let mut img =
+        image::DynamicImage::from_decoder(decoder).map_err(|_| NotUpright::Undecodable)?;
     img.apply_orientation(orientation);
     let mut png = Vec::new();
     img.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
-    Some((img.width(), img.height(), png))
+        .map_err(|_| NotUpright::Undecodable)?;
+    Ok((img.width(), img.height(), png))
 }
 
 /// Minimal `%XX` percent-decoding for non-base64 `data:` URIs (rare for
@@ -1009,6 +1045,39 @@ mod tests {
     }
 
     /// The picture is upright: 100 × 200, the dark corner at the top right.
+    /// A tagged picture whose pixels would not fit the budget keeps its
+    /// bytes, and is refused before the buffer is allocated: 103 bytes of
+    /// PNG declaring 20000×20000 RGBA (1.5 GiB) with an orientation tag.
+    /// Before the check `from_decoder` allocated the buffer and only then
+    /// found the data short.
+    #[test]
+    fn a_tagged_picture_over_the_budget_is_refused_before_it_is_decoded() {
+        #[rustfmt::skip]
+        const TAGGED_20000X20000: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x4e, 0x20, 0x00, 0x00, 0x4e, 0x20,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0xe3, 0x70, 0x46, 0x39, 0x00, 0x00, 0x00,
+            0x1a, 0x65, 0x58, 0x49, 0x66, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00,
+            0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb7, 0x48, 0x11, 0x29, 0x00,
+            0x00, 0x00, 0x08, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x01, 0x48, 0x06, 0x89, 0xd2, 0x00, 0x00, 0x00, 0x00, 0x49,
+            0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        assert_eq!(upright_png(TAGGED_20000X20000), Err(NotUpright::TooLarge));
+        let pic = PictureImage {
+            dpi: PictureImage::DEFAULT_DPI,
+            mimetype: "image/png".into(),
+            width: 20_000,
+            height: 20_000,
+            data: TAGGED_20000X20000.to_vec(),
+            display_size: None,
+        };
+        let kept = upright(pic);
+        assert_eq!(kept.data, TAGGED_20000X20000);
+        assert_eq!(kept.mimetype, "image/png");
+    }
+
     fn assert_upright(pic: &PictureImage) {
         assert_eq!(
             (pic.width, pic.height, pic.mimetype.as_str()),
