@@ -63,7 +63,15 @@ impl DeclarativeBackend for RtfBackend {
             return Err(ConversionError::Parse("rtf: missing {\\rtf header".into()));
         }
         let mut doc = DoclingDocument::new(&source.name);
-        Parser::new(&source.bytes).run(&mut doc);
+        let mut parser = Parser::new(&source.bytes);
+        parser.run(&mut doc);
+        // After the body, as the `.doc` reader's (#1521).
+        for text in parser.notes {
+            doc.push(Node::FurnitureText {
+                label: "footnote".into(),
+                text,
+            });
+        }
         Ok(doc)
     }
 }
@@ -141,6 +149,10 @@ struct Parser<'a> {
     heading_styles: Vec<(i32, u8)>,
     runs: Vec<Run>,
     list_marker: Option<ListMarker>,
+    /// The text of each footnote and endnote, in document order.
+    notes: Vec<String>,
+    /// Reading a note, whose node holds plain text: no Markdown markers.
+    plain: bool,
     prev_was_list: bool,
     /// The previous list item's `(\ls, ordered, level)`, for the list-boundary
     /// flag (#385): a different `\ls` is a different list; without `\ls` on
@@ -196,6 +208,8 @@ impl<'a> Parser<'a> {
             heading_styles: Vec::new(),
             runs: Vec::new(),
             list_marker: None,
+            notes: Vec::new(),
+            plain: false,
             prev_was_list: false,
             prev_list_key: None,
             list_base: 0,
@@ -420,10 +434,11 @@ impl<'a> Parser<'a> {
             "mmath" => self.read_math(),
             "fonttbl" => self.read_font_table(),
             "colortbl" | "info" | "listtable" | "listoverridetable" | "header" | "headerl"
-            | "headerr" | "headerf" | "footer" | "footerl" | "footerr" | "footerf" | "footnote"
-            | "ftnsep" | "ftnsepc" => {
+            | "headerr" | "headerf" | "footer" | "footerl" | "footerr" | "footerf" | "ftnsep"
+            | "ftnsepc" => {
                 self.state.skip = true;
             }
+            "footnote" => self.read_note(),
             // Text inside a shape (`{\shp{\*\shpinst …{\shptxt …}}}`) is body
             // content — re-enable it inside the otherwise-skipped shape
             // destination, the way docling renders DOCX textboxes.
@@ -773,15 +788,8 @@ impl<'a> Parser<'a> {
         let Some(inner) = extract_group(raw, b"fldrslt") else {
             return;
         };
-        let mut tmp = DoclingDocument::new("field");
-        let mut nested = Parser::new(inner);
-        nested.codepage = self.codepage;
-        nested.font_pages = self.font_pages.clone();
-        nested.default_font = self.default_font;
-        nested.state.font = self.state.font;
-        nested.field_depth = self.field_depth + 1;
-        nested.run(&mut tmp);
-        let result = tmp
+        let result = self
+            .read_nested(inner, self.plain)
             .nodes()
             .iter()
             .filter_map(|n| match n {
@@ -797,7 +805,7 @@ impl<'a> Parser<'a> {
         // (the DOCX backend's cell convention); body text gets the Markdown
         // link.
         let text = match field_instruction_url(raw) {
-            Some(url) if !self.state.in_table => {
+            Some(url) if !self.state.in_table && !self.plain => {
                 docling_core::hyperlink::markdown_link(&result, &url)
             }
             _ => result,
@@ -811,6 +819,51 @@ impl<'a> Parser<'a> {
             math: false,
             baked: true,
         });
+    }
+
+    /// Convert a part of the file on its own, with the fonts and code page
+    /// of this parser; the notes in it are this one's.
+    fn read_nested(&mut self, rtf: &[u8], plain: bool) -> DoclingDocument {
+        let mut doc = DoclingDocument::new("nested");
+        let mut nested = Parser::new(rtf);
+        nested.plain = plain;
+        nested.codepage = self.codepage;
+        nested.font_pages = self.font_pages.clone();
+        nested.default_font = self.default_font;
+        nested.state.font = self.state.font;
+        nested.field_depth = self.field_depth + 1;
+        nested.run(&mut doc);
+        self.notes.append(&mut nested.notes);
+        doc
+    }
+
+    /// `{\footnote …}`, an endnote with `\ftnalt` in it (#1521): the note's
+    /// paragraphs, joined with a space like the DOCX backend's. Consumes the
+    /// group up to its `}`; the text around it goes on as if it were not
+    /// there.
+    fn read_note(&mut self) {
+        let start = self.pos;
+        self.pos = group_end(self.bytes, start);
+        if self.state.skip || self.field_depth >= MAX_FIELD_DEPTH {
+            return;
+        }
+        let bytes = self.bytes;
+        let note = self.read_nested(bytes.get(start..self.pos).unwrap_or_default(), true);
+        let mut parts: Vec<&str> = Vec::new();
+        for node in note.nodes() {
+            match node {
+                Node::Paragraph { text }
+                | Node::Heading { text, .. }
+                | Node::ListItem { text, .. } => parts.push(text),
+                Node::Formula { latex, .. } => parts.push(latex),
+                Node::Table(table) => parts.extend(table.rows.iter().flatten().map(String::as_str)),
+                _ => {}
+            }
+        }
+        parts.retain(|p| !p.trim().is_empty());
+        if !parts.is_empty() {
+            self.notes.push(parts.join(" "));
+        }
     }
 
     fn push_char(&mut self, ch: char) {
@@ -893,13 +946,13 @@ impl<'a> Parser<'a> {
             } else {
                 crate::backend::markdown::literal(trimmed)
             };
-            if run.bold {
+            if run.bold && !self.plain {
                 s = format!("**{s}**");
             }
-            if run.italic {
+            if run.italic && !self.plain {
                 s = format!("*{s}*");
             }
-            if run.strike {
+            if run.strike && !self.plain {
                 s = format!("~~{s}~~");
             }
             out.push_str(lead);
@@ -1869,6 +1922,40 @@ mod tests {
             matches!(&math.nodes()[0], Node::Formula { latex, .. } if !latex.trim().is_empty()),
             "{:?}",
             math.nodes()
+        );
+    }
+
+    /// #1521: a footnote's or endnote's text is kept on the furniture layer,
+    /// after the body; the paragraph around it is not disturbed.
+    #[test]
+    fn footnotes_are_kept_after_the_body() {
+        let doc = convert(
+            "{\\rtf1\\ansi{\\fonttbl{\\f0 A;}{\\f1\\fcharset204 B;}}\\pard Body{\\super\\chftn{\\footnote\\pard\\plain \
+             {\\super\\chftn} The {\\b note}.\\par Second \\f1\\'cf.}}, on\
+             {\\field{\\fldinst X}{\\fldrslt e{\\footnote\\ftnalt End \\{1\\}.}}}{\\header h{\\footnote no}}.\\par Next\\par}",
+        );
+        let note = |text: &str| Node::FurnitureText {
+            label: "footnote".into(),
+            text: text.into(),
+        };
+        let para = |text: &str| Node::Paragraph { text: text.into() };
+        assert_eq!(
+            doc.nodes(),
+            [
+                para("Body, one."),
+                para("Next"),
+                note("The note. Second П."),
+                note("End {1}."),
+            ]
+        );
+        assert_eq!(doc.export_to_markdown(), "Body, one.\n\nNext\n");
+        let all = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            doc.export_to_markdown_with_options(&all).0,
+            "Body, one.\n\nNext\n\nThe note. Second П.\n\nEnd {1}.\n"
         );
     }
 
