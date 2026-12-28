@@ -74,7 +74,22 @@ impl DeclarativeBackend for PptBackend {
         let cfb = CompoundFile::open(&source.bytes).ok_or_else(|| {
             ConversionError::Parse(CompoundFile::open_error("ppt", &source.bytes))
         })?;
-        let stream = cfb.stream("PowerPoint Document").ok_or_else(|| {
+        // PowerPoint 97 could save one file for 95 and 97 (#1510): the root
+        // streams are then PowerPoint 95's, which this reader does not know,
+        // and its own are in a storage beside them.
+        let root = cfb.children_of(None);
+        let dual = root
+            .into_iter()
+            .find(|&i| cfb.is_storage(i) && cfb.entry_name(i) == "PP97_DUALSTORAGE")
+            .map(|storage| cfb.children_of(Some(storage)));
+        let part = |name: &str| match &dual {
+            Some(entries) => entries
+                .iter()
+                .find(|&&i| cfb.entry_name(i) == name)
+                .and_then(|&i| cfb.stream_by_index(i)),
+            None => cfb.stream(name),
+        };
+        let stream = part("PowerPoint Document").ok_or_else(|| {
             ConversionError::Parse(cfb.stream_error("ppt", "PowerPoint Document"))
         })?;
         // #624: an encrypted presentation used to convert to an empty
@@ -85,7 +100,7 @@ impl DeclarativeBackend for PptBackend {
         // `EncryptedSummary` decides only when there is no edit chain to read:
         // a decrypted file (#625) keeps the stream, but no longer the
         // reference.
-        let current_user = cfb.stream("Current User").unwrap_or_default();
+        let current_user = part("Current User").unwrap_or_default();
         let edits = UserEdits::read(&current_user, &stream);
         let encrypted = match &edits {
             Some(edits) => edits.encrypted(),
@@ -136,6 +151,14 @@ impl DeclarativeBackend for PptBackend {
                 .filter(|(h, _)| h.rec_type == RT_SLIDE)
                 .map(|(_, body)| Some(body))
                 .collect();
+        }
+
+        if document.is_empty() && slides.is_empty() {
+            return Err(ConversionError::Parse(
+                "ppt: no PowerPoint 97–2003 presentation in the file (one saved by \
+                 PowerPoint 95 or earlier is not supported; save it as .pptx)"
+                    .into(),
+            ));
         }
 
         // Shape items per slide, from each Slide container's drawing, with
@@ -1507,6 +1530,38 @@ mod tests {
         let mut file = compound_file();
         put_ppt(&mut file, "", &saves.stream, saves.last_edit);
         assert_eq!(convert(file).unwrap().trim(), "B\n\nNew A\n\nOutline");
+    }
+
+    /// #1510: a "PowerPoint 95 and 97" file is read from the storage of its
+    /// 97 half; a PowerPoint 95 file is an error that says so, where both
+    /// were an empty document. A presentation without slides still is one.
+    #[test]
+    fn a_powerpoint_95_stream_is_not_an_empty_document() {
+        let old = record(0, 0x03E9, &[0; 24]);
+        let mut saves = Saves::default();
+        saves.save(&[(1, document(&[(2, "")])), (2, slide("Slide text"))]);
+
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &old, 0);
+        let error = convert(file).unwrap_err();
+        assert!(error.contains("PowerPoint 95"), "{error}");
+
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &old, 0);
+        file.create_storage("/PP97_DUALSTORAGE").unwrap();
+        put_ppt(
+            &mut file,
+            "/PP97_DUALSTORAGE",
+            &saves.stream,
+            saves.last_edit,
+        );
+        assert_eq!(convert(file).unwrap().trim(), "Slide text");
+
+        let mut saves = Saves::default();
+        saves.save(&[(1, document(&[]))]);
+        let mut file = compound_file();
+        put_ppt(&mut file, "", &saves.stream, saves.last_edit);
+        assert_eq!(convert(file).unwrap().trim(), "");
     }
 
     /// #627: a paragraph without a bullet flag of its own inherits the
