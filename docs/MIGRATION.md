@@ -2443,6 +2443,7 @@ pointed at the wrong item).
   - a DOCX decimal template whose punctuation is a parenthesis keeps it (`(%1)` → `(3)`, `%1)` → `3)`; docling folds both into `3.`)
 - #836:
   - the document's metadata is Pandoc's `meta` — `title`, `subject`, `description`, `date` (the document's own, else its creation date), `publisher`, `rights`, `identifier` as `MetaInlines`, `author` and `keywords` as `MetaList`s, `lang` as `MetaString` — whether or not `--metadata json` was asked
+  - #1503: a line break is a `LineBreak` wherever it stands in a run — at an edge beside a bold run, a link, code, a note or a citation too, where it was a `Space`
   - a reviewer comment on an item is Pandoc's docx reader's `--track-changes=all` shape, a `Span .comment-start` (`comment-id`, `author`, `date`, the comment's text) before the item's inlines and an empty `Span .comment-end` after them, a thread's replies as further pairs, the notes-layer `comment_section` groups never written as blocks
 - #848: `--pandoc-heading-depth source` (`PandocExportOptions::heading_depth`, serve `pandoc_heading_depth`, Python `export_to_pandoc(heading_depth="source")`, Node `pandocHeadingDepth`) writes a `section_header` of level *n* as `Header n` (clamped 1–6; the title stays `Header 1`)
   - a DOCX `Heading 1` as `Header 1`, as `pandoc -f docx` reads it, so `--number-sections` and `--shift-heading-level-by` behave alike
@@ -2471,7 +2472,7 @@ pointed at the wrong item).
 
 - Typst *body* markup for a pure-Rust / WASM `document → Typst → PDF` chain without Pandoc (`docling_core::typst`): no `#set` rules, no template, no preamble — wrap it in your own (`#include "doc.typ"`). No crate dependency; the Typst compiler is the caller's.
 - Walked like the LaTeX export (body layer, title = level-1 heading, list runs folded, rich cells' blocks rendered):
-  - headings `=` × level; paragraphs escaped (`\ # $ * _ \` < > @ [ ] ~` always, `=`/`-`/`+`/`/`/`1.` at a line start, `//` `/*` `--` `-?`), an in-text newline a `\` line break
+  - headings `=` × level; paragraphs escaped (`\ # $ * _ \` < > @ [ ] ~` always, `=`/`-`/`+`/`/`/`1.` at a line start, `//` `/*` `--` `-?`), an in-text newline a `\` line break, beside a formatted run too (#1503)
   - inline formatting `#strong[…]` / `#emph[…]` / `#strike[…]`, code `#raw("…")`, links `#link("…")[…]` (unsafe schemes keep the text, #860); a `;` ends an embedded call where the next character would extend it
   - lists `-` / `+`, two-space nesting; checkboxes as `- ☐` / `- ☒`
   - code as a fenced raw block with its language (fence longer than any backtick run inside)
