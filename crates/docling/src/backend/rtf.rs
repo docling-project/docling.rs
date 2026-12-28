@@ -24,19 +24,32 @@
 //!   rebuilt as OMML and converted to LaTeX by the DOCX backend's `omml.rs`
 //!   (inline `$…$`, or a formula when the paragraph holds nothing else); the
 //!   `{\mmathPict}` fallback picture is skipped (#578)
-//! - encodings: `\'xx` bytes through the `\ansicpg` codepage (1252 default,
-//!   1250/1251 supported), `\uN` unicode with the `\uc` skip protocol
+//! - encodings: `\'xx` bytes through the code page of the current font
+//!   (`\fcharset` / `\cpg`), else the document's `\ansicpg` (1252 default),
+//!   double-byte pages included (#1517); `\uN` unicode with the `\uc` skip
+//!   protocol
 //!
 //! Header/footer/info/font/color destinations are skipped, as are unknown
 //! `{\*\…}` destinations (per spec, a reader that does not understand a
 //! starred destination must ignore it). Fields keep their `\fldrslt` (the
 //! last rendered result) and drop the instruction.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
 use docling_core::{DoclingDocument, Node, PictureImage, Table};
 
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
+
+/// A control word or symbol of the font table: the three that matter with
+/// their number.
+static FONT_WORD: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(r"\\(?:(f|fcharset|cpg)(\d{1,9})|[a-z]+|[^a-z])")
+        .expect("font table regex")
+});
 
 pub struct RtfBackend;
 
@@ -50,7 +63,15 @@ impl DeclarativeBackend for RtfBackend {
             return Err(ConversionError::Parse("rtf: missing {\\rtf header".into()));
         }
         let mut doc = DoclingDocument::new(&source.name);
-        Parser::new(&source.bytes).run(&mut doc);
+        let mut parser = Parser::new(&source.bytes);
+        parser.run(&mut doc);
+        // After the body, as the `.doc` reader's (#1521).
+        for text in parser.notes {
+            doc.push(Node::FurnitureText {
+                label: "footnote".into(),
+                text,
+            });
+        }
         Ok(doc)
     }
 }
@@ -78,6 +99,8 @@ struct GroupState {
     /// identity, what `numId` is in DOCX. Writers that emit only the
     /// `\listtext` compatibility markers leave it unset.
     ls: Option<i32>,
+    /// `\fN`; unset, the document's default font.
+    font: Option<i64>,
     /// Inside `{\nonshppict …}`: the WMF copy Word writes for readers that
     /// predate `\shppict`, of a picture already read from the `\shppict`.
     nonshppict: bool,
@@ -113,10 +136,23 @@ struct Parser<'a> {
     stack: Vec<GroupState>,
     state: GroupState,
     codepage: u32,
+    /// The code page of each font whose table entry gives one.
+    font_pages: Rc<HashMap<i64, u32>>,
+    /// `\deffN`.
+    default_font: i64,
+    /// Text bytes not decoded yet: in a double-byte page two of them, each
+    /// its own `\'xx`, are one character.
+    pending: Vec<u8>,
+    /// The first half of a character `\u` spells as two surrogates.
+    high_surrogate: Option<u32>,
     /// Style handle → heading level, from `{\stylesheet …}` names.
     heading_styles: Vec<(i32, u8)>,
     runs: Vec<Run>,
     list_marker: Option<ListMarker>,
+    /// The text of each footnote and endnote, in document order.
+    notes: Vec<String>,
+    /// Reading a note, whose node holds plain text: no Markdown markers.
+    plain: bool,
     prev_was_list: bool,
     /// The previous list item's `(\ls, ordered, level)`, for the list-boundary
     /// flag (#385): a different `\ls` is a different list; without `\ls` on
@@ -140,6 +176,9 @@ struct Parser<'a> {
     cell_defs: Vec<CellDef>,
     pending_hmerge: bool,
     pending_vmerge: bool,
+    /// The token being read is the first of its group, where a `\*` marks
+    /// the destination that follows.
+    group_head: bool,
 }
 
 /// One `\cellx` definition from a row prelude.
@@ -162,9 +201,15 @@ impl<'a> Parser<'a> {
                 ..GroupState::default()
             },
             codepage: 1252,
+            font_pages: Rc::default(),
+            default_font: 0,
+            pending: Vec::new(),
+            high_surrogate: None,
             heading_styles: Vec::new(),
             runs: Vec::new(),
             list_marker: None,
+            notes: Vec::new(),
+            plain: false,
             prev_was_list: false,
             prev_list_key: None,
             list_base: 0,
@@ -173,14 +218,24 @@ impl<'a> Parser<'a> {
             cell_defs: Vec::new(),
             pending_hmerge: false,
             pending_vmerge: false,
+            group_head: false,
         }
     }
 
     fn run(&mut self, doc: &mut DoclingDocument) {
+        let mut opened = false;
         while let Some(b) = self.next_byte() {
+            // A line break between the `{` and its first token is nothing.
+            let newline = matches!(b, b'\r' | b'\n');
+            self.group_head = opened;
+            opened = b == b'{' || (opened && newline);
             match b {
-                b'{' => self.stack.push(self.state.clone()),
+                b'{' => {
+                    self.flush_bytes();
+                    self.stack.push(self.state.clone());
+                }
                 b'}' => {
+                    self.flush_bytes();
                     if let Some(prev) = self.stack.pop() {
                         self.state = prev;
                     }
@@ -190,6 +245,7 @@ impl<'a> Parser<'a> {
                 _ => self.text_byte(b),
             }
         }
+        self.flush_bytes();
         self.flush_paragraph(doc);
         self.flush_table(doc);
     }
@@ -212,7 +268,7 @@ impl<'a> Parser<'a> {
         let Some(b) = self.peek() else { return };
         if !b.is_ascii_alphabetic() {
             self.pos += 1;
-            self.control_symbol(b);
+            self.control_symbol(b, doc);
             return;
         }
         let start = self.pos;
@@ -240,48 +296,62 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b' ') {
             self.pos += 1;
         }
+        self.flush_bytes();
         self.control_word(&word, param, doc);
     }
 
-    fn control_symbol(&mut self, b: u8) {
+    fn control_symbol(&mut self, b: u8, doc: &mut DoclingDocument) {
         match b {
             b'\'' => {
-                // \'xx — one byte in the document codepage.
+                // \'xx — one byte in the current code page.
                 let hex: String = (0..2)
                     .filter_map(|_| self.next_byte().map(|b| b as char))
                     .collect();
                 if let Ok(v) = u8::from_str_radix(&hex, 16) {
-                    let ch = decode_byte(v, self.codepage);
-                    self.push_char(ch);
+                    self.text_byte(v);
                 }
             }
             b'*' => {
                 // {\*\dest …}: ignorable destination. The known ones we *do*
-                // read re-enable themselves in control_word.
-                self.state.skip = true;
+                // read re-enable themselves in control_word. Further into a
+                // group it marks nothing: StarWriter writes one before a
+                // character style, `{\i0\*\cs7 text}` (#1511).
+                self.state.skip |= self.group_head;
             }
             b'~' => self.push_char('\u{00A0}'),
             b'-' => {} // optional hyphen
             b'_' => self.push_char('-'),
-            b'\\' | b'{' | b'}' => self.push_char(b as char),
-            b'\r' | b'\n' => {} // \<newline> == \par in old writers; treat as space
+            // A byte like any other: these are second bytes in Shift_JIS,
+            // GBK and Big5.
+            b'\\' | b'{' | b'}' => self.text_byte(b),
+            // A backslash at the end of a line is a `\par` — how macOS
+            // TextEdit ends every paragraph (#1519). Of a CR LF the second
+            // byte is an insignificant line break.
+            b'\r' | b'\n' => {
+                self.flush_bytes();
+                self.control_word("par", None, doc);
+            }
             _ => {}
         }
     }
 
     fn control_word(&mut self, word: &str, param: Option<i64>, doc: &mut DoclingDocument) {
         match word {
+            // The paragraphs of a skipped destination end no body paragraph.
+            "par" if self.state.skip => {}
             "ansicpg" => {
                 if let Some(cp) = param {
                     self.codepage = cp as u32;
                 }
             }
+            "deff" => self.default_font = param.unwrap_or(0),
+            "f" => self.state.font = param,
             "uc" => self.state.uc = param.unwrap_or(1).max(0) as usize,
             "u" => {
                 if let Some(v) = param {
                     // Signed 16-bit: negative values wrap (e.g. -3999 → 61537).
                     let cp = if v < 0 { v + 65536 } else { v } as u32;
-                    if let Some(ch) = char::from_u32(cp) {
+                    if let Some(ch) = unicode_char(cp, &mut self.high_surrogate) {
                         self.push_char(ch);
                     }
                     self.skip_unicode_fallback();
@@ -295,6 +365,7 @@ impl<'a> Parser<'a> {
                 self.state.bold = false;
                 self.state.italic = false;
                 self.state.strike = false;
+                self.state.font = None;
             }
             "s" => self.state.style = param.map(|p| p as i32),
             "outlinelevel" => self.state.outline = param.map(|p| p.clamp(0, 8) as u8),
@@ -361,11 +432,13 @@ impl<'a> Parser<'a> {
             }
             // `{\mmath …}`: an equation (RTF's spelling of OMML, #578).
             "mmath" => self.read_math(),
-            "fonttbl" | "colortbl" | "info" | "listtable" | "listoverridetable" | "header"
-            | "headerl" | "headerr" | "headerf" | "footer" | "footerl" | "footerr" | "footerf"
-            | "footnote" | "ftnsep" | "ftnsepc" => {
+            "fonttbl" => self.read_font_table(),
+            "colortbl" | "info" | "listtable" | "listoverridetable" | "header" | "headerl"
+            | "headerr" | "headerf" | "footer" | "footerl" | "footerr" | "footerf" | "ftnsep"
+            | "ftnsepc" => {
                 self.state.skip = true;
             }
+            "footnote" => self.read_note(),
             // Text inside a shape (`{\shp{\*\shpinst …{\shptxt …}}}`) is body
             // content — re-enable it inside the otherwise-skipped shape
             // destination, the way docling renders DOCX textboxes.
@@ -386,6 +459,40 @@ impl<'a> Parser<'a> {
             }
             _ => {} // unknown control words are ignored per spec
         }
+    }
+
+    /// `{\fonttbl{\f0\fcharset204 Arial Cyr;}…}` (the entries' own braces
+    /// are optional): the code page each font's bytes are in. Consumes the
+    /// group up to its `}`.
+    fn read_font_table(&mut self) {
+        let end = group_end(self.bytes, self.pos);
+        let table = self.bytes.get(self.pos..end).unwrap_or_default();
+        self.pos = end;
+        let mut pages = HashMap::new();
+        let mut font = None;
+        for m in FONT_WORD.captures_iter(table) {
+            let (Some(name), Some(value)) = (m.get(1), m.get(2)) else {
+                continue;
+            };
+            let value: u32 = std::str::from_utf8(value.as_bytes())
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            match (name.as_bytes(), font) {
+                (b"f", _) => font = Some(i64::from(value)),
+                // `\cpg` is the more exact of the two, whichever is first.
+                (b"cpg", Some(f)) if value != 0 => {
+                    pages.insert(f, value);
+                }
+                (b"fcharset", Some(f)) => {
+                    if let Some(page) = charset_code_page(value) {
+                        pages.entry(f).or_insert(page);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.font_pages = Rc::new(pages);
     }
 
     /// `{\mmath{\*\moMath …}}` — read the rest of the group, rebuild the
@@ -681,12 +788,8 @@ impl<'a> Parser<'a> {
         let Some(inner) = extract_group(raw, b"fldrslt") else {
             return;
         };
-        let mut tmp = DoclingDocument::new("field");
-        let mut nested = Parser::new(inner);
-        nested.codepage = self.codepage;
-        nested.field_depth = self.field_depth + 1;
-        nested.run(&mut tmp);
-        let result = tmp
+        let result = self
+            .read_nested(inner, self.plain)
             .nodes()
             .iter()
             .filter_map(|n| match n {
@@ -702,7 +805,7 @@ impl<'a> Parser<'a> {
         // (the DOCX backend's cell convention); body text gets the Markdown
         // link.
         let text = match field_instruction_url(raw) {
-            Some(url) if !self.state.in_table => {
+            Some(url) if !self.state.in_table && !self.plain => {
                 docling_core::hyperlink::markdown_link(&result, &url)
             }
             _ => result,
@@ -718,7 +821,58 @@ impl<'a> Parser<'a> {
         });
     }
 
+    /// Convert a part of the file on its own, with the fonts and code page
+    /// of this parser; the notes in it are this one's.
+    fn read_nested(&mut self, rtf: &[u8], plain: bool) -> DoclingDocument {
+        let mut doc = DoclingDocument::new("nested");
+        let mut nested = Parser::new(rtf);
+        nested.plain = plain;
+        nested.codepage = self.codepage;
+        nested.font_pages = self.font_pages.clone();
+        nested.default_font = self.default_font;
+        nested.state.font = self.state.font;
+        nested.field_depth = self.field_depth + 1;
+        nested.run(&mut doc);
+        self.notes.append(&mut nested.notes);
+        doc
+    }
+
+    /// `{\footnote …}`, an endnote with `\ftnalt` in it (#1521): the note's
+    /// paragraphs, joined with a space like the DOCX backend's. Consumes the
+    /// group up to its `}`; the text around it goes on as if it were not
+    /// there.
+    fn read_note(&mut self) {
+        let start = self.pos;
+        self.pos = group_end(self.bytes, start);
+        if self.state.skip || self.field_depth >= MAX_FIELD_DEPTH {
+            return;
+        }
+        let bytes = self.bytes;
+        let note = self.read_nested(bytes.get(start..self.pos).unwrap_or_default(), true);
+        let mut parts: Vec<&str> = Vec::new();
+        for node in note.nodes() {
+            match node {
+                Node::Paragraph { text }
+                | Node::Heading { text, .. }
+                | Node::ListItem { text, .. } => parts.push(text),
+                Node::Formula { latex, .. } => parts.push(latex),
+                Node::Table(table) => parts.extend(table.rows.iter().flatten().map(String::as_str)),
+                _ => {}
+            }
+        }
+        parts.retain(|p| !p.trim().is_empty());
+        if !parts.is_empty() {
+            self.notes.push(parts.join(" "));
+        }
+    }
+
     fn push_char(&mut self, ch: char) {
+        self.flush_bytes();
+        self.append(ch);
+    }
+
+    fn append(&mut self, ch: char) {
+        self.high_surrogate = None;
         if self.state.skip {
             return;
         }
@@ -745,7 +899,23 @@ impl<'a> Parser<'a> {
     }
 
     fn text_byte(&mut self, b: u8) {
-        self.push_char(decode_byte(b, self.codepage));
+        if !self.state.skip {
+            self.pending.push(b);
+        }
+    }
+
+    /// Decode the text bytes gathered since the last control word or brace,
+    /// all of them in the font and formatting still in force.
+    fn flush_bytes(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let bytes = std::mem::take(&mut self.pending);
+        let font = self.state.font.unwrap_or(self.default_font);
+        let page = self.font_pages.get(&font).copied();
+        for ch in decode_bytes(&bytes, page.unwrap_or(self.codepage)).chars() {
+            self.append(ch);
+        }
     }
 
     /// Render the accumulated runs as one Markdown-baked string (the docling.rs
@@ -776,13 +946,13 @@ impl<'a> Parser<'a> {
             } else {
                 crate::backend::markdown::literal(trimmed)
             };
-            if run.bold {
+            if run.bold && !self.plain {
                 s = format!("**{s}**");
             }
-            if run.italic {
+            if run.italic && !self.plain {
                 s = format!("*{s}*");
             }
-            if run.strike {
+            if run.strike && !self.plain {
                 s = format!("~~{s}~~");
             }
             out.push_str(lead);
@@ -1094,6 +1264,7 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
         };
     let mut i = 0;
     let mut text = String::new();
+    let mut high_surrogate = None;
     let mut group_head = false;
     while i < raw.len() {
         let b = raw[i];
@@ -1187,7 +1358,7 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
         match (word, param) {
             ("u", Some(v)) => {
                 let v = if v < 0 { v + 65536 } else { v } as u32;
-                if let Some(ch) = char::from_u32(v) {
+                if let Some(ch) = unicode_char(v, &mut high_surrogate) {
                     text.push(ch);
                 }
                 // Skip the `\uc` fallback characters (`\'xx` counts as one).
@@ -1351,6 +1522,60 @@ fn classify_marker(marker: &str) -> ListMarker {
         return (false, 0, String::new(), Some(format!("{m}.")));
     }
     (false, 0, String::new(), None)
+}
+
+/// The character of one `\uN`: past U+FFFF — an emoji, a math italic — RTF
+/// writes two of them, a surrogate pair, and the first is kept in `high`
+/// until the second comes. A half without its other is nothing.
+fn unicode_char(unit: u32, high: &mut Option<u32>) -> Option<char> {
+    match (unit, high.take()) {
+        (0xD800..=0xDBFF, _) => {
+            *high = Some(unit);
+            None
+        }
+        (0xDC00..=0xDFFF, Some(h)) => {
+            char::from_u32(0x10000 + ((h - 0xD800) << 10) + (unit - 0xDC00))
+        }
+        _ => char::from_u32(unit),
+    }
+}
+
+/// The Windows code page of a `\fcharset`. `None` for a charset that names
+/// no script: ANSI (0) and default (1), under which many writers put text of
+/// the document's own code page, and symbol (2).
+fn charset_code_page(charset: u32) -> Option<u32> {
+    Some(match charset {
+        77 => 10000,
+        128 => 932,
+        129 => 949,
+        134 => 936,
+        136 => 950,
+        161 => 1253,
+        162 => 1254,
+        163 => 1258,
+        177 => 1255,
+        178 => 1256,
+        186 => 1257,
+        204 => 1251,
+        222 => 874,
+        238 => 1250,
+        _ => return None,
+    })
+}
+
+/// Text bytes in `codepage`; one that is unknown reads as Windows-1252.
+fn decode_bytes(bytes: &[u8], codepage: u32) -> String {
+    use super::dos_codepage::{decode, CP437, CP852};
+    let encoding = match codepage {
+        1250..=1252 => None,
+        437 => return decode(bytes, &CP437),
+        852 => return decode(bytes, &CP852),
+        cp => super::msg::code_page_encoding(cp),
+    };
+    match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling(bytes).0.into_owned(),
+        None => bytes.iter().map(|&b| decode_byte(b, codepage)).collect(),
+    }
 }
 
 /// One byte → char through the document codepage. ASCII is universal; the
@@ -1597,6 +1822,140 @@ mod tests {
             vec![Node::Paragraph {
                 text: "café Привет".into()
             }]
+        );
+    }
+
+    fn paragraphs(rtf: &str) -> Vec<String> {
+        let doc = convert(rtf);
+        let texts = doc.nodes().iter().map(|n| match n {
+            Node::Paragraph { text } => text.clone(),
+            other => format!("{other:?}"),
+        });
+        texts.collect()
+    }
+
+    /// #1511: `\*` marks a destination as the first token of its group only.
+    #[test]
+    fn a_star_inside_a_group_skips_nothing() {
+        assert_eq!(
+            paragraphs(
+                "{\\rtf1\\ansi{\\*\\generator X;}{\n\\*\\unknown gone}{\\i0\\b0\\*\\cs7\\cf0 The quick fox} kept\\par}"
+            ),
+            ["The quick fox kept"]
+        );
+    }
+
+    /// #1519: a backslash at the end of a line ends the paragraph, whatever
+    /// the line break; in a skipped destination it ends none.
+    #[test]
+    fn a_backslash_at_the_end_of_a_line_is_a_paragraph_mark() {
+        assert_eq!(
+            paragraphs("{\\rtf1\\ansi one\\\ntwo\\\r\nthree\\\rfo{\\header a\\\nb\\par}ur\\par}"),
+            ["one", "two", "three", "four"]
+        );
+        let doc = convert(
+            "{\\rtf1\\ansi\\pard\\ls1\\ilvl0{\\listtext\t\\'95\t}a\\\n{\\listtext\t\\'95\t}b\\\n}",
+        );
+        let items: Vec<&str> = doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::ListItem { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, ["a", "b"]);
+    }
+
+    /// #1517: a byte is in the code page of its font, else the document's;
+    /// two bytes of a double-byte page are one character, the second one
+    /// raw, escaped or hexadecimal.
+    #[test]
+    fn bytes_follow_the_charset_of_their_font() {
+        let fonts = "\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Arial;}{\\f1\\fcharset204 Arial Cyr;}\
+                     {\\f2\\fnil\\fcharset128 MS Mincho{\\*\\falt \\'82\\'6c};}{\\f3\\fcharset0\\cpg1250 X;}}";
+        let read = |body: &str| paragraphs(&format!("{{\\rtf1{fonts}{body}\\par}}")).join("|");
+        assert_eq!(
+            read("\\f1 \\'cf\\'f0\\'e8\\'ec\\'e5\\'f0 {\\f0 \\'e9}\\'e9\\plain \\'e9"),
+            "Пример éйé"
+        );
+        assert_eq!(read("\\f2 a\\'93\\'fa\n\\'96\\'7b b"), "a日本 b");
+        assert_eq!(read("\\f2\\b \\'83\\\\\\'83A\\b0 \\'94\\}x"), "**ソア**媒x");
+        assert_eq!(read("\\f3 \\'e8"), "č");
+        // The font of a link's text, and the one around the field.
+        let link = "{\\field{\\*\\fldinst HYPERLINK \"http://x\"}{\\fldrslt \\'cf{\\f3 \\'e8}}}";
+        assert_eq!(read(&format!("\\f1 {link}")), "[Пč](http://x)");
+
+        for (header, body, text) in [
+            ("\\ansicpg932", "\\'93\\'fa\\'96\\'7b", "日本"),
+            ("\\ansicpg936", "\\'c4\\'e3", "你"),
+            ("\\ansicpg1253", "\\'e1", "α"),
+            ("\\ansicpg437", "\\'82", "é"),
+            ("\\ansicpg65001", "\\'c3\\'a9", "é"),
+            // Unknown, and the default font's charset without `\deff`.
+            ("\\ansicpg99999", "\\'e9", "é"),
+            (
+                "{\\fonttbl\\f0\\fcharset238 A;\\f1\\fcharset0 B;}",
+                "\\'e8",
+                "č",
+            ),
+            // A font without a script takes the document's page.
+            ("\\ansicpg1251{\\fonttbl{\\f0\\fcharset0 A;}}", "\\'cf", "П"),
+        ] {
+            let rtf = format!("{{\\rtf1\\ansi{header}\\pard {body}\\par}}");
+            assert_eq!(paragraphs(&rtf), [text], "{header}");
+        }
+    }
+
+    /// A character past U+FFFF is two `\u`, signed or not; half of one is
+    /// nothing.
+    #[test]
+    fn surrogate_pairs_are_one_character() {
+        assert_eq!(
+            paragraphs(
+                "{\\rtf1\\ansi a \\u55357\\'3f\\u56832\\'3f b {\\uc0\\u-10179 \\u-8704 } \\u-10179?c\\u-8704?d\\par}"
+            ),
+            ["a 😀 b 😀 cd"]
+        );
+        let math = convert("{\\rtf1\\ansi{\\mmath{\\*\\moMath{\\mr\\u-10187?\\u-9115?}}}\\par}");
+        assert!(
+            matches!(&math.nodes()[0], Node::Formula { latex, .. } if !latex.trim().is_empty()),
+            "{:?}",
+            math.nodes()
+        );
+    }
+
+    /// #1521: a footnote's or endnote's text is kept on the furniture layer,
+    /// after the body; the paragraph around it is not disturbed.
+    #[test]
+    fn footnotes_are_kept_after_the_body() {
+        let doc = convert(
+            "{\\rtf1\\ansi{\\fonttbl{\\f0 A;}{\\f1\\fcharset204 B;}}\\pard Body{\\super\\chftn{\\footnote\\pard\\plain \
+             {\\super\\chftn} The {\\b note}.\\par Second \\f1\\'cf.}}, on\
+             {\\field{\\fldinst X}{\\fldrslt e{\\footnote\\ftnalt End \\{1\\}.}}}{\\header h{\\footnote no}}.\\par Next\\par}",
+        );
+        let note = |text: &str| Node::FurnitureText {
+            label: "footnote".into(),
+            text: text.into(),
+        };
+        let para = |text: &str| Node::Paragraph { text: text.into() };
+        assert_eq!(
+            doc.nodes(),
+            [
+                para("Body, one."),
+                para("Next"),
+                note("The note. Second П."),
+                note("End {1}."),
+            ]
+        );
+        assert_eq!(doc.export_to_markdown(), "Body, one.\n\nNext\n");
+        let all = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            doc.export_to_markdown_with_options(&all).0,
+            "Body, one.\n\nNext\n\nThe note. Second П.\n\nEnd {1}.\n"
         );
     }
 

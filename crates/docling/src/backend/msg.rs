@@ -357,7 +357,7 @@ fn string8_encoding(cfb: &CompoundFile, root: &[usize], header: usize) -> Enc {
 /// A Windows code page id → its encoding (python-oxmsg's
 /// `encoding_from_codepage` over the pages encoding_rs knows). `None` for
 /// an unknown page, which then reads as the default.
-fn code_page_encoding(cp: u32) -> Option<Enc> {
+pub(super) fn code_page_encoding(cp: u32) -> Option<Enc> {
     use encoding_rs::*;
     Some(match cp {
         65001 => UTF_8,
