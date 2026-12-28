@@ -64,7 +64,7 @@ enum El {
     HtmlBlock(String),
     /// `RawText` or `Literal` (an escaped character is a node of its own).
     Text(String),
-    /// `InlineHTML`: walked as nothing, but part of a table cell's text.
+    /// `InlineHTML`: walked as nothing, but for a `<br>`, a hard break.
     InlineHtml(String),
     Emphasis(Vec<El>),
     Strong(Vec<El>),
@@ -400,10 +400,14 @@ fn only_plain_line_breaks(children: &[El]) -> bool {
 }
 
 /// `_cell_plain_text`: a cell's text with its markers dropped — a code
-/// span literal, other text unescaped, a link's or an image's text kept.
+/// span literal, other text unescaped, a link's or an image's text kept. A
+/// `<br>` — the only way to break a line in a GFM cell — is a line break
+/// there as in a paragraph and any other inline tag is dropped (#1500);
+/// docling keeps both as text (docling#6118).
 fn cell_plain_text(el: &El, out: &mut String) {
     match el {
-        El::Text(t) | El::InlineHtml(t) => out.push_str(&unescape_entities(t)),
+        El::Text(t) => out.push_str(&unescape_entities(t)),
+        El::InlineHtml(t) if super::markdown::is_html_break(t) => out.push('\n'),
         El::CodeSpan(t) => out.push_str(t),
         El::Formula(t) => {
             out.push_str("$$");
@@ -706,9 +710,12 @@ impl Walker<'_> {
                         },
                     );
                     let mut items = 0;
+                    self.pending_hard_breaks = 0;
                     for el in content {
                         self.cell_inline(el, inline, &mut items, None, None);
                     }
+                    // A `<br>` at the cell's end breaks nothing.
+                    self.pending_hard_breaks = 0;
                     if items > 0 {
                         rich.push((r, c, group));
                     } else {
@@ -773,8 +780,10 @@ impl Walker<'_> {
     /// `_iterate_cell_inline`: one inline node of a rich cell, as items of
     /// the cell's `inline` group — every run its own text (no line-break
     /// merging), a code span a `code` item, an image a picture with its
-    /// title caption under it (its alt text is not walked). `items` counts
-    /// what was made.
+    /// title caption under it (its alt text is not walked). A `<br>` between
+    /// runs is a hard break as in a paragraph (#1500): it opens the next text
+    /// run, or is a plain run of its own ahead of a code span or a formula.
+    /// `items` counts what was made.
     fn cell_inline(
         &mut self,
         el: &El,
@@ -793,6 +802,7 @@ impl Walker<'_> {
                     _ => unescape_entities(raw),
                 };
                 if !text.is_empty() {
+                    let text = format!("{}{text}", self.take_cell_break(*items));
                     let kind =
                         text_kind("text", &text, formatting, hyperlink.as_deref(), None, None);
                     self.tree.add(Some(parent), None, kind);
@@ -802,6 +812,7 @@ impl Walker<'_> {
             }
             El::InlineFormula(latex) => {
                 if !latex.is_empty() {
+                    self.cell_break_run(parent, items);
                     let kind = text_kind(
                         "formula",
                         latex,
@@ -818,6 +829,7 @@ impl Walker<'_> {
             El::CodeSpan(code) => {
                 let text = code.trim();
                 if !text.is_empty() {
+                    self.cell_break_run(parent, items);
                     self.tree.add(
                         Some(parent),
                         None,
@@ -834,7 +846,15 @@ impl Walker<'_> {
                 }
                 return;
             }
+            El::InlineHtml(t) => {
+                if super::markdown::is_html_break(t) {
+                    self.pending_hard_breaks += 1;
+                }
+                return;
+            }
             El::Image { title, dest, .. } => {
+                // A picture is a block of the cell: no break before it.
+                self.pending_hard_breaks = 0;
                 // The picture, then its title caption under it (docling#5272,
                 // #1184), as in a paragraph.
                 let pic = self.tree.add(
@@ -870,6 +890,24 @@ impl Walker<'_> {
         }
         for child in el.children() {
             self.cell_inline(child, parent, items, formatting, hyperlink.clone());
+        }
+    }
+
+    /// The pending breaks of a rich cell as the newlines before its next run;
+    /// none before the first.
+    fn take_cell_break(&mut self, items: usize) -> String {
+        let breaks = std::mem::take(&mut self.pending_hard_breaks);
+        "\n".repeat(if items > 0 { breaks } else { 0 })
+    }
+
+    /// [`Self::take_cell_break`] ahead of a code span or a formula, whose own
+    /// text never holds the break: a plain run of its own.
+    fn cell_break_run(&mut self, parent: usize, items: &mut usize) {
+        let sep = self.take_cell_break(*items);
+        if !sep.is_empty() {
+            let kind = text_kind("text", &sep, None, None, None, None);
+            self.tree.add(Some(parent), None, kind);
+            *items += 1;
         }
     }
 
@@ -1793,6 +1831,29 @@ mod tests {
                 .collect();
             assert_eq!(codes, [code], "{md}");
         }
+    }
+
+    /// #1500: a `<br>` in a table cell is a line break — in a plain cell's
+    /// text and between a rich cell's runs — and any other tag is dropped.
+    #[test]
+    fn a_br_in_a_table_cell_is_a_line_break() {
+        let t = tree(concat!(
+            "| a | b |\n|---|---|\n",
+            "| one<br>two | **one**<br>two<br/>`three`<br> |\n",
+            "| H<sub>2</sub>O | <br>*x* |\n",
+        ));
+        let TreeKind::Table { table, .. } = &t.items[0].kind else {
+            panic!("a table")
+        };
+        assert_eq!(
+            table.rows[1..],
+            [["one\ntwo", "one\ntwo\nthree"], ["H2O", "x"]]
+        );
+        let runs: Vec<&str> = (t.items.iter())
+            .filter(|it| matches!(it.kind, TreeKind::Text { .. } | TreeKind::Code { .. }))
+            .map(text)
+            .collect();
+        assert_eq!(runs, ["one", "\ntwo", "\n", "three", "x"]);
     }
 
     /// A raw HTML block sends the document through the HTML backend: its
