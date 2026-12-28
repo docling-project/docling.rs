@@ -236,22 +236,30 @@ enum BareUrl {
 /// events (`run`, a byte range of `text`): the bare URLs it links, as
 /// `(start, end, kind)` byte ranges of `text` (docling#4791, #773).
 ///
-/// marko matches over the paragraph's whole inline source, so a match may
-/// run past the text into the delimiters after it: `[^<\s]*` takes a closing
-/// `*` or `**` along, and only one trailing `?!.,:*_~` is trimmed. A URL
-/// whose trimmed end still overlaps that markup loses to the emphasis
-/// (`**https://x.y/z**` and `*https://x.y/z*.` are not linked,
-/// `*https://x.y/z* b` is), which here is a match ending past the run.
+/// The edges are the GFM specification's ("Autolinks (extension)"), not
+/// marko's (#1502). marko matches over the paragraph's whole inline source
+/// and trims one trailing character: a URL that closes an emphasis takes its
+/// `**` along and is no link then, and the `.` or `)` before the end stays
+/// in the address. Here the search ends with the run where an emphasis
+/// closes (`closed`), and the trailing punctuation is trimmed until none is
+/// left. A run that ends anywhere else — at an opening delimiter, a code
+/// span — is still matched past its end, and a URL going on there is not
+/// linked rather than cut short.
 fn find_bare_urls(
     text: &str,
     run: std::ops::Range<usize>,
     in_table: bool,
+    closed: bool,
 ) -> Vec<(usize, usize, BareUrl)> {
     // A URL holds no whitespace: nothing past the next one can be part of a
     // match that starts inside the run.
-    let hay_end = text[run.end..]
-        .find(|c: char| c.is_whitespace() || c == '<')
-        .map_or(text.len(), |k| run.end + k);
+    let hay_end = if closed {
+        run.end
+    } else {
+        text[run.end..]
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .map_or(text.len(), |k| run.end + k)
+    };
     // Each pattern needs a literal — `://`, `www.`, `@` — inside its match,
     // and every match lies in `run.start..hay_end`: a pattern whose literal
     // is absent there cannot match, so it is neither compiled nor run. The
@@ -360,16 +368,24 @@ fn find_bare_urls(
         if domain.is_some_and(|d| !domain_ok(d)) {
             continue;
         }
-        // The trailing trim: one `?!.,:*_~`, unbalanced `)`s, or an entity.
-        let link = &text[start..full_end];
-        let mut end = full_end;
-        if link.ends_with(['?', '!', '.', ',', ':', '*', '_', '~']) {
-            end -= 1;
-        } else if link.ends_with(')') && link.matches(')').count() > link.matches('(').count() {
-            end -= link.matches(')').count() - link.matches('(').count();
-        } else if let Some(m) = entity_tail.find(link) {
-            end -= m.len();
+        // The trailing trim, until it finds nothing: `?!.,:*_~`, a `)`
+        // without its `(`, an entity.
+        let whole = &text[start..full_end];
+        let mut link = whole;
+        let mut unmatched = (whole.matches(')').count()).saturating_sub(whole.matches('(').count());
+        loop {
+            if let Some(rest) = link.strip_suffix(['?', '!', '.', ',', ':', '*', '_', '~']) {
+                link = rest;
+            } else if let Some(rest) = link.strip_suffix(')').filter(|_| unmatched > 0) {
+                unmatched -= 1;
+                link = rest;
+            } else if let Some(m) = entity_tail.find(link) {
+                link = link.get(..m.start()).unwrap_or_default();
+            } else {
+                break;
+            }
         }
+        let end = start + link.len();
         if end <= run.end && end > start {
             found.push((start, end, kind));
         }
@@ -428,7 +444,14 @@ pub(super) fn link_bare_urls<'a>(
             k += 1;
         }
         let run = &raw[first..k];
-        let urls = find_bare_urls(text, run[0].1.start..run_end, in_table);
+        let closed = matches!(
+            raw.get(k),
+            Some((
+                Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough),
+                _
+            ))
+        );
+        let urls = find_bare_urls(text, run[0].1.start..run_end, in_table, closed);
         // A span must not cut through a resolved reference (`&amp;`), whose
         // text is not its source.
         let plain = |t: &str, r: &std::ops::Range<usize>| text.get(r.clone()) == Some(t);
@@ -3432,6 +3455,34 @@ mod tests {
             doc.export_to_markdown(),
             "| **A**   | B     |\n|---------|-------|\n| x `y`   | ~~z~~ |\n"
         );
+    }
+
+    /// #1502: a bare URL that closes an emphasis is a link, and the
+    /// punctuation and the unmatched `)` after a URL are not in it.
+    #[test]
+    fn bare_urls_end_where_gfm_ends_them() {
+        let links = |md: &str| -> Vec<String> {
+            convert(md).export_to_json_value()["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| Some(t["hyperlink"].as_str()?.to_string()))
+                .collect()
+        };
+        for (md, expected) in [
+            ("**https://e.org/bold**\n", vec!["https://e.org/bold"]),
+            ("*See https://e.org/page.*\n", vec!["https://e.org/page"]),
+            ("**https://e.org/a**: b\n", vec!["https://e.org/a"]),
+            ("***https://e.org/a***\n", vec!["https://e.org/a"]),
+            ("(see https://e.org/page).\n", vec!["https://e.org/page"]),
+            ("(see https://e.org/a_(b)).\n", vec!["https://e.org/a_(b)"]),
+            ("Really https://e.org/a?!.\n", vec!["https://e.org/a"]),
+            // The address goes on past the markup: no link, not half of one.
+            ("https://e.org/a*b*c\n", vec![]),
+            ("[https://e.org/list]\n", vec![]),
+        ] {
+            assert_eq!(links(md), expected, "{md}");
+        }
     }
 
     /// #1501: a code span that is all of its block stays inline code — in a
