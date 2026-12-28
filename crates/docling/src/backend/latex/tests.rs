@@ -133,7 +133,7 @@ fn figures_captions_theorems_and_custom_macros() {
     // `Image: <path>` caption is added (docling#4817).
     assert_eq!(
         doc.export_to_markdown().trim(),
-        "A fig.\n\n<!-- image -->\n\n**Theorem.**\n\nText with OTSL and &lt;x&gt;.\n\nCite[a,b]; dashes  gone."
+        "A fig.\n\n<!-- image -->\n\n**Theorem.**\n\nText with OTSL and &lt;x&gt;.\n\nCite [a,b]; dashes – gone."
     );
     let j: Value = serde_json::from_str(&doc.export_to_json()).unwrap();
     // The definitions are furniture, ahead of everything else.
@@ -1052,4 +1052,62 @@ fn macro_budget_counts_expansions_and_chars() {
     assert!(b.spend(1));
     assert!(!b.spend(1), "expansions over the limit");
     assert_eq!(b.remaining_chars(), 99);
+}
+
+/// docling#5578 (#1512): ties, dashes, quotes and inverted marks are text,
+/// in a paragraph, a macro's argument and a table cell.
+#[test]
+fn ties_dashes_and_quotes_are_text() {
+    let json = json(concat!(
+        "\\begin{document}\n",
+        "See Fig.~1 on pages 1--5 --- or ``quoted'' text, !`Hola! ?`Qu\\'e?\n",
+        "Also \\textbf{pp.~2--3} and \\emph{Tab.~4 for $x$--$y$}.\n\n",
+        "\\section{A--B}\n",
+        "\\begin{tabular}{ll}\nFig.~1 & 1--5 \\\\\n\\end{tabular}\n",
+        "\\end{document}",
+    ));
+    let text: String = body_texts(&json).into_iter().map(|(_, t)| t).collect();
+    for want in [
+        "Fig. 1 on pages 1–5 — or “quoted” text, ¡Hola! ¿Qué?",
+        "Also pp. 2–3 and Tab. 4 for ",
+        "x–y",
+        "A–B",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let cells: Vec<&str> = json["tables"][0]["data"]["table_cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(cells, ["Fig. 1", "1–5"]);
+}
+
+/// `\item[--]` sets a dash bullet, not a term.
+#[test]
+fn a_dash_as_an_items_label_is_a_bullet() {
+    let md = md(
+        "\\begin{document}\\begin{itemize}\n\\item[--] a\n\\item[---] b\n\\item[x--y] c\n\\end{itemize}\\end{document}",
+    );
+    assert_eq!(md, "- a\n- b\n- x–y: c");
+}
+
+/// Where TeX typesets no ligature there is none: the typewriter font, an
+/// address, a key. docling reads `\texttt{--help}` as `–help`.
+#[test]
+fn code_addresses_and_keys_keep_their_characters() {
+    let read = |tex: &str| md(&format!("\\begin{{document}}{tex}\\end{{document}}"));
+    assert_eq!(
+        read("\\texttt{ls --all ``x'' a~b} --- \\texttt{\\textbf{-- \\textrm{1--2}}}"),
+        "ls --all ``x'' a b — -- 1–2"
+    );
+    assert_eq!(
+        read("\\url{http://x/~u/a--b?c&d} \\textbf{at \\url{http://x/~u}}"),
+        "http://x/~u/a--b?c&amp;d at http://x/~u"
+    );
+    assert_eq!(
+        read("Fig.~\\ref{fig--a}, \\cite{k--1}"),
+        "Fig. [fig--a], [k--1]"
+    );
 }

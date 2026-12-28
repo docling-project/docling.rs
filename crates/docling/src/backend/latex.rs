@@ -64,6 +64,7 @@ impl DeclarativeBackend for LatexBackend {
             custom_macro_num_args: HashMap::new(),
             budget: MacroBudget::from_env(),
             fragment_depth: std::cell::Cell::new(0),
+            specials: std::cell::Cell::new(Specials::Typeset),
             masked_macro_spans: Vec::new(),
             suppress_image_path_caption: false,
             input_stack: HashSet::new(),
@@ -1033,6 +1034,9 @@ struct Converter {
     /// How deep [`Converter::parse_latex_fragment_to_text`] is nested: a
     /// macro whose expansion invokes itself re-enters it once per level.
     fragment_depth: std::cell::Cell<usize>,
+    /// How [`Self::nodes_to_text`] reads the specials of the argument it is
+    /// in.
+    specials: std::cell::Cell<Specials>,
     /// The masked definitions, as char ranges of the source.
     masked_macro_spans: Vec<(usize, usize)>,
     /// Inside a `figure`: `\includegraphics` adds no `Image: <path>` caption.
@@ -1422,8 +1426,8 @@ impl Converter {
                 }
                 K::Math { .. } => self.process_math_node(node, cx, &mut buf),
                 K::Group(_) => self.process_group_node(node, cx, &mut buf),
-                // pylatexenc's specials and comments have no handler upstream.
-                K::Specials(_) | K::Comment => {}
+                K::Specials(s) => buf.push(Part::Text(specials_text(s).into())),
+                K::Comment => {}
             }
             idx += 1 + consumed;
         }
@@ -1569,7 +1573,7 @@ impl Converter {
     }
 
     /// `_append_inline_nodes`: a node list that holds math, read into the
-    /// current buffer — environments other than `math` and specials drop out.
+    /// current buffer — environments other than `math` drop out.
     fn append_inline_nodes(&mut self, nodes: &[N], cx: Cx, buf: &mut Vec<Part>) {
         let mut strip_next = false;
         let mut idx = 0;
@@ -1583,6 +1587,7 @@ impl Converter {
                     self.process_chars_node(text, cx, buf);
                 }
                 K::Math { .. } => self.process_math_node(node, cx, buf),
+                K::Specials(s) => buf.push(Part::Text(specials_text(s).into())),
                 K::Env { name, .. } if name == "math" => {
                     let math = self.clean_math(node.verbatim(), "math");
                     if !math.is_empty() {
@@ -2369,7 +2374,15 @@ impl Converter {
     fn item_term(&self, node: &N) -> String {
         match node.args().and_then(|a| a.first()) {
             Some(Some(arg)) => match arg.group_list() {
-                Some(list) => self.nodes_to_text(list).trim().to_string(),
+                Some(list) => {
+                    let term = self.nodes_to_text(list).trim().to_string();
+                    // `\item[--]` and `\item[---]` set a dash bullet, not a
+                    // term (docling#5578).
+                    if term == "\u{2013}" || term == "\u{2014}" {
+                        return String::new();
+                    }
+                    term
+                }
                 None => String::new(),
             },
             _ => String::new(),
@@ -2397,7 +2410,8 @@ impl Converter {
     }
 
     fn extract_macro_arg(&self, node: &N) -> String {
-        match node.last_arg() {
+        let outer = self.enter_specials(node);
+        let text = match node.last_arg() {
             Some(arg) => match arg.group_list() {
                 Some(list) => self.nodes_to_text(list),
                 None => arg
@@ -2406,13 +2420,33 @@ impl Converter {
                     .to_string(),
             },
             None => String::new(),
-        }
+        };
+        self.specials.set(outer);
+        text
+    }
+
+    /// Set how the specials in `node`'s argument read; returns the setting
+    /// to put back after it.
+    fn enter_specials(&self, node: &N) -> Specials {
+        let outer = self.specials.get();
+        let inner = match node.macro_name() {
+            Some("url" | "nolinkurl" | "path") => Specials::Literal,
+            Some(name) if MACROS_CITATION.contains(&name) => Specials::Unligated,
+            Some("texttt") => outer.max(Specials::Unligated),
+            Some("textrm" | "textsf" | "textnormal") if outer == Specials::Unligated => {
+                Specials::Typeset
+            }
+            _ => outer,
+        };
+        self.specials.set(inner);
+        outer
     }
 
     fn extract_all_macro_args_inline(&self, node: &N) -> String {
         let Some(args) = node.args() else {
             return String::new();
         };
+        let outer = self.enter_specials(node);
         let mut parts = Vec::new();
         for arg in args.iter().flatten() {
             let text = match (arg.group_list(), &arg.kind) {
@@ -2430,6 +2464,7 @@ impl Converter {
                 parts.push(text);
             }
         }
+        self.specials.set(outer);
         parts.join(" ")
     }
 
@@ -2457,7 +2492,15 @@ impl Converter {
                         parts.push(self.nodes_to_text(nodelist));
                     }
                 }
-                K::Specials(_) | K::Comment | K::Formula(_) => {}
+                K::Specials(s) => parts.push(
+                    match (self.specials.get(), s.as_str()) {
+                        (Specials::Literal, s) => s,
+                        (Specials::Unligated, "--" | "---" | "``" | "''") => s,
+                        (_, s) => specials_text(s),
+                    }
+                    .to_string(),
+                ),
+                K::Comment | K::Formula(_) => {}
             }
             idx += 1 + consumed;
         }
@@ -3005,13 +3048,8 @@ fn latex2text(nodes: &[N]) -> String {
             K::Math { .. } => out.push_str(node.verbatim()),
             K::Specials(s) => out.push_str(match s.as_str() {
                 "~" => "\u{a0}",
-                "--" => "\u{2013}",
-                "---" => "\u{2014}",
-                "``" => "\u{201c}",
-                "''" => "\u{201d}",
-                "!`" => "\u{a1}",
-                "?`" => "\u{bf}",
-                other => other,
+                "&" => "&",
+                s => specials_text(s),
             }),
             K::Macro { name, .. } => {
                 if let Some(text) = letter_text(name) {
@@ -3063,6 +3101,36 @@ fn latex2text(nodes: &[N]) -> String {
 
 // ---------------------------------------------------------------------------
 // Helpers
+
+/// How a tie or ligature reads where it stands. docling (docling#5578)
+/// typesets it everywhere; here, as in TeX, some places do not.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Specials {
+    Typeset,
+    /// No dash or quote ligatures: the typewriter font (`\texttt{--help}`)
+    /// and keys (`\ref{fig--a}`; a key's `&` is still dropped, as docling
+    /// does).
+    Unligated,
+    /// Every character is itself: an address (`\url{http://x/~u?a&b}`).
+    Literal,
+}
+
+/// `_specials_to_text` (docling#5578): a tie is a space, a ligature the
+/// character it typesets. `&` separates table cells, which the table parser
+/// handles, so it gives no text.
+fn specials_text(specials: &str) -> &str {
+    match specials {
+        "~" => " ",
+        "--" => "\u{2013}",
+        "---" => "\u{2014}",
+        "``" => "\u{201c}",
+        "''" => "\u{201d}",
+        "!`" => "\u{a1}",
+        "?`" => "\u{bf}",
+        "&" => "",
+        other => other,
+    }
+}
 
 /// `_unwrap_parboxes`: a `~` is a space, a `\parbox`'s content stands in for it.
 fn unwrap_parboxes(nodes: &[N]) -> Vec<N> {
