@@ -14,10 +14,8 @@ A blue box
 
 <!-- image -->
 
-A relative path never resolves without the `local` tier:
+A relative path never resolves without the `local` tier: missing
 
 <!-- image -->
-
-missing
 
 Trailing paragraph.

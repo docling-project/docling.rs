@@ -56,10 +56,10 @@ const MARKDOWN_KNOWN_DIFFERENCE: &[&str] = &[
 
 /// Documents with a raw HTML block, whose Markdown matches docling's but
 /// whose JSON does not as a whole: docling converts such a document through
-/// its HTML backend, which nests everything under the HTML heading; here it
-/// keeps the flat export (docs/MIGRATION.md), and a table cell's picture is
-/// no item of its own. [`an_html_block_keeps_the_markdown_pictures`] checks
-/// the pictures in it.
+/// its HTML backend, which nests everything under the HTML heading; here
+/// each block is items at its place and the Markdown around it is as without
+/// it (#1495, docs/MIGRATION.md).
+/// [`an_html_block_keeps_the_markdown_pictures`] checks the pictures in it.
 const JSON_KNOWN_DIFFERENCE: &[&str] = &[
     "pictures_html_heading.md",
     "pictures_html_no_caption.md",
@@ -109,7 +109,79 @@ fn convert(name: &str) -> docling_core::DoclingDocument {
         .document
 }
 
-/// Every document's Markdown and JSON item tree equal docling's.
+/// Where docling.rs reads a document better than docling on purpose
+/// (docs/MIGRATION.md), the reference with exactly that changed: what is not
+/// listed here still has to be docling's. A change that finds nothing to
+/// change fails — the reference moved.
+fn deliberate(name: &str, md: &mut String, json: &mut Value) {
+    fn text<'v>(json: &'v mut Value, text: &str) -> &'v mut Value {
+        let mut found = json["texts"].as_array_mut().unwrap().iter_mut();
+        found.find(|t| t["text"] == text).expect("the text item")
+    }
+    match name {
+        // #1502: a bare URL that an emphasis closes is a link.
+        "autolinks_edge_cases.md" => {
+            let url = "https://example.com/em";
+            text(json, url)["hyperlink"] = url.into();
+            let was = md.clone();
+            *md = md.replace(&format!("*{url}*"), &format!("[*{url}*]({url})"));
+            assert_ne!(*md, was);
+        }
+        "autolinks_emphasis.md" => {
+            let url = "https://a.com/z";
+            text(json, url)["hyperlink"] = url.into();
+        }
+        // #1500: an inline tag in a table cell is markup, not text.
+        "tables_rich.md" => {
+            let mut changed = 0;
+            let mut fix = |cell: &mut Value| {
+                if cell["text"] == "<b>x</b>" {
+                    cell["text"] = "x".into();
+                    changed += 1;
+                }
+            };
+            for table in json["tables"].as_array_mut().unwrap() {
+                let data = &mut table["data"];
+                let grid = data["grid"].as_array_mut().unwrap().iter_mut();
+                grid.flat_map(|row| row.as_array_mut().unwrap())
+                    .for_each(&mut fix);
+                let cells = data["table_cells"].as_array_mut().unwrap();
+                cells.iter_mut().for_each(&mut fix);
+            }
+            assert_eq!(changed, 2);
+        }
+        // #1496: a table in a list item is the item's child, not the list's.
+        "tables_nested.md" => {
+            let mut moved = 0;
+            for group in 0..json["groups"].as_array().unwrap().len() {
+                if json["groups"][group]["label"] != "list" {
+                    continue;
+                }
+                let children = json["groups"][group]["children"].take();
+                let mut kept: Vec<Value> = Vec::new();
+                for child in children.as_array().unwrap() {
+                    let path = child["$ref"].as_str().unwrap().trim_start_matches('#');
+                    if !path.starts_with("/tables/") {
+                        kept.push(child.clone());
+                        continue;
+                    }
+                    let item = kept.last().expect("an item before the table").clone();
+                    json.pointer_mut(path).unwrap()["parent"] = item.clone();
+                    let item = item["$ref"].as_str().unwrap().trim_start_matches('#');
+                    let below = &mut json.pointer_mut(item).unwrap()["children"];
+                    below.as_array_mut().unwrap().push(child.clone());
+                    moved += 1;
+                }
+                json["groups"][group]["children"] = kept.into();
+            }
+            assert!(moved > 0);
+        }
+        _ => {}
+    }
+}
+
+/// Every document's Markdown and JSON item tree equal docling's, but for
+/// the [`deliberate`] differences.
 #[test]
 fn documents_follow_docling() {
     let mut docs: Vec<String> = fs::read_dir(dir())
@@ -127,8 +199,12 @@ fn documents_follow_docling() {
     for name in &docs {
         let document = convert(name);
         let base = dir().join(name);
-        let want_md =
+        let mut want_md =
             fs::read_to_string(base.with_extension("expected.md")).expect("reference .expected.md");
+        let mut want: Value =
+            serde_json::from_str(&fs::read_to_string(base.with_extension("json")).unwrap())
+                .unwrap();
+        deliberate(name, &mut want_md, &mut want);
         let got_md = document.export_to_markdown();
         if got_md.trim_end() != want_md.trim_end()
             && !MARKDOWN_KNOWN_DIFFERENCE.contains(&name.as_str())
@@ -137,9 +213,6 @@ fn documents_follow_docling() {
                 "{name} md:\n--- docling\n{want_md}\n--- ours\n{got_md}"
             ));
         }
-        let mut want: Value =
-            serde_json::from_str(&fs::read_to_string(base.with_extension("json")).unwrap())
-                .unwrap();
         let mut got: Value = serde_json::from_str(&document.export_to_json()).unwrap();
         normalize(&mut want);
         normalize(&mut got);
