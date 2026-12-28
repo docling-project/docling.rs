@@ -63,6 +63,32 @@ const MASK_CACHE: usize = 8;
 /// budget groups are flattened and masks ignored — the picture before #1440.
 const OFFSCREEN_WORK: f64 = 64.0;
 
+/// Maximum absolute device-space coordinate handed to `tiny-skia`.
+///
+/// `tiny-skia` 0.12's `scan::path_aa::fill_path` checks only the clipped
+/// bounds against `32767 >> 2`, then passes the unclipped `bounds.top()` and
+/// `bounds.bottom()` into `scan::path::fill_path_impl`, which left-shifts them
+/// by `SUPERSAMPLE_SHIFT` (2) as `i32`. Any path extending past `±(1 << 29)`
+/// (`±536_870_912`) overflows that shift: panicking in debug builds, and
+/// wrapping in release builds so `walk_edges` starts past `stop_y`, panics in
+/// `AlphaRuns::break_run`, and double-panics in `SuperBlitter::drop`.
+/// Capping at `±(1 << 28)` leaves headroom for `DrawTiler` offsets (up to
+/// `32_768`) and rounding without rejecting normal page geometry.
+const MAX_RASTER_COORD: f32 = (1 << 28) as f32;
+
+/// Returns `false` when `r` is non-finite or extends outside `±MAX_RASTER_COORD`.
+fn rect_safe_for_raster(r: tiny_skia::Rect) -> bool {
+    r.left() >= -MAX_RASTER_COORD
+        && r.top() >= -MAX_RASTER_COORD
+        && r.right() <= MAX_RASTER_COORD
+        && r.bottom() <= MAX_RASTER_COORD
+}
+
+/// Returns `false` when `path` bounds are non-finite or outside `±MAX_RASTER_COORD`.
+fn path_safe_for_raster(path: &Path) -> bool {
+    rect_safe_for_raster(path.bounds())
+}
+
 /// A mesh vertex: device point and RGB.
 type Vertex = ((f64, f64), [f64; 3]);
 /// A flat-shaded mesh triangle (types 4/5): corners and their mean colour.
@@ -1658,7 +1684,10 @@ impl<'a> Interp<'a> {
         resources: Option<&Dictionary>,
         is_text: bool,
     ) {
-        if st.eff_fill_alpha() <= 1.0 / 512.0 || !self.visible(st, dev.bounds()) {
+        if !path_safe_for_raster(dev)
+            || st.eff_fill_alpha() <= 1.0 / 512.0
+            || !self.visible(st, dev.bounds())
+        {
             return;
         }
         if let Some(pat) = st.fill_pattern.clone() {
@@ -1711,17 +1740,33 @@ impl<'a> Interp<'a> {
         st: &GState,
         resources: Option<&Dictionary>,
     ) {
-        if st.eff_stroke_alpha() <= 1.0 / 512.0 {
+        if st.eff_stroke_alpha() <= 1.0 / 512.0 || !path_safe_for_raster(dev) {
             return;
         }
         let stroke = self.stroke_of(st);
-        let bb = dev.bounds();
+        let dev_bb = dev.bounds();
         let grow = stroke.width;
+        let max_grow = if stroke.line_join == LineJoin::Miter {
+            grow * stroke.miter_limit.max(1.0)
+        } else {
+            grow
+        };
+        if !max_grow.is_finite()
+            || !tiny_skia::Rect::from_ltrb(
+                dev_bb.left() - max_grow,
+                dev_bb.top() - max_grow,
+                dev_bb.right() + max_grow,
+                dev_bb.bottom() + max_grow,
+            )
+            .is_some_and(rect_safe_for_raster)
+        {
+            return;
+        }
         let Some(bb) = tiny_skia::Rect::from_ltrb(
-            bb.left() - grow,
-            bb.top() - grow,
-            bb.right() + grow,
-            bb.bottom() + grow,
+            dev_bb.left() - grow,
+            dev_bb.top() - grow,
+            dev_bb.right() + grow,
+            dev_bb.bottom() + grow,
         ) else {
             return;
         };
@@ -1731,7 +1776,9 @@ impl<'a> Interp<'a> {
         if let Some(pat) = st.stroke_pattern.clone() {
             // Stroke with a pattern: the stroked outline, filled by the pattern.
             if let Some(outline) = dev.stroke(&stroke, 1.0) {
-                self.fill_with_pattern(&outline, FillRule::Winding, &pat, st, resources);
+                if path_safe_for_raster(&outline) {
+                    self.fill_with_pattern(&outline, FillRule::Winding, &pat, st, resources);
+                }
             }
             return;
         }
@@ -1836,6 +1883,9 @@ impl<'a> Interp<'a> {
         }
         pb.close();
         let Some(path) = pb.finish() else { return };
+        if !path_safe_for_raster(&path) {
+            return;
+        }
         let mut paint = Paint::default();
         paint.set_color_rgba8(0x10, 0x70, 0xC0, 0xFF);
         paint.anti_alias = true;
@@ -2211,6 +2261,9 @@ impl<'a> Interp<'a> {
                 PathBuilder::from_rect(r)
             }
         };
+        if !path_safe_for_raster(&region) {
+            return;
+        }
         let rule = area.map(|(_, r)| r).unwrap_or(FillRule::Winding);
         let _ = background;
         match stype {
@@ -2633,6 +2686,9 @@ impl<'a> Interp<'a> {
             pb.line_to(pts[2].0 as f32, pts[2].1 as f32);
             pb.close();
             if let Some(p) = pb.finish().and_then(|p| p.transform(ts)) {
+                if !path_safe_for_raster(&p) {
+                    continue;
+                }
                 let mut paint = Self::paint_for(*col, alpha, st.eff_blend());
                 paint.anti_alias = false;
                 self.canvas
@@ -2655,6 +2711,9 @@ impl<'a> Interp<'a> {
             }
             pb.close();
             if let Some(p) = pb.finish().and_then(|p| p.transform(ts)) {
+                if !path_safe_for_raster(&p) {
+                    continue;
+                }
                 let mut paint = Self::paint_for(*col, alpha, st.eff_blend());
                 paint.anti_alias = false;
                 self.canvas
@@ -2820,6 +2879,9 @@ fn shape_mask(
     keep: Box2,
     parent: Option<&Mask>,
 ) -> Option<Mask> {
+    if !path_safe_for_raster(dev) {
+        return None;
+    }
     let mut m = Mask::new(w, h)?;
     m.fill_path(dev, rule, true, Transform::identity());
     let bb = dev.bounds();
@@ -3229,5 +3291,70 @@ mod offscreen_budget_tests {
         interp.evict_for_budget(interp.offscreen_budget);
         assert!(interp.soft_masks.is_empty() && interp.masked_clips.is_empty());
         assert_eq!(caller_mask.data()[0], 0xab);
+    }
+}
+
+#[cfg(test)]
+mod raster_coord_tests {
+    use super::{
+        path_safe_for_raster, shape_mask, Box2, FillRule, Interp, LineJoin, PathBuilder, Shared,
+    };
+    use lopdf::Document;
+    use std::rc::Rc;
+
+    #[test]
+    fn extreme_path_coordinates_do_not_panic_in_tiny_skia() {
+        let doc = Document::new();
+        let mut interp = Interp::new(&doc, 64, 64, Rc::new(Shared::default()), 1.0).unwrap();
+        let mut st = interp.initial_state(interp.base);
+        st.fill_rgb = Some([0.0, 0.0, 0.0]);
+        st.stroke_rgb = Some([0.0, 0.0, 0.0]);
+
+        // Unclipped vertex past ±(1 << 29) used to overflow tiny-skia's
+        // `start_y <<= 2` / `stop_y <<= 2` shift and panic in
+        // `AlphaRuns::break_run` (double-panicking in `SuperBlitter::drop`).
+        for &(ox, oy) in &[
+            (674_457_540.0_f32, -674_498_400.0_f32),
+            (0.0, 674_498_400.0),
+            (0.0, -(1i64 << 29) as f32 - 1.0),
+            (0.0, (1i64 << 29) as f32),
+            (1.0e20, -1.0e20),
+            (-200_000_000.0, -200_000_000.0),
+        ] {
+            let mut pb = PathBuilder::new();
+            pb.move_to(10.0, 50.0);
+            pb.line_to(40.0, 50.0);
+            pb.line_to(ox, oy);
+            pb.line_to(5.0, 20.0);
+            pb.close();
+            let path = pb.finish().unwrap();
+
+            interp.fill_device_path(&path, FillRule::Winding, &st, None, false);
+            interp.stroke_device_path(&path, &path, &st, None);
+            assert_eq!(
+                shape_mask(
+                    64,
+                    64,
+                    &path,
+                    FillRule::Winding,
+                    Box2::new(0.0, 0.0, 64.0, 64.0),
+                    None
+                )
+                .is_some(),
+                path_safe_for_raster(&path)
+            );
+        }
+
+        // Safe polygon with a huge miter limit must also be skipped cleanly.
+        let mut pb = PathBuilder::new();
+        pb.move_to(10.0, 10.0);
+        pb.line_to(20.0, 10.0);
+        pb.line_to(10.0, 10.01);
+        let spike = pb.finish().unwrap();
+        let mut miter_st = st;
+        miter_st.line_width = 10.0;
+        miter_st.line_join = LineJoin::Miter;
+        miter_st.miter_limit = 1.0e9;
+        interp.stroke_device_path(&spike, &spike, &miter_st, None);
     }
 }
