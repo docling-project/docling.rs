@@ -399,6 +399,24 @@ fn only_plain_line_breaks(children: &[El]) -> bool {
             .all(|c| matches!(c, El::Text(_)) || is_break(c))
 }
 
+/// Whether a block's inline content is several runs, which an `inline`
+/// group holds. docling counts the direct children, so a line that is
+/// wholly bold, italic or a link counts as one run however many it has
+/// inside, and each of those became a block of its own (#1497,
+/// docling#4399): look through a wrapper that is the only child.
+fn is_inline_group(mut children: &[El]) -> bool {
+    while let [El::Emphasis(inner)
+    | El::Strong(inner)
+    | El::Strike(inner)
+    | El::Link {
+        children: inner, ..
+    }] = children
+    {
+        children = inner;
+    }
+    children.len() > 1 && !only_plain_line_breaks(children)
+}
+
 /// `_cell_plain_text`: a cell's text with its markers dropped — a code
 /// span literal, other text unescaped, a link's or an image's text kept. A
 /// `<br>` — the only way to break a line in a GFM cell — is a line break
@@ -1014,7 +1032,7 @@ impl Walker<'_> {
             El::Heading { level, children } if !children.is_empty() => {
                 // Runs joined only by breaks merge into the heading's own
                 // text (docling#5275's `_only_plain_line_breaks`).
-                if children.len() > 1 && !only_plain_line_breaks(children) {
+                if is_inline_group(children) {
                     // The inline group is created further down, under it.
                     parent = Some(self.create_heading_item(
                         parent,
@@ -1067,7 +1085,7 @@ impl Walker<'_> {
                 };
                 // The inline group is created further down; plain runs joined
                 // by line breaks merge into one item instead.
-                if para.len() > 1 && !only_plain_line_breaks(para) {
+                if is_inline_group(para) {
                     let parent_ref = parent;
                     let item = self.create_list_item(
                         parent,
@@ -1361,10 +1379,7 @@ impl Walker<'_> {
         }
 
         let children = el.children();
-        if matches!(el, El::Paragraph(_) | El::Heading { .. })
-            && children.len() > 1
-            && !only_plain_line_breaks(children)
-        {
+        if matches!(el, El::Paragraph(_) | El::Heading { .. }) && is_inline_group(children) {
             parent = Some(self.tree.add(
                 parent,
                 None,
@@ -1885,6 +1900,46 @@ mod tests {
                 "{first}"
             );
         }
+    }
+
+    /// #1497: a paragraph, list item or heading that is wholly bold, italic
+    /// or a link is one block however many runs it has inside; one run, or
+    /// runs only line breaks join, stay a plain item.
+    #[test]
+    fn a_wholly_formatted_line_is_one_block() {
+        let t = tree(concat!(
+            "**Run `make` now**\n\n",
+            "- **Use `make`**\n  - nested\n\n",
+            "## *[Build **all**](https://e.org)*\n\n",
+            "**one**\n\n**a\nb**\n",
+        ));
+        let items: Vec<(Option<usize>, String, &str)> = (t.items.iter())
+            .map(|it| (it.parent, label(it), text(it)))
+            .collect();
+        let items: Vec<(Option<usize>, &str, &str)> =
+            items.iter().map(|(p, l, t)| (*p, l.as_str(), *t)).collect();
+        assert_eq!(
+            items,
+            [
+                (None, "inline:group", ""),
+                (Some(0), "text", "Run "),
+                (Some(0), "code", "make"),
+                (Some(0), "text", " now"),
+                (None, "list:list", ""),
+                (Some(4), "list_item", ""),
+                (Some(5), "inline:group", ""),
+                (Some(6), "text", "Use "),
+                (Some(6), "code", "make"),
+                (Some(5), "list:list", ""),
+                (Some(9), "list_item", "nested"),
+                (None, "section_header", ""),
+                (Some(11), "inline:group", ""),
+                (Some(12), "text", "Build "),
+                (Some(12), "text", "all"),
+                (None, "text", "one"),
+                (None, "text", "a b"),
+            ]
+        );
     }
 
     /// A raw HTML block sends the document through the HTML backend: its
