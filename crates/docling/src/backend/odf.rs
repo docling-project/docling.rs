@@ -1069,8 +1069,7 @@ fn collect_runs_linked(
                 "tab" | "tab-stop" => out.push(run("\t".into(), base)),
                 "s" => {
                     // <text:s text:c="n"> = n spaces (default 1)
-                    let n: usize = attr(child, "c").and_then(|v| v.parse().ok()).unwrap_or(1);
-                    out.push(run(" ".repeat(n), base));
+                    out.push(run(" ".repeat(space_count(child)), base));
                 }
                 // A `<draw:object>` in flat ODF (#215) embeds a whole
                 // `<office:document>` inline — its meta/settings/body text is
@@ -1153,8 +1152,7 @@ pub(super) fn note_calls(el: XmlNode) -> (String, Vec<(usize, roxmltree::NodeId)
                 "line-break" => text.push('\n'),
                 "tab" | "tab-stop" => text.push('\t'),
                 "s" => {
-                    let n: usize = attr(child, "c").and_then(|v| v.parse().ok()).unwrap_or(1);
-                    text.push_str(&" ".repeat(n));
+                    text.push_str(&" ".repeat(space_count(child)));
                 }
                 "object" | "binary-data" => {}
                 "note" => out.push((text.chars().count(), child.id())),
@@ -2718,8 +2716,7 @@ fn para_plain_into(el: XmlNode, out: &mut String) {
                 "line-break" => out.push('\n'),
                 "tab" | "tab-stop" => out.push('\t'),
                 "s" => {
-                    let n: usize = attr(child, "c").and_then(|v| v.parse().ok()).unwrap_or(1);
-                    out.push_str(&" ".repeat(n));
+                    out.push_str(&" ".repeat(space_count(child)));
                 }
                 // Inline embedded documents and image payloads (flat ODF) are
                 // not paragraph text.
@@ -3240,6 +3237,21 @@ pub(super) fn slide_has_visible_title(page: XmlNode) -> bool {
 }
 
 /// Attribute by local name (ODF attributes are namespaced, e.g. `text:style-name`).
+/// The most spaces one `<text:s>` writes.
+const MAX_SPACE_RUN: usize = 1024;
+
+/// The spaces a `<text:s text:c="n">` stands for (default 1), at most
+/// [`MAX_SPACE_RUN`]. The count is the document's word: a 358-byte flat ODT
+/// with `text:c="200000000"` cost 1.2 GB, and ten times that count aborts
+/// the process on the allocation. docling's reader multiplies without a
+/// limit; a run of spaces that long means nothing to a reader either way.
+fn space_count(node: XmlNode) -> usize {
+    attr(node, "c")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .min(MAX_SPACE_RUN)
+}
+
 pub(super) fn attr<'a>(node: XmlNode<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| a.name() == name)
@@ -4199,6 +4211,32 @@ mod tests {
             .filter_map(|c| c["text"].as_str())
             .collect();
         assert_eq!(cells, ["Shown cell", "Shown paragraph"]);
+    }
+
+    /// A `<text:s>` count is bounded: the text keeps its words and at most
+    /// `MAX_SPACE_RUN` spaces between them, whatever the attribute says — in
+    /// a paragraph, a heading and a table cell (the three readers of it).
+    #[test]
+    fn a_space_run_count_does_not_size_the_text() {
+        let xml = r#"<office:document xmlns:office="o" xmlns:text="x" xmlns:table="t">
+            <office:body><office:text>
+              <text:h text:outline-level="1">Head<text:s text:c="4000000000"/>ing</text:h>
+              <text:p>left<text:s text:c="4000000000"/>right</text:p>
+              <text:p>two<text:s text:c="2"/>spaces, one<text:s/>space</text:p>
+              <table:table><table:table-row><table:table-cell><text:p>cell<text:s text:c="18446744073709551615"/>end</text:p></table:table-cell></table:table-row></table:table>
+            </office:text></office:body></office:document>"#;
+        let source = SourceDocument::from_bytes(
+            "spaces.fodt",
+            crate::InputFormat::Odt,
+            xml.as_bytes().to_vec(),
+        );
+        let doc = OdfBackend.convert(&source).unwrap();
+        let md = doc.export_to_markdown();
+        assert!(md.len() < 8 * MAX_SPACE_RUN, "{} bytes", md.len());
+        for word in ["Head", "ing", "left", "right", "cell", "end"] {
+            assert!(md.contains(word), "{word} missing");
+        }
+        assert!(md.contains("two  spaces, one space"), "{md}");
     }
 
     #[test]
