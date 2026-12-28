@@ -832,7 +832,8 @@ fn group_items(group_body: &[u8], out: &mut Vec<ShapeItem>, depth: usize) {
             _ => {}
         }
     }
-    if let Some(table) = grid_table(&cells) {
+    let table = separate_cells(cells).and_then(|cells| grid_table(&cells));
+    if let Some(table) = table {
         out.push(ShapeItem::Table {
             table: Box::new(table),
         });
@@ -925,6 +926,58 @@ fn shape_anchor(sp_body: &[u8]) -> Option<Anchor> {
         }
     }
     None
+}
+
+/// The shapes of a group that can be a table's cells: cells do not overlap
+/// (#1522). A shape without text that overlaps one with text, or a smaller
+/// one without, is a frame or a background, and is left out; two texts that
+/// overlap are a drawing, and so is a group with fewer than two texts
+/// (`None`).
+fn separate_cells(mut cells: Vec<(Anchor, ShapeText)>) -> Option<Vec<(Anchor, ShapeText)>> {
+    // More than a quarter of the smaller one, in both directions: the edges
+    // of neighbouring cells may cross by a line's width.
+    let crosses = |a: (i32, i32), b: (i32, i32)| {
+        let (a0, a1) = (i64::from(a.0.min(a.1)), i64::from(a.0.max(a.1)));
+        let (b0, b1) = (i64::from(b.0.min(b.1)), i64::from(b.0.max(b.1)));
+        (a1.min(b1) - a0.max(b0)) * 4 > (a1 - a0).min(b1 - b0)
+    };
+    // By upper edge, so that a cell is held against those it can reach only.
+    cells.sort_by_key(|((_, t, _, b), _)| *t.min(b));
+    let has_text: Vec<bool> = cells
+        .iter()
+        .map(|(_, text)| text.outline_ref.is_some() || !text.text.trim().is_empty())
+        .collect();
+    let mut is_frame = vec![false; cells.len()];
+    for (i, &((l, t, r, b), _)) in cells.iter().enumerate() {
+        for (j, &((l2, t2, r2, b2), _)) in cells.iter().enumerate().skip(i + 1) {
+            if t2.min(b2) >= t.max(b) {
+                break;
+            }
+            if crosses((l, r), (l2, r2)) && crosses((t, b), (t2, b2)) {
+                if has_text[i] && has_text[j] {
+                    return None;
+                }
+                // Of two without text the larger is the frame, the other
+                // may be a blank cell on it.
+                let area = |l: i32, t: i32, r: i32, b: i32| {
+                    u64::from(l.abs_diff(r)) * u64::from(t.abs_diff(b))
+                };
+                let frame = match (has_text[i], has_text[j]) {
+                    (true, _) => j,
+                    (_, true) => i,
+                    _ if area(l, t, r, b) > area(l2, t2, r2, b2) => i,
+                    _ => j,
+                };
+                is_frame[frame] = true;
+            }
+        }
+    }
+    if has_text.iter().filter(|&&t| t).count() < 2 {
+        return None;
+    }
+    let mut frames = is_frame.into_iter();
+    cells.retain(|_| !frames.next().unwrap_or(false));
+    Some(cells)
 }
 
 /// Reconstruct a table from cell shapes when their anchors tile a grid:
@@ -1414,6 +1467,63 @@ mod tests {
         assert_eq!(t.rows[1], vec!["a".to_string(), "b".to_string()]);
         let s = t.structure.expect("span structure");
         assert!(s.col_continuation[0][1], "top row spans");
+    }
+
+    /// #1522: frames behind or around text are not cells, and texts that
+    /// overlap are not a table — one was lost and another repeated. A table
+    /// keeps its blank cells, touching edges and all, with or without a
+    /// background.
+    #[test]
+    fn overlapping_shapes_are_not_table_cells() {
+        let cell = |anchor: Anchor, text: &str| {
+            let text = ShapeText {
+                text: text.into(),
+                ..ShapeText::default()
+            };
+            (anchor, text)
+        };
+        let table = |cells: &[(Anchor, ShapeText)]| {
+            separate_cells(cells.to_vec())
+                .and_then(|c| grid_table(&c))
+                .map(|t| t.rows)
+        };
+        let boxes = [
+            cell((0, 0, 1000, 500), ""),
+            cell((0, 0, 480, 500), ""),
+            cell((20, 20, 460, 480), "Left"),
+            cell((500, 0, 1000, 500), ""),
+            cell((520, 20, 980, 480), "Right"),
+        ];
+        assert_eq!(table(&boxes), None);
+
+        // A wide box over two others, in a full grid.
+        let texts = [
+            cell((0, 0, 100, 100), "a"),
+            cell((100, 0, 200, 100), "b"),
+            cell((0, 50, 200, 300), "over both"),
+            cell((0, 300, 100, 400), "c"),
+            cell((100, 300, 200, 400), "d"),
+        ];
+        assert_eq!(table(&texts), None);
+
+        let mut grid = vec![
+            cell((0, 0, 102, 100), "a"),
+            cell((100, 0, 200, 100), "b"),
+            cell((0, 98, 100, 200), "c"),
+            cell((100, 100, 200, 200), ""),
+        ];
+        let rows = [["a", "b"], ["c", ""]].map(|r| r.map(String::from).to_vec());
+        assert_eq!(table(&grid), Some(rows.to_vec()));
+        grid.insert(0, cell((-10, -10, 210, 210), ""));
+        assert_eq!(table(&grid), Some(rows.to_vec()));
+
+        // Four empty rectangles, or one label among them, are a drawing.
+        for (_, text) in &mut grid {
+            text.text.clear();
+        }
+        assert_eq!(table(&grid[1..]), None);
+        grid[1].1.text = "label".into();
+        assert_eq!(table(&grid[1..]), None);
     }
 
     /// A record: header (version 0, `instance`, `rec_type`, length) + body.
