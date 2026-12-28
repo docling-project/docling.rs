@@ -2182,6 +2182,15 @@ fn flatten_header_rows(header_rows: &[Vec<String>], num_cols: usize) -> Vec<Stri
 /// (a PDF formula region converted without formula enrichment).
 pub(crate) const FORMULA_NOT_DECODED: &str = "<!-- formula-not-decoded -->";
 
+/// A padded table under this many characters is written as docling writes
+/// it, whatever share of it is padding.
+const PADDED_TABLE_FLOOR: usize = 256 * 1024;
+
+/// Past [`PADDED_TABLE_FLOOR`], a table whose padded form is more than this
+/// many times its unpadded one is written unpadded. Ordinary tables sit
+/// between 1× and 3×.
+const PADDED_TABLE_RATIO: usize = 8;
+
 pub(crate) fn render_table(table: &Table, compact: bool) -> String {
     render_table_inner(table, compact, false)
 }
@@ -2232,8 +2241,8 @@ fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
         })
         .collect();
 
-    if compact {
-        // Compact: cells joined by " | ", no padding, single-dash separators.
+    // Compact: cells joined by " | ", no padding, single-dash separators.
+    let render_compact = || -> String {
         let render_row = |row: &[String]| -> String { format!("| {} |", row.join(" | ")) };
         let mut lines = Vec::with_capacity(body.len() + 2);
         lines.push(render_row(&header));
@@ -2242,7 +2251,10 @@ fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
         for row in &body {
             lines.push(render_row(row));
         }
-        return lines.join("\n");
+        lines.join("\n")
+    };
+    if compact {
+        return render_compact();
     }
 
     // Display width (Unicode scalar count — good enough for now).
@@ -2279,6 +2291,31 @@ fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
             w
         })
         .collect();
+
+    // Padding every row to the widest cell of each column is quadratic in
+    // the input: one long cell over many short rows writes that cell's width
+    // once per row (145 KB of HTML — a 100 KB cell and 2000 one-word rows —
+    // came out as 200 MB of Markdown, mostly spaces, at 810 MB resident; a
+    // megabyte asks for gigabytes). docling's `tabulate` pads the same way —
+    // a deliberate divergence, `docs/MIGRATION.md`: a table whose padding
+    // would be both large and almost all of it is written unpadded, which is
+    // the same GFM table to a renderer.
+    let rows_out = body.len() + 2;
+    let padded = width
+        .iter()
+        .fold(1usize, |n, w| n.saturating_add(w + 3))
+        .saturating_mul(rows_out);
+    if padded > PADDED_TABLE_FLOOR {
+        let cells: usize = header
+            .iter()
+            .chain(body.iter().flatten())
+            .map(|c| dw(c))
+            .sum();
+        let unpadded = cells.saturating_add(rows_out.saturating_mul(3 * num_cols + 1));
+        if padded / PADDED_TABLE_RATIO > unpadded {
+            return render_compact();
+        }
+    }
 
     let fmt_cell = |s: &str, c: usize| -> String {
         let pad = " ".repeat(width[c].saturating_sub(dw(s)));
@@ -3021,6 +3058,42 @@ mod tests {
         }));
         let md = doc.export_to_markdown();
         assert_eq!(md, "| a | b |\n| - | - |\n| 1 | 2 |\n");
+    }
+
+    /// Padding is bounded (docling pads without limit): one long cell over
+    /// many short rows would be written once per row. Such a table comes out
+    /// unpadded; one that is merely large, or small, stays docling's.
+    #[test]
+    fn a_table_that_would_be_mostly_padding_is_written_unpadded() {
+        let table = |rows: Vec<Vec<String>>| Table {
+            rows,
+            ..Default::default()
+        };
+        // 20 KB in one cell, 500 one-word rows: 10 MB padded, 24 KB unpadded.
+        let long = "word ".repeat(4_000);
+        let mut rows = vec![vec!["h".to_string()], vec![long.clone()]];
+        rows.extend((0..500).map(|r| vec![format!("x{r}")]));
+        let out = render_table(&table(rows), false);
+        assert!(out.len() < 2 * long.len(), "{} bytes", out.len());
+        assert!(out.starts_with("| h |\n| - |\n| word word"));
+        assert!(out.ends_with("\n| x499 |"));
+
+        // As large, with nothing unusual about it: padded as before.
+        let mut rows = vec![vec!["name".to_string(), "value".to_string()]];
+        rows.extend((0..12_000).map(|r| vec![format!("row number {r}"), format!("{r}")]));
+        let out = render_table(&table(rows), false);
+        assert!(out.len() > PADDED_TABLE_FLOOR);
+        assert!(out.starts_with("| name             |   value |\n|------------------|---------|\n"));
+
+        // The same long cell in a small table: under the floor, padded.
+        let long = "word ".repeat(400);
+        let rows = vec![
+            vec!["h".to_string()],
+            vec![long.clone()],
+            vec!["x".to_string()],
+        ];
+        let out = render_table(&table(rows), false);
+        assert!(out.ends_with(&format!("| x{} |", " ".repeat(long.trim().len() - 1))));
     }
 
     #[test]
