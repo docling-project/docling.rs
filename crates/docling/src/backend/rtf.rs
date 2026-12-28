@@ -135,6 +135,8 @@ struct Parser<'a> {
     /// Text bytes not decoded yet: in a double-byte page two of them, each
     /// its own `\'xx`, are one character.
     pending: Vec<u8>,
+    /// The first half of a character `\u` spells as two surrogates.
+    high_surrogate: Option<u32>,
     /// Style handle → heading level, from `{\stylesheet …}` names.
     heading_styles: Vec<(i32, u8)>,
     runs: Vec<Run>,
@@ -190,6 +192,7 @@ impl<'a> Parser<'a> {
             font_pages: Rc::default(),
             default_font: 0,
             pending: Vec::new(),
+            high_surrogate: None,
             heading_styles: Vec::new(),
             runs: Vec::new(),
             list_marker: None,
@@ -334,7 +337,7 @@ impl<'a> Parser<'a> {
                 if let Some(v) = param {
                     // Signed 16-bit: negative values wrap (e.g. -3999 → 61537).
                     let cp = if v < 0 { v + 65536 } else { v } as u32;
-                    if let Some(ch) = char::from_u32(cp) {
+                    if let Some(ch) = unicode_char(cp, &mut self.high_surrogate) {
                         self.push_char(ch);
                     }
                     self.skip_unicode_fallback();
@@ -816,6 +819,7 @@ impl<'a> Parser<'a> {
     }
 
     fn append(&mut self, ch: char) {
+        self.high_surrogate = None;
         if self.state.skip {
             return;
         }
@@ -1207,6 +1211,7 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
         };
     let mut i = 0;
     let mut text = String::new();
+    let mut high_surrogate = None;
     let mut group_head = false;
     while i < raw.len() {
         let b = raw[i];
@@ -1300,7 +1305,7 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
         match (word, param) {
             ("u", Some(v)) => {
                 let v = if v < 0 { v + 65536 } else { v } as u32;
-                if let Some(ch) = char::from_u32(v) {
+                if let Some(ch) = unicode_char(v, &mut high_surrogate) {
                     text.push(ch);
                 }
                 // Skip the `\uc` fallback characters (`\'xx` counts as one).
@@ -1464,6 +1469,22 @@ fn classify_marker(marker: &str) -> ListMarker {
         return (false, 0, String::new(), Some(format!("{m}.")));
     }
     (false, 0, String::new(), None)
+}
+
+/// The character of one `\uN`: past U+FFFF — an emoji, a math italic — RTF
+/// writes two of them, a surrogate pair, and the first is kept in `high`
+/// until the second comes. A half without its other is nothing.
+fn unicode_char(unit: u32, high: &mut Option<u32>) -> Option<char> {
+    match (unit, high.take()) {
+        (0xD800..=0xDBFF, _) => {
+            *high = Some(unit);
+            None
+        }
+        (0xDC00..=0xDFFF, Some(h)) => {
+            char::from_u32(0x10000 + ((h - 0xD800) << 10) + (unit - 0xDC00))
+        }
+        _ => char::from_u32(unit),
+    }
 }
 
 /// The Windows code page of a `\fcharset`. `None` for a charset that names
@@ -1831,6 +1852,24 @@ mod tests {
             let rtf = format!("{{\\rtf1\\ansi{header}\\pard {body}\\par}}");
             assert_eq!(paragraphs(&rtf), [text], "{header}");
         }
+    }
+
+    /// A character past U+FFFF is two `\u`, signed or not; half of one is
+    /// nothing.
+    #[test]
+    fn surrogate_pairs_are_one_character() {
+        assert_eq!(
+            paragraphs(
+                "{\\rtf1\\ansi a \\u55357\\'3f\\u56832\\'3f b {\\uc0\\u-10179 \\u-8704 } \\u-10179?c\\u-8704?d\\par}"
+            ),
+            ["a 😀 b 😀 cd"]
+        );
+        let math = convert("{\\rtf1\\ansi{\\mmath{\\*\\moMath{\\mr\\u-10187?\\u-9115?}}}\\par}");
+        assert!(
+            matches!(&math.nodes()[0], Node::Formula { latex, .. } if !latex.trim().is_empty()),
+            "{:?}",
+            math.nodes()
+        );
     }
 
     #[test]
