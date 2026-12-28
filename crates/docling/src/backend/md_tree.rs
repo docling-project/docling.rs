@@ -437,6 +437,21 @@ fn is_rich(el: &El) -> bool {
     ) || el.children().iter().any(is_rich)
 }
 
+/// A code block's text: its lines as written but for the blank ones around
+/// them — docling's `re.sub(r"\A(?:[ \t]*\r?\n)+", "", code).rstrip()`
+/// (docling#4487 / #4543, #1498). Trimming it whole took the indentation of
+/// the first line alone, and the lines no longer lined up.
+fn code_block_text(code: &str) -> &str {
+    let mut rest = code;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    rest.trim_end()
+}
+
 /// A lazily created container, made when its first text run arrives.
 enum Pending {
     Heading(u8),
@@ -1242,7 +1257,7 @@ impl Walker<'_> {
                 );
             }
             El::CodeBlock { lang, text } if !text.trim().is_empty() => {
-                let snippet = text.trim().to_string();
+                let snippet = code_block_text(text).to_string();
                 // `detect_code_language(text, hint=lang)`: a known hint wins,
                 // else the content's own markers.
                 let language =
@@ -1757,6 +1772,27 @@ mod tests {
                 ("text", " continued"),
             ]
         );
+    }
+
+    /// #1498 (docling#4487): a code block, fenced or indented, keeps the
+    /// indentation of its first line; blank lines around the code go.
+    #[test]
+    fn a_code_block_keeps_its_first_lines_indentation() {
+        for (md, code) in [
+            (
+                "```python\n    def f():\n        return 1\n```\n",
+                "    def f():\n        return 1",
+            ),
+            ("```\n\n  \n  a\n b\n\n```\n", "  a\n b"),
+            ("para\n\n      a\n    b\n", "  a\nb"),
+        ] {
+            let t = tree(md);
+            let codes: Vec<&str> = (t.items.iter())
+                .filter(|it| label(it) == "code")
+                .map(text)
+                .collect();
+            assert_eq!(codes, [code], "{md}");
+        }
     }
 
     /// A raw HTML block sends the document through the HTML backend: its
