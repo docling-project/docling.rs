@@ -384,10 +384,10 @@ fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Opt
             .and_then(|&i| cfb.stream_by_index(i))
     };
     if let Some(b) = find("001F") {
-        let s: String = b
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .map(|u| char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+        // Surrogate pairs included: an emoji is two units (#1507).
+        let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let s: String = char::decode_utf16(units)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
             .collect();
         return Some(s.trim_end_matches('\0').to_string());
     }
@@ -589,6 +589,24 @@ mod tests {
         assert!(rfc822(&msg).contains("Subject: Café €\r\n"));
         // An unknown code page reads as the default.
         assert!(super::code_page_encoding(12345).is_none());
+    }
+
+    /// #1507: a character outside the BMP is a surrogate pair, one character;
+    /// half of one is still one U+FFFD.
+    #[test]
+    fn a_surrogate_pair_is_one_character() {
+        let mut body = utf16("Sign 𠮷 end ");
+        body.extend(0xD83Du16.to_le_bytes());
+        let msg = build_msg(
+            &[
+                ("__substg1.0_0037001F", utf16("Launch 🚀")),
+                ("__substg1.0_1000001F", body),
+            ],
+            &[],
+        );
+        let out = rfc822(&msg);
+        assert!(out.contains("Subject: Launch 🚀\r\n"), "{out}");
+        assert!(out.ends_with("\r\n\r\nSign 𠮷 end \u{FFFD}"), "{out}");
     }
 
     /// docling#5420: an Exchange sender (a legacy DN where the address
