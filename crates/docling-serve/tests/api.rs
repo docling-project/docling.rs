@@ -332,6 +332,86 @@ async fn compact_tables_applies_to_pdf_input() {
     );
 }
 
+/// #1565: `geometric_tables` and `keep_table_regions` reach PDF (and image)
+/// input — on `/v1/convert` and on the docling-serve-compatible
+/// `/v1/convert/file`, where the report came from
+/// (`do_table_structure=false&geometric_tables=true`). Both were parsed and
+/// neither reached the warm pipeline, so the table came back as plain text
+/// whatever the request said.
+#[tokio::test]
+async fn the_table_fallbacks_apply_to_pdf_input() {
+    if !ml_models_ready() {
+        eprintln!("skipping: the ML models are not present");
+        return;
+    }
+    let pdf = std::fs::read(repo_root().join("tests/data/pdf/sources/2305.03393v1-pg9.pdf"))
+        .expect("fixture");
+    let table_rows = |md: &str| md.lines().filter(|l| l.starts_with('|')).count();
+
+    // `/v1/convert`, this server's own names.
+    let mut rows = Vec::new();
+    for fields in [
+        vec![("to", "md"), ("no_table_former", "true")],
+        vec![
+            ("to", "md"),
+            ("no_table_former", "true"),
+            ("geometric_tables", "true"),
+        ],
+    ] {
+        let (ct, body) = multipart("table.pdf", &pdf, &fields);
+        let response = app().oneshot(convert_request(&ct, body, "")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        rows.push(table_rows(&body_string(response).await));
+    }
+    assert_eq!(rows[0], 0, "no_table_former alone leaves the words as text");
+    assert!(rows[1] > 4, "geometric_tables rebuilds the table: {rows:?}");
+
+    // `/v1/convert/file`, docling-serve's names, as reported; the JSON says
+    // what the document holds.
+    let tables = |fields: Vec<(&'static str, &'static str)>| {
+        let pdf = pdf.clone();
+        async move {
+            let (ct, body) = upload(&[("table.pdf", &pdf)], &fields);
+            let response = app()
+                .oneshot(post("/v1/convert/file", &ct, body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let v = json_body(response).await;
+            v["document"]["json_content"]["tables"]
+                .as_array()
+                .unwrap_or_else(|| panic!("json_content.tables: {v}"))
+                .iter()
+                .map(|t| t["data"]["table_cells"].as_array().map_or(0, Vec::len))
+                .collect::<Vec<_>>()
+        }
+    };
+    let plain = tables(vec![
+        ("to_formats", "json"),
+        ("do_table_structure", "false"),
+    ])
+    .await;
+    assert!(plain.is_empty(), "{plain:?}");
+    let geometric = tables(vec![
+        ("to_formats", "json"),
+        ("do_table_structure", "false"),
+        ("geometric_tables", "true"),
+    ])
+    .await;
+    assert!(
+        !geometric.is_empty() && geometric.iter().all(|&cells| cells > 4),
+        "{geometric:?}"
+    );
+    // The region alone: one table, no cells.
+    let kept = tables(vec![
+        ("to_formats", "json"),
+        ("do_table_structure", "false"),
+        ("keep_table_regions", "true"),
+    ])
+    .await;
+    assert_eq!(kept, vec![0], "the page's one table region, empty");
+}
+
 /// #896: `keep_picture_images=false` reaches PDF (and image) input too —
 /// those convert on the warm pipeline, which skipped the picture enrichment
 /// pass `convert` runs for every other format, so every picture came back

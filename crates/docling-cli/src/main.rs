@@ -2986,21 +2986,18 @@ fn batch_pipeline<'a>(
         // declarative path, here on the warm pipeline.
         let o = &cfg.opts;
         let err = |e: docling::OptionsError| e.cli_message();
-        let mut p = Pipeline::new()
+        // What a pipeline is built with is the library's reading of the
+        // options (`PipelineSwitches`, #1565) — the server listed these
+        // itself and missed two.
+        let mut p: Pipeline = o
+            .pipeline_switches()
+            .build()
             .map_err(|e| e.to_string())?
-            .no_table_former(o.no_table_former.unwrap_or(false))
-            .geometric_tables(o.geometric_tables.unwrap_or(false))
-            .keep_table_regions(o.keep_table_regions.unwrap_or(false))
-            // docling-pdf's pre-2.0 names: its `no_ocr` is the text-layer
-            // fast path, its `skip_ocr` docling's do_ocr=False (#611).
-            .no_ocr(o.text_layer_only == Some(docling::TextLayerOnly::On))
             .text_layer_auto(o.text_layer_only == Some(docling::TextLayerOnly::Auto))
-            .skip_ocr(o.ocr_disabled())
             .force_full_page_ocr(o.force_full_page_ocr.unwrap_or(false))
             .force_ocr_pages(o.force_ocr_pages().map_err(err)?)
             .replace_broken_text_layer(o.replace_broken_text_layer.unwrap_or(false))
             .picture_ocr(o.do_picture_ocr.unwrap_or(false))
-            .no_text_panels(o.no_text_panels.unwrap_or(false))
             .heading_hierarchy(docling::HeadingHierarchyOptions::enabled(
                 o.heading_hierarchy.unwrap_or(false),
             ))
@@ -3014,7 +3011,6 @@ fn batch_pipeline<'a>(
             .images_scale(o.images_scale)
             .generate_page_images(o.page_images.unwrap_or(false))
             .use_embedded_picture_images(o.use_embedded_picture_images.unwrap_or(false))
-            .enrichments(o.enrichments())
             .document_timeout(o.document_timeout().map_err(err)?);
         p.set_pages(cfg.pages);
         p.set_ocr_lang(o.ocr_lang().map_err(err)?);

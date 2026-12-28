@@ -628,17 +628,30 @@ impl std::fmt::Debug for WarmPipeline {
 }
 
 /// What a built [`docling_pdf::Pipeline`] cannot change: the model set it
-/// loads. Every other setting is applied per conversion.
+/// loads and what its page workers copy at load. Every other setting is
+/// applied per conversion.
+///
+/// A surface that builds the pipeline itself and keeps it warm — the
+/// server, the CLI batch, the bindings' `Pipeline` — builds it from here
+/// ([`ConvertOptions::pipeline_switches`](crate::ConvertOptions::pipeline_switches),
+/// [`build`](Self::build)) and rebuilds when two values differ. Each of
+/// them used to list the switches itself: the server's list had neither
+/// `geometric_tables` nor `keep_table_regions`, so it accepted both and
+/// applied neither (#1565). A switch added here reaches all of them.
 #[cfg(feature = "pdf")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PipelineSwitches {
-    text_layer_only: bool,
-    no_ocr: bool,
-    no_table_former: bool,
-    geometric_tables: bool,
-    keep_table_regions: bool,
-    no_text_panels: bool,
-    enrich: crate::EnrichmentOptions,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PipelineSwitches {
+    /// The text-layer fast path alone (`text_layer_only` = on; `auto` is a
+    /// per-conversion switch on the full model set, not this).
+    pub text_layer_only: bool,
+    /// docling's `do_ocr=False`.
+    pub no_ocr: bool,
+    pub no_table_former: bool,
+    pub geometric_tables: bool,
+    pub keep_table_regions: bool,
+    pub no_text_panels: bool,
+    pub enrich: crate::EnrichmentOptions,
 }
 
 #[cfg(feature = "pdf")]
@@ -658,7 +671,8 @@ impl PipelineSwitches {
         }
     }
 
-    fn build(self) -> Result<docling_pdf::Pipeline, docling_pdf::PdfError> {
+    /// A pipeline with these switches; its models load on first use.
+    pub fn build(self) -> Result<docling_pdf::Pipeline, docling_pdf::PdfError> {
         Ok(docling_pdf::Pipeline::new()?
             .no_table_former(self.no_table_former)
             .geometric_tables(self.geometric_tables)
@@ -4367,6 +4381,83 @@ mod tests {
         assert!(!retries_as_content(&ConversionError::Timeout(
             "spent".into()
         )));
+    }
+
+    /// #1565: a surface that builds its own pipeline reads the switches off
+    /// the options ([`ConvertOptions::pipeline_switches`]); the converter
+    /// reads them off itself. One switch at a time, the two readings are the
+    /// same and differ from the default — so an option the converter honours
+    /// is one the server's, the CLI's and the bindings' pipelines honour.
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn the_options_and_the_converter_read_the_same_pipeline_switches() {
+        use crate::ConvertOptions;
+        let cases: Vec<(&str, ConvertOptions)> = vec![
+            (
+                "text_layer_only",
+                ConvertOptions::with(|o| o.text_layer_only = Some(TextLayerOnly::On)),
+            ),
+            ("no_ocr", ConvertOptions::with(|o| o.no_ocr = Some(true))),
+            (
+                "skip_ocr",
+                ConvertOptions::with(|o| o.skip_ocr = Some(true)),
+            ),
+            (
+                "no_table_former",
+                ConvertOptions::with(|o| o.no_table_former = Some(true)),
+            ),
+            (
+                "geometric_tables",
+                ConvertOptions::with(|o| o.geometric_tables = Some(true)),
+            ),
+            (
+                "keep_table_regions",
+                ConvertOptions::with(|o| {
+                    o.no_table_former = Some(true);
+                    o.keep_table_regions = Some(true);
+                }),
+            ),
+            (
+                "no_text_panels",
+                ConvertOptions::with(|o| o.no_text_panels = Some(true)),
+            ),
+            (
+                "do_picture_classification",
+                ConvertOptions::with(|o| o.do_picture_classification = Some(true)),
+            ),
+            (
+                "do_code_enrichment",
+                ConvertOptions::with(|o| o.do_code_enrichment = Some(true)),
+            ),
+            (
+                "do_formula_enrichment",
+                ConvertOptions::with(|o| o.do_formula_enrichment = Some(true)),
+            ),
+        ];
+        let mut seen = Vec::new();
+        for (name, options) in cases {
+            let converter = DocumentConverter::from_options(&options).expect(name);
+            let switches = options.pipeline_switches();
+            assert_eq!(switches, PipelineSwitches::of(&converter), "{name}");
+            assert_ne!(switches, PipelineSwitches::default(), "{name} is a switch");
+            seen.push(switches);
+        }
+        // `auto` and the default are the full model set on both sides.
+        for options in [
+            ConvertOptions::default(),
+            ConvertOptions::with(|o| o.text_layer_only = Some(TextLayerOnly::Auto)),
+        ] {
+            let converter = DocumentConverter::from_options(&options).unwrap();
+            assert_eq!(options.pipeline_switches(), PipelineSwitches::default());
+            assert_eq!(
+                PipelineSwitches::of(&converter),
+                PipelineSwitches::default()
+            );
+        }
+        // `no_ocr` and its old name are one switch; `keep_table_regions`
+        // differs from `no_table_former` alone.
+        assert_eq!(seen[1], seen[2]);
+        assert_ne!(seen[5], seen[3]);
     }
 
     /// The warm slot records the switches it was built with and rebuilds

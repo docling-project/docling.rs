@@ -383,6 +383,14 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `DocumentConverter` → CLI flag → serve option (multipart field + JSON body +
   query param) → Python kwarg → Node option struct → Kotlin builder property. Grep `video_frames` or
   `page_range` for the full pattern.
+  An option that fixes what a PDF pipeline is *built* with (the model set,
+  what its page workers copy at load) is a field of
+  `docling::PipelineSwitches`, read off the options by
+  `ConvertOptions::pipeline_switches()`: the server and the CLI batch keep
+  their own warm pipeline and build it from there (#1565 — the server listed
+  the switches itself, lacked `geometric_tables` and `keep_table_regions`,
+  and so accepted both and applied neither). The Node binding's `Pipeline`
+  still lists them in `warm_pipeline_config`; a new switch needs a line there.
 - Degradation over failure: a missing optional tool/model (ffmpeg, enrichment
   model) warns and degrades; only "nothing convertible at all" errors.
 - A document with an item tree is described twice — the flat `Node` stream
