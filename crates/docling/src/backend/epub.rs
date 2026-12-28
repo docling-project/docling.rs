@@ -13,7 +13,7 @@ use roxmltree::Document;
 use crate::backend::images::ImagePolicy;
 use crate::backend::ooxml::{self, Package};
 use crate::backend::{
-    convert_html, maybe_prerender_html, DeclarativeBackend, MapImageResolver, NoFetch,
+    html::convert_html_with, maybe_prerender_html, DeclarativeBackend, MapImageResolver, NoFetch,
 };
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
@@ -82,14 +82,14 @@ impl DeclarativeBackend for EpubBackend {
         combined.push_str("\n</body></html>");
 
         let combined = maybe_prerender_html(&combined, self.use_web_browser)?;
+        // docling's `infer_furniture=False` (#1506): what comes before a web
+        // page's first heading is site navigation, what comes before a book's
+        // is the book — a dedication, an untitled first chapter.
         let doc = if self.images.sources.embedded() {
-            convert_html(
-                &source.name,
-                &combined,
-                &MapImageResolver::new(images, &self.images),
-            )
+            let resolver = MapImageResolver::new(images, &self.images);
+            convert_html_with(&source.name, &combined, &resolver, false)
         } else {
-            convert_html(&source.name, &combined, &NoFetch)
+            convert_html_with(&source.name, &combined, &NoFetch, false)
         };
         Ok(doc)
     }
@@ -774,6 +774,24 @@ mod tests {
     /// docling#5170 (`test_epub_internal_links_in_either_quote_style`): a
     /// single-quoted cross-chapter link is reduced to its anchor like a
     /// double-quoted one, and a single-quoted absolute URL keeps its host.
+    /// #1506: a chapter before the first heading is text, not navigation.
+    #[test]
+    fn a_chapter_before_the_first_heading_is_kept() {
+        let doc = convert_epub(build_epub(
+            "OEBPS/content.opf",
+            "OEBPS/content.opf",
+            &[
+                ("a.xhtml", "<p>A first chapter without a heading.</p>"),
+                ("b.xhtml", "<h1>Two</h1><p>Second chapter.</p>"),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            doc.export_to_markdown().trim(),
+            "A first chapter without a heading.\n\n# Two\n\nSecond chapter."
+        );
+    }
+
     #[test]
     fn internal_links_in_either_quote_style() {
         let abs = "https://example.com/page.html#about";

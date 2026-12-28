@@ -1070,6 +1070,7 @@ converted once more as that format with a warning.
 **Backend:** `epub.rs` → HTML backend\
 **Status:** **1/1 exact, JSON 1/1 structurally identical** through the HTML item tree
 
+- #1506: what precedes the first heading stays in the body — an untitled first chapter, a dedication — as with docling's `infer_furniture=False`; it was read as site navigation, the furniture layer, and missing from the default output
 - #366: manifest hrefs are percent-decoded before the archive lookup (docling#4199, `chapter%201.xhtml` → `chapter 1.xhtml`)
 - docling#4261 (2.129): the spine path is `posixpath.normpath(join(opf_dir, href))`, so an href stepping out of the OPF directory (`../Text/ch1.xhtml`) resolves to the archive entry it names
 - the flat Markdown path now applies docling's heading rule (`to_single_text_element`: parts joined by spaces, the first formatting found wrapping the whole heading, `## *To the Hibernia*`) and merges adjacent same-annotation text nodes into one run (`simplify_text_elements`: `<b><time>… <abbr>p.m.</abbr></time></b>` is one bold run)
