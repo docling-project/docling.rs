@@ -684,30 +684,37 @@ fn text_with_notes(text: &str, notes: &[Value]) -> Vec<Value> {
 }
 
 /// Append the inlines of `seg`, a piece of a run cut around a spliced
-/// inline (a `Note`, a `Cite`): whitespace at either edge becomes a `Space`
-/// against its neighbour.
+/// inline (a `Note`, a `Cite`): whitespace at either edge separates it from
+/// its neighbour ([`push_edge`]).
 fn push_segment(out: &mut Vec<Value>, seg: &str) {
-    let inlines = text_inlines(seg);
-    if inlines.is_empty() {
-        if !out.is_empty() && seg.chars().any(char::is_whitespace) {
-            out.push(ast::space());
-        }
-        return;
+    let (lead, _, trail) = crate::inline::split_edges(seg);
+    if !out.is_empty() {
+        push_edge(out, lead);
     }
-    if !out.is_empty() && seg.starts_with(char::is_whitespace) {
-        out.push(ast::space());
-    }
-    out.extend(inlines);
-    if seg.ends_with(char::is_whitespace) {
-        out.push(ast::space());
+    out.extend(text_inlines(seg));
+    push_edge(out, trail);
+}
+
+/// The whitespace at a run's edge, which [`text_inlines`] trims: a
+/// `LineBreak` for each `\n` in it (#1503), else one `Space`.
+fn push_edge(out: &mut Vec<Value>, edge: &str) {
+    match edge.matches('\n').count() {
+        0 if edge.is_empty() => {}
+        0 => out.push(ast::space()),
+        breaks => out.extend(std::iter::repeat_with(ast::line_break).take(breaks)),
     }
 }
 
+/// Whether an inline is a `Space` or a `LineBreak`.
+fn is_separator(v: &Value) -> bool {
+    matches!(
+        v.get("t").and_then(Value::as_str),
+        Some("Space" | "LineBreak")
+    )
+}
+
 fn trim_trailing_space(out: &mut Vec<Value>) {
-    while out
-        .last()
-        .is_some_and(|v| v.get("t").and_then(Value::as_str) == Some("Space"))
-    {
+    while out.last().is_some_and(is_separator) {
         out.pop();
     }
 }
@@ -948,20 +955,23 @@ fn bare_citations<'a>(
 }
 
 /// Concatenated inline runs: consecutive `Space`s (one run's trailing
-/// whitespace, the next one's leading) collapse to one, and none is left at
-/// either edge.
+/// whitespace, the next one's leading) collapse to one, a `LineBreak`
+/// replaces the `Space`s beside it, and neither is left at either edge.
 fn concat_runs(runs: Vec<Value>) -> Vec<Value> {
     let is_space = |v: &Value| v.get("t").and_then(Value::as_str) == Some("Space");
     let mut out: Vec<Value> = Vec::with_capacity(runs.len());
     for v in runs {
-        if is_space(&v) && out.last().is_none_or(is_space) {
-            continue;
+        if is_separator(&v) {
+            if is_space(&v) && out.last().is_some_and(is_separator) || out.is_empty() {
+                continue;
+            }
+            if !is_space(&v) && out.last().is_some_and(is_space) {
+                out.pop();
+            }
         }
         out.push(v);
     }
-    while out.last().is_some_and(is_space) {
-        out.pop();
-    }
+    trim_trailing_space(&mut out);
     out
 }
 
@@ -1787,13 +1797,13 @@ impl<'a> Serializer<'a> {
                 // code span keeps its text verbatim inside the delimiters.
                 let (lead, _, trail) = crate::inline::split_edges(Self::text(node));
                 let edges = Self::label(node) != "code";
-                if edges && !lead.is_empty() {
-                    runs.push(ast::space());
+                if edges {
+                    push_edge(&mut runs, lead);
                 }
                 runs.append(&mut run);
                 runs.append(&mut self.formatted(node));
-                if edges && !trail.is_empty() {
-                    runs.push(ast::space());
+                if edges {
+                    push_edge(&mut runs, trail);
                 }
                 continue;
             }
@@ -2904,6 +2914,54 @@ mod tests {
         );
         assert_eq!(split_comment("bare"), (None, None, "bare".into()));
         assert_eq!(meta_of(&json!({})), json!({}));
+    }
+
+    /// #1503: a `\n` at the edge of a run — before or after a formatted
+    /// one, alone before code, beside a note or a citation — is a
+    /// `LineBreak`, as it is inside a run.
+    #[test]
+    fn a_line_break_at_a_run_edge_stays_one() {
+        let runs = |edges: &[&str]| {
+            let mut out = Vec::new();
+            for (k, edge) in edges.iter().enumerate() {
+                if k > 0 {
+                    out.push(ast::str_("x"));
+                }
+                push_edge(&mut out, edge);
+            }
+            concat_runs(out)
+        };
+        let (x, br) = (ast::str_("x"), ast::line_break());
+        assert_eq!(
+            runs(&["\n", " \n", "\n\n ", " "]),
+            [&x, &br, &x, &br, &br, &x].map(Value::clone)
+        );
+        let mut out = vec![ast::str_("a"), ast::space()];
+        push_edge(&mut out, "\n");
+        push_edge(&mut out, " ");
+        out.push(ast::str_("b"));
+        assert_eq!(
+            concat_runs(out),
+            [ast::str_("a"), br.clone(), ast::str_("b")]
+        );
+
+        let noted = text_with_notes("a\nb", &[json!([1, "n"])]);
+        assert_eq!(noted.len(), 4, "{noted:?}");
+        assert_eq!(noted[2], br);
+        let cited = text_with_citations("see\n@doe2024\nfor more", &Default::default());
+        let kinds: Vec<&str> = cited.iter().map(|v| v["t"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "Str",
+                "LineBreak",
+                "Cite",
+                "LineBreak",
+                "Str",
+                "Space",
+                "Str"
+            ]
+        );
     }
 
     #[test]

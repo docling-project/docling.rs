@@ -241,6 +241,9 @@ struct Inline {
     plain: String,
     line_start: bool,
     after_code: bool,
+    /// The plain text so far ended in a line break, owed to whatever comes
+    /// next (#1503): [`escape_typst`] drops one at the end of its text.
+    owed_break: bool,
 }
 
 impl Inline {
@@ -250,7 +253,21 @@ impl Inline {
             plain: String::new(),
             line_start,
             after_code: false,
+            owed_break: false,
         }
+    }
+
+    /// Write the break owed, ending the line as [`escape_typst`] does.
+    fn pay_break(&mut self) -> bool {
+        if !std::mem::take(&mut self.owed_break) {
+            return false;
+        }
+        while self.out.ends_with([' ', '\t']) {
+            self.out.pop();
+        }
+        self.out.push_str(" \\\n");
+        self.after_code = false;
+        true
     }
 
     fn flush(&mut self) {
@@ -258,8 +275,11 @@ impl Inline {
             return;
         }
         let raw = unescape_text(&std::mem::take(&mut self.plain));
-        let start = self.line_start && self.out.is_empty();
-        let escaped = escape_typst(&raw, start);
+        let start = self.pay_break() || self.line_start && self.out.is_empty();
+        let text = raw.trim_end_matches([' ', '\t', '\r', '\n']);
+        let owes = raw.trim_end_matches([' ', '\t', '\r']).len() > text.len();
+        let escaped = escape_typst(if owes { text } else { &raw }, start);
+        self.owed_break = owes && !(self.out.is_empty() && text.is_empty());
         if self.after_code && continues_expr(&escaped) {
             self.out.push(';');
         }
@@ -269,6 +289,7 @@ impl Inline {
 
     fn code(&mut self, s: &str) {
         self.flush();
+        self.pay_break();
         if self.after_code && continues_expr(s) {
             self.out.push(';');
         }
@@ -2186,6 +2207,19 @@ mod tests {
             para("Body."),
         ]);
         assert_eq!(out, "= Title\n\n=== Sub #emph[sec]\n\nBody.\n");
+    }
+
+    /// #1503: a break right before a formatted run, a link or code ends the
+    /// line, as one inside plain text does; a trailing one is dropped.
+    #[test]
+    fn a_line_break_before_a_formatted_run_stays_one() {
+        assert_eq!(
+            inline_md("**A:** x  \n**B:** y  \n`c`  \n[l](https://e.org)  \n"),
+            "#strong[A:] x \\\n#strong[B:] y \\\n#raw(\"c\") \\\n#link(\"https://e.org\")[l]"
+        );
+        assert_eq!(inline_md("**A**  \n- b"), "#strong[A] \\\n\\- b");
+        assert_eq!(inline_md("a\n  **b**"), "a \\\n#strong[b]");
+        assert_eq!(inline_md("\n**A**\n"), "#strong[A]");
     }
 
     #[test]

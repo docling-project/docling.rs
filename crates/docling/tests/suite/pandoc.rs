@@ -272,6 +272,33 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// #1503: a hard break beside bold text or code is a `LineBreak` (and a
+/// Typst line break), as one inside a plain run is.
+#[test]
+fn hard_breaks_beside_formatted_runs_stay_breaks() {
+    const MD: &str = "**Name:** Ada  \n**Role:** Engineer\\\n**City:** London<br>`end`\n";
+    let doc = DocumentConverter::new()
+        .convert(SourceDocument::from_bytes(
+            "hard-break.md",
+            docling::InputFormat::Md,
+            MD.as_bytes().to_vec(),
+        ))
+        .expect("convert")
+        .document;
+    let ast: serde_json::Value = serde_json::from_str(&doc.export_to_pandoc_json()).unwrap();
+    let kinds: Vec<&str> = (ast["blocks"][0]["c"].as_array().unwrap().iter())
+        .map(|v| v["t"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds.join(" "),
+        "Strong Space Str LineBreak Strong Space Str LineBreak Strong Space Str LineBreak Code"
+    );
+    assert_eq!(
+        doc.export_to_typst(),
+        "#strong[Name:] Ada \\\n#strong[Role:] Engineer \\\n#strong[City:] London \\\n#raw(\"end\")\n"
+    );
+}
+
 /// #1275: a Markdown source's YAML frontmatter is the AST's `meta`, its
 /// Pandoc citations are `Cite`s (clusters ordered, `citationNoteNum`
 /// counting them), and citation-looking text in a code span or block stays
