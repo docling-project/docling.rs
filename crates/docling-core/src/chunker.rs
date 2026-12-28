@@ -1456,6 +1456,16 @@ const MAX_RICH_TABLE_DEPTH: usize = 1;
 /// Exceeding this falls back to linear [`flat_table_text`].
 const MAX_NESTED_TABLE_BYTES: usize = 64 * 1024;
 
+/// A top-level table's triplets under this many bytes are written whatever
+/// they repeat.
+const MAX_TRIPLET_FLOOR: usize = 256 * 1024;
+
+/// Past [`MAX_TRIPLET_FLOOR`], a top-level table whose triplets come to more
+/// than this many times its own cell text falls back to linear
+/// [`flat_table_text`]. A 50-column matrix with a sentence for a row label
+/// is about 45×; ordinary tables are under 10×.
+const MAX_TRIPLET_RATIO: usize = 64;
+
 /// Maximum recursion depth for non-table wrapper/group nodes in
 /// [`block_chunk_text`].
 const MAX_BLOCK_CHUNK_DEPTH: usize = 64;
@@ -1693,6 +1703,20 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
     }
 
     let data = |r: usize, c: usize| -> &str { cell(num_headers + r, c) };
+    // What the triplets of a top-level table may come to. Each one repeats
+    // its row's label and its column's name, so the text is the table's
+    // cells times its width — quadratic in the input when a label is long
+    // and the row wide: 160 KB of HTML, a 50 KB label in a row of 4000
+    // cells, was 200 MB of chunk text, with no nested table in sight (the
+    // nested case is `MAX_NESTED_TABLE_BYTES` below). docling's serializer
+    // has no such limit — a deliberate divergence, `docs/MIGRATION.md`.
+    let own_bytes = rows
+        .iter()
+        .flatten()
+        .fold(0usize, |n, c| n.saturating_add(c.len()));
+    let triplet_budget = own_bytes
+        .saturating_mul(MAX_TRIPLET_RATIO)
+        .max(MAX_TRIPLET_FLOOR);
     let text = if num_cols == 1 {
         // Single-column: the first data row is the column name, the rest are
         // values (a single data row emits its cell text alone).
@@ -1707,11 +1731,13 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
             for r in 1..n_data {
                 let val = data(r, 0).trim();
                 let step = col_name.len().saturating_add(val.len()).saturating_add(5);
+                total_bytes = total_bytes.saturating_add(step);
                 if table_depth > 0 {
-                    total_bytes = total_bytes.saturating_add(step);
                     if total_bytes > MAX_NESTED_TABLE_BYTES {
                         return flat_table_text(t);
                     }
+                } else if total_bytes > triplet_budget {
+                    return flat_table_text(t);
                 } else if has_nested && (col_nested || cell_is_nested(num_headers + r, 0)) {
                     nested_bytes = nested_bytes.saturating_add(step);
                     if nested_bytes > MAX_NESTED_TABLE_BYTES {
@@ -1753,11 +1779,13 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
                     .saturating_add(col.len())
                     .saturating_add(val.len())
                     .saturating_add(7);
+                total_bytes = total_bytes.saturating_add(step);
                 if table_depth > 0 {
-                    total_bytes = total_bytes.saturating_add(step);
                     if total_bytes > MAX_NESTED_TABLE_BYTES {
                         return flat_table_text(t);
                     }
+                } else if total_bytes > triplet_budget {
+                    return flat_table_text(t);
                 } else if has_nested
                     && (r0_nested
                         || col_is_nested.get(c).copied().unwrap_or(false)
@@ -6318,6 +6346,61 @@ mod tests {
         assert!(big_out.len() > MAX_NESTED_TABLE_BYTES);
         assert!(big_out.contains("r1, V = leaf_val"));
         assert!(big_out.contains("Row0, Col1 = cell_data_"));
+    }
+
+    /// A long row label is repeated once per column, and the first cell of a
+    /// one-column table once per row: without a bound the text is the label
+    /// times the table's size. Past the floor and 64× the table's own text
+    /// the table is written flat; a wide matrix with sentence-long labels
+    /// and a large ordinary table keep their triplets.
+    #[test]
+    fn a_long_label_is_not_repeated_without_bound() {
+        let table = |rows: Vec<Vec<String>>| Table {
+            rows,
+            ..Default::default()
+        };
+        let label = "label_word ".repeat(2_000); // 22 KB
+        let cols = 1_000;
+        let wide = table(vec![
+            (0..cols).map(|c| format!("h{c}")).collect(),
+            std::iter::once(label.clone())
+                .chain((1..cols).map(|c| format!("v{c}")))
+                .collect(),
+        ]);
+        let out = triplet_table_text(&wide);
+        assert!(out.len() < 2 * label.len(), "{} bytes", out.len());
+        assert!(out.contains("label_word") && out.contains("v999") && out.contains("h999"));
+
+        // One column: the first data row names it, on every later row.
+        let mut rows = vec![vec!["h".to_string()], vec![label.clone()]];
+        rows.extend((0..1_000).map(|r| vec![format!("x{r}")]));
+        let out = triplet_table_text(&table(rows));
+        assert!(out.len() < 2 * label.len(), "{} bytes", out.len());
+        assert!(out.contains("label_word") && out.contains("x999"));
+
+        // A requirements matrix — 50 columns, a 300-byte label per row, 200
+        // rows: 3 MB of triplets, 45 times its cells, and still triplets.
+        let req = "requirement ".repeat(25);
+        let mut rows = vec![(0..50).map(|c| format!("T{c}")).collect::<Vec<_>>()];
+        rows.extend((0..200).map(|r| {
+            std::iter::once(format!("{req}{r}"))
+                .chain((1..50).map(|_| "x".to_string()))
+                .collect()
+        }));
+        let out = triplet_table_text(&table(rows));
+        assert!(out.len() > 3_000_000, "{} bytes", out.len());
+        assert!(out.contains(&format!("{req}199, T49 = x")));
+
+        // Large and ordinary: 20,000 rows of five short cells.
+        let mut rows = vec![(0..5).map(|c| format!("Col{c}")).collect::<Vec<_>>()];
+        rows.extend((0..20_000).map(|r| {
+            std::iter::once(format!("Row{r}"))
+                .chain((1..5).map(|c| format!("value {r} {c}")))
+                .collect()
+        }));
+        let out = triplet_table_text(&table(rows));
+        assert!(out.len() > MAX_TRIPLET_FLOOR);
+        assert!(out.ends_with("Row19999, Col4 = value 19999 4"));
     }
 
     #[test]
