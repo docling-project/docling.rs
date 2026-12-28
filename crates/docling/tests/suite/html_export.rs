@@ -415,6 +415,16 @@ fn cross_block_fence_and_html_block_desync_is_neutralized() {
             docling::InputFormat::Csv,
             b"h1|h2\n<!-- This [a](data:text/html,x)|ok\n<script> [b](javascript:alert(1))|ok\n<div> [c](data:text/html,x)|ok\n``` [d](data:text/html,x)|ok\n",
         ),
+        (
+            "html_backtick_in_href_masks_svg_autolink.html",
+            docling::InputFormat::Html,
+            b"<table><tr><td><a href=\"/a`1\">first</a> &lt;data:image/svg+xml,/x&gt; <a href=\"/b`2\">second</a></td></tr></table>",
+        ),
+        (
+            "html_block_boundary_in_link_title_bypass.html",
+            docling::InputFormat::Html,
+            b"<p>[<br># x](/u \"t [k](javascript:alert(1)) \")</p>",
+        ),
     ];
 
     let check_doc = |name: &str, doc: &docling_core::DoclingDocument| {
