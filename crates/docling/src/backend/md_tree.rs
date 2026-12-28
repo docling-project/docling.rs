@@ -993,14 +993,13 @@ impl<'a> Walker<'a> {
                 return;
             }
             El::CodeSpan(code) => {
-                let text = code.trim();
-                if !text.is_empty() {
+                if !code.trim().is_empty() {
                     self.cell_break_run(parent, items);
                     self.tree.add(
                         Some(parent),
                         None,
                         TreeKind::Code {
-                            text: text.to_string(),
+                            text: code.clone(),
                             orig: None,
                             language: None,
                             formatting,
@@ -1428,7 +1427,16 @@ impl<'a> Walker<'a> {
                 );
             }
             El::CodeSpan(code) => {
-                let snippet = code.trim().to_string();
+                // The code as CommonMark reads it: pulldown has taken the
+                // one space a span may be padded with on both sides, and
+                // any other is the code's (`` `get `method ``, #1526) —
+                // the words around it are glued without it. docling strips
+                // both ends.
+                let snippet = if code.trim().is_empty() {
+                    String::new()
+                } else {
+                    code.clone()
+                };
                 if !self.creation_stack.is_empty() && !snippet.is_empty() {
                     // The span is the container's own text; no separate code item.
                     self.flush_creation_stack(&snippet, parent, formatting, hyperlink.as_deref());

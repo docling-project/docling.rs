@@ -760,9 +760,11 @@ fn merged_runs(runs: &[Run]) -> String {
             open.push((mark.clone(), String::new()));
         }
         // Code and formulas are written as they are, a code span's entities
-        // included: code is literal, as the JSON has it.
+        // included: code is literal, as the JSON has it. A space at its edge
+        // (#1526) goes outside the backticks, as outside every other marker
+        // — a reader of the nodes takes `` `get ` `` for a quotation mark.
         let rendered = if run.code && !run.text.is_empty() {
-            docling_core::code_span(run.text)
+            docling_core::inline::hoist(run.text, docling_core::code_span)
         } else if run.formula && !run.text.is_empty() {
             format!("${}$", run.text)
         } else {

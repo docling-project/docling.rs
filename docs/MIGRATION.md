@@ -396,6 +396,7 @@ converted once more as that format with a warning.
   - every block of a list item after its first paragraph is the item's child, in source order (#1496, docling#4513, **a divergence**: docling adds it to the list until a nested list comes, so a paragraph before a sub-list ends up after it)
   - a code block loses the blank lines before its code and the whitespace after it, not its first line's indentation (#1498, docling#4487)
   - a tab around the dashes of a table's delimiter row (`|---⇥|---⇥|`) is whitespace, as GFM and marko have it (#1514): pulldown-cmark takes it for no table, so it is made a space first
+  - a code span keeps the space at its edge (#1526, **a divergence**: docling strips both ends, so `` Call`get `method `` came out as `getmethod`); CommonMark has already taken the one that pads both ends. The Markdown prints the space outside the backticks (`` `get` method ``), as docling-core does with every other marker
   - in a table cell `<br>` is a line break and any other inline tag is markup (#1500, **a divergence**: `H<sub>2</sub>O` is `H2O`; docling keeps the tags as text in a plain cell and drops a `<br>` in a formatted one, gluing the words)
   - text after a line break that follows an inline formula is a run of its own, never more of the LaTeX (#1494)
   - a fenced block a `code` with `detect_code_language(hint)`

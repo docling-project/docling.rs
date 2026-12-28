@@ -2171,10 +2171,10 @@ impl MarkdownBackend {
                 }
                 Event::Code(t) => {
                     // Code is literal: an entity in it stays as written.
-                    // docling's backend strips a code span's text
-                    // (`str(element.children).strip()`), as the item tree
-                    // does — `` `  x  ` `` is the code `x`.
-                    runs.push(docling_core::code_span(t.trim()));
+                    // Its edge spaces (#1526) go outside the backticks, as
+                    // the item tree's lowering writes them.
+                    let code = if t.trim().is_empty() { "" } else { t.as_ref() };
+                    runs.push(docling_core::inline::hoist(code, docling_core::code_span));
                     *i += 1;
                 }
                 Event::Start(Tag::Emphasis) => {
@@ -2625,6 +2625,7 @@ mod tests {
     }
 
     const PROBES: &[&str] = &[
+        "Call`get `method and` set`now and `  y  `.",
         "# Title\n\nA paragraph with *emphasis*, **strong**, ***both*** and ~~strike~~.\n",
         "Setext\n======\n\nSub\n---\n\ntext\n",
         "## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\ntext\n",
@@ -2986,6 +2987,32 @@ mod tests {
             .map(|g| g["label"].as_str().unwrap().to_string())
             .collect();
         (texts, groups)
+    }
+
+    /// #1526: a code span keeps the space at its edge — CommonMark takes one
+    /// only when both ends have it — or the words around it touch.
+    #[test]
+    fn a_code_span_keeps_its_edge_space() {
+        let md = "Call`get `method and` set`now, `` `x` `` and `  y  `.\n\n\
+                  | a |\n|---|\n| Call`get `it |\n";
+        let doc = convert(md);
+        let json = doc.export_to_json_value();
+        let codes: Vec<&str> = (json["texts"].as_array().unwrap().iter())
+            .filter(|t| t["label"] == "code")
+            .map(|t| t["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["get ", " set", "`x`", " y ", "get "]);
+        for out in [
+            doc.export_to_markdown(),
+            convert_strict(md).export_to_markdown(),
+        ] {
+            assert!(
+                out.contains("Call`get` method and `set`now, `` `x` `` and"),
+                "{out}"
+            );
+        }
+        let text = doc.export_to_text();
+        assert!(text.contains("Callget method and setnow"), "{text}");
     }
 
     /// #1514: a tab in the delimiter row — GFM's own whitespace — leaves the
