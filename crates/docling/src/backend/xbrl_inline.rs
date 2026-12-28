@@ -157,6 +157,10 @@ fn inline_fact(node: XmlNode, continuations: &HashMap<&str, XmlNode>) -> Option<
 /// arelle's value for a fact its transformation cannot read.
 const TRANSFORM_ERROR: &str = "(ixTransformValueError)";
 
+/// The largest power of ten, either way, an `ix:nonFraction`'s `scale` may
+/// apply.
+const MAX_SCALE: u64 = 100;
+
 /// `node`, then each `ix:continuation` its `continuedAt` chain names (a
 /// cycle stops at the first repeat).
 fn continued<'a, 'i>(
@@ -278,6 +282,14 @@ fn numeric_value(
         return TRANSFORM_ERROR.to_string();
     };
     let scale = scale.and_then(|s| s.trim().parse::<i64>().ok());
+    // The scale is a power of ten the fact's own attribute names, and the
+    // zeros below are written out: `scale="150000000"` on one fact of a
+    // filing took the conversion from 40 MB to 460 MB, and a larger one
+    // aborts on the allocation. Filings use -2 … 12; past `MAX_SCALE` the
+    // fact reads as one its transformation cannot make sense of.
+    if scale.is_some_and(|s| s.unsigned_abs() > MAX_SCALE) {
+        return TRANSFORM_ERROR.to_string();
+    }
     // The Decimal: coefficient digits and exponent.
     let (int, frac) = number.split_once('.').unwrap_or((&number, ""));
     let mut digits = format!("{int}{frac}");
@@ -569,6 +581,22 @@ mod tests {
             "239160600"
         );
         assert_eq!(v("1.2", "ixt:num-dot-decimal", Some("6"), None), "1200000");
+        // A scale past `MAX_SCALE` is not written out as zeros.
+        for scale in [
+            "4000000000",
+            "-4000000000",
+            "101",
+            "-101",
+            "9223372036854775807",
+        ] {
+            assert_eq!(
+                v("1.2", "ixt:num-dot-decimal", Some(scale), None),
+                TRANSFORM_ERROR,
+                "scale {scale}"
+            );
+        }
+        assert_eq!(v("1", "ixt:num-dot-decimal", Some("100"), None).len(), 101);
+        assert_eq!(v("1", "ixt:num-dot-decimal", Some("-100"), None).len(), 102);
         assert_eq!(v("5.5", "ixt:num-dot-decimal", Some("-2"), None), "0.055");
         // arelle's Decimal arithmetic: the canonical text, the exponent a
         // negative scale adds, an integral product without its fraction.
