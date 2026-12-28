@@ -1451,7 +1451,8 @@ fn humanize_label(label: &str) -> String {
 /// blowup.
 const MAX_RICH_TABLE_DEPTH: usize = 1;
 
-/// Maximum expanded byte size for a nested table serialized at `table_depth > 0`.
+/// Maximum expanded byte size for a nested table serialized at `table_depth > 0`,
+/// and for triplets referencing nested-table cells at `table_depth == 0`.
 /// Exceeding this falls back to linear [`flat_table_text`].
 const MAX_NESTED_TABLE_BYTES: usize = 64 * 1024;
 
@@ -1600,7 +1601,7 @@ fn triplet_table_text(t: &Table) -> String {
 
 fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
     let anchors = t.span_anchors();
-    let mut rich_cache: HashMap<(usize, usize), String> = HashMap::new();
+    let mut rich_cache: HashMap<(usize, usize), (String, bool)> = HashMap::new();
     let rows: Vec<Vec<String>> = t
         .rows
         .iter()
@@ -1626,6 +1627,18 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
     if num_rows == 0 || num_cols == 0 {
         return String::new();
     }
+    let has_nested = table_depth == 0 && rich_cache.values().any(|&(_, nested)| nested);
+    let cell_is_nested = |r: usize, c: usize| -> bool {
+        if !has_nested {
+            return false;
+        }
+        let (ar, ac) = anchors
+            .get(r)
+            .and_then(|row| row.get(c))
+            .copied()
+            .unwrap_or((r, c));
+        rich_cache.get(&(ar, ac)).is_some_and(|&(_, nested)| nested)
+    };
     let cell = |r: usize, c: usize| -> &str {
         rows.get(r)
             .and_then(|row| row.get(c))
@@ -1687,16 +1700,21 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
         if n_data == 1 {
             col_name
         } else {
+            let col_nested = cell_is_nested(num_headers, 0);
             let mut parts = Vec::with_capacity(n_data - 1);
             let mut total_bytes = 0usize;
+            let mut nested_bytes = 0usize;
             for r in 1..n_data {
                 let val = data(r, 0).trim();
+                let step = col_name.len().saturating_add(val.len()).saturating_add(5);
                 if table_depth > 0 {
-                    total_bytes = total_bytes
-                        .saturating_add(col_name.len())
-                        .saturating_add(val.len())
-                        .saturating_add(5);
+                    total_bytes = total_bytes.saturating_add(step);
                     if total_bytes > MAX_NESTED_TABLE_BYTES {
+                        return flat_table_text(t);
+                    }
+                } else if has_nested && (col_nested || cell_is_nested(num_headers + r, 0)) {
+                    nested_bytes = nested_bytes.saturating_add(step);
+                    if nested_bytes > MAX_NESTED_TABLE_BYTES {
                         return flat_table_text(t);
                     }
                 }
@@ -1706,20 +1724,47 @@ fn triplet_table_text_inner(t: &Table, table_depth: usize) -> String {
         }
     } else {
         // Triplets over the dataframe with the column names copied as row 0.
+        let col_is_nested: Vec<bool> = if has_nested && num_headers > 0 {
+            (0..num_cols)
+                .map(|c| {
+                    (0..num_headers).any(|hr| {
+                        anchors
+                            .get(hr)
+                            .and_then(|row| row.get(c))
+                            .is_none_or(|&(ar, _)| ar == hr)
+                            && cell_is_nested(hr, c)
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut parts = Vec::new();
         let mut total_bytes = 0usize;
+        let mut nested_bytes = 0usize;
         for r in 0..n_data {
             let r0 = data(r, 0).trim();
+            let r0_nested = cell_is_nested(num_headers + r, 0);
             for (c, col_name) in columns.iter().enumerate().skip(1) {
                 let col = col_name.trim();
                 let val = data(r, c).trim();
+                let step = r0
+                    .len()
+                    .saturating_add(col.len())
+                    .saturating_add(val.len())
+                    .saturating_add(7);
                 if table_depth > 0 {
-                    total_bytes = total_bytes
-                        .saturating_add(r0.len())
-                        .saturating_add(col.len())
-                        .saturating_add(val.len())
-                        .saturating_add(7);
+                    total_bytes = total_bytes.saturating_add(step);
                     if total_bytes > MAX_NESTED_TABLE_BYTES {
+                        return flat_table_text(t);
+                    }
+                } else if has_nested
+                    && (r0_nested
+                        || col_is_nested.get(c).copied().unwrap_or(false)
+                        || cell_is_nested(num_headers + r, c))
+                {
+                    nested_bytes = nested_bytes.saturating_add(step);
+                    if nested_bytes > MAX_NESTED_TABLE_BYTES {
                         return flat_table_text(t);
                     }
                 }
@@ -1755,7 +1800,7 @@ fn markdown_table_text(t: &Table) -> String {
 
 fn markdown_table_text_inner(t: &Table, table_depth: usize) -> String {
     let anchors = t.span_anchors();
-    let mut rich_cache: HashMap<(usize, usize), String> = HashMap::new();
+    let mut rich_cache: HashMap<(usize, usize), (String, bool)> = HashMap::new();
     let mut grid = t.clone();
     grid.cell_blocks = None;
     for (ri, row) in grid.rows.iter_mut().enumerate() {
@@ -2320,7 +2365,7 @@ fn cell_chunk_text_cached(
     c: usize,
     tables: TableFormat,
     table_depth: usize,
-    rich_cache: &mut HashMap<(usize, usize), String>,
+    rich_cache: &mut HashMap<(usize, usize), (String, bool)>,
 ) -> String {
     // A rich cell's blocks live on its anchor; every position it covers
     // reads them (docling-core#857, #777).
@@ -2336,11 +2381,12 @@ fn cell_chunk_text_cached(
         .and_then(|row| row.get(ac))
         .filter(|b| !b.is_empty())
     {
-        if let Some(cached) = rich_cache.get(&(ar, ac)) {
+        if let Some((cached, _)) = rich_cache.get(&(ar, ac)) {
             return cached.clone();
         }
-        let rendered = cell_blocks_chunk_text(blocks, tables, table_depth);
-        rich_cache.insert((ar, ac), rendered.clone());
+        let mut has_nested = false;
+        let rendered = cell_blocks_chunk_text(blocks, tables, table_depth, &mut has_nested);
+        rich_cache.insert((ar, ac), (rendered.clone(), has_nested));
         return rendered;
     }
     let flat = t
@@ -2355,7 +2401,12 @@ fn cell_chunk_text_cached(
         .to_string()
 }
 
-fn cell_blocks_chunk_text(blocks: &[Node], tables: TableFormat, table_depth: usize) -> String {
+fn cell_blocks_chunk_text(
+    blocks: &[Node],
+    tables: TableFormat,
+    table_depth: usize,
+    has_nested: &mut bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
     while i < blocks.len() {
@@ -2367,7 +2418,7 @@ fn cell_blocks_chunk_text(blocks: &[Node], tables: TableFormat, table_depth: usi
         let part = if run > 0 {
             render_list(&blocks[i..i + run])
         } else {
-            block_chunk_text(&blocks[i], tables, table_depth, 0)
+            block_chunk_text(&blocks[i], tables, table_depth, 0, has_nested)
         };
         i += run.max(1);
         if !part.is_empty() {
@@ -2383,6 +2434,7 @@ fn block_chunk_text(
     tables: TableFormat,
     table_depth: usize,
     node_depth: usize,
+    has_nested: &mut bool,
 ) -> String {
     if node_depth > MAX_BLOCK_CHUNK_DEPTH {
         return String::new();
@@ -2399,6 +2451,7 @@ fn block_chunk_text(
             tables,
             table_depth,
             node_depth + 1,
+            has_nested,
         ),
         Node::InlineGroup { md_text, .. } => unescape_text(md_text),
         Node::Code { language, text, .. } => crate::markdown::code_fence(
@@ -2406,6 +2459,7 @@ fn block_chunk_text(
             &unescape_text(text),
         ),
         Node::Table(inner) => {
+            *has_nested = true;
             if table_depth >= MAX_RICH_TABLE_DEPTH {
                 flat_table_text(inner)
             } else {
@@ -2464,12 +2518,12 @@ fn block_chunk_text(
         | Node::Track { inner, .. }
         | Node::ScriptText { inner, .. }
         | Node::Commented { inner, .. } => {
-            block_chunk_text(inner, tables, table_depth, node_depth + 1)
+            block_chunk_text(inner, tables, table_depth, node_depth + 1, has_nested)
         }
         Node::Group { layer: Some(_), .. } => String::new(),
         Node::Group { children, .. } | Node::TrackItem { children, .. } => children
             .iter()
-            .map(|n| block_chunk_text(n, tables, table_depth, node_depth + 1))
+            .map(|n| block_chunk_text(n, tables, table_depth, node_depth + 1, has_nested))
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
@@ -2763,9 +2817,11 @@ impl<T: ChunkTokenizer> HybridChunker<T> {
                 .split('\n')
                 .filter(|l| !l.trim().is_empty())
                 .collect();
+            let mut tok_cache: HashMap<&str, usize> = HashMap::new();
             let mut budget = available;
             loop {
-                let segments = line_chunk_text(&lines, &self.tokenizer, budget);
+                let segments =
+                    line_chunk_text_cached(&lines, &self.tokenizer, budget, &mut tok_cache);
                 let overflow = max_overflow(&segments);
                 if overflow == 0 || budget <= overflow {
                     return emit_split_chunks(segments, chunk.headings, chunk.doc_items, emit);
@@ -3022,14 +3078,28 @@ enum TokenFit {
 
 /// Exponentially probe `text` from `hint` to either confirm the whole slice
 /// fits within `limit` or bracket the split point in `[lo, hi]`.
-fn gallop_token_limit<T: ChunkTokenizer>(
-    text: &str,
+fn count_tokens_cached<'a, T: ChunkTokenizer>(
+    text: &'a str,
+    tok: &T,
+    cache: &mut HashMap<&'a str, usize>,
+) -> usize {
+    if let Some(&n) = cache.get(text) {
+        return n;
+    }
+    let n = tok.count_tokens(text);
+    cache.insert(text, n);
+    n
+}
+
+fn gallop_token_limit<'a, T: ChunkTokenizer>(
+    text: &'a str,
     limit: usize,
     tok: &T,
     hint: usize,
+    cache: &mut HashMap<&'a str, usize>,
 ) -> TokenFit {
     if text.is_empty() {
-        let n = tok.count_tokens("");
+        let n = count_tokens_cached("", tok, cache);
         return if n <= limit {
             TokenFit::All(n)
         } else {
@@ -3039,13 +3109,13 @@ fn gallop_token_limit<T: ChunkTokenizer>(
     let mut lo = 0usize;
     let mut probe = ceil_char_boundary(text, hint.max(1).min(text.len()));
     loop {
-        let count = tok.count_tokens(text.get(..probe).unwrap_or(text));
+        let count = count_tokens_cached(text.get(..probe).unwrap_or(text), tok, cache);
         if count > limit {
             // Bounded heuristic covering only the final doubling step: guards
             // near-end slices against minor non-monotonicity of BPE/WordPiece
             // tokenizers when `probe` cuts mid-word close to the end.
             if probe < text.len() && text.len() <= probe.saturating_mul(2) {
-                let full = tok.count_tokens(text);
+                let full = count_tokens_cached(text, tok, cache);
                 if full <= limit {
                     return TokenFit::All(full);
                 }
@@ -3077,7 +3147,18 @@ fn gallop_token_limit<T: ChunkTokenizer>(
 /// temporarily increase token count), probing different prefixes may shift a
 /// split boundary by a word while keeping every chunk within budget, lossless,
 /// and space-aligned when spaces are available. See `docs/MIGRATION.md`.
+#[cfg(test)]
 fn line_chunk_text<T: ChunkTokenizer>(lines: &[&str], tok: &T, max_tokens: usize) -> Vec<String> {
+    let mut cache: HashMap<&str, usize> = HashMap::new();
+    line_chunk_text_cached(lines, tok, max_tokens, &mut cache)
+}
+
+fn line_chunk_text_cached<'a, T: ChunkTokenizer>(
+    lines: &[&'a str],
+    tok: &T,
+    max_tokens: usize,
+    cache: &mut HashMap<&'a str, usize>,
+) -> Vec<String> {
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut current_len = 0usize;
@@ -3087,7 +3168,7 @@ fn line_chunk_text<T: ChunkTokenizer>(lines: &[&str], tok: &T, max_tokens: usize
         let mut remaining = line;
         loop {
             let available = max_tokens.saturating_sub(current_len);
-            match gallop_token_limit(remaining, max_tokens, tok, hint) {
+            match gallop_token_limit(remaining, max_tokens, tok, hint, cache) {
                 TokenFit::All(line_tokens) => {
                     if line_tokens <= available {
                         current.push_str(remaining);
@@ -3102,8 +3183,9 @@ fn line_chunk_text<T: ChunkTokenizer>(lines: &[&str], tok: &T, max_tokens: usize
                 TokenFit::Exceeds { lo, hi } => {
                     // Too large even for an empty chunk: split off what fits.
                     let search_lo = if available == max_tokens { lo } else { 0 };
-                    let (mut take, mut rest) =
-                        split_by_token_limit_in_range(remaining, available, tok, search_lo, hi);
+                    let (mut take, mut rest) = split_by_token_limit_in_range(
+                        remaining, available, tok, search_lo, hi, cache,
+                    );
                     if take.is_empty() {
                         if rest.is_empty() {
                             break;
@@ -3144,6 +3226,7 @@ fn split_by_token_limit_in_range<'a, T: ChunkTokenizer>(
     tok: &T,
     mut lo: usize,
     mut hi: usize,
+    cache: &mut HashMap<&'a str, usize>,
 ) -> (&'a str, &'a str) {
     if token_limit == 0 || text.is_empty() {
         return ("", text);
@@ -3162,7 +3245,7 @@ fn split_by_token_limit_in_range<'a, T: ChunkTokenizer>(
         }
         if text
             .get(..mid)
-            .is_some_and(|head| tok.count_tokens(head) <= token_limit)
+            .is_some_and(|head| count_tokens_cached(head, tok, cache) <= token_limit)
         {
             lo = mid;
         } else {
@@ -6120,5 +6203,158 @@ mod tests {
         let _ = linear_merge(&h_none, plain_chunks);
         // 10 token counts + 3 delim probes + 9 overflow checks = 22 (would be 32 without skip).
         assert_eq!(no_h_calls.get(), 22);
+    }
+
+    #[test]
+    fn nested_table_col0_amplification_bounded_at_depth_zero() {
+        // 3-level nested table in column 0 matching f2b3873125aa: outer (10 cols)
+        // repeats inner (9 cols), which repeats leaf (~1.5 KB) — without a
+        // depth-0 nested-triplet byte cap, this expands to >100 KB (or >6 MB
+        // for a 100-column outer table).
+        let payload = "leaf_sentinel ".repeat(110);
+        let leaf = Table {
+            rows: vec![
+                vec!["a".into(), "b".into(), "c".into()],
+                vec![payload.clone(), "v1".into(), "v2".into()],
+            ],
+            ..Default::default()
+        };
+        let mut inner_blocks = vec![vec![Vec::new(); 9]; 2];
+        inner_blocks[1][0] = vec![Node::Table(leaf)];
+        let inner = Table {
+            rows: vec![
+                (0..9).map(|c| format!("ih{c}")).collect(),
+                std::iter::once(payload.clone())
+                    .chain((1..9).map(|c| format!("iv{c}")))
+                    .collect(),
+            ],
+            cell_blocks: Some(inner_blocks),
+            ..Default::default()
+        };
+        let mut outer_blocks = vec![vec![Vec::new(); 10]; 2];
+        outer_blocks[1][0] = vec![Node::Table(inner)];
+        let outer = Table {
+            rows: vec![
+                (0..10).map(|c| format!("oh{c}")).collect(),
+                std::iter::once(payload)
+                    .chain((1..10).map(|c| format!("ov{c}")))
+                    .collect(),
+            ],
+            cell_blocks: Some(outer_blocks),
+            ..Default::default()
+        };
+        let out = triplet_table_text(&outer);
+        assert!(
+            out.len() < MAX_NESTED_TABLE_BYTES,
+            "depth-0 triplet expanded unexpectedly: {} bytes",
+            out.len()
+        );
+        assert!(out.contains("leaf_sentinel"));
+
+        // Wide top-level table with a large nested table in column 0 stays bounded.
+        let wide_inner = Table {
+            rows: vec![
+                (0..100).map(|c| format!("col{c}")).collect(),
+                (0..100).map(|c| format!("val{c}_payload")).collect(),
+            ],
+            ..Default::default()
+        };
+        let mut wide_blocks = vec![vec![Vec::new(); 100]; 2];
+        wide_blocks[1][0] = vec![Node::Table(wide_inner)];
+        let wide_outer = Table {
+            rows: vec![
+                (0..100).map(|c| format!("h{c}")).collect(),
+                (0..100).map(|c| format!("v{c}")).collect(),
+            ],
+            cell_blocks: Some(wide_blocks),
+            ..Default::default()
+        };
+        let wide_out = triplet_table_text(&wide_outer);
+        assert!(
+            wide_out.len() < MAX_NESTED_TABLE_BYTES,
+            "depth-0 wide triplet bypassed byte cap: {} bytes",
+            wide_out.len()
+        );
+
+        // A large flat table (> 64 KiB) with a tiny nested table in a value cell
+        // keeps its normal triplet serialization instead of flattening.
+        let tiny_leaf = Table {
+            rows: vec![
+                vec!["K".into(), "V".into()],
+                vec!["r1".into(), "leaf_val".into()],
+            ],
+            structure: Some(crate::document::TableStructure {
+                col_header: vec![vec![true, true], vec![false, false]],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut big_rows = Vec::with_capacity(201);
+        big_rows.push((0..5).map(|c| format!("Col{c}")).collect::<Vec<_>>());
+        let pad = "cell_data_".repeat(8);
+        for r in 0..200 {
+            big_rows.push(vec![
+                format!("Row{r}"),
+                pad.clone(),
+                pad.clone(),
+                pad.clone(),
+                pad.clone(),
+            ]);
+        }
+        let mut big_blocks = vec![vec![Vec::new(); 5]; 201];
+        big_blocks[200][4] = vec![Node::Table(tiny_leaf)];
+        let big_table = Table {
+            rows: big_rows,
+            structure: Some(crate::document::TableStructure {
+                col_header: std::iter::once(vec![true; 5])
+                    .chain(std::iter::repeat_n(vec![false; 5], 200))
+                    .collect(),
+                ..Default::default()
+            }),
+            cell_blocks: Some(big_blocks),
+            ..Default::default()
+        };
+        let big_out = triplet_table_text(&big_table);
+        assert!(big_out.len() > MAX_NESTED_TABLE_BYTES);
+        assert!(big_out.contains("r1, V = leaf_val"));
+        assert!(big_out.contains("Row0, Col1 = cell_data_"));
+    }
+
+    #[test]
+    fn line_chunk_text_cached_deduplicates_repeated_lines() {
+        use std::cell::Cell;
+
+        struct CountingTok<'a> {
+            max: usize,
+            calls: &'a Cell<usize>,
+        }
+        impl ChunkTokenizer for CountingTok<'_> {
+            fn count_tokens(&self, text: &str) -> usize {
+                self.calls.set(self.calls.get() + 1);
+                text.split_whitespace().count()
+            }
+            fn max_tokens(&self) -> usize {
+                self.max
+            }
+        }
+
+        let long_line = (0..60)
+            .map(|i| format!("tok{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let lines: Vec<&str> = std::iter::repeat_n(long_line.as_str(), 50).collect();
+
+        let calls = Cell::new(0);
+        let tok = CountingTok {
+            max: 20,
+            calls: &calls,
+        };
+        let mut cache: HashMap<&str, usize> = HashMap::new();
+        let first = line_chunk_text_cached(&lines, &tok, 20, &mut cache);
+        let after_first = calls.get();
+        assert!(after_first > 0);
+        let second = line_chunk_text_cached(&lines, &tok, 20, &mut cache);
+        assert_eq!(first, second);
+        assert_eq!(calls.get(), after_first, "second pass should hit cache");
     }
 }
