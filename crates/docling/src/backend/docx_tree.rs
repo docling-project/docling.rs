@@ -260,6 +260,7 @@ pub(super) fn build_tree(
             w.tree.items[call.item].notes.push(TreeNote {
                 offset: call.offset,
                 text: text.clone(),
+                marker: 0,
             });
             for item in body {
                 w.tree.items[*item].note_body = true;

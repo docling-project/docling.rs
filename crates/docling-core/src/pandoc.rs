@@ -659,27 +659,41 @@ fn markdown_link(text: &str) -> Option<(&str, &str, &str, &str)> {
 }
 
 /// [`text_inlines`] with a `Note` spliced in at each call: `notes` is
-/// `[[offset, text], …]` (chars into `text`), the JSON's internal `_notes`.
-/// Whitespace around a call becomes a `Space`, as Pandoc's docx reader
-/// writes `word¹ next` → `Str "word", Note, Space, Str "next"`.
-fn text_with_notes(text: &str, notes: &[Value]) -> Vec<Value> {
-    let mut calls: Vec<(usize, &str)> = notes
+/// `[[offset, text, marker], …]` (chars into `text`), the JSON's internal
+/// `_notes`; the `marker` chars at the offset are the call's own and make
+/// way for the `Note`. Whitespace around a call becomes a `Space`, as
+/// Pandoc's docx reader writes `word¹ next` → `Str "word", Note, Space, Str
+/// "next"`. `inlines` reads the text between the calls.
+fn text_with_notes(
+    text: &str,
+    notes: &[Value],
+    inlines: impl Fn(&str) -> Vec<Value>,
+) -> Vec<Value> {
+    let mut calls: Vec<(usize, &str, usize)> = notes
         .iter()
-        .filter_map(|n| Some((n.get(0)?.as_u64()? as usize, n.get(1)?.as_str()?)))
+        .filter_map(|n| {
+            let marker = n.get(2).and_then(Value::as_u64).unwrap_or(0);
+            Some((
+                n.get(0)?.as_u64()? as usize,
+                n.get(1)?.as_str()?,
+                marker as usize,
+            ))
+        })
         .collect();
-    calls.sort_by_key(|&(offset, _)| offset);
+    calls.sort_by_key(|&(offset, ..)| offset);
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<Value> = Vec::new();
     let mut prev = 0usize;
-    for (offset, note) in calls {
+    for (offset, note, marker) in calls {
         let at = offset.clamp(prev, chars.len());
         let seg: String = chars[prev..at].iter().collect();
-        push_segment(&mut out, &seg);
-        out.push(ast::note(vec![ast::para(text_inlines(note))]));
-        prev = at;
+        push_segment_with(&mut out, &seg, &inlines);
+        let paragraphs = note.split("\n\n").map(|p| ast::para(text_inlines(p)));
+        out.push(ast::note(paragraphs.collect()));
+        prev = (at + marker).min(chars.len());
     }
     let rest: String = chars[prev..].iter().collect();
-    push_segment(&mut out, &rest);
+    push_segment_with(&mut out, &rest, &inlines);
     trim_trailing_space(&mut out);
     out
 }
@@ -688,11 +702,15 @@ fn text_with_notes(text: &str, notes: &[Value]) -> Vec<Value> {
 /// inline (a `Note`, a `Cite`): whitespace at either edge separates it from
 /// its neighbour ([`push_edge`]).
 fn push_segment(out: &mut Vec<Value>, seg: &str) {
+    push_segment_with(out, seg, text_inlines)
+}
+
+fn push_segment_with(out: &mut Vec<Value>, seg: &str, inlines: impl Fn(&str) -> Vec<Value>) {
     let (lead, _, trail) = crate::inline::split_edges(seg);
     if !out.is_empty() {
         push_edge(out, lead);
     }
-    out.extend(text_inlines(seg));
+    out.extend(inlines(seg));
     push_edge(out, trail);
 }
 
@@ -1428,6 +1446,10 @@ impl<'a> Serializer<'a> {
         #[cfg(test)]
         crate::serializer_stack::probe::probe();
         let sref = Self::self_ref(item);
+        // A note body some text item calls is written there, as a `Note`.
+        if Self::is_note_body(item) {
+            return Vec::new();
+        }
         if Self::is_group(item) {
             return match Self::label(item) {
                 // A comment thread is written as spans on the item it
@@ -1451,8 +1473,7 @@ impl<'a> Serializer<'a> {
             if self.owned_captions.contains(sref) || self.owned_footnotes.contains(sref) {
                 return Vec::new();
             }
-            // A note body some text item calls is written there, as a `Note`.
-            if self.excluded(item) || Self::is_note_body(item) {
+            if self.excluded(item) {
                 return Vec::new();
             }
             return self.text_item(item);
@@ -1675,24 +1696,27 @@ impl<'a> Serializer<'a> {
             }
             _ => {
                 let (text, skipped) = Self::authored_text(item);
+                let inlines = |text: &str| match self.citations {
+                    true => text_with_citations(text, &self.cite_clusters),
+                    false => text_inlines(text),
+                };
                 match item.get("_notes").and_then(Value::as_array) {
                     Some(notes) if !notes.is_empty() => {
                         if skipped == 0 {
-                            text_with_notes(text, notes)
+                            text_with_notes(text, notes, inlines)
                         } else {
                             // The note offsets count the numbered text.
                             let shifted: Vec<Value> = notes
                                 .iter()
                                 .map(|n| {
                                     let off = n[0].as_u64().unwrap_or(0).saturating_sub(skipped);
-                                    serde_json::json!([off, n[1]])
+                                    serde_json::json!([off, n[1], n[2]])
                                 })
                                 .collect();
-                            text_with_notes(text, &shifted)
+                            text_with_notes(text, &shifted, inlines)
                         }
                     }
-                    _ if self.citations => text_with_citations(text, &self.cite_clusters),
-                    _ => text_inlines(text),
+                    _ => inlines(text),
                 }
             }
         };
@@ -1714,8 +1738,8 @@ impl<'a> Serializer<'a> {
         (text, 0)
     }
 
-    /// A furniture `footnote` item that is the body of a note a text item
-    /// calls ([`crate::tree::TreeItem::note_body`]).
+    /// An item of the body of a note a text item calls
+    /// ([`crate::tree::TreeItem::note_body`]).
     fn is_note_body(item: &Value) -> bool {
         item.get("_note_body").and_then(Value::as_bool) == Some(true)
     }
@@ -2953,7 +2977,7 @@ mod tests {
             [ast::str_("a"), br.clone(), ast::str_("b")]
         );
 
-        let noted = text_with_notes("a\nb", &[json!([1, "n"])]);
+        let noted = text_with_notes("a\nb", &[json!([1, "n"])], text_inlines);
         assert_eq!(noted.len(), 4, "{noted:?}");
         assert_eq!(noted[2], br);
         let cited = text_with_citations("see\n@doe2024\nfor more", &Default::default());

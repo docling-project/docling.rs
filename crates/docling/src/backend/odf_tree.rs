@@ -162,6 +162,7 @@ pub(super) fn build_text(
             w.tree.items[item].notes.push(TreeNote {
                 offset,
                 text: text.clone(),
+                marker: 0,
             });
             w.tree.items[*body_id].note_body = true;
         }

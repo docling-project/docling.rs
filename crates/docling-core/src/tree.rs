@@ -288,8 +288,8 @@ pub struct TreeItem {
     /// docling keeps notes as unlinked furniture `footnote` items, so the
     /// JSON never shows this; the Pandoc AST writes each as a `Note` there.
     pub notes: Vec<TreeNote>,
-    /// This furniture `footnote` item is the body of a note some text item
-    /// calls (it travels in that item's [`Self::notes`]); the Pandoc AST then
+    /// This item is the body of a note some text item calls, or a part of
+    /// one (it travels in that item's [`Self::notes`]); the Pandoc AST then
     /// leaves it out as a standalone block.
     pub note_body: bool,
     /// Link destinations at this item (#849): the identifiers a document's
@@ -603,8 +603,12 @@ pub enum BlockOmission {
 pub struct TreeNote {
     /// The call's position, in chars into the item's `text`.
     pub offset: usize,
-    /// The note's plain text.
+    /// The note's plain text; a blank line parts its paragraphs.
     pub text: String,
+    /// How many chars of the item's text at `offset` are the call itself: a
+    /// Markdown reference stays readable as `[^1]` (#1523), and the Pandoc
+    /// `Note` stands in its place. `0` when the text shows no call.
+    pub marker: usize,
 }
 
 impl ItemTree {

@@ -1,0 +1,53 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{Notes[\textasciicircum{}head]}
+
+\begin{document}
+
+\maketitle
+
+First[\textasciicircum{}1] and second[\textasciicircum{}long], and \textbf{bold[\textasciicircum{}1]} [@doe2024].
+
+[\textasciicircum{}1]: One.
+
+[\textasciicircum{}long]: A longer note with \textit{emphasis} and \href{https://example.org/x}{a link}.
+
+Its second paragraph:
+
+\begin{itemize}
+\item a list
+\item in it
+\end{itemize}
+
+[\textasciicircum{}head]: \texttt{code} first.
+
+\begin{itemize}
+\item item[\textasciicircum{}Long]
+\end{itemize}
+
+\begin{table}[h]
+\begin{tabular}{|l|}
+\hline
+a \\ \hline
+cell[\textasciicircum{}cell] \\ \hline
+\end{tabular}
+\end{table}
+
+[\textasciicircum{}cell]: Called from a table alone.
+
+[\textasciicircum{}unused]: Never called.
+
+Not a note: [\textasciicircum{}missing].
+
+\end{document}

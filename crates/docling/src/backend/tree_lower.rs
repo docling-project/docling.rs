@@ -450,7 +450,8 @@ fn readable_markdown(tree: &ItemTree) -> bool {
         }
         match &item.kind {
             TreeKind::Text { label, .. } => match label.as_str() {
-                "title" | "section_header" | "text" | "paragraph" | "caption" | "formula" => true,
+                "title" | "section_header" | "text" | "paragraph" | "caption" | "formula"
+                | "footnote" => true,
                 // A list item outside a list group is one docling-core
                 // wraps on export (`wrap_misplaced_list_items`).
                 "list_item" => item.parent.is_some_and(|p| {

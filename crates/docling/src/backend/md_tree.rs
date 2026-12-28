@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 
-use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind};
+use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind, TreeNote};
 use docling_core::{Table, TableCell};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
@@ -72,6 +72,11 @@ enum El {
     /// Raw HTML blocks and the Markdown between them that are one HTML
     /// table or list ([`join_html_blocks`]).
     HtmlSpan(Vec<El>),
+    /// A footnote's definition (#1523), its blocks opening with the marker.
+    Footnote {
+        label: String,
+        children: Vec<El>,
+    },
     /// `RawText` or `Literal` (an escaped character is a node of its own).
     Text(String),
     /// `InlineHTML`: walked as nothing, but for a `<br>`, a hard break.
@@ -118,6 +123,7 @@ impl El {
             | El::Strong(c)
             | El::Strike(c) => c,
             El::Heading { children, .. }
+            | El::Footnote { children, .. }
             | El::Link { children, .. }
             | El::Image { children, .. } => children,
             El::List { items, .. } => items,
@@ -163,6 +169,7 @@ fn parse(text: &str) -> El {
         super::markdown::fold_math_into_text(raw, text, super::markdown::InlineMath::Keep),
         text,
     );
+    let raw = super::md_extensions::footnote_markers(raw, text);
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());
     let mut k = 0;
     while k < raw.len() {
@@ -386,6 +393,10 @@ fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El 
             El::ListItem(join_html_blocks(wrapped))
         }
         Tag::BlockQuote(_) => El::Other(join_html_blocks(parse_children(events, i, depth))),
+        Tag::FootnoteDefinition(label) => El::Footnote {
+            label: label.to_string(),
+            children: join_html_blocks(parse_children(events, i, depth)),
+        },
         Tag::CodeBlock(kind) => {
             let lang = match kind {
                 CodeBlockKind::Fenced(info) => {
@@ -525,6 +536,8 @@ fn cell_plain_text(el: &El, out: &mut String) {
     match el {
         El::Text(t) => out.push_str(&unescape_entities(t)),
         El::InlineHtml(t) if super::markdown::is_html_break(t) => out.push('\n'),
+        // No cell holds one; a heading or a footnote does.
+        El::LineBreak { soft } => out.push(if *soft { ' ' } else { '\n' }),
         El::CodeSpan(t) => out.push_str(t),
         El::Formula(t) => {
             out.push_str("$$");
@@ -541,6 +554,63 @@ fn cell_plain_text(el: &El, out: &mut String) {
             .iter()
             .for_each(|c| cell_plain_text(c, out)),
     }
+}
+
+/// A footnote's plain text, what a Pandoc `Note` holds: a blank line between
+/// its blocks, a link's address after its text where it has one of its own
+/// (docling#5951).
+fn note_text(blocks: &[El]) -> String {
+    fn inline(el: &El, out: &mut String) {
+        match el {
+            El::Link { dest, children } => {
+                let mut text = String::new();
+                children.iter().for_each(|c| inline(c, &mut text));
+                out.push_str(&text);
+                if !text.is_empty() && !dest.trim_start_matches("mailto:").contains(&text) {
+                    out.push_str(&format!(" ({dest})"));
+                }
+            }
+            El::Emphasis(c) | El::Strong(c) | El::Strike(c) => {
+                c.iter().for_each(|c| inline(c, out))
+            }
+            other => cell_plain_text(other, out),
+        }
+    }
+    let mut texts: Vec<String> = Vec::new();
+    for block in blocks {
+        let text = match block {
+            El::Paragraph(c) | El::Heading { children: c, .. } => {
+                let mut text = String::new();
+                c.iter().for_each(|c| inline(c, &mut text));
+                text
+            }
+            El::CodeBlock { text, .. } => code_block_text(text).to_string(),
+            El::Table(rows) => (rows.iter())
+                .map(|row| {
+                    let cells = row.iter().map(|cell| {
+                        let mut text = String::new();
+                        cell.iter().for_each(|c| inline(c, &mut text));
+                        text
+                    });
+                    cells.collect::<Vec<_>>().join(" | ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            El::HtmlBlock(_) => String::new(),
+            other => note_text(other.children()),
+        };
+        if !text.trim().is_empty() {
+            texts.push(text.trim().to_string());
+        }
+    }
+    texts.join("\n\n")
+}
+
+/// A footnote defined: its label, its text, and the items made of it.
+struct Note {
+    label: String,
+    text: String,
+    items: std::ops::Range<usize>,
 }
 
 /// `_cell_has_rich_content`: the cell holds emphasis, a code span, a link,
@@ -595,6 +665,7 @@ struct Walker<'a> {
     list_counter: HashMap<usize, u64>,
     list_last_item: HashMap<usize, usize>,
     anchors: HeadingAnchors,
+    notes: Vec<Note>,
 }
 
 /// docling's `_START_MARKER` / `_STOP_MARKER` around a raw HTML block.
@@ -607,6 +678,7 @@ pub(super) fn build_tree(text: &str, images: &dyn super::images::ImageResolver) 
     let mut w = Walker::new(images, false);
     reserve_ids(&root, &mut w.anchors);
     w.iterate(&root, None, None, None);
+    w.place_notes();
     w.tree.flavor = TreeFlavor::Markdown;
     keep_source_hrefs(&root, &mut w.tree);
     w.tree
@@ -782,6 +854,88 @@ impl<'a> Walker<'a> {
             list_counter: HashMap::new(),
             list_last_item: HashMap::new(),
             anchors: HeadingAnchors::default(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// A footnote's blocks as items like any other, its paragraphs `footnote`
+    /// items (docling#5951, which has one plain item per note).
+    fn footnote(&mut self, label: &str, blocks: &[El], parent: Option<usize>) {
+        let start = self.tree.items.len();
+        for block in blocks {
+            self.iterate(block, parent, None, None);
+        }
+        let end = self.tree.items.len();
+        for id in start..end {
+            let owner = self.tree.items[id].parent;
+            let run = owner != parent
+                && owner.is_some_and(|g| {
+                    self.tree.items[g].parent == parent
+                        && matches!(&self.tree.items[g].kind,
+                            TreeKind::Group { label, .. } if label == "inline")
+                });
+            if owner != parent && !run {
+                continue;
+            }
+            if let TreeKind::Text { label, .. } = &mut self.tree.items[id].kind {
+                if label == "text" {
+                    *label = "footnote".into();
+                }
+            }
+        }
+        let text = note_text(blocks);
+        let marker = format!("[^{label}]:");
+        self.notes.push(Note {
+            label: label.to_lowercase(),
+            text: (text.strip_prefix(&marker).unwrap_or(&text))
+                .trim_start()
+                .to_string(),
+            items: start..end,
+        });
+    }
+
+    /// Hang each footnote on the text items that refer to it, for the Pandoc
+    /// AST's `Note` (as `docx_tree.rs` does, #538). One referred to only
+    /// where no item holds the text — a plain table cell — stays a block.
+    fn place_notes(&mut self) {
+        let notes = std::mem::take(&mut self.notes);
+        if notes.is_empty() {
+            return;
+        }
+        let reference = cached_regex!(r"\[\^([^\]\s]+)\]");
+        let mut called = vec![false; notes.len()];
+        for id in 0..self.tree.items.len() {
+            if notes.iter().any(|n| n.items.contains(&id)) {
+                continue;
+            }
+            let item = &mut self.tree.items[id];
+            let TreeKind::Text { label, text, .. } = &item.kind else {
+                continue;
+            };
+            if item.deleted || matches!(label.as_str(), "formula" | "caption") {
+                continue;
+            }
+            for found in reference.captures_iter(text) {
+                let (Some(whole), Some(name)) = (found.get(0), found.get(1)) else {
+                    continue;
+                };
+                let name = name.as_str().to_lowercase();
+                let Some(n) = notes.iter().position(|n| n.label == name) else {
+                    continue;
+                };
+                called[n] = true;
+                let before = text.get(..whole.start()).unwrap_or_default();
+                item.notes.push(TreeNote {
+                    offset: before.chars().count(),
+                    text: notes[n].text.clone(),
+                    marker: whole.as_str().chars().count(),
+                });
+            }
+        }
+        for (note, _) in notes.iter().zip(&called).filter(|(_, called)| **called) {
+            for id in note.items.clone() {
+                self.tree.items[id].note_body = true;
+            }
         }
     }
 
@@ -1208,6 +1362,10 @@ impl<'a> Walker<'a> {
         // The payloads below this size were pushed by enclosing elements.
         let stack_size = self.creation_stack.len();
         match el {
+            El::Footnote { label, children } => {
+                self.footnote(label, children, parent);
+                return;
+            }
             El::Heading {
                 level,
                 id,

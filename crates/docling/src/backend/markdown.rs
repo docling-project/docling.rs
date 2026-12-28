@@ -1599,6 +1599,7 @@ fn flat_events(text: &str, opts: Options) -> Vec<Event<'_>> {
     let raw = super::md_extensions::events(text, opts);
     let raw = marko_strikethrough(raw, text);
     let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
+    let raw = super::md_extensions::footnote_markers(raw, text);
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());
     let mut k = 0;
     while k < raw.len() {
@@ -2624,6 +2625,7 @@ mod tests {
     }
 
     const PROBES: &[&str] = &[
+        "A[^1] and **b[^n]**.\n\n[^1]: One.\n[^n]: A *longer* [note](u.md) and `code`.\n\n    More:\n\n    - x\n\nEnd.",
         "Call`get `method and` set`now and `  y  `.",
         "# Title\n\nA paragraph with *emphasis*, **strong**, ***both*** and ~~strike~~.\n",
         "Setext\n======\n\nSub\n---\n\ntext\n",
