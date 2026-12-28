@@ -6,12 +6,10 @@
 //!   `MarkdownDocumentBackend` (marko) + docling-core serializer round-trip,
 //!   quirks and all: inline content split into "runs" that keep their own
 //!   boundary whitespace (docling#3891, `***x***.` stays `***x***.`),
-//!   `_`/`&<>` escaping, HTML entities
-//!   decoded then re-escaped, and a lone inline-code paragraph turned into a
-//!   code block.
+//!   `_`/`&<>` escaping, HTML entities decoded then re-escaped.
 //! * **strict** (`strict = true`) emits cleaner, more conformant Markdown:
 //!   inline text is kept verbatim (no run-spacing, no escaping), inline code is
-//!   left literal, and a lone code span stays an inline-code paragraph.
+//!   left literal.
 //!
 //! Table cells keep their inline formatting in both modes — `**bold**`,
 //! `*italic*`, `~~struck~~`, `` `code` ``, links — as docling prints a
@@ -558,11 +556,30 @@ pub(super) fn tex_math_dollars(text: &str, range: &std::ops::Range<usize>) -> bo
         && !text[..range.start].ends_with('$')
 }
 
+/// The LaTeX of a `$$…$$` at `range` that shares its block with other
+/// content — in a sentence, a list item, a heading, a table cell — when it
+/// reads as a formula (#1501): [`tex_math_dollars`]' rule for `$$`, so
+/// `$$ to $$$` and other runs of dollars stay the text they are.
+fn running_display_math<'a>(text: &'a str, range: &std::ops::Range<usize>) -> Option<&'a str> {
+    let inner = text
+        .get(range.clone())?
+        .strip_prefix("$$")?
+        .strip_suffix("$$")?;
+    let edge = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '$');
+    (edge(inner.chars().next())
+        && edge(inner.chars().next_back())
+        && !matches!(text.as_bytes().get(range.end), Some(b'0'..=b'9' | b'$'))
+        && !text[..range.start].ends_with('$'))
+    .then_some(inner)
+}
+
 /// Math (`ENABLE_MATH`): a display formula that is a paragraph of its own —
 /// `Start(Paragraph) DisplayMath End(Paragraph)` — stays an event for the
 /// block parser to make a formula item of; an inline formula `$x$` (#1377)
-/// is marked or kept as `inline` says; every other math event (a `$$…$$`
-/// run inside prose, a formula in a link, a `$` pulldown paired that
+/// is marked or kept as `inline` says, and so is a `$$…$$` among other
+/// content ([`running_display_math`]) — inline there, since the item model
+/// has one kind of formula run; every other math event (a `$$…$$` in a
+/// link's label, as upstream's corpus pins it, a `$` pulldown paired that
 /// Pandoc's rule does not) is folded back into a text event spelled exactly
 /// as the source — delimiters included — so the contiguity merge that
 /// follows, and every output, see the text they always did (`costs $5 and
@@ -584,22 +601,37 @@ pub(super) fn fold_math_into_text<'a>(
             Some((Event::Start(Tag::Paragraph), _))
         ) && matches!(raw.get(k + 1), Some((Event::End(TagEnd::Paragraph), _)))
     };
+    let marked = |source: String| Event::Text(format!("{MATH_OPEN}{source}{MATH_CLOSE}").into());
+    let mut links = 0usize;
     raw.iter()
         .enumerate()
-        .map(|(k, (event, range))| match event {
-            Event::DisplayMath(_) if standalone(k) => (event.clone(), range.clone()),
-            Event::InlineMath(_) if tex_math_dollars(text, range) => match inline {
-                InlineMath::Keep => (event.clone(), range.clone()),
-                InlineMath::Mark => (
-                    Event::Text(format!("{MATH_OPEN}{}{MATH_CLOSE}", &text[range.clone()]).into()),
-                    range.clone(),
-                ),
-            },
-            Event::InlineMath(_) | Event::DisplayMath(_) => (
-                Event::Text(text.get(range.clone()).unwrap_or("").into()),
-                range.clone(),
-            ),
-            _ => (event.clone(), range.clone()),
+        .map(|(k, (event, range))| {
+            let event = match event {
+                Event::DisplayMath(_) if standalone(k) => event.clone(),
+                Event::InlineMath(_) if tex_math_dollars(text, range) => match inline {
+                    InlineMath::Keep => event.clone(),
+                    InlineMath::Mark => {
+                        marked(text.get(range.clone()).unwrap_or_default().to_string())
+                    }
+                },
+                Event::InlineMath(_) | Event::DisplayMath(_) => {
+                    let display = matches!(event, Event::DisplayMath(_)) && links == 0;
+                    match running_display_math(text, range).filter(|_| display) {
+                        Some(latex) => match inline {
+                            InlineMath::Keep => Event::InlineMath(latex.into()),
+                            InlineMath::Mark => marked(format!("${latex}$")),
+                        },
+                        None => Event::Text(text.get(range.clone()).unwrap_or("").into()),
+                    }
+                }
+                _ => event.clone(),
+            };
+            match event {
+                Event::Start(Tag::Link { .. }) => links += 1,
+                Event::End(TagEnd::Link) => links = links.saturating_sub(1),
+                _ => {}
+            }
+            (event, range.clone())
         })
         .collect()
 }
@@ -1648,25 +1680,6 @@ impl MarkdownBackend {
                             *i += 3;
                             continue;
                         }
-                    }
-                    // Legacy: a lone inline code span becomes a code block.
-                    if !self.strict
-                        && matches!(events.get(*i + 1), Some(Event::Code(_)))
-                        && matches!(events.get(*i + 2), Some(Event::End(TagEnd::Paragraph)))
-                    {
-                        if let Some(Event::Code(c)) = events.get(*i + 1) {
-                            let text = unescape_entities(c.trim());
-                            if !text.is_empty() {
-                                out.push(Node::Code {
-                                    language: None,
-                                    text,
-                                    orig: None,
-                                    pretty: None,
-                                });
-                            }
-                        }
-                        *i += 3;
-                        continue;
                     }
                     *i += 1;
                     // A paragraph that is one image is a picture — the flat
@@ -3269,7 +3282,7 @@ mod tests {
                 "P:Costs $5 and $6, with $x^2$ inline and [$$E=mc^2$$](https://e.org) linked.",
                 "F:H(y) = -\\sum_i y_i \\log y_i|H(y) = -\\sum_i y_i \\log y_i",
                 "F:a + b|a + b",
-                "L:item with $$c$$ inside",
+                "L:item with $c$ inside",
             ]
         );
         let md = doc.export_to_markdown();
@@ -3362,7 +3375,7 @@ mod tests {
             "P:which continues.",
             "P:Separated by a blank line (already works):",
             "F:z = 3",
-            "P:mid a $$m$$ b and $i$ inline",
+            "P:mid a $m$ b and $i$ inline",
             "C:text\n$$\nc = 1\n$$",
         ];
         let doc = convert(src);
@@ -3421,17 +3434,22 @@ mod tests {
         );
     }
 
+    /// #1501: a code span that is all of its block stays inline code — in a
+    /// paragraph (docling makes a code block of it), a list item and a
+    /// heading (where docling keeps its text alone) — and so does a formula;
+    /// `$$…$$` in running text, an item or a cell is a formula too.
     #[test]
-    fn lone_code_span_becomes_code_block_in_legacy() {
-        let doc = convert("`&amp; &lt;`\n");
+    fn a_lone_code_span_or_formula_keeps_its_kind() {
+        let md = "`make all`\n\n- `start`\n- $x^2$\n- $$c = d$$\n\n## `config`\n\n### $E_0$\n";
+        let expected = "`make all`\n\n- `start`\n- $x^2$\n- $c = d$\n\n## `config`\n\n### $E_0$\n";
+        assert_eq!(convert(md).export_to_markdown(), expected);
+        let doc = convert("The sum $$a_1 + b$$ is known; $$ to $$$ and $$ x $$ is not.\n");
         assert_eq!(
-            doc.nodes(),
-            vec![Node::Code {
-                language: None,
-                text: "& <".into(),
-                orig: None,
-                pretty: None,
-            }]
+            doc.export_to_markdown(),
+            "The sum $a_1 + b$ is known; $$ to $$$ and $$ x $$ is not.\n"
         );
+        let doc = convert("| f |\n|---|\n| $$x^2$$ |\n");
+        assert!(doc.export_to_markdown().contains("| $x^2$"));
+        assert!(doc.export_to_latex().contains("$x^2$"));
     }
 }

@@ -403,7 +403,10 @@ fn only_plain_line_breaks(children: &[El]) -> bool {
 /// group holds. docling counts the direct children, so a line that is
 /// wholly bold, italic or a link counts as one run however many it has
 /// inside, and each of those became a block of its own (#1497,
-/// docling#4399): look through a wrapper that is the only child.
+/// docling#4399): look through a wrapper that is the only child. A code
+/// span or formula that is all of the block is in a group as well (#1501,
+/// docling#6042): it is inline content — no code block, no display formula —
+/// and a heading or list item that took its text would lose its kind.
 fn is_inline_group(mut children: &[El]) -> bool {
     while let [El::Emphasis(inner)
     | El::Strong(inner)
@@ -414,7 +417,10 @@ fn is_inline_group(mut children: &[El]) -> bool {
     {
         children = inner;
     }
-    children.len() > 1 && !only_plain_line_breaks(children)
+    match children {
+        [El::CodeSpan(t) | El::InlineFormula(t)] => !t.trim().is_empty(),
+        _ => children.len() > 1 && !only_plain_line_breaks(children),
+    }
 }
 
 /// `_cell_plain_text`: a cell's text with its markers dropped — a code
@@ -1650,7 +1656,7 @@ mod tests {
     }
 
     /// A heading of several runs is created empty with an inline group of its
-    /// runs under it; a heading whose only run is a code span takes that text.
+    /// runs under it, one whose only run is a code span too (#1501).
     #[test]
     fn headings_with_runs_wrap_an_inline_group() {
         let t = tree("## See [docs](https://e.com/) now\n\n### `code head`\n");
@@ -1659,11 +1665,49 @@ mod tests {
         assert_eq!(label(&t.items[1]), "inline:group");
         assert_eq!(t.items[1].parent, Some(0));
         assert_eq!(text(&t.items[3]), "docs");
-        assert_eq!(text(&t.items[5]), "code head");
+        assert_eq!(text(&t.items[5]), "");
         assert!(matches!(
             &t.items[5].kind,
             TreeKind::Text { level: Some(2), .. }
         ));
+        assert_eq!(t.items[6].parent, Some(5));
+        assert_eq!(
+            (label(&t.items[7]), text(&t.items[7])),
+            ("code".into(), "code head")
+        );
+    }
+
+    /// #1501: a code span or formula alone in its paragraph, list item or
+    /// heading keeps its kind, in an `inline` group; `$$…$$` in running text
+    /// or a cell is a formula too, but not in a link's label.
+    #[test]
+    fn a_lone_code_span_or_formula_is_inline_content() {
+        for block in ["", "- ", "## "] {
+            for (span, kind, inner) in [
+                ("`make`", "code", "make"),
+                ("$x^2$", "formula", "x^2"),
+                ("**`make`**", "code", "make"),
+            ] {
+                let t = tree(&format!("{block}{span}\n"));
+                let last = t.items.last().unwrap();
+                assert_eq!((label(last).as_str(), text(last)), (kind, inner));
+                let group = last.parent.expect("in a group");
+                assert_eq!(label(&t.items[group]), "inline:group", "{block}{span}");
+            }
+        }
+        for md in [
+            "The sum $$a + b$$ is known.\n",
+            "- $$a + b$$\n",
+            "| f |\n|---|\n| $$a + b$$ |\n",
+        ] {
+            let t = tree(md);
+            assert!(
+                (t.items.iter()).any(|it| label(it) == "formula" && text(it) == "a + b"),
+                "{md}"
+            );
+        }
+        let t = tree("[$$E=mc^2$$](https://e.org)\n");
+        assert_eq!(text(&t.items[0]), "$$E=mc^2$$");
     }
 
     /// A GFM table sits under the current parent (docling#4488): a
