@@ -21,11 +21,10 @@ use crate::backend::cfb::CompoundFile;
 pub(crate) struct ProjectedMsg {
     pub(crate) rfc822: Vec<u8>,
     pub(crate) attachment_labels: Vec<String>,
-    /// PR_HTML (1013) — the HTML body as the writer stored it, bytes in
-    /// the message's code page (the HTML backend's charset sniffing decodes
-    /// them). The projection keeps the plain body for the shared parse;
-    /// this is for the image-bearing body path (#646).
-    pub(crate) html_body: Option<Vec<u8>>,
+    /// PR_HTML (1013) — the HTML body, decoded ([`decode_html`]); `None`
+    /// when blank. The projection carries it only for a message without a
+    /// plain body (#1507); this is for the image-bearing body path (#646).
+    pub(crate) html_body: Option<String>,
     /// The sender as shown when the projected `From` header carries a
     /// display name alone (docling#5420): an Exchange-internal sender with
     /// no SMTP address, or a sender with no address at all. A bare name is
@@ -103,14 +102,18 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
     // headers still convert. (LZFu decompression can come on demand.)
     // An 8-bit body is in the internet code page (PR_INTERNET_CPID, 3FDE)
     // when the writer recorded one, else the message's (docling#5439).
-    let body_enc = fixed_u32(cfb, root, header, 0x3FDE)
-        .and_then(code_page_encoding)
-        .unwrap_or(enc);
+    let internet_enc = fixed_u32(cfb, root, header, 0x3FDE).and_then(code_page_encoding);
+    let body_enc = internet_enc.unwrap_or(enc);
     let body = read_string(cfb, root, "1000", body_enc).unwrap_or_default();
     // PidTagHtml is binary (10130102); a string-typed spelling (1013001F /
     // 1013001E) is what a few writers produce.
+    // Such a string is text already: the charset its `<meta>` names is the
+    // file's it was made from.
     let html_body = read_binary(cfb, root, "10130102")
-        .or_else(|| read_string(cfb, root, "1013", body_enc).map(String::into_bytes));
+        .map(|b| decode_html(&b, internet_enc))
+        .or_else(|| read_string(cfb, root, "1013", body_enc))
+        .map(|h| h.trim_matches(['\0', '\u{feff}']).to_string())
+        .filter(|h| !h.trim().is_empty());
 
     let mut labels: Vec<String> = Vec::new();
     for idx in attachment_storages(cfb, root) {
@@ -142,14 +145,37 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
     if let Some(d) = date {
         out.push_str(&format!("Date: {d}\r\n"));
     }
-    out.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\r\n");
-    out.push_str(&body);
+    // An HTML-only message (#1507) is an `.eml` with a single `text/html`
+    // part; beside a plain body the HTML is its alternative, which the
+    // shared parse would not read.
+    let (subtype, text) = match &html_body {
+        Some(html) if body.trim().is_empty() => ("html", html),
+        _ => ("plain", &body),
+    };
+    out.push_str(&format!(
+        "MIME-Version: 1.0\r\nContent-Type: text/{subtype}; charset=\"utf-8\"\r\n\r\n"
+    ));
+    out.push_str(text);
 
     ProjectedMsg {
         rfc822: out.into_bytes(),
         attachment_labels: labels,
         html_body,
         sender_fallback,
+    }
+}
+
+/// PidTagHtml's bytes as text: by the byte-order mark or charset the page
+/// itself states, else in `enc`, the code page the message gives
+/// the property (PR_INTERNET_CPID) — unless the bytes are UTF-8 beyond
+/// ASCII, which no text in another code page is by chance.
+fn decode_html(bytes: &[u8], enc: Option<Enc>) -> String {
+    let utf8 = !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok();
+    match enc {
+        Some(enc) if !utf8 && !super::html::states_encoding(bytes) => {
+            enc.decode_without_bom_handling(bytes).0.into_owned()
+        }
+        _ => super::html::decode_html_bytes(bytes).into_owned(),
     }
 }
 
@@ -384,10 +410,10 @@ fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Opt
             .and_then(|&i| cfb.stream_by_index(i))
     };
     if let Some(b) = find("001F") {
-        let s: String = b
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .map(|u| char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+        // Surrogate pairs included: an emoji is two units (#1507).
+        let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let s: String = char::decode_utf16(units)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
             .collect();
         return Some(s.trim_end_matches('\0').to_string());
     }
@@ -589,6 +615,78 @@ mod tests {
         assert!(rfc822(&msg).contains("Subject: Café €\r\n"));
         // An unknown code page reads as the default.
         assert!(super::code_page_encoding(12345).is_none());
+    }
+
+    /// #1507: a character outside the BMP is a surrogate pair, one character;
+    /// half of one is still one U+FFFD.
+    #[test]
+    fn a_surrogate_pair_is_one_character() {
+        let mut body = utf16("Sign 𠮷 end ");
+        body.extend(0xD83Du16.to_le_bytes());
+        let msg = build_msg(
+            &[
+                ("__substg1.0_0037001F", utf16("Launch 🚀")),
+                ("__substg1.0_1000001F", body),
+            ],
+            &[],
+        );
+        let out = rfc822(&msg);
+        assert!(out.contains("Subject: Launch 🚀\r\n"), "{out}");
+        assert!(out.ends_with("\r\n\r\nSign 𠮷 end \u{FFFD}"), "{out}");
+    }
+
+    /// #1507: a message with an HTML body alone keeps its text — in the code
+    /// page the page states, else the message's — and a plain body still
+    /// comes first.
+    #[test]
+    fn an_html_only_message_keeps_its_body() {
+        const BINARY: &str = "__substg1.0_10130102";
+        let text = |streams: &[(&str, Vec<u8>)], cpid: Option<u32>| {
+            use crate::backend::DeclarativeBackend;
+            let fixed: Vec<_> = cpid.iter().map(|&cp| (0x0003, 0x3FDE, cp)).collect();
+            let source = crate::source::SourceDocument::from_bytes(
+                "t.msg",
+                crate::format::InputFormat::Email,
+                build_msg(streams, &fixed),
+            );
+            let doc = crate::backend::email::EmailBackend::default().convert(&source);
+            doc.unwrap().export_to_markdown().trim().to_string()
+        };
+        let html = "<html><body><h1>Plan</h1><p>Café <b>now</b></p></body></html>";
+        let expected = "# Plan\n\nCafé **now**";
+        let meta = html.replace("<html>", "<html><meta charset=\"windows-1252\">");
+        let latin1 = |s: &str| encoding_rs::WINDOWS_1252.encode(s).0.into_owned();
+
+        for (streams, cpid) in [
+            (vec![(BINARY, html.as_bytes().to_vec())], None),
+            // UTF-8 whatever the message says, and the page's own charset.
+            (vec![(BINARY, html.as_bytes().to_vec())], Some(1252)),
+            (vec![(BINARY, latin1(&meta))], Some(932)),
+            // Decoded already: the charset in it is not this string's.
+            (vec![("__substg1.0_1013001F", utf16(&meta))], None),
+            // A blank plain body is no body.
+            (
+                vec![
+                    (BINARY, html.as_bytes().to_vec()),
+                    ("__substg1.0_1000001F", utf16(" \r\n\0")),
+                ],
+                None,
+            ),
+        ] {
+            assert_eq!(text(&streams, cpid), expected, "{streams:?} {cpid:?}");
+        }
+
+        let (jis, ..) = encoding_rs::SHIFT_JIS.encode("<p>会議の議事録</p>");
+        assert_eq!(text(&[(BINARY, jis.to_vec())], Some(932)), "会議の議事録");
+        // ISO-2022-JP is all ASCII bytes.
+        let (jp, ..) = encoding_rs::ISO_2022_JP.encode("<p>会議</p>");
+        assert_eq!(text(&[(BINARY, jp.to_vec())], Some(50220)), "会議");
+
+        let both = [
+            (BINARY, html.as_bytes().to_vec()),
+            ("__substg1.0_1000001F", utf16("Plain words")),
+        ];
+        assert_eq!(text(&both, None), "Plain words");
     }
 
     /// docling#5420: an Exchange sender (a legacy DN where the address

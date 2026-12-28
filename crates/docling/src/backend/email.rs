@@ -212,11 +212,7 @@ impl EmailBackend {
         }
         let (bodies, cids): (Vec<String>, HashMap<String, PictureImage>) = match projected {
             Some(p) => {
-                let html = p
-                    .html_body
-                    .as_deref()
-                    .map(|b| super::html::decode_html_bytes(b).into_owned())
-                    .filter(|h| !h.trim().is_empty());
+                let html = p.html_body.clone();
                 (html.into_iter().collect(), msg_cid_images(&source.bytes))
             }
             None => (
