@@ -684,7 +684,7 @@ fn collect_slwt_slides(body: &[u8], slides: &mut Vec<SlideText>) {
             }
             RT_STYLE_TEXT_PROP_ATOM => {
                 if let Some(block) = slides.last_mut().and_then(|s| s.blocks.last_mut()) {
-                    let len = block.text.chars().count();
+                    let len = utf16_len(&block.text);
                     block.styles.extend(parse_para_styles(b, len));
                 }
             }
@@ -868,7 +868,7 @@ fn shape_item(sp_body: &[u8]) -> Option<ShapeItem> {
                         RT_TEXT_CHARS_ATOM => text.text.push_str(&utf16_text(b2)),
                         RT_TEXT_BYTES_ATOM => text.text.push_str(&bytes_text(b2)),
                         RT_STYLE_TEXT_PROP_ATOM => {
-                            let len = text.text.chars().count();
+                            let len = utf16_len(&text.text);
                             text.styles.extend(parse_para_styles(b2, len));
                         }
                         _ => {}
@@ -1281,7 +1281,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
     let mut run_ix = 0usize;
     let mut run_left = styles.first().map(|s| s.count).unwrap_or(usize::MAX);
     for line in text.split('\r') {
-        let chars = line.chars().count() + 1; // + terminator
+        let chars = utf16_len(line) + 1; // + terminator
         let style = styles.get(run_ix).copied().unwrap_or_default();
         let autonum = autonums.get(run_ix).copied().flatten().or(style.autonum);
         // Advance the run cursor.
@@ -1370,11 +1370,17 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
 
 /// UTF-16LE text of a `TextCharsAtom` body.
 fn utf16_text(b: &[u8]) -> String {
-    b.chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .map(|u| char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+    // Surrogate pairs included: an emoji is two units.
+    let units = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or('\u{FFFD}'))
         .filter(|&c| c != '\u{0000}')
         .collect()
+}
+
+/// The length of `text` as style runs count it, in UTF-16 units.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
 }
 
 /// CP1252 text of a `TextBytesAtom` body (high bytes match Latin-1 closely
@@ -1672,6 +1678,38 @@ mod tests {
         let mut file = compound_file();
         put_ppt(&mut file, "", &saves.stream, saves.last_edit);
         assert_eq!(convert(file).unwrap().trim(), "");
+    }
+
+    /// A character outside the BMP is one character of two units, and the
+    /// style runs count the units: the bullet stays on its own paragraph.
+    #[test]
+    fn an_emoji_is_read_whole_and_keeps_the_styles_in_step() {
+        let text = "🚀🚀🚀\rItem\rEnd";
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(utf16_text(&units), text);
+        assert_eq!(utf16_text(&0xD83Du16.to_le_bytes()), "\u{FFFD}");
+
+        let run = |count, bullet| ParaStyle {
+            count,
+            bullet: Some(bullet),
+            ..ParaStyle::default()
+        };
+        let mut nodes = Vec::new();
+        push_text(
+            &mut nodes,
+            Paragraphs {
+                is_title: false,
+                text,
+                styles: &[run(7, false), run(5, true), run(4, false)],
+                autonums: &[],
+                inherited: |_| false,
+            },
+        );
+        let bullets: Vec<bool> = nodes
+            .iter()
+            .map(|n| matches!(n, Node::ListItem { .. }))
+            .collect();
+        assert_eq!(bullets, [false, true, false]);
     }
 
     /// #627: a paragraph without a bullet flag of its own inherits the
