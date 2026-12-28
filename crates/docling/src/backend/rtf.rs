@@ -140,6 +140,9 @@ struct Parser<'a> {
     cell_defs: Vec<CellDef>,
     pending_hmerge: bool,
     pending_vmerge: bool,
+    /// The token being read is the first of its group, where a `\*` marks
+    /// the destination that follows.
+    group_head: bool,
 }
 
 /// One `\cellx` definition from a row prelude.
@@ -173,11 +176,17 @@ impl<'a> Parser<'a> {
             cell_defs: Vec::new(),
             pending_hmerge: false,
             pending_vmerge: false,
+            group_head: false,
         }
     }
 
     fn run(&mut self, doc: &mut DoclingDocument) {
+        let mut opened = false;
         while let Some(b) = self.next_byte() {
+            // A line break between the `{` and its first token is nothing.
+            let newline = matches!(b, b'\r' | b'\n');
+            self.group_head = opened;
+            opened = b == b'{' || (opened && newline);
             match b {
                 b'{' => self.stack.push(self.state.clone()),
                 b'}' => {
@@ -257,8 +266,10 @@ impl<'a> Parser<'a> {
             }
             b'*' => {
                 // {\*\dest …}: ignorable destination. The known ones we *do*
-                // read re-enable themselves in control_word.
-                self.state.skip = true;
+                // read re-enable themselves in control_word. Further into a
+                // group it marks nothing: StarWriter writes one before a
+                // character style, `{\i0\*\cs7 text}` (#1511).
+                self.state.skip |= self.group_head;
             }
             b'~' => self.push_char('\u{00A0}'),
             b'-' => {} // optional hyphen
@@ -1597,6 +1608,26 @@ mod tests {
             vec![Node::Paragraph {
                 text: "café Привет".into()
             }]
+        );
+    }
+
+    fn paragraphs(rtf: &str) -> Vec<String> {
+        let doc = convert(rtf);
+        let texts = doc.nodes().iter().map(|n| match n {
+            Node::Paragraph { text } => text.clone(),
+            other => format!("{other:?}"),
+        });
+        texts.collect()
+    }
+
+    /// #1511: `\*` marks a destination as the first token of its group only.
+    #[test]
+    fn a_star_inside_a_group_skips_nothing() {
+        assert_eq!(
+            paragraphs(
+                "{\\rtf1\\ansi{\\*\\generator X;}{\n\\*\\unknown gone}{\\i0\\b0\\*\\cs7\\cf0 The quick fox} kept\\par}"
+            ),
+            ["The quick fox kept"]
         );
     }
 
