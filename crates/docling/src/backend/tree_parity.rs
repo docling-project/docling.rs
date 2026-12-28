@@ -42,28 +42,44 @@ const BASELINE: &str = "tests/data/tree_parity.tsv";
 
 /// The exports that read the flat nodes, each rendered from a document.
 fn exports(doc: &DoclingDocument) -> Vec<(&'static str, String)> {
-    let all_layers = docling_core::MarkdownExportOptions {
-        layers: docling_core::ContentLayers::ALL,
-        traverse_pictures: true,
-        ..Default::default()
-    };
-    let chunks: String = docling_core::chunker::HierarchicalChunker
-        .chunk(doc)
-        .iter()
-        .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
-        .collect();
-    vec![
-        ("md", doc.export_to_markdown()),
-        ("strict", doc.export_to_markdown_with(true)),
-        ("layers", doc.export_to_markdown_with_options(&all_layers).0),
-        ("text", doc.export_to_text()),
-        ("tex", doc.export_to_latex()),
-        ("typst", doc.export_to_typst()),
+    exports_except(doc, &[])
+}
+
+/// [`exports`] without the ones named in `skip` — not rendered at all, for
+/// a test that would not compare them.
+fn exports_except(doc: &DoclingDocument, skip: &[&str]) -> Vec<(&'static str, String)> {
+    type Export = fn(&DoclingDocument) -> String;
+    fn layers(doc: &DoclingDocument) -> String {
+        let all_layers = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            traverse_pictures: true,
+            ..Default::default()
+        };
+        doc.export_to_markdown_with_options(&all_layers).0
+    }
+    fn chunks(doc: &DoclingDocument) -> String {
+        docling_core::chunker::HierarchicalChunker
+            .chunk(doc)
+            .iter()
+            .map(|c| format!("{:?}\n{}\n{:?}\n", c.headings, c.text, c.doc_items))
+            .collect()
+    }
+    let all: [(&'static str, Export); 8] = [
+        ("md", |d| d.export_to_markdown()),
+        ("strict", |d| d.export_to_markdown_with(true)),
+        ("layers", layers),
+        ("text", |d| d.export_to_text()),
+        ("tex", |d| d.export_to_latex()),
+        ("typst", |d| d.export_to_typst()),
         ("chunks", chunks),
         // Reads the tree — and falls back to the nodes for a tree it does
         // not cover, which is when the two can differ here.
-        ("doclang", doc.export_to_doclang()),
-    ]
+        ("doclang", |d| d.export_to_doclang()),
+    ];
+    all.into_iter()
+        .filter(|(name, _)| !skip.contains(name))
+        .map(|(name, export)| (name, export(doc)))
+        .collect()
 }
 
 /// The fixtures of both corpora that convert without the ML models.
@@ -705,7 +721,15 @@ fn a_json_file_read_as_a_tree_lowers_to_the_flat_walk() {
                 continue;
             }
         };
-        let (a, b) = (exports(&flat), exports(&tree));
+        // DocLang and the chunks are meant to differ (above) and are not
+        // compared, so they are rendered only to be dumped: DocLang alone
+        // was three quarters of this test, 70 s of its 94.
+        let skip: &[&str] = if dump.is_some() {
+            &[]
+        } else {
+            &["doclang", "chunks"]
+        };
+        let (a, b) = (exports_except(&flat, skip), exports_except(&tree, skip));
         let names: Vec<&str> = a
             .iter()
             .zip(&b)

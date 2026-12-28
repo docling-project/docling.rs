@@ -51,10 +51,10 @@ jobs:
             ~/.cargo/git/db
             target
             ~/.cache/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-fuzz-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-v3-fuzz-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-v2-fuzz-
-            ${{ runner.os }}-cargo-v2-test-
+            ${{ runner.os }}-cargo-v3-fuzz-
+            ${{ runner.os }}-cargo-v3-test-
 
       - name: Mutation pass
         shell: bash

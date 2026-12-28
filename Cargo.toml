@@ -60,6 +60,19 @@ categories = ["text-processing", "parser-implementations"]
 # turns that job red and the new floor is acceptable.
 rust-version = "1.92"
 
+# Dependencies are compiled optimized in dev and test builds; the workspace's
+# own crates stay unoptimized, so an edit rebuilds as fast as before. The
+# tests convert real documents, and in an unoptimized build nearly all of
+# that time was image decoding, PNG encoding and rasterizing inside
+# dependencies: a LaTeX fixture with PDF figures took 12 s to convert (1.4 s
+# now), an EMF picture 9 s (0.7 s), and the `docling` test binaries 478 s of
+# the CI test job (147 s now, same machine). Dependencies are built once per
+# `Cargo.lock` and cached, so the cost is a slower first build (about +2 min
+# cold). Output is byte-identical: only `opt-level` changes — debug
+# assertions and overflow checks stay as the profile has them.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 

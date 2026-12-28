@@ -63,8 +63,8 @@ jobs:
             ~/.cargo/git/db
             target
             ~/.cache/ort.pyke.io
-          key: ${{ runner.os }}-cargo-v2-kotlin-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-v2-kotlin-
+          key: ${{ runner.os }}-cargo-v3-kotlin-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-v3-kotlin-
 
       - name: Build the native library
         run: scripts/ci/cargo_retry_ort.sh cargo build --locked -p docling-ffi
