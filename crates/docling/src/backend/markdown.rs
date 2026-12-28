@@ -1510,37 +1510,19 @@ impl MarkdownBackend {
         // serializer reads are lowered from it ([`super::lower`]), so the
         // two descriptions cannot drift apart.
         //
-        // The flat walk below still builds the nodes where the tree is not
-        // this document's own description yet: under `strict`, whose nodes
-        // differ by design (inline code, hard breaks, a code block's language
-        // as written); with a raw HTML block, where the tree is the HTML
-        // backend's over docling's detour and that backend still has two
-        // walks; and when no tree could be built at all.
-        let built = super::md_tree::build(text, images);
-        let detour = built.as_ref().is_some_and(|b| !b.markdown);
-        let one_walk = one_walk && !self.strict && built.is_some();
-        doc.tree = built.map(|b| b.tree);
-        if let (true, Some(tree)) = (detour && one_walk, doc.tree.as_mut()) {
-            // The detour's tree is the HTML backend's: lowered as a page's.
-            tree.flavor = TreeFlavor::Html;
-        }
+        // The flat walk below still builds the nodes under `strict`, whose
+        // nodes differ by design (inline code, hard breaks, a code block's
+        // language as written).
+        let tree = super::md_tree::build_tree(text, images);
+        // Straight from the tree ([`super::tree_lower`]); a tree it does not
+        // read is left to the flat walk.
+        let one_walk =
+            one_walk && !self.strict && super::tree_lower::reads(&tree, TreeFlavor::Markdown);
+        doc.tree = Some(tree);
         if one_walk {
-            // Straight from the tree ([`super::tree_lower`]); a tree it
-            // does not read is left to the flat walk.
-            let flavor = if detour {
-                TreeFlavor::Html
-            } else {
-                TreeFlavor::Markdown
-            };
-            let reads = doc
-                .tree
-                .as_ref()
-                .is_some_and(|tree| super::tree_lower::reads(tree, flavor));
-            if reads {
-                // Owed, not built: a conversion to JSON never lowers them.
-                super::lower::lower_tree(&mut doc, flavor);
-                return Ok(doc);
-            }
+            // Owed, not built: a conversion to JSON never lowers them.
+            super::lower::lower_tree(&mut doc, TreeFlavor::Markdown);
+            return Ok(doc);
         }
         // The flat walk parses the text itself — only now, so the one walk
         // above does not pay for a parse it has no use for.
@@ -1776,12 +1758,8 @@ impl MarkdownBackend {
                     }
                     consume_end(events, i);
                     let trimmed = code.trim_end();
-                    // Legacy decodes entities in code; strict keeps it literal.
-                    let text = if self.strict {
-                        trimmed.to_string()
-                    } else {
-                        unescape_entities(trimmed)
-                    };
+                    // Code is literal: an entity in it stays as written.
+                    let text = trimmed.to_string();
                     if !text.is_empty() {
                         out.push(Node::Code {
                             language,
@@ -2139,17 +2117,11 @@ impl MarkdownBackend {
                     *i += 1;
                 }
                 Event::Code(t) => {
-                    // Strict (non-table) keeps the code span literal; otherwise
-                    // entities are decoded as docling does.
-                    let content = if self.strict && !table {
-                        t.to_string()
-                    } else {
-                        unescape_entities(t)
-                    };
+                    // Code is literal: an entity in it stays as written.
                     // docling's backend strips a code span's text
                     // (`str(element.children).strip()`), as the item tree
                     // does — `` `  x  ` `` is the code `x`.
-                    runs.push(docling_core::code_span(content.trim()));
+                    runs.push(docling_core::code_span(t.trim()));
                     *i += 1;
                 }
                 Event::Start(Tag::Emphasis) => {
@@ -2479,8 +2451,7 @@ pub(crate) fn escape_underscores(text: &str) -> String {
 }
 
 /// Decode the HTML entities docling's `html.unescape` resolves for the cases we
-/// see (named common + numeric). Used for code spans/blocks, which pulldown
-/// leaves literal but docling decodes.
+/// see (named common + numeric).
 pub(super) fn unescape_entities(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
@@ -2704,24 +2675,16 @@ mod tests {
 
     /// #1426: a Markdown document's nodes are lowered from its item tree —
     /// one walk — and print what the flat walk, which built them until now
-    /// and still does under `strict` and for a document with raw HTML,
-    /// prints: across Markdown, plain text, LaTeX, Typst and the chunks, on
-    /// every probe but the [`KNOWN`] four.
+    /// and still does under `strict`, prints: across Markdown, plain text,
+    /// LaTeX, Typst and the chunks, on every probe but the [`KNOWN`] four.
     #[test]
     fn the_tree_lowers_to_what_the_flat_walk_builds() {
         let mut failures = Vec::new();
         let mut one_walk = 0;
         for md in PROBES {
             let (flat, tree) = both(md);
-            // A probe with raw HTML takes the flat walk either way.
-            if !tree
-                .tree
-                .as_ref()
-                .is_some_and(|t| t.flavor == TreeFlavor::Markdown)
-            {
-                assert_eq!(flat.nodes(), tree.nodes(), "{md:?}");
-                continue;
-            }
+            let flavor = tree.tree.as_ref().map(|t| t.flavor);
+            assert!(flavor == Some(TreeFlavor::Markdown), "{md:?}");
             one_walk += 1;
             let (a, b) = (flat_exports(&flat), flat_exports(&tree));
             if let Some((_, expected)) = KNOWN.iter().find(|(probe, _)| probe == md) {
@@ -2793,9 +2756,8 @@ mod tests {
         assert!(lowered > 500, "only {lowered} Markdown trees found");
     }
 
-    /// One walk it is: the default conversion of a document without raw
-    /// HTML takes its nodes from the tree; `strict` and raw HTML keep the
-    /// flat walk.
+    /// One walk it is: the default conversion takes a document's nodes from
+    /// the tree, one with raw HTML too; `strict` keeps the flat walk.
     #[test]
     fn which_documents_take_their_nodes_from_the_tree() {
         let src =
@@ -2817,19 +2779,16 @@ mod tests {
             strict.export_to_markdown(),
             "**[bold link](https://e.org/y)**\n"
         );
-        // A document with a raw HTML block is the HTML backend's tree over
-        // docling's detour, lowered as an HTML page's is.
+        // A raw HTML block is items of the same tree (#1495), not a detour
+        // of the whole document through the HTML backend.
         let with_html = backend(false)
             .convert(&src(&format!("{md}\n<div>raw</div>\n")))
             .unwrap();
-        assert!(
-            with_html
-                .export_to_markdown()
-                .starts_with("[**bold link**](https://e.org/y)"),
-            "{}",
-            with_html.export_to_markdown()
+        assert_eq!(
+            with_html.export_to_markdown(),
+            "[**bold link**](https://e.org/y)\n\nraw\n"
         );
-        assert!(!with_html
+        assert!(with_html
             .tree
             .as_ref()
             .is_some_and(|t| t.flavor == TreeFlavor::Markdown));
@@ -3210,10 +3169,11 @@ mod tests {
         assert_eq!(strip_frontmatter("---\na: 1\n---\nrest"), "rest");
     }
 
-    /// #1040: a raw HTML block sends the document through the HTML backend
-    /// (upstream's detour); each following paragraph's inline group stays
-    /// its own — upstream's `<span class='inline-group'>`s parsed back as
-    /// one paragraph, merging `**2.1** First.` and `**2.2** Second.`.
+    /// #1040: each paragraph after a raw HTML block keeps an inline group of
+    /// its own. Upstream sends such a document through its HTML backend,
+    /// where the `<span class='inline-group'>`s are parsed back as one
+    /// paragraph, merging `**2.1** First.` and `**2.2** Second.`; here only
+    /// the block itself is HTML (#1495).
     #[test]
     fn paragraphs_after_a_raw_html_block_keep_their_own_inline_groups() {
         for prefix in [
@@ -3483,6 +3443,16 @@ mod tests {
         ] {
             assert_eq!(links(md), expected, "{md}");
         }
+    }
+
+    /// Code is literal: an entity in a code span or block stays as written,
+    /// in the Markdown as in the JSON, with raw HTML in the document or not.
+    #[test]
+    fn entities_in_code_stay_as_written() {
+        let md = "`&amp;` and `a &lt; b`\n\n```\nx &amp;&amp; y\n```\n";
+        assert_eq!(convert(md).export_to_markdown(), md);
+        let with_html = convert(&format!("{md}\n<!-- c -->\n"));
+        assert_eq!(with_html.export_to_markdown(), md);
     }
 
     /// #1501: a code span that is all of its block stays inline code — in a

@@ -76,7 +76,7 @@ use docling_core::{
     CaptionParent, ContentLayer, DoclingDocument, Node, Script, Table, TableStructure,
 };
 
-use super::markdown::{escape_text, unescape_entities};
+use super::markdown::escape_text;
 
 /// Deepest item nesting walked — the docling-JSON reader's bound.
 const MAX_DEPTH: usize = 256;
@@ -132,7 +132,9 @@ fn markdown_cells_read(tree: &ItemTree) -> bool {
             .copied()
             .filter(|&c| tree.items.get(c).is_some_and(|i| !i.deleted))
     }
-    tree.items.iter().filter(|i| !i.deleted).all(|item| {
+    let foreign = foreign_items(tree);
+    let own = tree.items.iter().zip(&foreign).filter(|(_, &f)| !f);
+    own.map(|(i, _)| i).filter(|i| !i.deleted).all(|item| {
         let TreeKind::Table { rich_cells, .. } = &item.kind else {
             return true;
         };
@@ -398,17 +400,43 @@ fn readable(tree: &ItemTree, flavor: Flavor) -> bool {
     })
 }
 
+/// Which items belong to a subtree another backend made
+/// ([`TreeItem::flavor`]): a Markdown document's raw HTML blocks (#1495),
+/// read in the HTML flavor and not held to what Markdown can write.
+fn foreign_items(tree: &ItemTree) -> Vec<bool> {
+    let mut foreign = vec![false; tree.items.len()];
+    let mut stack: Vec<usize> = (tree.items.iter().enumerate())
+        .filter(|(_, i)| i.flavor.is_some())
+        .map(|(id, _)| id)
+        .collect();
+    while let Some(id) = stack.pop() {
+        if foreign
+            .get_mut(id)
+            .is_some_and(|f| !std::mem::replace(f, true))
+        {
+            stack.extend(&tree.items[id].children);
+        }
+    }
+    foreign
+}
+
 /// Whether every live item is one `md_tree.rs` builds and
 /// [`Flavor::Markdown`] reads: body-layer items without provenance, notes
-/// or comments, of the labels Markdown has.
+/// or comments, of the labels Markdown has — but for the subtrees of
+/// [`foreign_items`], whose links need only hold.
 fn readable_markdown(tree: &ItemTree) -> bool {
+    let foreign = foreign_items(tree);
     let live = |id: usize| tree.items.get(id).is_some_and(|i| !i.deleted);
     let is_text = |id: &usize| {
         tree.items
             .get(*id)
             .is_some_and(|i| !i.deleted && matches!(i.kind, TreeKind::Text { .. }))
     };
-    tree.items.iter().filter(|i| !i.deleted).all(|item| {
+    let live_items = tree.items.iter().zip(&foreign).filter(|(i, _)| !i.deleted);
+    live_items.into_iter().all(|(item, &foreign)| {
+        if foreign {
+            return linked(tree, item);
+        }
         if item.layer.is_some()
             || item.prov.is_some()
             || !item.more_prov.is_empty()
@@ -731,10 +759,10 @@ fn merged_runs(runs: &[Run]) -> String {
         for mark in added {
             open.push((mark.clone(), String::new()));
         }
-        // Code and formulas are written unescaped; a code span's entities
-        // decoded, as docling-core's Markdown serializer prints a code item.
+        // Code and formulas are written as they are, a code span's entities
+        // included: code is literal, as the JSON has it.
         let rendered = if run.code && !run.text.is_empty() {
-            docling_core::code_span(&unescape_entities(run.text))
+            docling_core::code_span(run.text)
         } else if run.formula && !run.text.is_empty() {
             format!("${}$", run.text)
         } else {
@@ -919,7 +947,14 @@ impl<'a, 's> Lowering<'a, 's> {
             return;
         }
         self.depth += 1;
+        // A subtree another backend made is read as that backend's — in a
+        // walk for the document's nodes, not in the reader's own flavor.
+        let outer = self.flavor;
+        if outer == Flavor::Markdown {
+            self.flavor = self.tree.items[id].flavor.unwrap_or(outer);
+        }
         self.walk_inner(id, level);
+        self.flavor = outer;
         self.depth -= 1;
     }
 
@@ -1666,11 +1701,10 @@ impl<'a, 's> Lowering<'a, 's> {
             // Code prints unescaped.
             "code" => {
                 let (language, text) = match self.flavor {
-                    // Under the language the fence named, its entities
-                    // decoded (the item, and so the JSON, keeps them).
+                    // Under the language the fence named.
                     Flavor::Markdown => (
                         item.language_hint.clone().filter(|l| !l.is_empty()),
-                        unescape_entities(run.text),
+                        run.text.to_string(),
                     ),
                     // The language as the source names it, else the one
                     // the backend detected — in its own spelling (`mermaid`

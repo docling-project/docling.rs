@@ -350,6 +350,30 @@ fn append_fragment_with(
     )
 }
 
+/// A raw HTML block of a Markdown document as items of its own (#1495):
+/// [`super::html_tree::build_tree`] over the fragment, without furniture
+/// inference or a `<title>` item. One nested past the depth cap is its text.
+pub(super) fn fragment_tree(
+    html: &str,
+    images: &dyn ImageResolver,
+) -> docling_core::tree::ItemTree {
+    if nesting_estimate_within(html, max_dom_depth()) {
+        let parsed = parse_html_document(html);
+        if within_depth_limit(parsed.root_element(), max_dom_depth()) {
+            return super::html_tree::build_tree(&parsed, images, false, false);
+        }
+    }
+    let mut tree = docling_core::tree::ItemTree {
+        inline_whitespace: true,
+        ..Default::default()
+    };
+    let text = normalize_ws(&strip_tags(html));
+    if !text.is_empty() {
+        tree.add_text(None, "text", &text);
+    }
+    tree
+}
+
 /// A page past the nesting estimate, as its text: no DOM is built.
 fn flatten_unparsed(html: &str, out: &mut Vec<Node>) -> Option<docling_core::Notice> {
     let text = normalize_ws(&strip_tags(html));

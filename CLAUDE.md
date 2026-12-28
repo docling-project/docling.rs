@@ -480,10 +480,10 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
     `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. The generic XML
     reader (`jats::convert_generic`) lowers a tree it does not attach.
   - **one walk, flat walk kept** — Markdown, HTML. Markdown's default
-    mode is its tree whatever the document (a raw HTML block makes it the
-    HTML backend's tree over docling's detour, lowered in the HTML
-    flavor); its flat events serve `strict` alone — a rendering with no
-    form in the tree — and a document no tree could be built for. HTML's
+    mode is its tree whatever the document: a raw HTML block is converted
+    on its own and its items inserted at its place, marked
+    `TreeItem::flavor` = `Html` for the lowering (#1495). Its flat events
+    serve `strict` alone — a rendering with no form in the tree. HTML's
     walk (`html.rs`) renders a table cell's text for the tree
     (`parse_table`) and reads HTML that has no tree: a page past the
     depth cap, and a fragment spliced into a treeless document — a feed

@@ -395,6 +395,7 @@ impl Reader<'_> {
             href_source: None,
             classes: Vec::new(),
             language_hint: None,
+            flavor: None,
         };
         if let Some(comments) = obj.get("comments") {
             item.comments = self.refs(Some(comments), what)?;
