@@ -1105,17 +1105,19 @@ impl Walker<'_> {
                             hyperlink.as_deref(),
                         );
                     } else {
-                        // A code span is its own item: text after a break
-                        // never joins it.
+                        // A code span is its own item, and so is an inline
+                        // formula (#1494) — a text item by its kind, whose
+                        // text is LaTeX: text after a break joins neither.
                         let last =
                             self.tree
                                 .last_text()
                                 .filter(|&id| match &self.tree.items[id].kind {
                                     TreeKind::Text {
+                                        label,
                                         formatting: f,
                                         hyperlink: h,
                                         ..
-                                    } => *f == formatting && *h == hyperlink,
+                                    } => label != "formula" && *f == formatting && *h == hyperlink,
                                     _ => false,
                                 });
                         let hard = "\n".repeat(self.pending_hard_breaks);
@@ -1717,6 +1719,42 @@ mod tests {
                 ("text".to_string(), "Text before".to_string()),
                 ("formula".to_string(), "x = 1".to_string()),
                 ("text".to_string(), "which continues.".to_string()),
+            ]
+        );
+    }
+
+    /// #1494: text after a line break never joins the inline formula before
+    /// it — the break opens the text's own run, as after a code span.
+    #[test]
+    fn text_after_a_break_does_not_join_a_formula() {
+        let t = tree(concat!(
+            "Let $a$\nbe the first and $b$ the second.\n\n",
+            "Total: $47 = 470$  \nNext: $63 = 6$\n\n",
+            "- point $c$\n  continued\n",
+        ));
+        let items: Vec<(String, &str)> = t
+            .items
+            .iter()
+            .filter(|it| !matches!(it.kind, TreeKind::Group { .. }))
+            .map(|it| (label(it), text(it)))
+            .collect();
+        let items: Vec<(&str, &str)> = items.iter().map(|(l, t)| (l.as_str(), *t)).collect();
+        assert_eq!(
+            items,
+            [
+                ("text", "Let "),
+                ("formula", "a"),
+                ("text", " be the first and "),
+                ("formula", "b"),
+                ("text", " the second."),
+                ("text", "Total: "),
+                ("formula", "47 = 470"),
+                ("text", "\nNext: "),
+                ("formula", "63 = 6"),
+                ("list_item", ""),
+                ("text", "point "),
+                ("formula", "c"),
+                ("text", " continued"),
             ]
         );
     }
