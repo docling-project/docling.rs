@@ -19,7 +19,7 @@
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
 use docling_core::tree::TreeFlavor;
 use docling_core::{DoclingDocument, DocumentMetadata, Node, Table};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
@@ -1596,8 +1596,7 @@ fn flat_events(text: &str, opts: Options) -> Vec<Event<'_>> {
     // into one run too (docling#4991, #1022: `snake\_case here` is one
     // text, not `snake` / `_` / `case here`), as it always did for a
     // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
-    let raw: Vec<(Event, std::ops::Range<usize>)> =
-        Parser::new_ext(text, opts).into_offset_iter().collect();
+    let raw = super::md_extensions::events(text, opts);
     let raw = marko_strikethrough(raw, text);
     let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());

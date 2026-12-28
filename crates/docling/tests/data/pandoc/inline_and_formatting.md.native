@@ -1,6 +1,6 @@
 [ Header
     1
-    ( "" , [] , [] )
+    ( "contribution-guideline-example" , [] , [] )
     [ Str "Contribution"
     , Space
     , Str "guideline"
@@ -131,7 +131,7 @@
     ]
 , Header
     1
-    ( "" , [] , [] )
+    ( "whole-heading-is-italic" , [] , [] )
     [ Emph
         [ Str "Whole"
         , Space
@@ -171,7 +171,7 @@
     ]
 , Header
     2
-    ( "" , [] , [] )
+    ( "partially-formatted-heading-to_escape-not_to_escape" , [] , [] )
     [ Emph [ Str "Partially" , Space , Str "formatted" ]
     , Space
     , Str "heading"
@@ -209,7 +209,9 @@
         ( "https://en.wikipedia.org/wiki/Albert_Einstein" , "" )
     ]
 , Header
-    2 ( "" , [] , [] ) [ Str "Table" , Space , Str "Heading" ]
+    2
+    ( "table-heading" , [] , [] )
+    [ Str "Table" , Space , Str "Heading" ]
 , Table
     ( "" , [] , [] )
     (Caption Nothing [])

@@ -80,6 +80,7 @@ pub(crate) mod macwp;
 pub(crate) mod markdown;
 mod mathml;
 mod mc;
+mod md_extensions;
 mod md_tree;
 pub(crate) mod media;
 pub(crate) mod mediawiki;

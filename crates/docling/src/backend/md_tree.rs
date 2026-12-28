@@ -34,16 +34,19 @@ use std::collections::HashMap;
 
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind};
 use docling_core::{Table, TableCell};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
 use super::html_tree::docling_href;
 use super::markdown::unescape_entities;
+use super::md_extensions::HeadingAnchors;
 
 /// marko's element classes, as docling's walk tells them apart.
 enum El {
     Document(Vec<El>),
     Heading {
         level: u8,
+        /// The author's `{#id}` (#1525).
+        id: Option<String>,
         children: Vec<El>,
     },
     Paragraph(Vec<El>),
@@ -154,8 +157,7 @@ fn parse(text: &str) -> El {
     // formula and an inline one (`markdown.rs`): the text runs come out as
     // marko's.
     let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    let raw: Vec<(Event, std::ops::Range<usize>)> =
-        Parser::new_ext(text, options).into_offset_iter().collect();
+    let raw = super::md_extensions::events(text, options);
     let raw = super::markdown::marko_strikethrough(raw, text);
     let raw = super::markdown::link_bare_urls(
         super::markdown::fold_math_into_text(raw, text, super::markdown::InlineMath::Keep),
@@ -352,8 +354,9 @@ fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
 fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El {
     match tag {
         Tag::Paragraph => El::Paragraph(parse_children(events, i, depth)),
-        Tag::Heading { level, .. } => El::Heading {
+        Tag::Heading { level, id, .. } => El::Heading {
             level: heading_level(level),
+            id: id.map(|id| id.to_string()),
             children: parse_children(events, i, depth),
         },
         Tag::List(start) => El::List {
@@ -572,7 +575,7 @@ fn code_block_text(code: &str) -> &str {
 
 /// A lazily created container, made when its first text run arrives.
 enum Pending {
-    Heading(u8),
+    Heading(u8, Option<String>),
     ListItem { enumerated: bool, marker: String },
 }
 
@@ -591,6 +594,7 @@ struct Walker<'a> {
     list_start: HashMap<usize, u64>,
     list_counter: HashMap<usize, u64>,
     list_last_item: HashMap<usize, usize>,
+    anchors: HeadingAnchors,
 }
 
 /// docling's `_START_MARKER` / `_STOP_MARKER` around a raw HTML block.
@@ -601,10 +605,20 @@ const HTML_STOP: &str = "#_#_DOCLING_DOC_MD_HTML_EXPORT_STOP_#_#";
 pub(super) fn build_tree(text: &str, images: &dyn super::images::ImageResolver) -> ItemTree {
     let root = parse(text);
     let mut w = Walker::new(images, false);
+    reserve_ids(&root, &mut w.anchors);
     w.iterate(&root, None, None, None);
     w.tree.flavor = TreeFlavor::Markdown;
     keep_source_hrefs(&root, &mut w.tree);
     w.tree
+}
+
+/// The identifiers the author gave: none of them is made up for a heading
+/// before it.
+fn reserve_ids(el: &El, anchors: &mut HeadingAnchors) {
+    if let El::Heading { id: Some(id), .. } = el {
+        anchors.reserve(id);
+    }
+    el.children().iter().for_each(|c| reserve_ids(c, anchors));
 }
 
 /// Give every linked item the destination its link was written with, where
@@ -767,6 +781,7 @@ impl<'a> Walker<'a> {
             list_start: HashMap::new(),
             list_counter: HashMap::new(),
             list_last_item: HashMap::new(),
+            anchors: HeadingAnchors::default(),
         }
     }
 
@@ -1109,6 +1124,7 @@ impl<'a> Walker<'a> {
         parent: Option<usize>,
         text: &str,
         level: u8,
+        anchor: Option<String>,
         formatting: Option<Formatting>,
         hyperlink: Option<&str>,
     ) -> usize {
@@ -1124,7 +1140,9 @@ impl<'a> Walker<'a> {
                 Some(level - 1),
             )
         };
-        self.tree.add(parent, None, kind)
+        let id = self.tree.add(parent, None, kind);
+        self.tree.items[id].anchors = anchor.into_iter().collect();
+        id
     }
 
     /// `_flush_creation_stack`: create the pending items, innermost last, with
@@ -1149,10 +1167,10 @@ impl<'a> Walker<'a> {
                         *self.list_counter.entry(p).or_insert(0) += 1;
                     }
                 }
-                Pending::Heading(level) => {
+                Pending::Heading(level, anchor) => {
                     // Not kept as the parent: marko does not nest a section's
                     // content under its heading.
-                    self.create_heading_item(parent, snippet, level, formatting, hyperlink);
+                    self.create_heading_item(parent, snippet, level, anchor, formatting, hyperlink);
                 }
             }
         }
@@ -1176,7 +1194,18 @@ impl<'a> Walker<'a> {
         // The payloads below this size were pushed by enclosing elements.
         let stack_size = self.creation_stack.len();
         match el {
-            El::Heading { level, children } if !children.is_empty() => {
+            El::Heading {
+                level,
+                id,
+                children,
+            } if !children.is_empty() => {
+                // Where the document's internal links lead (#1525): shown on
+                // the Pandoc path, docling's model has no slot for it.
+                let anchor = id.clone().or_else(|| {
+                    let mut text = String::new();
+                    children.iter().for_each(|c| cell_plain_text(c, &mut text));
+                    self.anchors.of(&text)
+                });
                 // Runs joined only by breaks merge into the heading's own
                 // text (docling#5275's `_only_plain_line_breaks`).
                 if is_inline_group(children) {
@@ -1185,11 +1214,12 @@ impl<'a> Walker<'a> {
                         parent,
                         "",
                         *level,
+                        anchor,
                         formatting,
                         hyperlink.as_deref(),
                     ));
                 } else {
-                    self.creation_stack.push(Pending::Heading(*level));
+                    self.creation_stack.push(Pending::Heading(*level, anchor));
                 }
             }
             El::List {
