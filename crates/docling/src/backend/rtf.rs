@@ -221,7 +221,7 @@ impl<'a> Parser<'a> {
         let Some(b) = self.peek() else { return };
         if !b.is_ascii_alphabetic() {
             self.pos += 1;
-            self.control_symbol(b);
+            self.control_symbol(b, doc);
             return;
         }
         let start = self.pos;
@@ -252,7 +252,7 @@ impl<'a> Parser<'a> {
         self.control_word(&word, param, doc);
     }
 
-    fn control_symbol(&mut self, b: u8) {
+    fn control_symbol(&mut self, b: u8, doc: &mut DoclingDocument) {
         match b {
             b'\'' => {
                 // \'xx — one byte in the document codepage.
@@ -275,13 +275,18 @@ impl<'a> Parser<'a> {
             b'-' => {} // optional hyphen
             b'_' => self.push_char('-'),
             b'\\' | b'{' | b'}' => self.push_char(b as char),
-            b'\r' | b'\n' => {} // \<newline> == \par in old writers; treat as space
+            // A backslash at the end of a line is a `\par` — how macOS
+            // TextEdit ends every paragraph (#1519). Of a CR LF the second
+            // byte is an insignificant line break.
+            b'\r' | b'\n' => self.control_word("par", None, doc),
             _ => {}
         }
     }
 
     fn control_word(&mut self, word: &str, param: Option<i64>, doc: &mut DoclingDocument) {
         match word {
+            // The paragraphs of a skipped destination end no body paragraph.
+            "par" if self.state.skip => {}
             "ansicpg" => {
                 if let Some(cp) = param {
                     self.codepage = cp as u32;
@@ -1629,6 +1634,28 @@ mod tests {
             ),
             ["The quick fox kept"]
         );
+    }
+
+    /// #1519: a backslash at the end of a line ends the paragraph, whatever
+    /// the line break; in a skipped destination it ends none.
+    #[test]
+    fn a_backslash_at_the_end_of_a_line_is_a_paragraph_mark() {
+        assert_eq!(
+            paragraphs("{\\rtf1\\ansi one\\\ntwo\\\r\nthree\\\rfo{\\header a\\\nb\\par}ur\\par}"),
+            ["one", "two", "three", "four"]
+        );
+        let doc = convert(
+            "{\\rtf1\\ansi\\pard\\ls1\\ilvl0{\\listtext\t\\'95\t}a\\\n{\\listtext\t\\'95\t}b\\\n}",
+        );
+        let items: Vec<&str> = doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::ListItem { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, ["a", "b"]);
     }
 
     #[test]

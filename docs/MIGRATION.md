@@ -1523,6 +1523,7 @@ converted once more as that format with a warning.
 - the rest is dominated by LibreOffice round-trip artifacts (style bold/italic materialized into runs, equations linearized to text, checkbox form fields), not parser losses
 - #387 adds the 31st, `legacy_sample`, mirrored from upstream with **docling's own groundtruth**, so it is diffed against that real reference instead: **exact**, tables rendered without width padding to match the stored corpus (`--compact-tables`)
 - #1511: `\*` marks an ignorable destination only as the first token of its group; StarWriter writes one in the middle of a group (`{\i0\*\cs7 text}`), whose text is kept
+- #1519: a backslash at the end of a line is a `\par`, as RTF 1.9.1 says — every paragraph of macOS TextEdit; the paragraph marks inside a skipped destination (a header) no longer split the body paragraph around it
 - #578: equations — `{\mmath{\*\moMath …}}`, OMML transliterated into control words (`\msSup`, `\mr`, `{\mchr \u8721?}`, …) — are rebuilt as OMML and converted by the DOCX backend's `omml.rs`, so an RTF equation reads as the same equation saved as `.docx` (`Synthetic equation:  $E=mc^{2}$`, docling's inline spacing; a paragraph of equations alone is a `$$…$$` `formula`)
 - the `{\mmathPict …}` picture Word writes after each one for readers without math is dropped, where it used to surface as an `<!-- image -->` ahead of the paragraph and the formula itself was lost
 - An `\mmath` group holding only a picture (LibreOffice's save of a formula it could not express) still yields that picture
