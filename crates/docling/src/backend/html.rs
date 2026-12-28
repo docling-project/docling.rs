@@ -172,6 +172,7 @@ pub(crate) fn convert_html_opts(
     infer_furniture: bool,
     add_title: bool,
 ) -> DoclingDocument {
+    let html = &*super::xhtml::if_declared(html);
     let mut doc = DoclingDocument::new(name);
     // A page nested past the depth cap is read as flat text and has no tree
     // — its DOM is never walked; the notice says so (#912).
@@ -332,6 +333,7 @@ fn append_fragment_with(
     infer_furniture: bool,
     add_title: bool,
 ) -> Option<docling_core::Notice> {
+    let html = &*super::xhtml::if_declared(html);
     // html5ever's tree builder walks its stack of open elements per tag, so
     // a page nested tens of thousands of elements deep parses in quadratic
     // time — 100 000 nested `<div>`s (1 MB) took 37 s before a single node

@@ -276,7 +276,9 @@ fn atom_text(node: XmlNode, source: &str) -> Option<Body> {
             let (Some(a), Some(b)) = (first, last) else {
                 return None;
             };
-            source.get(a..b).map(|s| Body::Html(s.to_string()))
+            // As written, so still in XML's syntax (#1508).
+            let xhtml = source.get(a..b)?;
+            Some(Body::Html(super::xhtml::to_html(xhtml).into_owned()))
         }
         t if t.ends_with("+xml") || t == "application/xml" || t == "text/html" => {
             Some(Body::Html(node.text().unwrap_or_default().to_string()))
@@ -461,7 +463,7 @@ mod tests {
   <summary>a &lt;summary&gt; as text</summary>
   <content type="html">&lt;p&gt;html &lt;em&gt;body&lt;/em&gt;&lt;/p&gt;</content></entry>
 <entry><title>Markup</title>
-  <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>inline <strong>xhtml</strong></p><p>second</p></div></content></entry>
+  <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>inline <strong>xhtml</strong></p><script src="x.js"/><p>second</p></div></content></entry>
 <entry><title>Binary</title><content type="image/png">iVBORw0KGgo=</content></entry>
 </feed>"#,
         );
