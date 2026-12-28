@@ -953,6 +953,7 @@ converted once more as that format with a warning.
 **Backend:** `ppt.rs` (native [MS-PPT] + OfficeArt shape walker)\
 **Status:** **byte-identical to docling's own `.ppt` output** (LibreOffice → its PPTX backend) on the sample fixture and the #627 decks
 
+- #1509: a file PowerPoint saved several times holds every version of its slides; the slides are the newest document's, in its order, each in its newest version (the persist directory, [MS-PPT] 2.3.4). The walk over the stream took the first version, stopped at padding between two saves, and paired outline text with slides by position
 - tables reconstructed from shape-group geometry (spans included), bullet lists (StyleTextProp) and numbered lists (PP9 autonumber), titles, z-order
 - #623: **version 4** compound files (4096-byte sectors — PowerPoint writes one when an edited `.ppt` is saved in place) used to fail as `damaged compound file`: the shared CFB reader placed sector 0 right after the 512-byte header, where v4 pads the header to a whole sector
   - it now reads them, also for `.doc`, `.msg`, `.wps` and the StarOffice/Quattro containers (`.xls` goes through calamine, which already did) — `ppt_cfb_v4_edit_save.ppt` fixture
