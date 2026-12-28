@@ -788,9 +788,19 @@ fn decode_image_with_max_side(bytes: &[u8], max_side: u32) -> Result<image::RgbI
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| PdfError::Pdfium(format!("image: {e}")))?;
-    reader.limits(limits);
+    reader.limits(limits.clone());
     let mut decoder = reader
         .into_decoder()
+        .map_err(|e| PdfError::Pdfium(format!("image: {e}")))?;
+    // `ImageReader::into_decoder` skips the `total_bytes` check that
+    // `ImageReader::decode` performs before `DynamicImage::from_decoder`,
+    // and `from_decoder` allocates the full pixel buffer without checking
+    // `Limits::max_alloc` (e.g. a 100-byte 27376×26465 GIF allocates ~2.7 GiB
+    // despite passing the 30000-px per-side cap). Check it before reading
+    // orientation or decoding; leave the decoder's own `set_limits` budget
+    // intact so TIFF does not subtract `total_bytes` twice.
+    limits
+        .reserve(decoder.total_bytes())
         .map_err(|e| PdfError::Pdfium(format!("image: {e}")))?;
     // docling#4247 (2.128, `ImageOps.exif_transpose`): a camera stores the
     // sensor readout plus an orientation tag rather than rotated pixels, so
@@ -5298,6 +5308,35 @@ mod image_limit_tests {
         assert!(
             r.is_err(),
             "decode must fail under the pixel cap, not abort"
+        );
+    }
+
+    /// A tiny valid GIF declaring dimensions within the 30000-px per-side cap
+    /// whose decoded RGBA8 buffer exceeds the 256 MiB `max_alloc` budget must
+    /// be rejected before `DynamicImage::from_decoder` allocates the buffer.
+    /// `ImageReader::into_decoder` skips `ImageReader::decode`'s
+    /// `limits.reserve(decoder.total_bytes())` check, so without the explicit
+    /// guard a 41-byte GIF triggers a >300 MiB (up to 3.6 GiB) allocation.
+    #[test]
+    fn gif_over_alloc_cap_is_rejected_before_decoding() {
+        let mut gif = b"GIF89a".to_vec();
+        // 9000 × 9000 RGBA8 = 324,000,000 bytes (~309 MiB > 256 MiB cap),
+        // while both sides are well under the 30,000-px per-side cap.
+        gif.extend(9_000u16.to_le_bytes());
+        gif.extend(9_000u16.to_le_bytes());
+        // Packed byte: GCT flag = 1, color resolution = 5, 4-entry GCT (12 B).
+        gif.extend([0xc1, 0x00, 0x00]);
+        gif.extend([0u8; 12]);
+        // Valid 1×1 image descriptor + LZW data + trailer so header parsing
+        // succeeds (an unpatched build actually allocates 309 MiB and decodes).
+        gif.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        gif.extend([0x02, 0x02, 0x4c, 0x01, 0x00, 0x3b]);
+        let err = decode_image_with_max_side(&gif, 30_000)
+            .expect_err("309 MiB GIF must fail the 256 MiB alloc cap");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Memory limit exceeded"),
+            "expected memory limit rejection before GIF decoding, got: {msg}"
         );
     }
 }
