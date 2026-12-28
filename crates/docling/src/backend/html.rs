@@ -119,6 +119,14 @@ pub(crate) fn decode_html_bytes(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     WINDOWS_1252.decode_without_bom_handling(bytes).0
 }
 
+/// Whether the bytes of a page say what encoding they are in: a byte-order
+/// mark, or a declared charset that is a known one.
+pub(crate) fn states_encoding(bytes: &[u8]) -> bool {
+    encoding_rs::Encoding::for_bom(bytes).is_some()
+        || declared_encoding(bytes)
+            .is_some_and(|label| encoding_rs::Encoding::for_label(label.as_bytes()).is_some())
+}
+
 /// The encoding an HTML document declares, lowercased — bs4's
 /// `EncodingDetector.find_declared_encoding(is_html=True)`: the XML
 /// declaration's `encoding=` (searched in the first 1024 bytes), else the

@@ -1016,6 +1016,7 @@ converted once more as that format with a warning.
 **Backend:** `email.rs` (mail-parser) + `msg.rs` (native CFB/MAPI → RFC 822 projection, #251 — docling reaches .msg via python-oxmsg)\
 **Status:** **4/4 exact** incl. both .msg fixtures and the opt-in `list_attachments` section
 
+- #1507: a `.msg` with an HTML body alone keeps its text: the projection is then an `.eml` with a single `text/html` part. The HTML is decoded by the charset it states, else by the message's code page. A UTF-16 property is read with its surrogate pairs, so an emoji is no longer two U+FFFD
 - `list_attachments`: docling 2.119's `EmailBackendOptions.list_attachments`, plumbed as lib builder / CLI `--list-attachments` / serve `list_attachments` / py kwarg / Node `listAttachments`
 - `.eml` `Date:` now spells UTC as `+00:00` like Python's `isoformat()` (was `Z`)
 - docling#4505 (before the `bcb3678` sync base, ported in the 2026-11 sync, #1208): a `Cc:` line follows `To:`, its recipients formatted like the others (display names quoted when they hold a special, `"Smith, Carol" <carol@example.com>`); a `.msg` gets it from the projection's `Cc` header (its MAPI Cc recipients). Bcc stays out, as upstream's
