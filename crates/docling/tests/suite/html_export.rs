@@ -410,6 +410,11 @@ fn cross_block_fence_and_html_block_desync_is_neutralized() {
             docling::InputFormat::Html,
             b"<p>```</p><pre><code>&lt;javascript:alert(1)&gt;</code></pre>",
         ),
+        (
+            "csv_comment_in_cell.csv",
+            docling::InputFormat::Csv,
+            b"h1|h2\n<!-- This [a](data:text/html,x)|ok\n<script> [b](javascript:alert(1))|ok\n<div> [c](data:text/html,x)|ok\n``` [d](data:text/html,x)|ok\n",
+        ),
     ];
 
     let check_doc = |name: &str, doc: &docling_core::DoclingDocument| {

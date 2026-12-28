@@ -150,15 +150,15 @@ pub fn html_href(uri: &str) -> String {
 /// changes.
 pub(crate) fn neutralize_unsafe_markdown_links(text: &str) -> std::borrow::Cow<'_, str> {
     let mut state = MarkdownBlockState::new(false);
-    neutralize_with_state(text, true, &mut state)
+    neutralize_with_state(text, true, Some(&mut state))
 }
 
-/// Like [`neutralize_unsafe_markdown_links`], but skips link reference
-/// definition (`[label]: url`) checks for contexts where GFM does not allow
-/// them (e.g., table cells, which may hold format codes like `[h]:mm:ss`).
+/// Like [`neutralize_unsafe_markdown_links`], but tailored for GFM table cells:
+/// skips link reference definition (`[label]: url`) checks (cells may hold
+/// format codes like `[h]:mm:ss`) and skips block-level state tracking (fenced
+/// code blocks and HTML blocks Types 1–7 cannot open inside a `| cell |`).
 pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borrow::Cow<'_, str> {
-    let mut state = MarkdownBlockState::new(false);
-    neutralize_with_state(text, false, &mut state)
+    neutralize_with_state(text, false, None)
 }
 
 /// Like [`neutralize_unsafe_markdown_links`], but allows 4+-column indented
@@ -166,7 +166,7 @@ pub(crate) fn neutralize_unsafe_markdown_links_in_cell(text: &str) -> std::borro
 /// `render_list_run` emits for code blocks folded inside list items).
 pub(crate) fn neutralize_unsafe_markdown_links_in_list(text: &str) -> std::borrow::Cow<'_, str> {
     let mut state = MarkdownBlockState::new(true);
-    neutralize_with_state(text, true, &mut state)
+    neutralize_with_state(text, true, Some(&mut state))
 }
 
 #[cfg(test)]
@@ -217,17 +217,19 @@ fn next_line(bytes: &[u8], pos: usize) -> (usize, usize) {
 fn neutralize_with_state<'a>(
     text: &'a str,
     check_ref_defs: bool,
-    state: &mut MarkdownBlockState,
+    mut state: Option<&mut MarkdownBlockState>,
 ) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
 
     let has_candidate = (text.contains(':') || text.contains('&'))
         && (text.contains("](") || text.contains('<') || (check_ref_defs && text.contains("]:")));
     if !has_candidate {
-        if state.is_open() || text.contains(['`', '~', '<']) {
-            state.advance(text);
-        } else {
-            state.prev_was_prose = last_line_is_prose(text.as_bytes());
+        if let Some(st) = state {
+            if st.is_open() || text.contains(['`', '~', '<']) {
+                st.advance(text);
+            } else {
+                st.prev_was_prose = last_line_is_prose(text.as_bytes());
+            }
         }
         return Cow::Borrowed(text);
     }
@@ -260,13 +262,15 @@ fn neutralize_with_state<'a>(
             let (end, line_next) = next_line(bytes, i);
             line_end = end;
             let line = &bytes[i..line_end];
-            match state.step(line) {
-                LineKind::InBlock | LineKind::Blank => {
-                    stack.clear();
-                    i = line_next;
-                    continue;
+            if let Some(st) = state.as_deref_mut() {
+                match st.step(line) {
+                    LineKind::InBlock | LineKind::Blank => {
+                        stack.clear();
+                        i = line_next;
+                        continue;
+                    }
+                    LineKind::Prose => {}
                 }
-                LineKind::Prose => {}
             }
 
             backtick_runs.clear();
@@ -286,9 +290,10 @@ fn neutralize_with_state<'a>(
             }
 
             at_line_start = false;
-            let prefix_len = ref_def_prefix_len(line);
-            i += prefix_len;
-            line_allows_ref_def = true;
+            if check_ref_defs {
+                i += ref_def_prefix_len(line);
+                line_allows_ref_def = true;
+            }
             if i >= line_end {
                 i = line_next;
                 at_line_start = true;
@@ -554,7 +559,7 @@ impl MarkdownBlockState {
     /// this state machine so subsequent chunks see the same fence/HTML-block
     /// state as buffered serialization.
     pub(crate) fn neutralize<'a>(&mut self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        neutralize_with_state(text, true, self)
+        neutralize_with_state(text, true, Some(self))
     }
 
     /// Like [`Self::neutralize`], overriding `allow_indented_fences` for this
@@ -566,7 +571,7 @@ impl MarkdownBlockState {
     ) -> std::borrow::Cow<'a, str> {
         let prev_allow = self.allow_indented_fences;
         self.allow_indented_fences = allow_indented_fences;
-        let out = neutralize_with_state(text, true, self);
+        let out = neutralize_with_state(text, true, Some(self));
         self.allow_indented_fences = prev_allow;
         out
     }
@@ -1611,6 +1616,59 @@ mod tests {
             neutralize_unsafe_markdown_links_in_cell("<javascript:alert(1)>").as_ref(),
             "\\<javascript:alert(1)>"
         );
+        // Block-level HTML and fence openers cannot start inside a table cell,
+        // so unsafe links following them on the same cell must be neutralized.
+        for (input, want) in [
+            (
+                "<!-- unclosed [a](data:text/html,x)",
+                "<!-- unclosed [a]\\(data:text/html,x)",
+            ),
+            (
+                "<!-- ok --> [a](data:text/html,x)",
+                "<!-- ok --> [a]\\(data:text/html,x)",
+            ),
+            (
+                "<script> [a](javascript:alert(1))",
+                "<script> [a]\\(javascript:alert(1))",
+            ),
+            (
+                "<div> [a](data:text/html,x)",
+                "<div> [a]\\(data:text/html,x)",
+            ),
+            (
+                "<!DOCTYPE html> <javascript:alert(1)>",
+                "<!DOCTYPE html> \\<javascript:alert(1)>",
+            ),
+            (
+                "<?xml [a](data:text/html,x)",
+                "<?xml [a]\\(data:text/html,x)",
+            ),
+            (
+                "<![CDATA[ [a](data:text/html,x)",
+                "<![CDATA[ [a]\\(data:text/html,x)",
+            ),
+            ("``` [a](data:text/html,x)", "``` [a]\\(data:text/html,x)"),
+            (
+                "- <!-- unclosed\n  [a](data:text/html,x)",
+                "- <!-- unclosed\n  [a]\\(data:text/html,x)",
+            ),
+            ("```\n[a](data:text/html,x)", "```\n[a]\\(data:text/html,x)"),
+        ] {
+            let got = neutralize_unsafe_markdown_links_in_cell(input);
+            assert_eq!(got.as_ref(), want, "input={input:?}");
+            assert!(
+                matches!(
+                    neutralize_unsafe_markdown_links_in_cell(&got),
+                    Cow::Borrowed(_)
+                ),
+                "not idempotent for {got:?}"
+            );
+        }
+        // Closed inline code spans inside a table cell stay untouched.
+        assert!(matches!(
+            neutralize_unsafe_markdown_links_in_cell("``` [a](data:text/html,x) ```"),
+            Cow::Borrowed("``` [a](data:text/html,x) ```")
+        ));
     }
 
     #[test]
