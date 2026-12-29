@@ -43,6 +43,38 @@ pub(super) fn to_latex(math: XmlNode) -> String {
     conv(math, 0).trim().to_string()
 }
 
+/// The LaTeX of a formula written in MathML (#1583, #1588): the TeX source
+/// an `<annotation encoding="application/x-tex">` carries (what MathJax,
+/// LaTeXML and pandoc write beside the presentation markup — the formula
+/// as its author wrote it), else the presentation markup converted
+/// ([`to_latex`]). `None` when neither holds anything.
+pub(super) fn formula_latex(math: XmlNode) -> Option<String> {
+    let annotated = math
+        .descendants()
+        .filter(|n| n.is_element() && name(*n) == "annotation")
+        .find(|n| {
+            attr(*n, "encoding").is_some_and(|e| {
+                let e = e.trim().to_ascii_lowercase();
+                matches!(
+                    e.as_str(),
+                    "application/x-tex" | "tex" | "latex" | "application/x-latex"
+                )
+            })
+        })
+        .map(|n| {
+            n.descendants()
+                .filter(|t| t.is_text())
+                .filter_map(|t| t.text())
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty());
+    annotated
+        .or_else(|| Some(to_latex(math)))
+        .filter(|t| !t.is_empty())
+}
+
 fn name<'i>(n: XmlNode<'_, 'i>) -> &'i str {
     n.tag_name().name()
 }

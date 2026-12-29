@@ -2276,6 +2276,79 @@ fn same_style(a: &InlineRun, b: &InlineRun) -> bool {
         && a.formula == b.formula
 }
 
+/// The LaTeX of a MathML `<math>` element of a page (#1583): its TeX
+/// annotation, else its presentation markup converted by the OpenDocument
+/// reader's converter (`mathml::formula_latex`). docling reads the tokens'
+/// text, so `(a+b)/2` came out `a+b2` — another formula; Pandoc converts
+/// it. The parsed HTML is written back out as XML (names, attributes, text
+/// — nothing the HTML serializer would leave unbalanced or as an HTML
+/// entity) and read with roxmltree, which the converter walks.
+pub(super) fn mathml_tex(el: ElementRef) -> Option<String> {
+    fn escape(out: &mut String, text: &str, attr: bool) {
+        for c in text.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' if attr => out.push_str("&quot;"),
+                // XML 1.0 refuses most control characters.
+                c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
+                c => out.push(c),
+            }
+        }
+    }
+    fn write(node: ego_tree::NodeRef<scraper::Node>, out: &mut String, root: bool) {
+        match node.value() {
+            scraper::Node::Text(t) => escape(out, t, false),
+            scraper::Node::Element(e) => {
+                let name = e.name();
+                let name = name.rsplit(':').next().unwrap_or(name);
+                let valid = !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    && !name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
+                if valid {
+                    out.push('<');
+                    out.push_str(name);
+                    if root {
+                        out.push_str(r#" xmlns="http://www.w3.org/1998/Math/MathML""#);
+                    }
+                    for (k, v) in e.attrs() {
+                        let ok = !k.is_empty()
+                            && k != "xmlns"
+                            && !k.contains(':')
+                            && k.chars()
+                                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                            && !k.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
+                        if ok {
+                            out.push(' ');
+                            out.push_str(k);
+                            out.push_str("=\"");
+                            escape(out, v, true);
+                            out.push('"');
+                        }
+                    }
+                    out.push('>');
+                }
+                for child in node.children() {
+                    write(child, out, false);
+                }
+                if valid {
+                    out.push_str("</");
+                    out.push_str(name);
+                    out.push('>');
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut xml = String::new();
+    write(*el, &mut xml, true);
+    let doc = roxmltree::Document::parse(&xml).ok()?;
+    super::mathml::formula_latex(doc.root_element())
+}
+
 /// The TeX of a `<span data-math-tex="…">`, trimmed; `None` when the attribute
 /// is missing or blank (docling#5536 — such a span keeps its children's text).
 pub(super) fn math_tex(e: &scraper::node::Element) -> Option<&str> {
@@ -2751,6 +2824,13 @@ fn collect_element(elem: ElementRef, fmt: Fmt, hyperlink: Option<&str>, runs: &m
         // attribute's TeX — its rendered children are not read. An empty
         // attribute is an ordinary span.
         "span" if math_tex(e).is_some() => runs.push_formula(math_tex(e).unwrap_or_default()),
+        // #1583: a MathML formula is one inline formula holding its LaTeX
+        // (`html_tree.rs` does the same); one that converts to nothing
+        // keeps its tokens' text, as before.
+        "math" => match mathml_tex(elem) {
+            Some(tex) => runs.push_formula(&tex),
+            None => collect_runs(elem, fmt, hyperlink, runs),
+        },
         // Transparent container (span, time, abbr, …): recurse.
         _ => collect_runs(elem, fmt, hyperlink, runs),
     }
@@ -3705,6 +3785,20 @@ mod tests {
     fn convert(html: &str) -> DoclingDocument {
         let src = SourceDocument::from_bytes("t", InputFormat::Html, html.as_bytes().to_vec());
         HtmlBackend.convert(&src).unwrap()
+    }
+
+    /// #1583: a MathML formula is one inline formula holding its LaTeX —
+    /// its TeX annotation first, else the converted markup — in the tree
+    /// and in the flat walk alike; an entity, a no-break space or a stray
+    /// prefixed attribute does not stop the conversion, and a formula that
+    /// converts to nothing keeps its text.
+    #[test]
+    fn mathml_is_a_latex_formula() {
+        let html = r#"<body><p>The mean is <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac></math> here.</p><p>Set <math xlink:href="x" data-1="y"><mi>a</mi><mo>&lt;</mo><mi>&nbsp;b</mi></math> and <math><semantics><mi>c</mi><annotation encoding="application/x-tex">\gamma</annotation></semantics></math>.</p><p>Empty <math><mrow></mrow></math> one.</p></body>"#;
+        let want = "The mean is $\\frac{a+b}{2}$ here.\n\nSet $a<b$ and $\\gamma$.\n\nEmpty one.";
+        assert_eq!(convert(html).export_to_markdown().trim_end(), want);
+        let flat = convert_html_flat("t", html, &crate::backend::images::NoFetch, false, false);
+        assert_eq!(flat.export_to_markdown().trim_end(), want);
     }
 
     fn convert_bytes(html: &[u8]) -> DoclingDocument {

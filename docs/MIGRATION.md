@@ -470,7 +470,7 @@ converted once more as that format with a warning.
   - Five places where the *tree* was the one that was wrong, fixed in `html_tree.rs` so the JSON, HTML, Pandoc and DocLang exports gain what the Markdown had (deliberate divergences from upstream's walk where noted):
     - whitespace on both sides of an element without text is one boundary: `before <img> after` is `before after` in the item, not `before  after`;
     - a bare line break between two inline siblings is a word boundary: `<span>Price:</span>⏎<span>5</span>` is `Price: 5` (upstream drops the node and glues the words);
-    - MathML is inline content, one run of its text — every `<mi>`/`<mo>` used to be a paragraph of its own (not upstream's: its walk has no rule for `<math>`);
+    - MathML is inline content, one formula: since #1583 (both walks, so EPUB too) a `<math>` is an inline `formula` holding its LaTeX — the `application/x-tex` annotation when it has one, else the markup through the OpenDocument reader's converter (#1386): `The mean is $\frac{a+b}{2}$ here.`, a `$$…$$` formula item alone in its paragraph. Upstream joins the tokens' text, `a+b2` — another formula (docling#6047 reads the annotation only); a `<math>` that converts to nothing keeps its text. Every `<mi>`/`<mo>` used to be a paragraph of its own;
     - a table whose only row is a spanning `<th>` keeps its cell (docling#3827), and an empty `<tr>` is a row;
     - the caption of a picture-less `<figure>` inside a rich table cell stays in the cell (upstream leaves it in the body, after the table).
   - A list marker docling-core keeps ahead of the text is tested as Python's `str.isalnum` tests it: `（一）` and `①` are kept, where the ASCII test dropped them (the docling-JSON reader too).
@@ -1242,6 +1242,7 @@ converted once more as that format with a warning.
   - docling#4029 `<ext-link xlink:href>` hyperlinks on inline runs (`[text](url)`, runs coalesce only with equal formatting *and* link, blank hrefs ignored, URLs normalized like pydantic's `AnyUrl`)
   - the new `ptag100.xml` fixture (docling#3726) mirrored
   - block `<tex-math>` emitted as a formula item so multi-line `$$…$$` bodies keep plain newlines
+- #1588 (**divergence**): a formula written in MathML alone — no `<tex-math>` in its `<inline-formula>` / `<disp-formula>` — is converted to LaTeX (its TeX annotation first, else the OpenDocument reader's converter, #1386): an inline formula run in running text and in a table cell, a formula item for a `<disp-formula>`. docling skips MathML, leaving a hole in the sentence (docling#5301 would read the tokens' text, `a+b2` for `(a+b)/2`); a MathML alternative of a `<tex-math>` is still skipped
   - a no-break space inside a citation kept verbatim (only ASCII whitespace collapses)
 - `walk_linear` threads docling's `parent` through the item tree:
   - the title item is the root (an empty one when the article has none)
