@@ -186,6 +186,8 @@ struct ChartDeck<'a> {
     group_xfrm: Option<&'a str>,
     hidden: bool,
     relationship_id: Option<&'a str>,
+    /// Attributes on the chart's `p:graphicFrame`.
+    frame_attrs: &'a str,
 }
 
 /// upstream's `_save_chartex_deck`: a text box, an Office 2016 chart at
@@ -200,8 +202,9 @@ fn chartex_deck(chart: &str, opts: ChartDeck) -> Vec<u8> {
         String::new()
     };
     let rid = opts.relationship_id.unwrap_or("rIdC");
+    let frame_attrs = opts.frame_attrs;
     let alt = format!(
-        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="Chart"{hidden}/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic><a:graphicData uri="{CX}"><cx:chart xmlns:cx="{CX}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1"><p:graphicFrame{frame_attrs}><p:nvGraphicFramePr><p:cNvPr id="20" name="Chart"{hidden}/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></p:xfrm><a:graphic><a:graphicData uri="{CX}"><cx:chart xmlns:cx="{CX}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#,
         inch(1.0),
         inch(1.5),
         inch(6.0),
@@ -311,6 +314,27 @@ fn chartex_keeps_its_kind_title_data_and_place() {
         bbox(picture),
         [1.0, 1.5, 7.0, 5.5].map(|i| i * EMU_PER_INCH)
     );
+}
+
+/// A frame declaring a namespace itself, the wrapper's or one of its own: the
+/// slide used to be dropped whole, the declaration being written twice (the
+/// PPTX side of #1577).
+#[test]
+fn chartex_frame_with_its_own_namespaces_keeps_the_slide() {
+    let plain = convert(chartex_deck(&waterfall(), ChartDeck::default()));
+    let doc = convert(chartex_deck(
+        &waterfall(),
+        ChartDeck {
+            frame_attrs: r#" xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" xmlns:q="urn:q""#,
+            ..Default::default()
+        },
+    ));
+    let md = doc.export_to_markdown();
+    assert!(
+        md.contains("Before") && md.contains("Profit bridge"),
+        "{md}"
+    );
+    assert_eq!(json(&doc), json(&plain));
 }
 
 /// `test_fallback_picture_becomes_the_chart_image`.

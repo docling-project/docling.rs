@@ -155,8 +155,12 @@ pub(super) fn resolve_chartex_frames(xml: &str) -> Cow<'_, str> {
             });
         let src = doc.input_text();
         let outside = alt.parent().unwrap_or_else(|| doc.root());
+        // The frame's own declarations stay where they are: written a second
+        // time they make the slide invalid XML, and it is dropped (#1577).
+        let own = own_namespaces(src, frame);
         let mut extra: String = frame
             .namespaces()
+            .filter(|ns| !own.contains(&ns.name()))
             .filter(|ns| outside.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
             .map(|ns| match ns.name() {
                 Some(p) => format!(" xmlns:{p}=\"{}\"", ns.uri()),
@@ -502,5 +506,46 @@ mod tests {
         );
         let out = resolve_alternate_content(&xml);
         assert_eq!(paragraphs(&out), ["kept"], "{out}");
+    }
+
+    /// A slide holding one chartex alternative: `wrapper` and `frame` are the
+    /// namespace declarations on the alternative and on its frame.
+    fn chartex_slide(wrapper: &str, frame: &str) -> String {
+        let cx = crate::backend::pptx_chartex::CHARTEX_NS;
+        format!(
+            r#"<p:sld xmlns:p="{PML_NS}" xmlns:mc="{MC_NS}" xmlns:cx="{cx}"><mc:AlternateContent{wrapper}><mc:Choice Requires="cx"><p:graphicFrame{frame}><cx:chart/></p:graphicFrame></mc:Choice></mc:AlternateContent></p:sld>"#
+        )
+    }
+
+    #[test]
+    fn a_chartex_frame_keeps_its_own_namespaces() {
+        // (on the wrapper, on the frame, what `q` and `y` are on the kept frame)
+        for (wrapper, frame, q, y) in [
+            ("", r#" xmlns:q="urn:q""#, Some("urn:q"), None),
+            (
+                r#" xmlns:q="urn:q""#,
+                r#" xmlns:q="urn:q""#,
+                Some("urn:q"),
+                None,
+            ),
+            (
+                r#" xmlns:q="urn:q" xmlns:y="urn:y""#,
+                r#" xmlns:q="urn:own""#,
+                Some("urn:own"),
+                Some("urn:y"),
+            ),
+            (r#" xmlns:q="urn:q""#, "", Some("urn:q"), None),
+        ] {
+            let xml = chartex_slide(wrapper, frame);
+            let out = resolve_chartex_frames(&xml);
+            let doc = Document::parse(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+            let kept = doc
+                .descendants()
+                .find(|n| n.has_tag_name("graphicFrame"))
+                .unwrap();
+            assert_eq!(kept.lookup_namespace_uri(Some("q")), q, "{out}");
+            assert_eq!(kept.lookup_namespace_uri(Some("y")), y, "{out}");
+            assert!(!out.contains("AlternateContent"), "{out}");
+        }
     }
 }
