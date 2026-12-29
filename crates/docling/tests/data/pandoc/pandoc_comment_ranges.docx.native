@@ -2,7 +2,7 @@
     [ Span
         ( ""
         , [ "comment-start" ]
-        , [ ( "comment-id" , "0" )
+        , [ ( "id" , "0" )
           , ( "author" , "Reviewer (R)" )
           , ( "date" , "2020-01-01T00:00:00.000+00:00" )
           ]
@@ -13,14 +13,13 @@
     , Strong [ Str "beta" ]
     , Space
     , Str "gamma."
-    , Span
-        ( "" , [ "comment-end" ] , [ ( "comment-id" , "0" ) ] ) []
+    , Span ( "" , [ "comment-end" ] , [ ( "id" , "0" ) ] ) []
     ]
 , Para
     [ Span
         ( ""
         , [ "comment-start" ]
-        , [ ( "comment-id" , "1" )
+        , [ ( "id" , "1" )
           , ( "author" , "Reviewer (R)" )
           , ( "date" , "2020-01-01T00:00:00.000+00:00" )
           ]
@@ -36,14 +35,13 @@
     , Str "for"
     , Space
     , Str "more."
-    , Span
-        ( "" , [ "comment-end" ] , [ ( "comment-id" , "1" ) ] ) []
+    , Span ( "" , [ "comment-end" ] , [ ( "id" , "1" ) ] ) []
     ]
 , Para
     [ Span
         ( ""
         , [ "comment-start" ]
-        , [ ( "comment-id" , "2" )
+        , [ ( "id" , "2" )
           , ( "author" , "Reviewer (R)" )
           , ( "date" , "2020-01-01T00:00:00.000+00:00" )
           ]
@@ -54,14 +52,13 @@
     , Math InlineMath "E=m"
     , Space
     , Str "here."
-    , Span
-        ( "" , [ "comment-end" ] , [ ( "comment-id" , "2" ) ] ) []
+    , Span ( "" , [ "comment-end" ] , [ ( "id" , "2" ) ] ) []
     ]
 , Para
     [ Span
         ( ""
         , [ "comment-start" ]
-        , [ ( "comment-id" , "3" )
+        , [ ( "id" , "3" )
           , ( "author" , "Reviewer (R)" )
           , ( "date" , "2020-01-01T00:00:00.000+00:00" )
           ]
@@ -87,8 +84,7 @@
     , Str "not"
     , Space
     , Str "before."
-    , Span
-        ( "" , [ "comment-end" ] , [ ( "comment-id" , "3" ) ] ) []
+    , Span ( "" , [ "comment-end" ] , [ ( "id" , "3" ) ] ) []
     ]
 , Table
     ( "" , [] , [] )
@@ -135,7 +131,7 @@
                     [ Span
                         ( ""
                         , [ "comment-start" ]
-                        , [ ( "comment-id" , "4" )
+                        , [ ( "id" , "4" )
                           , ( "author" , "Reviewer (R)" )
                           , ( "date" , "2020-01-01T00:00:00.000+00:00" )
                           ]
@@ -145,10 +141,7 @@
                     , Space
                     , Str "s"
                     , Span
-                        ( ""
-                        , [ "comment-end" ]
-                        , [ ( "comment-id" , "4" ) ]
-                        )
+                        ( "" , [ "comment-end" ] , [ ( "id" , "4" ) ] )
                         []
                     ]
                 ]

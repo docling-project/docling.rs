@@ -241,7 +241,11 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
         let mut zip = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
         let names: Vec<String> = zip.file_names().flatten().map(|n| n.into_owned()).collect();
         let mut parts = names.clone();
-        for part in ["word/footnotes.xml", "word/document.xml"] {
+        for part in [
+            "word/footnotes.xml",
+            "word/document.xml",
+            "word/comments.xml",
+        ] {
             if let Ok(mut f) = zip.by_name(part) {
                 let mut xml = String::new();
                 std::io::Read::read_to_string(&mut f, &mut xml).unwrap();
@@ -270,6 +274,21 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
         assert!(
             footnotes.contains(mark),
             "{mark} missing from footnotes.xml"
+        );
+    }
+    // #1516: every comment once, under a `w:id` of its own.
+    let comments = convert("docx", "pandoc_comment_ranges.docx").export_to_pandoc_json();
+    let parts = rebuild("comments", &comments);
+    let comments = parts
+        .iter()
+        .find(|p| p.contains("<w:comments"))
+        .expect("comments.xml");
+    assert_eq!(comments.matches("<w:comment ").count(), 5, "{comments}");
+    for id in 0..5 {
+        assert_eq!(
+            comments.matches(&format!("w:id=\"{id}\"")).count(),
+            1,
+            "{comments}"
         );
     }
     let _ = fs::remove_dir_all(&dir);
