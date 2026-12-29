@@ -106,6 +106,7 @@ mod table_edits;
 mod tesseract;
 #[cfg(feature = "pdf")]
 mod textline_orientation;
+mod typst_lists;
 mod utf8_mutation;
 mod vector_text_ocr;
 mod vlm;
