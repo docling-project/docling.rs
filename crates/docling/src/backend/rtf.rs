@@ -534,7 +534,16 @@ impl<'a> Parser<'a> {
     /// After `\uN`, skip the next `uc` fallback characters (each `\'xx`
     /// counts as one).
     fn skip_unicode_fallback(&mut self) {
-        for _ in 0..self.state.uc {
+        let mut left = self.state.uc;
+        while left > 0 {
+            // A raw line break is no character of the fallback (#1543):
+            // Word wraps its lines anywhere, `\u12293` and its `\'81\'58`
+            // included.
+            if matches!(self.peek(), Some(b'\r' | b'\n')) {
+                self.pos += 1;
+                continue;
+            }
+            left -= 1;
             match self.peek() {
                 Some(b'\\') if self.bytes.get(self.pos + 1) == Some(&b'\'') => {
                     self.pos += 4; // \'xx
@@ -1361,8 +1370,15 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
                 if let Some(ch) = unicode_char(v, &mut high_surrogate) {
                     text.push(ch);
                 }
-                // Skip the `\uc` fallback characters (`\'xx` counts as one).
-                for _ in 0..frames.last().map_or(1, |f| f.uc) {
+                // Skip the `\uc` fallback characters (`\'xx` counts as one,
+                // a raw line break as none, #1543).
+                let mut left = frames.last().map_or(1, |f| f.uc);
+                while left > 0 {
+                    if matches!(raw.get(i), Some(b'\r' | b'\n')) {
+                        i += 1;
+                        continue;
+                    }
+                    left -= 1;
                     match raw.get(i) {
                         Some(b'\\') if raw.get(i + 1) == Some(&b'\'') => i += 4,
                         Some(b'{' | b'}' | b'\\') | None => break,
@@ -1983,6 +1999,30 @@ mod tests {
                 text: "[docling.rs](http://x) rules".into()
             }]
         );
+    }
+
+    /// #1543: a raw line break between `\uN` and its `\uc` fallback is
+    /// no fallback character — Word wraps lines anywhere — in text and in
+    /// an equation's runs.
+    #[test]
+    fn line_break_is_no_unicode_fallback_character() {
+        let doc = convert(
+            "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Arial;}}\n\\pard\\f0 \\uc2 Before \\u12293\n\\'81\\'58 after\\par\n\\uc1 One\\u8212\r\n- two\\par}",
+        );
+        assert_eq!(
+            doc.nodes(),
+            vec![
+                Node::Paragraph {
+                    text: "Before \u{3005} after".into()
+                },
+                Node::Paragraph {
+                    text: "One\u{2014} two".into()
+                },
+            ]
+        );
+        let omml = rtf_math_to_omml(b"{\\mr \\uc2\\u12293\n\\'81\\'58x}", 1252);
+        assert!(omml.contains("\u{3005}x"), "{omml}");
+        assert!(!omml.contains('X'), "{omml}");
     }
 
     #[test]
