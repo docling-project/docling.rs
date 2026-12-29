@@ -1400,6 +1400,7 @@ impl<'a> Redactor<'a> {
                 TreeKind::FieldRegion { items } => self.redact_fields(items),
                 TreeKind::KeyValueGraph { cells, .. } => self.redact_graph(cells),
             }
+            self.redact_opt(&mut item.image_source);
             if let Some(track) = item.source.as_mut() {
                 self.redact_opt(&mut track.voice);
             }

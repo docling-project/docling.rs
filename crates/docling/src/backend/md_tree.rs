@@ -32,18 +32,21 @@
 
 use std::collections::HashMap;
 
-use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind};
+use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind, TreeNote};
 use docling_core::{Table, TableCell};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
 use super::html_tree::docling_href;
 use super::markdown::unescape_entities;
+use super::md_extensions::HeadingAnchors;
 
 /// marko's element classes, as docling's walk tells them apart.
 enum El {
     Document(Vec<El>),
     Heading {
         level: u8,
+        /// The author's `{#id}` (#1525).
+        id: Option<String>,
         children: Vec<El>,
     },
     Paragraph(Vec<El>),
@@ -69,6 +72,11 @@ enum El {
     /// Raw HTML blocks and the Markdown between them that are one HTML
     /// table or list ([`join_html_blocks`]).
     HtmlSpan(Vec<El>),
+    /// A footnote's definition (#1523), its blocks opening with the marker.
+    Footnote {
+        label: String,
+        children: Vec<El>,
+    },
     /// `RawText` or `Literal` (an escaped character is a node of its own).
     Text(String),
     /// `InlineHTML`: walked as nothing, but for a `<br>`, a hard break.
@@ -115,6 +123,7 @@ impl El {
             | El::Strong(c)
             | El::Strike(c) => c,
             El::Heading { children, .. }
+            | El::Footnote { children, .. }
             | El::Link { children, .. }
             | El::Image { children, .. } => children,
             El::List { items, .. } => items,
@@ -154,13 +163,13 @@ fn parse(text: &str) -> El {
     // formula and an inline one (`markdown.rs`): the text runs come out as
     // marko's.
     let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    let raw: Vec<(Event, std::ops::Range<usize>)> =
-        Parser::new_ext(text, options).into_offset_iter().collect();
+    let raw = super::md_extensions::events(text, options);
     let raw = super::markdown::marko_strikethrough(raw, text);
     let raw = super::markdown::link_bare_urls(
         super::markdown::fold_math_into_text(raw, text, super::markdown::InlineMath::Keep),
         text,
     );
+    let raw = super::md_extensions::footnote_markers(raw, text);
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());
     let mut k = 0;
     while k < raw.len() {
@@ -352,8 +361,9 @@ fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
 fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El {
     match tag {
         Tag::Paragraph => El::Paragraph(parse_children(events, i, depth)),
-        Tag::Heading { level, .. } => El::Heading {
+        Tag::Heading { level, id, .. } => El::Heading {
             level: heading_level(level),
+            id: id.map(|id| id.to_string()),
             children: parse_children(events, i, depth),
         },
         Tag::List(start) => El::List {
@@ -383,6 +393,10 @@ fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El 
             El::ListItem(join_html_blocks(wrapped))
         }
         Tag::BlockQuote(_) => El::Other(join_html_blocks(parse_children(events, i, depth))),
+        Tag::FootnoteDefinition(label) => El::Footnote {
+            label: label.to_string(),
+            children: join_html_blocks(parse_children(events, i, depth)),
+        },
         Tag::CodeBlock(kind) => {
             let lang = match kind {
                 CodeBlockKind::Fenced(info) => {
@@ -522,6 +536,8 @@ fn cell_plain_text(el: &El, out: &mut String) {
     match el {
         El::Text(t) => out.push_str(&unescape_entities(t)),
         El::InlineHtml(t) if super::markdown::is_html_break(t) => out.push('\n'),
+        // No cell holds one; a heading or a footnote does.
+        El::LineBreak { soft } => out.push(if *soft { ' ' } else { '\n' }),
         El::CodeSpan(t) => out.push_str(t),
         El::Formula(t) => {
             out.push_str("$$");
@@ -538,6 +554,63 @@ fn cell_plain_text(el: &El, out: &mut String) {
             .iter()
             .for_each(|c| cell_plain_text(c, out)),
     }
+}
+
+/// A footnote's plain text, what a Pandoc `Note` holds: a blank line between
+/// its blocks, a link's address after its text where it has one of its own
+/// (docling#5951).
+fn note_text(blocks: &[El]) -> String {
+    fn inline(el: &El, out: &mut String) {
+        match el {
+            El::Link { dest, children } => {
+                let mut text = String::new();
+                children.iter().for_each(|c| inline(c, &mut text));
+                out.push_str(&text);
+                if !text.is_empty() && !dest.trim_start_matches("mailto:").contains(&text) {
+                    out.push_str(&format!(" ({dest})"));
+                }
+            }
+            El::Emphasis(c) | El::Strong(c) | El::Strike(c) => {
+                c.iter().for_each(|c| inline(c, out))
+            }
+            other => cell_plain_text(other, out),
+        }
+    }
+    let mut texts: Vec<String> = Vec::new();
+    for block in blocks {
+        let text = match block {
+            El::Paragraph(c) | El::Heading { children: c, .. } => {
+                let mut text = String::new();
+                c.iter().for_each(|c| inline(c, &mut text));
+                text
+            }
+            El::CodeBlock { text, .. } => code_block_text(text).to_string(),
+            El::Table(rows) => (rows.iter())
+                .map(|row| {
+                    let cells = row.iter().map(|cell| {
+                        let mut text = String::new();
+                        cell.iter().for_each(|c| inline(c, &mut text));
+                        text
+                    });
+                    cells.collect::<Vec<_>>().join(" | ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            El::HtmlBlock(_) => String::new(),
+            other => note_text(other.children()),
+        };
+        if !text.trim().is_empty() {
+            texts.push(text.trim().to_string());
+        }
+    }
+    texts.join("\n\n")
+}
+
+/// A footnote defined: its label, its text, and the items made of it.
+struct Note {
+    label: String,
+    text: String,
+    items: std::ops::Range<usize>,
 }
 
 /// `_cell_has_rich_content`: the cell holds emphasis, a code span, a link,
@@ -572,7 +645,7 @@ fn code_block_text(code: &str) -> &str {
 
 /// A lazily created container, made when its first text run arrives.
 enum Pending {
-    Heading(u8),
+    Heading(u8, Option<String>),
     ListItem { enumerated: bool, marker: String },
 }
 
@@ -591,6 +664,8 @@ struct Walker<'a> {
     list_start: HashMap<usize, u64>,
     list_counter: HashMap<usize, u64>,
     list_last_item: HashMap<usize, usize>,
+    anchors: HeadingAnchors,
+    notes: Vec<Note>,
 }
 
 /// docling's `_START_MARKER` / `_STOP_MARKER` around a raw HTML block.
@@ -601,10 +676,21 @@ const HTML_STOP: &str = "#_#_DOCLING_DOC_MD_HTML_EXPORT_STOP_#_#";
 pub(super) fn build_tree(text: &str, images: &dyn super::images::ImageResolver) -> ItemTree {
     let root = parse(text);
     let mut w = Walker::new(images, false);
+    reserve_ids(&root, &mut w.anchors);
     w.iterate(&root, None, None, None);
+    w.place_notes();
     w.tree.flavor = TreeFlavor::Markdown;
     keep_source_hrefs(&root, &mut w.tree);
     w.tree
+}
+
+/// The identifiers the author gave: none of them is made up for a heading
+/// before it.
+fn reserve_ids(el: &El, anchors: &mut HeadingAnchors) {
+    if let El::Heading { id: Some(id), .. } = el {
+        anchors.reserve(id);
+    }
+    el.children().iter().for_each(|c| reserve_ids(c, anchors));
 }
 
 /// Give every linked item the destination its link was written with, where
@@ -767,6 +853,89 @@ impl<'a> Walker<'a> {
             list_start: HashMap::new(),
             list_counter: HashMap::new(),
             list_last_item: HashMap::new(),
+            anchors: HeadingAnchors::default(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// A footnote's blocks as items like any other, its paragraphs `footnote`
+    /// items (docling#5951, which has one plain item per note).
+    fn footnote(&mut self, label: &str, blocks: &[El], parent: Option<usize>) {
+        let start = self.tree.items.len();
+        for block in blocks {
+            self.iterate(block, parent, None, None);
+        }
+        let end = self.tree.items.len();
+        for id in start..end {
+            let owner = self.tree.items[id].parent;
+            let run = owner != parent
+                && owner.is_some_and(|g| {
+                    self.tree.items[g].parent == parent
+                        && matches!(&self.tree.items[g].kind,
+                            TreeKind::Group { label, .. } if label == "inline")
+                });
+            if owner != parent && !run {
+                continue;
+            }
+            if let TreeKind::Text { label, .. } = &mut self.tree.items[id].kind {
+                if label == "text" {
+                    *label = "footnote".into();
+                }
+            }
+        }
+        let text = note_text(blocks);
+        let marker = format!("[^{label}]:");
+        self.notes.push(Note {
+            label: label.to_lowercase(),
+            text: (text.strip_prefix(&marker).unwrap_or(&text))
+                .trim_start()
+                .to_string(),
+            items: start..end,
+        });
+    }
+
+    /// Hang each footnote on the text items that refer to it, for the Pandoc
+    /// AST's `Note` (as `docx_tree.rs` does, #538). One referred to only
+    /// where no item holds the text — a plain table cell — stays a block.
+    fn place_notes(&mut self) {
+        let notes = std::mem::take(&mut self.notes);
+        if notes.is_empty() {
+            return;
+        }
+        let reference = cached_regex!(r"\[\^([^\]\s]+)\]");
+        let mut called = vec![false; notes.len()];
+        for id in 0..self.tree.items.len() {
+            if notes.iter().any(|n| n.items.contains(&id)) {
+                continue;
+            }
+            let item = &mut self.tree.items[id];
+            let TreeKind::Text { label, text, .. } = &item.kind else {
+                continue;
+            };
+            if item.deleted || matches!(label.as_str(), "formula" | "caption") {
+                continue;
+            }
+            for found in reference.captures_iter(text) {
+                let (Some(whole), Some(name)) = (found.get(0), found.get(1)) else {
+                    continue;
+                };
+                let name = name.as_str().to_lowercase();
+                let Some(n) = notes.iter().position(|n| n.label == name) else {
+                    continue;
+                };
+                called[n] = true;
+                let before = text.get(..whole.start()).unwrap_or_default();
+                item.notes.push(TreeNote {
+                    offset: before.chars().count(),
+                    text: notes[n].text.clone(),
+                    marker: whole.as_str().chars().count(),
+                });
+            }
+        }
+        for (note, _) in notes.iter().zip(&called).filter(|(_, called)| **called) {
+            for id in note.items.clone() {
+                self.tree.items[id].note_body = true;
+            }
         }
     }
 
@@ -917,6 +1086,33 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The picture of an image, under `parent`: its pixels when the image
+    /// policy reads `dest`, else the address, which used to be lost (#1524).
+    fn picture(&mut self, parent: Option<usize>, dest: &str) -> usize {
+        let image = self.images.resolve(dest);
+        let unread = image.is_none();
+        let pic = self.tree.add(
+            parent,
+            None,
+            TreeKind::Picture {
+                captions: Vec::new(),
+                image,
+                extra_classes: Vec::new(),
+                classification: None,
+                description: None,
+                confidence: None,
+                chart: None,
+                dpi: None,
+            },
+        );
+        // A `data:` URI is no address but the image, and not a readable one.
+        let inline = (dest.get(..5)).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+        if unread && !dest.is_empty() && !inline {
+            self.tree.items[pic].image_source = Some(dest.to_string());
+        }
+        pic
+    }
+
     /// An image's `"title"` as a caption item under its picture, listed in
     /// the picture's `captions` (docling#5272); nothing for an empty title.
     fn caption_picture(
@@ -993,14 +1189,13 @@ impl<'a> Walker<'a> {
                 return;
             }
             El::CodeSpan(code) => {
-                let text = code.trim();
-                if !text.is_empty() {
+                if !code.trim().is_empty() {
                     self.cell_break_run(parent, items);
                     self.tree.add(
                         Some(parent),
                         None,
                         TreeKind::Code {
-                            text: text.to_string(),
+                            text: code.clone(),
                             orig: None,
                             language: None,
                             formatting,
@@ -1023,20 +1218,7 @@ impl<'a> Walker<'a> {
                 self.pending_hard_breaks = 0;
                 // The picture, then its title caption under it (docling#5272,
                 // #1184), as in a paragraph.
-                let pic = self.tree.add(
-                    Some(parent),
-                    None,
-                    TreeKind::Picture {
-                        captions: Vec::new(),
-                        image: self.images.resolve(dest),
-                        extra_classes: Vec::new(),
-                        classification: None,
-                        description: None,
-                        confidence: None,
-                        chart: None,
-                        dpi: None,
-                    },
-                );
+                let pic = self.picture(Some(parent), dest);
                 self.caption_picture(pic, title, None, None);
                 *items += 1;
                 return;
@@ -1110,6 +1292,7 @@ impl<'a> Walker<'a> {
         parent: Option<usize>,
         text: &str,
         level: u8,
+        anchor: Option<String>,
         formatting: Option<Formatting>,
         hyperlink: Option<&str>,
     ) -> usize {
@@ -1125,7 +1308,9 @@ impl<'a> Walker<'a> {
                 Some(level - 1),
             )
         };
-        self.tree.add(parent, None, kind)
+        let id = self.tree.add(parent, None, kind);
+        self.tree.items[id].anchors = anchor.into_iter().collect();
+        id
     }
 
     /// `_flush_creation_stack`: create the pending items, innermost last, with
@@ -1150,10 +1335,10 @@ impl<'a> Walker<'a> {
                         *self.list_counter.entry(p).or_insert(0) += 1;
                     }
                 }
-                Pending::Heading(level) => {
+                Pending::Heading(level, anchor) => {
                     // Not kept as the parent: marko does not nest a section's
                     // content under its heading.
-                    self.create_heading_item(parent, snippet, level, formatting, hyperlink);
+                    self.create_heading_item(parent, snippet, level, anchor, formatting, hyperlink);
                 }
             }
         }
@@ -1177,7 +1362,22 @@ impl<'a> Walker<'a> {
         // The payloads below this size were pushed by enclosing elements.
         let stack_size = self.creation_stack.len();
         match el {
-            El::Heading { level, children } if !children.is_empty() => {
+            El::Footnote { label, children } => {
+                self.footnote(label, children, parent);
+                return;
+            }
+            El::Heading {
+                level,
+                id,
+                children,
+            } if !children.is_empty() => {
+                // Where the document's internal links lead (#1525): shown on
+                // the Pandoc path, docling's model has no slot for it.
+                let anchor = id.clone().or_else(|| {
+                    let mut text = String::new();
+                    children.iter().for_each(|c| cell_plain_text(c, &mut text));
+                    self.anchors.of(&text)
+                });
                 // Runs joined only by breaks merge into the heading's own
                 // text (docling#5275's `_only_plain_line_breaks`).
                 if is_inline_group(children) {
@@ -1186,11 +1386,12 @@ impl<'a> Walker<'a> {
                         parent,
                         "",
                         *level,
+                        anchor,
                         formatting,
                         hyperlink.as_deref(),
                     ));
                 } else {
-                    self.creation_stack.push(Pending::Heading(*level));
+                    self.creation_stack.push(Pending::Heading(*level, anchor));
                 }
             }
             El::List {
@@ -1276,20 +1477,7 @@ impl<'a> Walker<'a> {
                 // afterwards. The payload is what the image policy resolves
                 // the destination to (#646) — nothing by default, as upstream
                 // fetches none.
-                let pic = self.tree.add(
-                    parent,
-                    None,
-                    TreeKind::Picture {
-                        captions: Vec::new(),
-                        image: self.images.resolve(dest),
-                        extra_classes: Vec::new(),
-                        classification: None,
-                        description: None,
-                        confidence: None,
-                        chart: None,
-                        dpi: None,
-                    },
-                );
+                let pic = self.picture(parent, dest);
                 self.caption_picture(pic, title, formatting, hyperlink.as_deref());
             }
             El::Emphasis(_) => {
@@ -1428,7 +1616,16 @@ impl<'a> Walker<'a> {
                 );
             }
             El::CodeSpan(code) => {
-                let snippet = code.trim().to_string();
+                // The code as CommonMark reads it: pulldown has taken the
+                // one space a span may be padded with on both sides, and
+                // any other is the code's (`` `get `method ``, #1526) —
+                // the words around it are glued without it. docling strips
+                // both ends.
+                let snippet = if code.trim().is_empty() {
+                    String::new()
+                } else {
+                    code.clone()
+                };
                 if !self.creation_stack.is_empty() && !snippet.is_empty() {
                     // The span is the container's own text; no separate code item.
                     self.flush_creation_stack(&snippet, parent, formatting, hyperlink.as_deref());

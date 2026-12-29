@@ -19,7 +19,7 @@
 use crate::backend::images::{FsImageResolver, ImagePolicy, ImageResolver, NoFetch};
 use docling_core::tree::TreeFlavor;
 use docling_core::{DoclingDocument, DocumentMetadata, Node, Table};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
@@ -893,6 +893,58 @@ fn normalize_table_edge_pipes(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out.join("\n"))
 }
 
+/// GFM lets spaces *or tabs* stand around a delimiter row's dashes;
+/// pulldown-cmark (0.13) takes a tab for "no table", and the rows came out as
+/// one paragraph (#1514). A tab in a delimiter row under a header with as
+/// many cells becomes a space — in a quote or a list item too, outside code.
+/// Input without one borrows unchanged.
+fn untab_delimiter_rows(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\t') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let quote = [' ', '\t', '>'];
+    let cells = |line: &str| line.trim().trim_matches('|').split('|').count();
+    // The header's row without the quote and list markers it stands behind;
+    // none when it is indented as code.
+    let header = |line: &'_ str| -> Option<usize> {
+        let columns: usize = (line.bytes())
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .map(|b| if b == b'\t' { 4 } else { 1 })
+            .sum();
+        let marker = cached_regex!(r"^(?:[-*+]|[0-9]{1,9}[.)])[ \t]+");
+        let row = line.trim_start_matches(quote);
+        let row = marker.replace(row, "");
+        (columns < 4 && row.contains('|')).then(|| cells(&row))
+    };
+    let mut out: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut above: Option<usize> = None;
+    let mut changed = false;
+    for line in text.split('\n') {
+        let body = line.trim_start_matches(quote);
+        let mark = ["```", "~~~"].into_iter().find(|m| body.starts_with(m));
+        let fenced = fence.is_some() || mark.is_some();
+        match (fence, mark) {
+            (None, Some(_)) => fence = mark,
+            (Some(open), Some(m)) if open == m => fence = None,
+            _ => {}
+        }
+        if !fenced && body.contains('\t') && is_delimiter_row(body) && above == Some(cells(body)) {
+            let prefix = line.strip_suffix(body).unwrap_or_default();
+            out.push(format!("{prefix}{}", body.replace('\t', " ")).into());
+            changed = true;
+        } else {
+            out.push(line.into());
+        }
+        above = if fenced { None } else { header(line) };
+    }
+    if changed {
+        out.join("\n").into()
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// TeX's own math delimiters (#1274): `\(…\)` is rewritten to `$…$` and a
 /// `\[…\]` display — `\[` opening a line, `\]` closing one — to `$$…$$`, so
 /// pulldown's `ENABLE_MATH` reads them exactly as the dollar spellings (a
@@ -1481,7 +1533,8 @@ impl MarkdownBackend {
         // docling#4596 (#1022): a leading YAML frontmatter block is metadata,
         // not content — dropped before either walk parses the text.
         let text = strip_frontmatter(&text);
-        let normalized = normalize_table_edge_pipes(text);
+        let untabbed = untab_delimiter_rows(text);
+        let normalized = normalize_table_edge_pipes(untabbed.as_ref());
         let math = normalize_tex_math(normalized.as_ref());
         let text = math.as_ref();
         let mut opts = Options::empty();
@@ -1543,10 +1596,10 @@ fn flat_events(text: &str, opts: Options) -> Vec<Event<'_>> {
     // into one run too (docling#4991, #1022: `snake\_case here` is one
     // text, not `snake` / `_` / `case here`), as it always did for a
     // table cell's plain text (docling#4313: `a\|b` is the cell `a|b`).
-    let raw: Vec<(Event, std::ops::Range<usize>)> =
-        Parser::new_ext(text, opts).into_offset_iter().collect();
+    let raw = super::md_extensions::events(text, opts);
     let raw = marko_strikethrough(raw, text);
     let raw = link_bare_urls(fold_math_into_text(raw, text, InlineMath::Mark), text);
+    let raw = super::md_extensions::footnote_markers(raw, text);
     let mut events: Vec<Event> = Vec::with_capacity(raw.len());
     let mut k = 0;
     while k < raw.len() {
@@ -2118,10 +2171,10 @@ impl MarkdownBackend {
                 }
                 Event::Code(t) => {
                     // Code is literal: an entity in it stays as written.
-                    // docling's backend strips a code span's text
-                    // (`str(element.children).strip()`), as the item tree
-                    // does — `` `  x  ` `` is the code `x`.
-                    runs.push(docling_core::code_span(t.trim()));
+                    // Its edge spaces (#1526) go outside the backticks, as
+                    // the item tree's lowering writes them.
+                    let code = if t.trim().is_empty() { "" } else { t.as_ref() };
+                    runs.push(docling_core::inline::hoist(code, docling_core::code_span));
                     *i += 1;
                 }
                 Event::Start(Tag::Emphasis) => {
@@ -2572,6 +2625,8 @@ mod tests {
     }
 
     const PROBES: &[&str] = &[
+        "A[^1] and **b[^n]**.\n\n[^1]: One.\n[^n]: A *longer* [note](u.md) and `code`.\n\n    More:\n\n    - x\n\nEnd.",
+        "Call`get `method and` set`now and `  y  `.",
         "# Title\n\nA paragraph with *emphasis*, **strong**, ***both*** and ~~strike~~.\n",
         "Setext\n======\n\nSub\n---\n\ntext\n",
         "## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\ntext\n",
@@ -2933,6 +2988,124 @@ mod tests {
             .map(|g| g["label"].as_str().unwrap().to_string())
             .collect();
         (texts, groups)
+    }
+
+    /// #1524: an image whose file is not read keeps its address — in the
+    /// JSON's `meta`, which reads back, and as the target in HTML and Pandoc.
+    #[test]
+    fn an_unread_image_keeps_its_address() {
+        let md = "Text with ![a small logo](logo.png \"Logo\") inside.\n\n\
+                  ![A diagram](img/my%20diagram.png)\n\n\
+                  | a |\n|---|\n| ![x](https://e.org/x.png?a=1&b=2) |\n\n\
+                  ![](data:image/png;base64,AAAA)\n\n![]()\n";
+        let doc = convert(md);
+        let json = doc.export_to_json_value();
+        let sources = |json: &serde_json::Value| -> Vec<Option<String>> {
+            (json["pictures"].as_array().unwrap().iter())
+                .map(|p| p["meta"]["docling_rs__image_source"].as_str())
+                .map(|s| s.map(str::to_string))
+                .collect()
+        };
+        let want = [
+            Some("logo.png"),
+            Some("img/my%20diagram.png"),
+            Some("https://e.org/x.png?a=1&b=2"),
+            None,
+            None,
+        ]
+        .map(|s| s.map(str::to_string));
+        assert_eq!(sources(&json), want);
+        assert!(json["pictures"][0]["image"].is_null());
+
+        let html = doc.export_to_html();
+        assert!(
+            html.contains("</figcaption><img src=\"logo.png\">"),
+            "{html}"
+        );
+        assert!(html.contains("<img src=\"img/my%20diagram.png\">"));
+        assert!(html.contains("<img src=\"https://e.org/x.png?a=1&amp;b=2\">"));
+        assert!(!html.contains("docling-meta\"><summary"));
+        let pandoc = doc.export_to_pandoc_json();
+        assert!(pandoc.contains(r#"["logo.png",""]"#), "{pandoc}");
+        assert!(pandoc.contains(r#"["img/my%20diagram.png",""]"#));
+
+        // The Markdown placeholder is docling's.
+        let markdown = doc.export_to_markdown();
+        assert!(!markdown.contains("diagram.png"), "{markdown}");
+
+        // Read back from the JSON, and written the same.
+        let src = SourceDocument::from_bytes(
+            "t",
+            InputFormat::JsonDocling,
+            doc.export_to_json().into_bytes(),
+        );
+        let back = crate::DocumentConverter::new().convert(src).unwrap();
+        assert_eq!(sources(&back.document.export_to_json_value()), want);
+    }
+
+    /// #1526: a code span keeps the space at its edge — CommonMark takes one
+    /// only when both ends have it — or the words around it touch.
+    #[test]
+    fn a_code_span_keeps_its_edge_space() {
+        let md = "Call`get `method and` set`now, `` `x` `` and `  y  `.\n\n\
+                  | a |\n|---|\n| Call`get `it |\n";
+        let doc = convert(md);
+        let json = doc.export_to_json_value();
+        let codes: Vec<&str> = (json["texts"].as_array().unwrap().iter())
+            .filter(|t| t["label"] == "code")
+            .map(|t| t["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(codes, ["get ", " set", "`x`", " y ", "get "]);
+        for out in [
+            doc.export_to_markdown(),
+            convert_strict(md).export_to_markdown(),
+        ] {
+            assert!(
+                out.contains("Call`get` method and `set`now, `` `x` `` and"),
+                "{out}"
+            );
+        }
+        let text = doc.export_to_text();
+        assert!(text.contains("Callget method and setnow"), "{text}");
+    }
+
+    /// #1514: a tab in the delimiter row — GFM's own whitespace — leaves the
+    /// table a table; in code the tab stays.
+    #[test]
+    fn a_tab_in_the_delimiter_row_keeps_the_table() {
+        let rows = vec![
+            vec!["a".to_string(), "b".into()],
+            vec!["1".into(), "2".into()],
+        ];
+        for md in [
+            "| a | b |\n|---\t|---\t|\n| 1 | 2 |\n",
+            "| a | b |\r\n|\t:---\t|\t---:|\t\r\n| 1 | 2 |\r\n",
+            "a | b\n---\t|\t---\n1 | 2\n",
+            "> | a | b |\n> |---\t|---\t|\n> | 1 | 2 |\n",
+            "- | a | b |\n  |---\t|---\t|\n  | 1 | 2 |\n",
+            "```\nx\n```\n\n| a | b |\n|---\t|---\t|\n| 1 | 2 |\n",
+        ] {
+            for doc in [convert(md), convert_strict(md)] {
+                let table = doc.nodes().iter().find_map(|n| match n {
+                    Node::Table(t) => Some(t.rows.clone()),
+                    _ => None,
+                });
+                if !md.starts_with('-') {
+                    assert_eq!(table.as_ref(), Some(&rows), "{md:?}");
+                }
+            }
+            let json = convert(md).export_to_json_value();
+            assert_eq!(json["tables"][0]["data"]["num_rows"], 2, "{md:?}");
+        }
+        for md in [
+            "```\n| a | b |\n|---\t|---\t|\n```\n",
+            "    | a | b |\n    |---\t|---\t|\n",
+        ] {
+            let code = convert(md).export_to_markdown();
+            assert!(code.contains("|---\t|---\t|"), "{code:?}");
+        }
+        // Not under a header of as many cells: no table, no change.
+        assert_eq!(untab_delimiter_rows("a\n\n|---\t|\n"), "a\n\n|---\t|\n");
     }
 
     /// #1022, docling#4991 (`test_backslash_escape_stays_in_its_text_run`):

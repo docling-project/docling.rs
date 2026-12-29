@@ -17,7 +17,9 @@
 //! path it had. The item vocabulary is the one the writer has; it grows
 //! here when it grows there.
 
-use crate::tree::{Formatting, ItemTree, ListMeta, TreeItem, TreeKind, TreeProv, TreeTrack};
+use crate::tree::{
+    Formatting, ItemTree, ListMeta, TreeItem, TreeKind, TreeProv, TreeTrack, IMAGE_SOURCE_META,
+};
 use crate::{ContentLayer, PictureDescription, PictureImage, Script, Table, TableCell};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -391,6 +393,7 @@ impl Reader<'_> {
             number: None,
             revision: None,
             code_meta: None,
+            image_source: None,
             block: None,
             href_source: None,
             classes: Vec::new(),
@@ -641,7 +644,13 @@ impl Reader<'_> {
                 .ok_or_else(|| format!("{what}: `meta` is not an object"))?;
             unknown(
                 meta,
-                &["description", "classification", "tabular_chart", "code"],
+                &[
+                    "description",
+                    "classification",
+                    "tabular_chart",
+                    "code",
+                    IMAGE_SOURCE_META,
+                ],
                 &format!("{what} meta"),
             )?;
             if let Some(d) = meta.get("description") {
@@ -725,6 +734,12 @@ impl Reader<'_> {
                     return Err(format!("{what}: a chart's data"));
                 }
                 chart = Some(table);
+            }
+            if let Some(source) = meta.get(IMAGE_SOURCE_META) {
+                let source = source
+                    .as_str()
+                    .ok_or_else(|| format!("{what}: `meta.{IMAGE_SOURCE_META}`"))?;
+                item.image_source = Some(source.to_string());
             }
             if let Some(code) = meta.get("code") {
                 let code = code.as_object().filter(|c| c.len() == 2);

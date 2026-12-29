@@ -430,6 +430,9 @@
       },
       "children": [],
       "content_layer": "body",
+      "meta": {
+        "docling_rs__image_source": "https://upload.wikimedia.org/wikipedia/commons/9/99/ClaudeShannon_MFO3807.jpg"
+      },
       "label": "picture",
       "prov": [],
       "captions": [],

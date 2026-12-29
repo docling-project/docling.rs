@@ -101,6 +101,20 @@ fn drop_alt_text(doc: &mut Value) {
     }
 }
 
+/// …and the address of an image it did not read (#1524), which docling
+/// drops: a field of ours in the picture's `meta`.
+fn drop_image_source(doc: &mut Value) {
+    for pic in doc["pictures"].as_array_mut().into_iter().flatten() {
+        let Some(meta) = pic.get_mut("meta").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        meta.remove("docling_rs__image_source");
+        if meta.is_empty() {
+            pic.as_object_mut().unwrap().remove("meta");
+        }
+    }
+}
+
 fn convert(name: &str) -> docling_core::DoclingDocument {
     let path = dir().join(name);
     DocumentConverter::new()
@@ -217,6 +231,7 @@ fn documents_follow_docling() {
         normalize(&mut want);
         normalize(&mut got);
         drop_alt_text(&mut got);
+        drop_image_source(&mut got);
         if got != want && !JSON_KNOWN_DIFFERENCE.contains(&name.as_str()) {
             failures.push(format!("{name} json: item tree differs from docling's"));
         }

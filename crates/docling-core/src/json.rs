@@ -11,6 +11,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::document::{CaptionParent, ContentLayer, DoclingDocument, Node, Table};
+use crate::tree::IMAGE_SOURCE_META;
 
 /// docling-core 2.108's schema (docling-core#940): `TrackItem`, the
 /// top-level `tracks` list (written only when not empty, as docling-core
@@ -289,8 +290,8 @@ pub(crate) fn to_json_typed_tables(
 }
 
 /// [`to_json`] plus the note calls docling's model cannot express: a text
-/// item calling footnotes carries `"_notes": [[offset, text], …]`, a
-/// footnote item that is such a note's body `"_note_body": true` (#538),
+/// item calling footnotes carries `"_notes": [[offset, text, marker], …]`,
+/// an item of such a note's body `"_note_body": true` (#538),
 /// a text item that is a link destination `"_anchors": ["id", …]` (#849),
 /// a heading whose text opens with generated numbering `"_number": "1.2"`
 /// (#850), a run kept as a tracked change `"_revision": {"kind":
@@ -2209,12 +2210,9 @@ impl Builder {
                             item_json["_notes"] = Value::Array(
                                 item.notes
                                     .iter()
-                                    .map(|n| json!([n.offset, n.text]))
+                                    .map(|n| json!([n.offset, n.text, n.marker]))
                                     .collect(),
                             );
-                        }
-                        if item.note_body {
-                            item_json["_note_body"] = json!(true);
                         }
                         if !item.anchors.is_empty() {
                             item_json["_anchors"] = json!(item.anchors);
@@ -2404,6 +2402,14 @@ impl Builder {
                             _ => meta = Some(json!({ "code": code })),
                         }
                     }
+                    // Custom fields follow docling's own.
+                    if let Some(source) = &item.image_source {
+                        if let Some(Value::Object(m)) = meta.as_mut() {
+                            m.insert(IMAGE_SOURCE_META.into(), json!(source));
+                        } else {
+                            meta = Some(object([(IMAGE_SOURCE_META, json!(source))]));
+                        }
+                    }
                     let prov = self.take_prov(0);
                     // A track's frame: its `TrackSource` instant.
                     self.pending_picture_source = item.source.clone();
@@ -2487,6 +2493,11 @@ impl Builder {
                 }
             };
             debug_assert_eq!(self_ref, refs[id], "tree item {id} numbered out of order");
+            if self.note_keys && item.note_body {
+                if let Some(written) = self.item_mut(&self_ref) {
+                    written["_note_body"] = json!(true);
+                }
+            }
             // An item over several boxes (a DocLang thread read back, #1207):
             // one `prov` entry per box.
             if !item.more_prov.is_empty() {

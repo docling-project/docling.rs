@@ -19,7 +19,7 @@
     ]
 , Para [ Str "Heading:" ]
 , Header
-    1 ( "" , [] , [] ) [ Str "my" , Space , Str "heading" ]
+    1 ( "my-heading" , [] , [] ) [ Str "my" , Space , Str "heading" ]
 , Para [ Str "Empty" , Space , Str "heading:" ]
 , Para
     [ Str "Setext"
@@ -32,7 +32,7 @@
     ]
 , Header
     1
-    ( "" , [] , [] )
+    ( "my-setext-heading-level-1" , [] , [] )
     [ Str "my"
     , Space
     , Str "setext"
@@ -54,7 +54,7 @@
     ]
 , Header
     2
-    ( "" , [] , [] )
+    ( "my-setext-heading-level-2" , [] , [] )
     [ Str "my"
     , Space
     , Str "setext"
