@@ -2027,7 +2027,7 @@ impl Walker {
             if !matches!(p_style_id.as_str(), "Title" | "Heading" | "Code") {
                 let is_numbered = Self::has_visible_numbering(&nid, ilvl, ctx);
                 let left_indent = super::docx::list_left_indent(p, &nid, ilvl, ctx);
-                let li = if !equations.is_empty() {
+                let (groups, items) = if !equations.is_empty() {
                     self.add_list_item_with_equations(
                         &nid,
                         ilvl,
@@ -2040,9 +2040,12 @@ impl Walker {
                 } else {
                     self.add_list_item(&nid, ilvl, left_indent, &elements, is_numbered, ctx)
                 };
-                refs.extend(li);
+                refs.extend(groups);
                 self.update_history(numid, ilevel);
-                self.record_paragraph(key, &refs, comment_ids);
+                // Upstream records the returned groups alone, and a comment
+                // goes to items only, so one on a list item is on nothing
+                // there. A deliberate divergence.
+                self.record_paragraph(key, &items, comment_ids);
                 return refs;
             }
         }
@@ -2558,7 +2561,8 @@ impl Walker {
         }
     }
 
-    /// `_add_list_item`.
+    /// `_add_list_item`: the list groups it opened, and the items holding
+    /// the paragraph's text.
     fn add_list_item(
         &mut self,
         numid: &str,
@@ -2567,31 +2571,33 @@ impl Walker {
         elements: &[Part],
         is_numbered: bool,
         ctx: &Ctx,
-    ) -> Vec<usize> {
+    ) -> (Vec<usize>, Vec<usize>) {
         if elements.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let (refs, use_level) = self.manage_list_structure(numid, ilevel, left_indent);
         let marker = self.list_marker(numid, ilevel, is_numbered, ctx);
-        self.add_formatted_list_item(elements, marker, is_numbered, use_level);
-        refs
+        let items = self.add_formatted_list_item(elements, marker, is_numbered, use_level);
+        (refs, items)
     }
 
     /// `_add_formatted_list_item`: one element → the list item carries the
     /// text, formatting and hyperlink; several → an empty list item over an
     /// inline group of text items — on the paragraph's layer, as docling
     /// passes it since docling#4958 (a hidden item is invisible, a header
-    /// part's item furniture).
+    /// part's item furniture). Returns the items with the text: the list item,
+    /// or its runs, as a formatted paragraph's.
     fn add_formatted_list_item(
         &mut self,
         elements: &[Part],
         marker: String,
         enumerated: bool,
         level: i64,
-    ) {
+    ) -> Vec<usize> {
+        let mut items = Vec::new();
         let parent = self.parent_at(level);
         if !self.is_list_group(parent) || elements.is_empty() {
-            return;
+            return items;
         }
         let list = Some(ListMeta { enumerated, marker });
         if elements.len() == 1 {
@@ -2611,6 +2617,7 @@ impl Walker {
                     },
                 );
                 self.tree.items[item].revision = e.revision.clone();
+                items.push(item);
             }
         } else {
             let item = self.add(
@@ -2629,18 +2636,20 @@ impl Walker {
             let inline = self.add(Some(item), self.layer, group_kind("inline", "group"));
             for e in elements {
                 if !e.text.is_empty() {
-                    self.add(
+                    items.push(self.add(
                         Some(inline),
                         self.layer,
                         text_kind("text", &e.text, e.fmt, e.link.clone()),
-                    );
+                    ));
                 }
             }
         }
+        items
     }
 
     /// `_add_list_item_with_equations`: an empty list item over an inline
-    /// group of alternating text and formula items.
+    /// group of alternating text and formula items. Returns as
+    /// [`Self::add_list_item`] does.
     #[allow(clippy::too_many_arguments)]
     fn add_list_item_with_equations(
         &mut self,
@@ -2651,12 +2660,12 @@ impl Walker {
         equations: &[String],
         is_numbered: bool,
         ctx: &Ctx,
-    ) -> Vec<usize> {
+    ) -> (Vec<usize>, Vec<usize>) {
         let (refs, use_level) = self.manage_list_structure(numid, ilevel, left_indent);
         let marker = self.list_marker(numid, ilevel, is_numbered, ctx);
         let parent = self.parent_at(use_level);
         if !self.is_list_group(parent) {
-            return refs;
+            return (refs, Vec::new());
         }
         let item = self.add(
             parent,
@@ -2677,7 +2686,7 @@ impl Walker {
         let inline = self.add(Some(item), self.layer, group_kind("inline", "group"));
         let mut created = Vec::new();
         self.add_inline_equations_to_parent(inline, text, equations, &mut created);
-        refs
+        (refs, created)
     }
 
     // ----- headers / footers ----------------------------------------------------
