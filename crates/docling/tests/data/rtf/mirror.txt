@@ -4,3 +4,4 @@ word_tables.rtf
 omml_frac_superscript.rtf
 omml_multi_equation_paragraph.rtf
 table_with_equations.rtf
+docx_comments.rtf

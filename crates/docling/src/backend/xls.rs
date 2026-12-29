@@ -8,9 +8,9 @@
 //! (`docling` PR #3804); here the format is a first-class input instead.
 //!
 //! Scope: cell data (tables), merged regions, sheet order/visibility and page
-//! breaks, and the text of text boxes and shapes ([`text_boxes`], #1541,
-//! read from the BIFF records themselves). Pictures, charts and comments
-//! are not read (calamine does not expose them).
+//! breaks, the text of text boxes and shapes and the cell comments
+//! ([`text_boxes`], #1541 / #1554, read from the BIFF records themselves).
+//! Pictures and charts are not read (calamine does not expose them).
 
 use std::io::Cursor;
 
@@ -64,6 +64,10 @@ impl DeclarativeBackend for XlsBackend {
         let mut sheet_cells = sheet_cells.into_iter();
 
         let mut doc = DoclingDocument::new(&source.name);
+        // Every sheet's comments (#1554), in workbook order: the order they
+        // become `comment_section` groups at the end, which `Node::Commented`
+        // indices refer to — the XLSX backend's.
+        let mut comments: Vec<(String, String)> = Vec::new();
         let mut prev_item_page = false;
         // The workbook's merge and table fill budgets, in sheet order (#1167).
         let mut merge_budget = super::xlsx::MergeBudget::default();
@@ -75,7 +79,10 @@ impl DeclarativeBackend for XlsBackend {
                 // BIFF has no rich values.
                 images: Default::default(),
             };
-            let text = sheet_text.next().unwrap_or_default();
+            let SheetShapes {
+                boxes: text,
+                comments: mut sheet_comments,
+            } = sheet_text.next().unwrap_or_default();
             if !matches!(typ, calamine::SheetType::WorkSheet) {
                 continue;
             }
@@ -138,10 +145,30 @@ impl DeclarativeBackend for XlsBackend {
                 continue;
             }
             items.sort_by_key(|((_, t, _, _), _)| *t);
+            // Row-major, as docling scans the grid; each comment annotates
+            // the item whose cell box covers its cell (docling's
+            // `_find_cell_item`).
+            sheet_comments.sort_by_key(|c| (c.row, c.col));
+            let mut annotations: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+            for c in sheet_comments {
+                let slot = comments.len();
+                let cell = format!("{}{}", column_name(c.col), c.row + 1);
+                let text = if c.author.is_empty() {
+                    c.text
+                } else {
+                    format!("[author: {}]: {}", c.author, c.text)
+                };
+                comments.push((format!("comment-{name}-{cell}"), text));
+                if let Some(ix) = items.iter().position(|((l, t, r, b), _)| {
+                    (*l..*r).contains(&c.col) && (*t..*b).contains(&c.row)
+                }) {
+                    annotations[ix].push(slot);
+                }
+            }
             let page_w = items.iter().map(|((_, _, r, _), _)| *r).max().unwrap_or(1);
             let page_h = items.iter().map(|((_, _, _, b), _)| *b).max().unwrap_or(1);
             let hidden = !matches!(visible, calamine::SheetVisible::Visible);
-            for ((l, t, r, b), mut node) in items {
+            for (ix, ((l, t, r, b), mut node)) in items.into_iter().enumerate() {
                 if let Node::Table(table) = &mut node {
                     table.location = Some([
                         location_value(l, page_w),
@@ -150,6 +177,14 @@ impl DeclarativeBackend for XlsBackend {
                         location_value(b, page_h),
                     ]);
                 }
+                let node = if annotations[ix].is_empty() {
+                    node
+                } else {
+                    Node::Commented {
+                        comments: std::mem::take(&mut annotations[ix]),
+                        inner: Box::new(node),
+                    }
+                };
                 let node = if hidden {
                     Node::Furniture {
                         layer: docling_core::ContentLayer::Invisible,
@@ -165,6 +200,16 @@ impl DeclarativeBackend for XlsBackend {
             }
             prev_item_page = true;
         }
+        for (name, text) in comments {
+            doc.push(Node::CommentSection {
+                name,
+                text,
+                // As the XLSX backend's: docling-core's `add_comment` links
+                // the note text item itself.
+                refs_note_text: true,
+                grouped: true,
+            });
+        }
         Ok(doc)
     }
 }
@@ -172,6 +217,22 @@ impl DeclarativeBackend for XlsBackend {
 /// A text box's cell box `(left col, top row, right col excl, bottom row
 /// excl)` and its text.
 type TextBox = ((usize, usize, usize, usize), String);
+
+/// A cell comment (#1554): its cell `(row, col)`, author and text.
+#[derive(Debug, PartialEq)]
+struct CellComment {
+    row: usize,
+    col: usize,
+    author: String,
+    text: String,
+}
+
+/// What a sheet's drawing records hold besides its cells.
+#[derive(Debug, Default, PartialEq)]
+struct SheetShapes {
+    boxes: Vec<TextBox>,
+    comments: Vec<CellComment>,
+}
 
 /// The text boxes and shapes with text of each sheet of a BIFF8 workbook
 /// stream (#1541), per `BOUNDSHEET` in file order — calamine's sheet order —
@@ -188,7 +249,12 @@ type TextBox = ((usize, usize, usize, usize), String);
 /// each corner) in the `MSODRAWING` records before it. Anything malformed
 /// ends the sheet's walk with what was read; BIFF5 has no `TXO` of this
 /// form and gives nothing.
-fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
+///
+/// A comment's text is its `TXO` too, kept by the `OBJ`'s id (`ftCmo`'s
+/// `id` at 6); a `NOTE` record ([MS-XLS] 2.4.179: row, column, flags,
+/// `idObj`, then the author as an `XLUnicodeString`) names the cell it is
+/// on (#1554). docling reads them through LibreOffice's XLSX.
+fn text_boxes(stream: &[u8]) -> Vec<SheetShapes> {
     let u16_at = |o: usize| -> Option<u16> {
         Some(u16::from_le_bytes(
             stream.get(o..o.checked_add(2)?)?.try_into().ok()?,
@@ -213,10 +279,13 @@ fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
         .into_iter()
         .map(|start| {
             let mut out = Vec::new();
+            let mut note_text: std::collections::HashMap<u16, String> = Default::default();
+            let mut notes = Vec::new();
             let mut pos = start;
             let mut first = true;
             let mut anchor = (0, 0, 1, 1);
             let mut is_note = false;
+            let mut obj_id = 0u16;
             while let (Some(id), Some(len)) = (u16_at(pos), u16_at(pos + 2)) {
                 let data = pos + 4;
                 let len = len as usize;
@@ -238,6 +307,41 @@ fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
                     // OBJ: its first subrecord is the `ftCmo`, `ot` at 4.
                     0x005D => {
                         is_note = record.get(4..6) == Some(&[0x19, 0x00]);
+                        obj_id = record
+                            .get(6..8)
+                            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                    }
+                    // NOTE: the cell of a comment, its object and author.
+                    0x001C => {
+                        let v = |i: usize| {
+                            record
+                                .get(i..i + 2)
+                                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                        };
+                        let (Some(row), Some(col), Some(id)) = (v(0), v(2), v(6)) else {
+                            continue;
+                        };
+                        let author = v(8)
+                            .and_then(|cch| {
+                                let wide = record.get(10)? & 1 == 1;
+                                let chars = record.get(11..)?;
+                                Some(if wide {
+                                    let units: Vec<u16> = chars
+                                        .chunks_exact(2)
+                                        .take(cch as usize)
+                                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                        .collect();
+                                    String::from_utf16_lossy(&units)
+                                } else {
+                                    chars
+                                        .iter()
+                                        .take(cch as usize)
+                                        .map(|&b| b as char)
+                                        .collect()
+                                })
+                            })
+                            .unwrap_or_default();
+                        notes.push((row as usize, col as usize, id, author));
                     }
                     // TXO: the text follows in CONTINUE records.
                     0x01B6 => {
@@ -270,6 +374,7 @@ fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
                             }
                         }
                         if is_note {
+                            note_text.insert(obj_id, text);
                             continue;
                         }
                         // Excel ends a line with CR or LF; each line a paragraph.
@@ -284,9 +389,44 @@ fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
                 }
                 first = false;
             }
-            out
+            let comments = notes
+                .into_iter()
+                .filter_map(|(row, col, id, author)| {
+                    // Excel ends a line of a comment with LF; the lines
+                    // stay, as an XLSX comment's.
+                    let text = note_text
+                        .get(&id)?
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
+                    let text = text.trim();
+                    (!text.is_empty()).then(|| CellComment {
+                        row,
+                        col,
+                        author: author.trim().to_string(),
+                        text: text.to_string(),
+                    })
+                })
+                .collect();
+            SheetShapes {
+                boxes: out,
+                comments,
+            }
         })
         .collect()
+}
+
+/// A column's letters (`0` → `A`, `26` → `AA`), for a comment's name.
+fn column_name(mut col: usize) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push(b'A' + (col % 26) as u8);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// The cell box of the last `OfficeArtClientAnchorSheet` (record type
@@ -407,9 +547,78 @@ mod tests {
         assert_eq!(globals.len(), start);
         globals.extend(sheet);
         assert_eq!(
-            text_boxes(&globals),
+            text_boxes(&globals)
+                .into_iter()
+                .map(|s| s.boxes)
+                .collect::<Vec<_>>(),
             vec![vec![((3, 1, 7, 8), "Line one".to_string())]]
         );
+    }
+
+    /// #1554: a cell comment is its `OBJ` (type 0x19, id) + `TXO` text,
+    /// placed by the `NOTE` record naming the same id, with its author.
+    #[test]
+    fn cell_comments_read_from_note_records() {
+        let obj = |ot: u8, id: u16| {
+            let mut d = vec![0x15, 0x00, 0x12, 0x00, ot, 0x00];
+            d.extend(id.to_le_bytes());
+            d.resize(26, 0);
+            d
+        };
+        let txo = |count: u16| {
+            let mut d = vec![0u8; 18];
+            d[10..12].copy_from_slice(&count.to_le_bytes());
+            d
+        };
+        let note = |row: u16, col: u16, id: u16, author: &str| {
+            let mut d = Vec::new();
+            for v in [row, col, 0, id, author.len() as u16] {
+                d.extend(v.to_le_bytes());
+            }
+            d.push(0);
+            d.extend(author.as_bytes());
+            d.push(0);
+            d
+        };
+        let mut sheet = biff(0x0809, &[0, 6, 0x10, 0]);
+        sheet.extend(biff(0x005D, &obj(0x19, 7)));
+        sheet.extend(biff(0x01B6, &txo(19)));
+        sheet.extend(biff(0x003C, b"\0Text of the comment"));
+        sheet.extend(biff(0x005D, &obj(0x19, 8)));
+        sheet.extend(biff(0x01B6, &txo(5)));
+        // UTF-16: two units, then three one-byte characters.
+        sheet.extend(biff(0x003C, b"\x01A\0b\0"));
+        sheet.extend(biff(0x003C, b"\0\ncd"));
+        sheet.extend(biff(0x001C, &note(4, 27, 8, "Ann")));
+        sheet.extend(biff(0x001C, &note(0, 0, 7, "")));
+        sheet.extend(biff(0x000A, &[]));
+        let mut globals = biff(0x0809, &[0, 6, 5, 0]);
+        let start = globals.len() + 4 + 10 + 4;
+        let mut bs = (start as u32).to_le_bytes().to_vec();
+        bs.extend([0, 0, 1, 0, b'S']);
+        bs.push(0);
+        globals.extend(biff(0x0085, &bs));
+        globals.extend(biff(0x000A, &[]));
+        globals.extend(sheet);
+        let comment = |row, col, author: &str, text: &str| CellComment {
+            row,
+            col,
+            author: author.into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            text_boxes(&globals),
+            vec![SheetShapes {
+                boxes: Vec::new(),
+                comments: vec![
+                    comment(4, 27, "Ann", "Ab\ncd"),
+                    comment(0, 0, "", "Text of the comment"),
+                ],
+            }]
+        );
+        assert_eq!(column_name(0), "A");
+        assert_eq!(column_name(27), "AB");
+        assert_eq!(column_name(702), "AAA");
     }
 
     /// RUSTSEC-2026-0628 (#1271, calamine < 0.39): a well-formed OLE2
