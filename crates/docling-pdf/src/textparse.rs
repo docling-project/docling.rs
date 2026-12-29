@@ -2520,7 +2520,11 @@ fn page_glyphs_and_inks(
     };
     let mut bitmaps = Vec::new();
     let mut page_shapes = PageShapes::default();
-    if let Some(res) = page_res(doc, page_id) {
+    // A page without resources of its own can still carry annotations, whose
+    // appearances bring theirs.
+    let no_resources = Dictionary::new();
+    let annotated = !annotation_appearances(doc, page_id).is_empty();
+    if let Some(res) = page_res(doc, page_id).or(annotated.then_some(&no_resources)) {
         // pdfium's page matrix: user space translated so the display box's
         // lower-left corner is the origin (see [`PageBox`]).
         let pb = page_box(doc, page_id);
@@ -2545,6 +2549,34 @@ fn page_glyphs_and_inks(
             ShapeGs::INIT,
             &mut shapes,
         );
+        // Annotations are painted over the page content, and their text is
+        // page text (see `annotation_appearances`).
+        for (ap, fit) in annotation_appearances(doc, page_id) {
+            let mut xobjects = lopdf::Dictionary::new();
+            xobjects.set("DoclingAp", Object::Reference(ap));
+            let mut ap_res = lopdf::Dictionary::new();
+            ap_res.set("XObject", Object::Dictionary(xobjects));
+            let invoke = lopdf::content::Content {
+                operations: vec![lopdf::content::Operation::new(
+                    "Do",
+                    vec![Object::Name(b"DoclingAp".to_vec())],
+                )],
+            };
+            caches.form_stack.clear();
+            run_content(
+                doc,
+                &ap_res,
+                &invoke,
+                fit.then(base),
+                TextState::INIT,
+                0,
+                caches,
+                &mut out,
+                &mut inks,
+                ShapeGs::INIT,
+                &mut shapes,
+            );
+        }
         out.retain(|g| on_page(g, pb.w, pb.h));
         drop_overprinted_spaces(&mut out);
         drop_letter_spacing_spaces(&mut out);
@@ -2576,6 +2608,177 @@ fn page_glyphs_and_inks(
         }
     }
     (out, inks, bitmaps, page_shapes)
+}
+
+/// Whether an annotation is page content — docling-parse's
+/// `annot_is_rendered`: it is presented through its normal appearance stream
+/// (ISO 32000-1, 12.5.5) unless it is a `/Popup` (the note window a viewer
+/// opens on demand), a `/Link` (geometry; its appearance is chrome), has no
+/// `/AP`, or is flagged Hidden (bit 2) or NoView (bit 6).
+pub(crate) fn annotation_is_painted(doc: &Document, annot: &lopdf::Dictionary) -> bool {
+    let name = |key: &[u8]| {
+        annot
+            .get(key)
+            .ok()
+            .and_then(|o| deref(doc, o))
+            .and_then(|o| o.as_name().ok())
+    };
+    if matches!(name(b"Subtype"), Some(b"Popup" | b"Link") | None) || !annot.has(b"AP") {
+        return false;
+    }
+    let flags = annot
+        .get(b"F")
+        .ok()
+        .and_then(|o| deref(doc, o))
+        .and_then(|o| o.as_i64().ok())
+        .unwrap_or(0);
+    flags & 2 == 0 && flags & 32 == 0
+}
+
+/// The appearance streams of the page's annotations whose text is page text,
+/// each with the matrix that fits it onto the annotation's `/Rect`.
+///
+/// docling-parse reads them as it reads the content stream (7.28,
+/// `decode_annot_appearance`): "a /FreeText box carrying a footnote is as
+/// much a part of the printed page as the content stream is". Read here
+/// only from the content stream, a note, a stamp or a typewriter comment —
+/// what a reviewer or a scanner's software adds over the page — was dropped.
+///
+/// A `/Widget` is left out: a form field's appearance is its value, which
+/// docling turns into a form item (`extract_form_fields`, not ported — the
+/// `acroform_sample` row of `docs/PDF_CONFORMANCE.md`), and a check box's is
+/// a ZapfDingbats glyph that would read as a stray `4`.
+fn annotation_appearances(doc: &Document, page_id: lopdf::ObjectId) -> Vec<(lopdf::ObjectId, Mat)> {
+    let Ok(page) = doc.get_dictionary(page_id) else {
+        return Vec::new();
+    };
+    let Some(Object::Array(annots)) = page.get(b"Annots").ok().and_then(|o| deref(doc, o)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    // A page of a scanned archive can carry thousands of link annotations;
+    // those are skipped by subtype, and the rest is bounded like forms are.
+    for annot in annots.iter().take(4096) {
+        let Some(Object::Dictionary(ad)) = deref(doc, annot) else {
+            continue;
+        };
+        let subtype = ad
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| deref(doc, o))
+            .and_then(|o| o.as_name().ok());
+        if subtype == Some(b"Widget") || !annotation_is_painted(doc, ad) {
+            continue;
+        }
+        let Some(Object::Array(rect)) = ad.get(b"Rect").ok().and_then(|o| deref(doc, o)) else {
+            continue;
+        };
+        let rect: Vec<f64> = rect.iter().filter_map(num).collect();
+        if rect.len() != 4 || rect.iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        // `/AP /N`: one stream, or one per appearance state picked by `/AS`.
+        let Some(Object::Dictionary(ap)) = ad.get(b"AP").ok().and_then(|o| deref(doc, o)) else {
+            continue;
+        };
+        let normal = match ap.get(b"N").ok() {
+            Some(Object::Reference(id)) => match doc.get_object(*id).ok() {
+                Some(Object::Stream(_)) => Some(*id),
+                Some(Object::Dictionary(states)) => appearance_state(doc, ad, states),
+                _ => None,
+            },
+            Some(Object::Dictionary(states)) => appearance_state(doc, ad, states),
+            _ => None,
+        };
+        let Some(id) = normal else { continue };
+        let Some(Object::Stream(stream)) = doc.get_object(id).ok() else {
+            continue;
+        };
+        // 12.5.5, the appearance algorithm: the form's /BBox through its
+        // /Matrix, scaled and moved onto /Rect. The form's own /Matrix is
+        // applied where the form is run.
+        let (rx0, rx1) = (rect[0].min(rect[2]), rect[0].max(rect[2]));
+        let (ry0, ry1) = (rect[1].min(rect[3]), rect[1].max(rect[3]));
+        let fit = match form_bbox(stream) {
+            Some([x0, y0, x1, y1]) => {
+                let m = match stream.dict.get(b"Matrix").ok() {
+                    Some(Object::Array(a)) if a.len() == 6 => {
+                        let v: Vec<f64> = a.iter().filter_map(num).collect();
+                        if v.len() == 6 {
+                            Mat {
+                                a: v[0],
+                                b: v[1],
+                                c: v[2],
+                                d: v[3],
+                                e: v[4],
+                                f: v[5],
+                            }
+                        } else {
+                            Mat::ID
+                        }
+                    }
+                    _ => Mat::ID,
+                };
+                let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| m.apply(x, y));
+                let tx0 = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+                let tx1 = corners
+                    .iter()
+                    .map(|c| c.0)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let ty0 = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+                let ty1 = corners
+                    .iter()
+                    .map(|c| c.1)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let sx = if tx1 - tx0 > 1e-9 {
+                    (rx1 - rx0) / (tx1 - tx0)
+                } else {
+                    1.0
+                };
+                let sy = if ty1 - ty0 > 1e-9 {
+                    (ry1 - ry0) / (ty1 - ty0)
+                } else {
+                    1.0
+                };
+                Mat {
+                    a: sx,
+                    b: 0.0,
+                    c: 0.0,
+                    d: sy,
+                    e: rx0 - tx0 * sx,
+                    f: ry0 - ty0 * sy,
+                }
+            }
+            None => Mat::ID,
+        };
+        out.push((id, fit));
+    }
+    out
+}
+
+/// The stream of an `/AP /N` state dictionary the annotation's `/AS` names
+/// (its only one when there is no `/AS`).
+fn appearance_state(
+    doc: &Document,
+    annot: &lopdf::Dictionary,
+    states: &lopdf::Dictionary,
+) -> Option<lopdf::ObjectId> {
+    let state = annot
+        .get(b"AS")
+        .ok()
+        .and_then(|o| deref(doc, o))
+        .and_then(|o| o.as_name().ok());
+    let entry = match state {
+        Some(name) => states.get(name).ok(),
+        None if states.len() == 1 => states.iter().next().map(|(_, o)| o),
+        None => None,
+    };
+    match entry {
+        Some(Object::Reference(id)) => {
+            matches!(doc.get_object(*id), Ok(Object::Stream(_))).then_some(*id)
+        }
+        _ => None,
+    }
 }
 
 /// A page's shapes for the reading-order separators (#1092), in the cells'
@@ -7976,6 +8179,142 @@ mod vestigial_layer {
             "Do not distribute",
         ])];
         assert!(!super::text_layer_is_vestigial(&one_pager));
+    }
+}
+
+/// The text of an annotation's appearance is page text, as in docling-parse
+/// 7.28+: a free-text note, a stamp and a highlight are read; a hidden or
+/// no-view annotation, a popup and a link are not; a widget is left to the
+/// form-field work.
+#[cfg(test)]
+mod annotation_text {
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    fn page_text(annots: &[(&str, i64, &str)]) -> Vec<String> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let mut refs = Vec::new();
+        for (i, (subtype, flags, text)) in annots.iter().enumerate() {
+            // A 100 × 10 box drawn into a 300 × 30 rectangle: the fit of
+            // 12.5.5 scales it by three.
+            let ap = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 10.into()],
+                    "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+                },
+                format!("BT /F1 4 Tf 2 3 Td ({text}) Tj ET").into_bytes(),
+            ));
+            let y = 400 - 40 * i as i64;
+            refs.push(Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => *subtype, "F" => *flags,
+                "Rect" => vec![40.into(), y.into(), 340.into(), (y + 30).into()],
+                "AP" => dictionary! { "N" => Object::Reference(ap) },
+            })));
+        }
+        let content = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 14 Tf 40 460 Td (Body text) Tj ET".to_vec(),
+        ));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()],
+            "Contents" => content,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Annots" => refs,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        super::pdf_textlines(&bytes)
+            .into_iter()
+            .flat_map(|(_, _, cells)| cells)
+            .map(|c| c.text)
+            .collect()
+    }
+
+    #[test]
+    fn the_appearance_of_a_painted_annotation_is_page_text() {
+        let lines = page_text(&[
+            ("FreeText", 4, "A footnote in a note"),
+            ("Stamp", 4, "APPROVED"),
+            ("Square", 2, "hidden text"),
+            ("Text", 32, "no-view text"),
+            ("Popup", 4, "popup text"),
+            ("Link", 4, "link chrome"),
+            ("Widget", 4, "field value"),
+            ("Highlight", 0, "highlighted words"),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "Body text",
+                "A footnote in a note",
+                "APPROVED",
+                "highlighted words"
+            ]
+        );
+    }
+
+    /// The appearance is fitted onto the annotation's rectangle: the text
+    /// sits inside it, at three times the size it has in the form.
+    #[test]
+    fn the_appearance_is_fitted_onto_the_rectangle() {
+        let mut doc_cells = Vec::new();
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let ap = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 10.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            },
+            b"BT /F1 4 Tf 2 3 Td (Note) Tj ET".to_vec(),
+        ));
+        let annot = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "FreeText",
+            "Rect" => vec![40.into(), 100.into(), 340.into(), 130.into()],
+            "AP" => dictionary! { "N" => Object::Reference(ap) },
+        });
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()],
+            "Annots" => vec![Object::Reference(annot)],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        for (_, _, cells) in super::pdf_textlines(&bytes) {
+            doc_cells.extend(cells);
+        }
+        assert_eq!(doc_cells.len(), 1, "{doc_cells:?}");
+        let c = &doc_cells[0];
+        assert_eq!(c.text, "Note");
+        // Rect is y 100–130 from the bottom of a 500 pt page: 370–400 from
+        // the top; the text starts 2 × 3 = 6 pt into it.
+        assert!((c.l - 46.0).abs() < 0.5, "{c:?}");
+        assert!(c.t > 370.0 && c.b < 400.0, "{c:?}");
+        assert!(c.b - c.t > 8.0, "scaled by three: {c:?}");
     }
 }
 

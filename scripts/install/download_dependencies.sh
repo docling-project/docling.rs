@@ -442,7 +442,7 @@ if [ "$WITH_DPARSE" = true ]; then
   else
     DPR_ASSET="docling-parse-render-$HOST_OS-$HOST_ARCH.tar.gz"
     # The plugin is republished under the same asset name when it moves to a
-    # new docling-parse (7.22.1 → 7.28.0), so "already present" is not "up
+    # new docling-parse (7.22.1 → 7.28.0 → 7.29.1), so "already present" is not "up
     # to date": the checksum of the tarball it was installed from is kept
     # next to it, and one that no longer matches the release's SHA256SUMS
     # is fetched again — else a warm cache (pdf-conformance.yml keys it on

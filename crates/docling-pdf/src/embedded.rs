@@ -487,8 +487,8 @@ impl Walk<'_> {
         self.run(&content, res, inner, depth);
     }
 
-    /// The Widget annotations the renderer draws over the page: their
-    /// rectangles count as paint.
+    /// The annotations the renderer draws over the page: their rectangles
+    /// count as paint.
     fn widgets(&mut self, page: &Dictionary, base: Mat) {
         let doc = self.doc;
         let Some(Object::Array(annots)) = get(doc, page, b"Annots") else {
@@ -503,7 +503,7 @@ impl Walk<'_> {
         };
         for a in annots {
             let Some(ad) = as_dict(doc, a) else { continue };
-            if get_name(doc, ad, b"Subtype") != Some(b"Widget") || !ad.has(b"AP") {
+            if !crate::textparse::annotation_is_painted(doc, ad) {
                 continue;
             }
             if let Some(r) = get(doc, ad, b"Rect")
