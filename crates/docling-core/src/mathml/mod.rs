@@ -17,9 +17,20 @@
 //! references latex2mathml stores as text (`&#x0003D;`) un-double-escaped.
 //!
 //! Only `convert_to_element` is reproduced (no `xmlns` override, no
-//! `parent`); [`formula_to_mathml`] appends the escaped `<annotation
-//! encoding="TeX">` source and the `<div>` block wrapper docling-core puts
-//! around it.
+//! `parent`); [`formula_to_mathml`] adds the escaped TeX `<annotation>` and
+//! the `<div>` block wrapper docling-core puts around it.
+//!
+//! Deliberate divergences (#1536), each where the literal port rendered
+//! wrong:
+//! - `aligned`, `alignedat`, `alignat(*)`, `flalign(*)`, `gathered`,
+//!   `gather(*)` and `eqnarray(*)`, which the library does not know (their
+//!   `&` came out as visible text), are laid out as `align*` / a one-column
+//!   / an `rcl` `array` ([`row_environment`]);
+//! - an aligned cell states its alignment in CSS too: browsers that follow
+//!   MathML Core (Chromium, WebKit) ignore `columnalign` and centred it;
+//! - a last row ending in an empty cell (`c &`) is kept; the library drops
+//!   the row, its other cells included;
+//! - the annotation sits in `<semantics>`, the one place MathML allows it.
 
 mod symbols;
 
@@ -52,23 +63,45 @@ type Result<T> = std::result::Result<T, Error>;
 /// `latex2mathml`'s element serialised by `tostring` — text and attributes
 /// escaped, with only the numeric character references latex2mathml stores
 /// as literal text (`&#x003B1;`) reverted from their double escaping — and
-/// an `<annotation encoding="TeX">` carrying the HTML-escaped source spliced
-/// in before `</math>`; block formulas come wrapped in `<div>`. `Err` for
-/// whatever `latex2mathml` raises on.
+/// an `<annotation>` carrying the HTML-escaped source; block formulas come
+/// wrapped in `<div>`. `Err` for whatever `latex2mathml` raises on.
+///
+/// docling-core splices the annotation in before `</math>` as
+/// `encoding="TeX"`. MathML allows it only inside `<semantics>`, next to the
+/// one element it annotates, and `application/x-tex` is the encoding readers
+/// look for (#1536).
 pub(crate) fn formula_to_mathml(latex: &str, inline: bool) -> Result<String> {
     let display = if inline { "inline" } else { "block" };
     let mut conv = Converter::new(display);
     let root = conv.convert_to_element(latex)?;
     let mathml = conv.tree.to_string(root);
-    let mathml = mathml.strip_suffix("</math>").unwrap_or(&mathml);
+    // `<math …><mrow>…</mrow></math>`: the row is the annotated element. The
+    // source goes in as it is, not through the character-reference revert.
+    let (open, rest) = mathml.split_once('>').unwrap_or((&mathml, ""));
+    let row = rest.strip_suffix("</math>").unwrap_or(rest);
     let mathml = format!(
-        "{mathml}<annotation encoding=\"TeX\">{}</annotation></math>",
+        "{open}><semantics>{row}<annotation encoding=\"application/x-tex\">{}</annotation></semantics></math>",
         escape_text(latex)
     );
     Ok(if inline {
         mathml
     } else {
         format!("<div>{mathml}</div>")
+    })
+}
+
+/// The row environments `latex2mathml` has no table for, as the command that
+/// lays them out and its column alignment (#1536). `None` for every other
+/// environment. None is numbered: `aligned` and the starred ones never are,
+/// and the others printed no number before either.
+fn row_environment(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "aligned" | "alignedat" | "alignat" | "alignat*" | "flalign" | "flalign*" => {
+            (ALIGNSTAR, "")
+        }
+        "gathered" | "gather" | "gather*" => (r"\array", "c"),
+        "eqnarray" | "eqnarray*" => (r"\array", "rcl"),
+        _ => return None,
     })
 }
 
@@ -1972,6 +2005,28 @@ impl Walker {
             return Err(Error::MissingEnd);
         }
         children.pop();
+        if let Some((command, alignment)) = row_environment(environment) {
+            let token = |i: usize| children.get(i).map(|c| c.token.as_str());
+            // `[t]`: the vertical position; any other `[` is the formula's.
+            if token(0) == Some(OPENING_BRACKET)
+                && matches!(token(1), Some("t" | "b" | "c"))
+                && token(2) == Some(CLOSING_BRACKET)
+            {
+                children.drain(..3);
+            }
+            // `alignat`'s number of column pairs.
+            if matches!(environment, "alignedat" | "alignat" | "alignat*")
+                && children.first().is_some_and(|c| c.token == BRACES)
+            {
+                children.remove(0);
+            }
+            return Ok(Node {
+                alignment: Some(alignment.to_string()),
+                // Rows of a display, not an `array`'s inline-sized cells.
+                attributes: Some(attrs(&[("displaystyle", "true")])),
+                ..Node::with_children(command, children)
+            });
+        }
         let mut alignment = String::new();
         if children.first().is_some_and(|c| c.token == OPENING_BRACKET) {
             let mut it = children.into_iter();
@@ -2501,7 +2556,7 @@ impl Converter {
                 None => {
                     (col_alignment, col_index) =
                         get_column_alignment(alignment, col_alignment, col_index);
-                    let c = self.make_matrix_cell(r, col_alignment);
+                    let c = self.make_matrix_cell(r, col_alignment, is_split);
                     cell = Some(c);
                     c
                 }
@@ -2514,7 +2569,7 @@ impl Converter {
                 hfil_indexes.clear();
                 (col_alignment, col_index) =
                     get_column_alignment(alignment, col_alignment, col_index);
-                let nc = self.make_matrix_cell(r, col_alignment);
+                let nc = self.make_matrix_cell(r, col_alignment, is_split);
                 cell = Some(nc);
                 if is_split && col_index % 2 == 0 {
                     self.tree.sub(nc, "mi", &[]);
@@ -2539,7 +2594,7 @@ impl Converter {
                     get_column_alignment(alignment, col_alignment, col_index);
                 let nr = self.tree.sub(parent, "mtr", &[]);
                 row = Some(nr);
-                cell = Some(self.make_matrix_cell(nr, col_alignment));
+                cell = Some(self.make_matrix_cell(nr, col_alignment, is_split));
             } else if t == NONUMBER || t == NOTAG {
                 skip_number = true;
             } else if t == HLINE {
@@ -2564,7 +2619,9 @@ impl Converter {
             self.tree.set_attr(parent, "rowlines", &row_lines.join(" "));
         }
         if let (Some(r), Some(c)) = (row, cell) {
-            if self.tree.len(c) == 0 {
+            // The row a final `\\\\` opens, and only it: `c &` ends in an
+            // empty cell too.
+            if self.tree.len(c) == 0 && self.tree.len(r) == 1 {
                 self.tree.remove(parent, r);
                 row = None;
             }
@@ -3095,19 +3152,43 @@ impl Converter {
         if hfil.iter().any(|&h| h) && hfil.len() > 1 {
             let (first, last) = (hfil[0], hfil[hfil.len() - 1]);
             if first && !last {
-                self.tree.set_attr(cell, "columnalign", "right");
+                self.set_column_align(cell, "right", false);
             } else if !first && last {
-                self.tree.set_attr(cell, "columnalign", "left");
+                self.set_column_align(cell, "left", false);
             }
         }
     }
 
-    /// `_make_matrix_cell`.
-    fn make_matrix_cell(&mut self, row: El, column_alignment: Option<&str>) -> El {
-        match column_alignment {
-            Some(a) => self.tree.sub(row, "mtd", &[("columnalign", a)]),
-            None => self.tree.sub(row, "mtd", &[]),
+    /// `_make_matrix_cell`. `split`: the cells are `align`'s pairs, a right
+    /// and a left one meeting at the `&`.
+    fn make_matrix_cell(&mut self, row: El, column_alignment: Option<&str>, split: bool) -> El {
+        let first = self.tree.len(row) == 0;
+        let cell = self.tree.sub(row, "mtd", &[]);
+        if let Some(a) = column_alignment {
+            self.set_column_align(cell, a, split);
+            if split && a == "right" && !first {
+                // The gap between two pairs: `columnspacing`'s `2em`.
+                let style = "text-align: right; text-align: -webkit-right; padding-left: 2em; padding-right: 0";
+                self.tree.set_attr(cell, "style", style);
+            }
         }
+        cell
+    }
+
+    /// `columnalign`, and the CSS for it: MathML Core has no `columnalign`
+    /// (nor `columnspacing`), so Chromium and WebKit centre the cell without
+    /// (#1536). A centred cell needs none. Chromium moves a cell's math to the
+    /// right for `-webkit-right` only; plain `right` leaves it at the left.
+    fn set_column_align(&mut self, cell: El, align: &str, split: bool) {
+        self.tree.set_attr(cell, "columnalign", align);
+        let style = match (align, split) {
+            ("right", true) => "text-align: right; text-align: -webkit-right; padding-right: 0",
+            ("left", true) => "text-align: left; padding-left: 0",
+            ("right", false) => "text-align: right; text-align: -webkit-right",
+            ("left", false) => "text-align: left",
+            _ => return,
+        };
+        self.tree.set_attr(cell, "style", style);
     }
 
     /// `_convert_and_append_command`.
@@ -3234,7 +3315,7 @@ mod tests {
     fn simple_expression() {
         assert_eq!(
             conv("x = 1"),
-            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><mrow><mi>x</mi><mo>&#x0003D;</mo><mn>1</mn></mrow><annotation encoding=\"TeX\">x = 1</annotation></math>"
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"inline\"><semantics><mrow><mi>x</mi><mo>&#x0003D;</mo><mn>1</mn></mrow><annotation encoding=\"application/x-tex\">x = 1</annotation></semantics></math>"
         );
     }
 
@@ -3242,7 +3323,7 @@ mod tests {
     fn block_wraps_in_div_and_fraction() {
         assert_eq!(
             formula_to_mathml(r"\frac{a}{b}", false).unwrap(),
-            "<div><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><mrow><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac></mrow><annotation encoding=\"TeX\">\\frac{a}{b}</annotation></math></div>"
+            "<div><math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><semantics><mrow><mfrac><mrow><mi>a</mi></mrow><mrow><mi>b</mi></mrow></mfrac></mrow><annotation encoding=\"application/x-tex\">\\frac{a}{b}</annotation></semantics></math></div>"
         );
     }
 
@@ -3286,6 +3367,67 @@ mod tests {
         ));
     }
 
+    /// #1536: the row environments latex2mathml has no table for.
+    #[test]
+    fn row_environments_are_tables() {
+        let table = |latex: &str| {
+            let m = conv(latex);
+            assert!(
+                !m.contains("<mi>&amp;</mi>") && !m.contains("linebreak"),
+                "{m}"
+            );
+            let start = m.find("<mtable").expect("a table");
+            m[start..m.find("</mtable>").unwrap()].to_string()
+        };
+        let aligned = table(r"\begin{aligned} a &= b \\ c &= d \end{aligned}");
+        assert_eq!(aligned.matches("<mtr>").count(), 2);
+        assert!(
+            aligned.contains(
+                r#"<mtd columnalign="right" style="text-align: right; text-align: -webkit-right; padding-right: 0"><mi>c</mi></mtd><mtd columnalign="left" style="text-align: left; padding-left: 0"><mi /><mo>&#x0003D;</mo><mi>d</mi></mtd>"#
+            ),
+            "{aligned}"
+        );
+        // The same table as `align*`, options and column counts dropped.
+        for same in [
+            r"\begin{align*} a &= b \\ c &= d \end{align*}",
+            r"\begin{aligned}[t] a &= b \\ c &= d \\ \end{aligned}",
+            r"\begin{alignedat}{1} a &= b \\ c &= d \end{alignedat}",
+            r"\begin{alignat*}{1} a &= b \\ c &= d \end{alignat*}",
+            r"\begin{flalign*} a &= b \\ c &= d \end{flalign*}",
+        ] {
+            assert_eq!(table(same), aligned, "{same}");
+        }
+        // Two pairs: a gap before the second.
+        assert!(
+            table(r"\begin{aligned} a &= b & c &= d \end{aligned}").contains(
+                r#"style="text-align: right; text-align: -webkit-right; padding-left: 2em; padding-right: 0"><mi>c</mi>"#
+            )
+        );
+        // A bracket that is the formula's stays.
+        assert!(table(r"\begin{gathered}[a] = b \\ c \end{gathered}").contains("<mi>a</mi>"));
+        let eqn = table(r"\begin{eqnarray} a &=& b \\ c &=& \end{eqnarray}");
+        assert_eq!(eqn.matches("<mtr>").count(), 2, "{eqn}");
+        assert!(eqn.contains("<mi>c</mi>"), "{eqn}");
+        assert!(eqn.starts_with(r#"<mtable displaystyle="true">"#), "{eqn}");
+        // Aligned `array` columns say so in CSS; centred ones need none.
+        let array = table(r"\begin{array}{lc} a & b \end{array}");
+        assert!(
+            array.contains(
+                r#"<mtd columnalign="left" style="text-align: left"><mi>a</mi></mtd><mtd columnalign="center"><mi>b</mi></mtd>"#
+            ),
+            "{array}"
+        );
+    }
+
+    /// #1536: the annotation holds the source as it is, a character
+    /// reference in it included.
+    #[test]
+    fn the_annotation_is_the_source() {
+        assert!(conv(r"\text{&#x41;}").ends_with(
+            r#"<annotation encoding="application/x-tex">\text{&amp;#x41;}</annotation></semantics></math>"#
+        ));
+    }
+
     #[test]
     fn text_and_attribute_escaping() {
         assert!(conv(r#"\text{a "b"}"#).contains("<mtext>a&#x000A0;\"b\"</mtext>"));
@@ -3300,7 +3442,7 @@ mod tests {
         );
         assert!(
             m.contains(
-                "<annotation encoding=\"TeX\">\\text{&lt;svg/onload=alert(1)&gt;}</annotation>"
+                "<annotation encoding=\"application/x-tex\">\\text{&lt;svg/onload=alert(1)&gt;}</annotation>"
             ),
             "{m}"
         );

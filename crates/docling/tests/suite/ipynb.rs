@@ -203,7 +203,10 @@ fn display_formulas_become_formula_items() {
         .document
         .export_to_html_with_images(docling::ImageMode::Placeholder, "artifacts");
     assert!(html.matches("<math").count() >= 2, "{html}");
-    assert!(html.contains("annotation encoding=\"TeX\""), "{html}");
+    assert!(
+        html.contains("annotation encoding=\"application/x-tex\""),
+        "{html}"
+    );
     assert_eq!(code_items(&r.document).len(), 1);
 }
 
