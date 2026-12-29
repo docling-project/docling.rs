@@ -5,79 +5,232 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>docling-serve — HTTP conversion API</title>
 <link rel="icon" href="/logo.svg">
+<meta name="theme-color" content="#f4efe2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1814" media="(prefers-color-scheme: dark)">
+<script>
+  // The colour theme, before the first paint: the stored choice of the
+  // selector in the top bar, else nothing — and the system's scheme decides.
+  try {
+    const t = localStorage.getItem("docling-theme");
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  } catch (e) { /* storage refused: the system's scheme */ }
+</script>
 <style>
-  /* Same shell as the wasm demo page (crates/docling-wasm/www/index.html):
-     docling's deep-blue bar with the logo, a GitHub link on the right, and a
-     centered main column — one look across the project's two web surfaces. */
+  /* Same look as the wasm demo page (crates/docling-wasm/www/index.html) and
+     the docling-rag app (crates/docling-rag/web/src/style.css): paper and
+     ink, four flat colours, square corners, Jost — one look across the
+     project's web surfaces. The font is baked into the binary like the logo
+     (GET /fonts/jost.woff2), so the page calls no other host. */
+  @font-face {
+    font-family: Jost; font-style: normal; font-weight: 100 900; font-display: swap;
+    src: url(/fonts/jost.woff2) format("woff2");
+    unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2C6, U+2DA, U+2DC,
+      U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2022,
+      U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215;
+  }
   :root {
     color-scheme: light dark;
-    --brand: #003778; --accent: #0094ff;
-    --fg: #1a1a1a; --muted: #6a6a6a; --line: #e2e2e2; --bg: #ffffff; --panel: #f6f8fa;
+    --paper: #f4efe2; --card: #fffdf6; --ink: #15120f; --muted: #5d5548;
+    --line: #b9b09a; --edge: #8a8479; --shade: #e6dfcb; --band: #15120f;
+    --accent: #c92d17; --focus: #2b4c9b;
+    --red: #c92d17; --blue: #2b4c9b; --ochre: #f0b323; --green: #1f6b4f;
+    --plum: #6a3a78; --white: #fffdf6; --black: #15120f;
   }
+  /* Dark: the system's scheme unless the selector says Light, or the
+     selector's own Dark. The palette stands twice — a media query and an
+     attribute cannot share one rule. */
   @media (prefers-color-scheme: dark) {
-    :root { --fg: #e6e6e6; --muted: #9a9a9a; --line: #333; --bg: #0d1117; --panel: #161b22; }
+    :root:not([data-theme="light"]) {
+      --paper: #1b1814; --card: #26221c; --ink: #f4efe2; --muted: #b9b09a;
+      --line: #5d5548; --shade: #36302a; --band: #0b0a08;
+      --accent: #ff765c; --focus: #8fb0ff;
+    }
   }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --paper: #1b1814; --card: #26221c; --ink: #f4efe2; --muted: #b9b09a;
+    --line: #5d5548; --shade: #36302a; --band: #0b0a08;
+    --accent: #ff765c; --focus: #8fb0ff;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.55 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-  header {
-    background: var(--brand); color: #fff;
-    display: flex; align-items: center; gap: .8rem;
-    padding: .55rem 1.2rem; box-shadow: 0 2px 6px rgba(0, 0, 0, .25);
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 17px/1.55 Jost, Futura, "Century Gothic", system-ui, sans-serif;
   }
-  header img { width: 38px; height: 38px; }
-  header .name { font-size: 1.15rem; font-weight: 600; }
-  header .tag { font-size: .8rem; opacity: .75; }
-  header nav { margin-left: auto; display: flex; gap: .5rem; }
-  header nav a {
-    color: #fff; text-decoration: none; font-size: .85rem;
-    border: 1px solid rgba(255, 255, 255, .4); border-radius: 6px; padding: .25rem .7rem;
+  .wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.25rem; }
+  h1, h2 { font-weight: 900; text-transform: uppercase; line-height: 1; margin: 0; text-wrap: balance; }
+  h1 { font-size: clamp(2.1rem, 5vw, 3.5rem); line-height: .95; }
+  h2 { font-size: clamp(1.5rem, 3vw, 2.2rem); margin-bottom: 1rem; }
+  a { color: inherit; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  a:hover { color: var(--accent); }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .86em; }
+  code { background: var(--shade); padding: .08em .35em; }
+  /* Code samples sit on the dark plate in both schemes. */
+  pre { background: var(--band); color: #f4efe2; padding: .9rem 1rem; overflow-x: auto; margin: .6rem 0; }
+  pre code { background: none; padding: 0; }
+  button, .btn {
+    display: inline-block; background: var(--red); color: var(--white); border: 0; border-radius: 0;
+    font: inherit; font-weight: 700; padding: .5rem 1.2rem; cursor: pointer; text-decoration: none;
   }
-  header nav a:hover { background: rgba(255, 255, 255, .12); }
-  main { max-width: 62rem; margin: 1.4rem auto; padding: 0 1rem 3rem; }
-  a { color: var(--accent); }
-  h2 { font-size: 1.15rem; margin: 2.2rem 0 .6rem; border-bottom: 1px solid var(--line); padding-bottom: .3rem; }
-  p.sub { color: var(--muted); margin: 0 0 1.5rem; }
-  code, pre { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-  code { background: var(--panel); padding: .1em .35em; border-radius: 4px; }
-  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .9rem 1rem; overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
-  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { color: var(--muted); font-weight: 600; }
-  .form { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.2rem; }
-  .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-bottom: .8rem; }
-  label { font-size: .92rem; }
-  select, input[type=text] { padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+  button:hover:not(:disabled), .btn:hover { background: var(--ink); color: var(--paper); }
+  button:disabled { opacity: .4; cursor: default; }
+  select, input[type="text"], input[type="number"], input[type="password"] {
+    font: inherit; font-size: .95rem; color: var(--ink); background: var(--card);
+    border: 1.5px solid var(--edge); border-radius: 0; padding: .3rem .5rem;
+  }
+  select { max-width: 100%; }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 1.05em; height: 1.05em; }
+  input[type="file"] { font: inherit; font-size: .95rem; }
+  input[type="file"]::file-selector-button {
+    font: inherit; font-weight: 700; color: var(--paper); background: var(--ink);
+    border: 0; padding: .3rem .8rem; margin-right: .7rem; cursor: pointer;
+  }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  /* Top bar: the mark, the name, plain links and one plate. */
+  header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; padding: .7rem 1.25rem; max-width: 68rem; margin: 0 auto; }
+  header.top img { width: 40px; height: 40px; }
+  header.top .name { font-size: 1.35rem; font-weight: 900; line-height: 1.1; }
+  header.top .tag { font-size: .85rem; color: var(--muted); line-height: 1.2; }
+  header.top nav { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.2rem; }
+  header.top nav a:not(.btn) { text-decoration: none; font-weight: 500; }
+  header.top nav a:not(.btn):hover { text-decoration: underline; }
+  /* A phone: the name alone, then the selector and the plate on a row of
+     their own; the plain links are in the footer too. */
+  @media (max-width: 34rem) {
+    header.top .tag, header.top nav a:not(.btn) { display: none; }
+    header.top nav { margin-left: 0; width: 100%; justify-content: space-between; }
+  }
+  /* The theme selector's three plates: the pressed one is inked. */
+  .theme { display: inline-flex; border: 1.5px solid var(--edge); }
+  .theme button, .theme button:hover:not(:disabled) {
+    background: transparent; color: var(--ink); padding: .22rem .55rem;
+    font-size: .74rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  }
+  .theme button:hover:not(:disabled) { background: var(--shade); }
+  .theme button[aria-pressed="true"], .theme button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+  /* The four colours as one rule under the bar. */
+  .stripe { height: 8px; background: linear-gradient(90deg, var(--red) 0 25%, var(--ochre) 25% 50%, var(--blue) 50% 75%, var(--green) 75%); }
+  /* Hero: the claim on the left, a cut-paper composition on the right. */
+  .hero { position: relative; overflow: hidden; }
+  .hero .wrap { padding-top: 2.6rem; padding-bottom: 2.6rem; }
+  .hero h1, .hero .lede { max-width: 38rem; position: relative; z-index: 1; }
+  .hero .lede { font-size: 1.12rem; margin: 1.1rem 0 0; }
+  .hero .art { position: absolute; right: 0; top: 0; height: 100%; width: auto; }
+  @media (max-width: 62rem) { .hero .art { display: none; } }
+  section.band { padding: 2.6rem 0; }
+  section.ochre { background: var(--ochre); color: var(--black); }
+  section.ochre code { background: rgba(21, 18, 15, .13); }
+  section.ochre a { text-decoration-color: var(--black); }
+  section.ochre a:hover { color: var(--black); }
+  section.dark { background: var(--band); color: #f4efe2; }
+  footer.foot { background: var(--band); color: #b9b09a; font-size: .9rem; padding: 1.1rem 0; }
+  footer.foot .wrap { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; align-items: center; }
+  footer.foot a { color: #f4efe2; }
+  footer.foot a:hover { color: var(--ochre); }
+  section.try { padding-top: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  th, td { text-align: left; padding: .45rem .9rem .45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; border-bottom: 2px solid var(--ink); }
+  section.ochre th { border-bottom-color: var(--black); }
+  section.ochre td { border-bottom-color: rgba(21, 18, 15, .35); }
+  section.blue { background: var(--blue); color: var(--white); }
+  section.blue pre { margin: 0; }
+  .form { background: var(--card); border: 1.5px solid var(--edge); border-top: 6px solid var(--red); padding: 1.1rem 1.2rem; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem 1.1rem; align-items: center; margin-bottom: .8rem; }
+  .row label { display: inline-flex; gap: .4rem; align-items: center; max-width: 100%; }
+  label { font-size: .95rem; }
   input[type=text] { flex: 1; min-width: 16rem; }
-  button { padding: .45rem 1.1rem; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  input[type=password] { width: 24rem; min-width: 0; flex: 0 1 auto; }
+  @media (max-width: 34rem) { input[type=text] { min-width: 0; } }
   code a { color: inherit; }
-  button:disabled { opacity: .5; cursor: wait; }
+  button:disabled { cursor: wait; }
   .out { margin-top: 1rem; }
   .out pre { max-height: 24rem; overflow: auto; white-space: pre-wrap; }
   .gallery { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .8rem; }
   .gallery figure { margin: 0; }
-  .gallery img { max-width: 14rem; max-height: 11rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-  .gallery figcaption { font-size: .75rem; color: var(--muted); text-align: center; }
-  .err { color: #d1242f; }
-  .hint { color: var(--muted); font-size: .85rem; }
+  .gallery img { max-width: 14rem; max-height: 11rem; border: 1.5px solid var(--edge); background: #fff; }
+  .gallery figcaption { font-size: .78rem; color: var(--muted); text-align: center; }
+  .err { color: var(--accent); }
+  .hint { color: var(--muted); font-size: .88rem; }
 </style>
 </head>
 <body>
-<header>
+<header class="top">
   <img src="/logo.svg" alt="docling.rs logo">
   <div>
     <div class="name">docling-serve</div>
     <div class="tag">HTTP conversion API</div>
   </div>
   <nav>
+    <div class="theme" role="group" aria-label="Colour theme">
+      <button type="button" data-theme-set="system" aria-pressed="true">System</button>
+      <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+      <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+    </div>
     <a href="/openapi.yaml">OpenAPI</a>
-    <a href="https://github.com/docling-project/docling.rs">GitHub</a>
+    <a class="btn" href="https://github.com/docling-project/docling.rs">GitHub</a>
   </nav>
 </header>
+<script>
+  // The theme selector: System drops the attribute (the media query decides
+  // again), Light and Dark set it; the choice is kept in this browser.
+  (() => {
+    const root = document.documentElement;
+    const buttons = document.querySelectorAll("[data-theme-set]");
+    const tint = { light: "#f4efe2", dark: "#1b1814" };
+    const show = () => {
+      const chosen = root.dataset.theme || "system";
+      buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === chosen)));
+      // The browser's own chrome follows: both theme-color tags say the chosen one.
+      document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+        m.content = tint[chosen] ?? (m.media.includes("dark") ? tint.dark : tint.light);
+      });
+    };
+    buttons.forEach((b) => b.addEventListener("click", () => {
+      const t = b.dataset.themeSet;
+      if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
+      try {
+        if (t === "system") localStorage.removeItem("docling-theme"); else localStorage.setItem("docling-theme", t);
+      } catch (e) { /* not kept: it holds for this visit */ }
+      show();
+    }));
+    show();
+  })();
+</script>
+<div class="stripe"></div>
 <main>
-<p class="sub">Convert documents to Markdown, docling JSON, DocLang archives, LaTeX, HTML, Pandoc AST, or chunk records —
+<section class="hero">
+  <div class="wrap">
+    <h1>Conversion<br>over HTTP.</h1>
+    <p class="sub lede">Convert documents to Markdown, docling JSON, DocLang archives, LaTeX, HTML, Pandoc AST, or chunk records —
 over <a href="https://github.com/docling-project/docling.rs">docling.rs</a>, on this server.
 The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (OpenAPI 3.1).</p>
+  </div>
+<svg class="art" viewBox="0 0 560 380" aria-hidden="true" focusable="false">
+  <polygon points="150,380 330,0 560,0 560,380" fill="var(--ink)"/>
+  <circle cx="384" cy="205" r="128" fill="var(--paper)"/>
+  <g fill="none" stroke="var(--ink)" stroke-width="6">
+    <polygon points="344,146 404,146 430,172 430,266 344,266" stroke-linejoin="miter"/>
+    <polyline points="404,146 404,172 430,172"/>
+    <path d="M360 198h54M360 218h54M360 238h34"/>
+  </g>
+  <rect x="455" y="26" width="86" height="86" fill="var(--ochre)" transform="rotate(7 498 69)"/>
+  <path d="M424 66l126 80M440 52l120 76" stroke="var(--paper)" stroke-width="3"/>
+  <rect x="262" y="26" width="72" height="72" fill="var(--blue)" transform="rotate(-22 298 62)"/>
+  <polygon points="92,58 366,212 76,246" fill="var(--red)"/>
+  <text x="118" y="196" transform="rotate(7 118 196)" font-size="58" font-weight="900" fill="#fffdf6">API</text>
+  <rect x="468" y="270" width="92" height="76" fill="var(--green)" transform="rotate(-6 514 308)"/>
+  <circle cx="500" cy="322" r="30" fill="var(--plum)"/>
+  <path d="M124 300l168 52" stroke="var(--red)" stroke-width="8"/>
+  <path d="M120 320l52 16" stroke="var(--ink)" stroke-width="3"/>
+  <path d="M350 318l-16 34" stroke="var(--ochre)" stroke-width="7"/>
+  <circle cx="520" cy="214" r="9" fill="var(--red)"/>
+</svg>
+</section>
 
+<section class="band try"><div class="wrap">
 <h2>Try it</h2>
 <div class="form">
   <div class="row">
@@ -181,7 +334,9 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
     <div class="gallery" id="gallery"></div>
   </div>
 </div>
+</div></section>
 
+<section class="band ochre"><div class="wrap">
 <h2>API</h2>
 <table>
   <tr><th>Method</th><th>Path</th><th>Description</th></tr>
@@ -214,7 +369,9 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
   <tr><td><code>GET</code></td><td><code><a href="/openapi.yaml">/openapi.yaml</a></code></td>
       <td>OpenAPI 3.1 description of this server — point Swagger UI, Redoc, or a client generator at it.</td></tr>
 </table>
+</div></section>
 
+<section class="band"><div class="wrap">
 <h2>Options</h2>
 <p>As query parameters, multipart text fields, or JSON keys (body wins over query):</p>
 <table>
@@ -256,7 +413,9 @@ The API is described by <a href="/openapi.yaml"><code>/openapi.yaml</code></a> (
   <tr><td><code>vlm_endpoint</code>, <code>vlm_model</code>, <code>vlm_api_key</code>, <code>vlm_prompt</code>, <code>vlm_max_tokens</code></td><td>string / int</td><td><code>pipeline=vlm</code> settings (defaults from <code>DOCLING_RS_VLM_*</code>); the endpoint is an outbound fetch, so it is honored only under <code>--allow-url-fetch</code>.</td></tr>
   <tr><td><code>chunker</code>, <code>chunk_tokenizer</code>, <code>chunk_max_tokens</code>, <code>chunk_merge_peers</code></td><td><code>hierarchical</code> | <code>hybrid</code> / path / int / bool</td><td><code>to=chunks</code>: pick one chunker (unset = both), a server-local <code>tokenizer.json</code>, the hybrid token budget and peer merging (#256).</td></tr>
 </table>
+</div></section>
 
+<section class="band blue"><div class="wrap">
 <h2>Examples</h2>
 <pre>curl -F file=@paper.pdf  localhost:5001/v1/convert                 # Markdown (streams)
 curl -F file=@report.docx 'localhost:5001/v1/convert?to=json'      # docling JSON
@@ -274,7 +433,14 @@ curl localhost:5001/v1/status/$id                                  # pending|sta
 curl localhost:5001/v1/result/$id                                  # the output, once done
 
 curl -O localhost:5001/openapi.yaml                                # the API description</pre>
+</div></section>
 </main>
+<footer class="foot"><div class="wrap">
+  <span>docling-serve — docling.rs over HTTP</span>
+  <a href="/openapi.yaml">OpenAPI</a>
+  <a href="https://github.com/docling-project/docling.rs">GitHub</a>
+  <span>Typeface: Jost, <a href="/fonts/OFL.txt">SIL OFL 1.1</a></span>
+</div></footer>
 
 <script>
 const $ = (id) => document.getElementById(id);

@@ -1524,8 +1524,9 @@ async fn gdrive_folders(
 /// The web app's page: built from `web/` (`npm run build` → one file,
 /// committed), so the server needs no Node and no asset routes. The CSP
 /// keeps the page's own inline code and nothing else: no remote script,
-/// style or image — a converted document's Markdown cannot make the
-/// browser call out — and the API on the same origin.
+/// style, image or font — a converted document's Markdown cannot make the
+/// browser call out — and the API on the same origin. `font-src data:`
+/// is for the page's own typeface, inlined into it like everything else.
 async fn web_app() -> Response {
     (
         [
@@ -1535,6 +1536,7 @@ async fn web_app() -> Response {
                 header::CONTENT_SECURITY_POLICY,
                 "default-src 'self'; script-src 'self' 'unsafe-inline'; \
                  style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                 font-src 'self' data:; \
                  connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

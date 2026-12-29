@@ -56,7 +56,8 @@
 //! holds; footnotes as in Word 97; autonumber lists from `sprmPAnld`
 //! (#700, #828); inline pictures from the PICF in `WordDocument` — a Word 6
 //! file has no Data stream — whose WMF / EMF bits render to the picture
-//! (#832). Not read there: text boxes, endnotes, merged cells' spans. A bin
+//! (#832), text boxes at the anchors of the drawn objects holding them
+//! (`PlcfdoaMom`, #1545). Not read there: endnotes, merged cells' spans. A bin
 //! table the FIB does not place leaves default properties — the
 //! body-paragraph output this reader gave before. The 8-bit text decodes in
 //! the code page of its font's character set ([`FontPage`], #1518) —
@@ -265,28 +266,7 @@ impl DeclarativeBackend for DocBackend {
         // text items in the JSON (#1347), as the `.docx` save reads.
         doc.inline_run_items = true;
         story.walk(&mut chpx_cache, 0, ccp_text, true, &mut doc);
-        // A text box no anchor in the main text placed (its shape lives in a
-        // header, or the drawing tables disagree) still reaches the document:
-        // at the end of the body, in story order.
-        let mut unplaced: Vec<(u64, u64)> = story
-            .textboxes
-            .iter()
-            .filter(|(spid, _)| !story.placed.borrow().contains(spid))
-            .map(|(_, &range)| range)
-            .collect();
-        unplaced.sort_unstable();
-        for (a, b) in unplaced {
-            let mut inner = DoclingDocument::new("");
-            story.walk(&mut chpx_cache, a, b, false, &mut inner);
-            if !inner.nodes().is_empty() {
-                doc.push(Node::Group {
-                    label: "section".into(),
-                    name: Some("textbox".into()),
-                    layer: None,
-                    children: inner.into_nodes(),
-                });
-            }
-        }
+        story.push_unplaced_textboxes(&mut chpx_cache, &mut doc);
 
         // The other stories (#535): headers/footers, then the note bodies —
         // furniture, after the body, where the DOCX backend puts them. A
@@ -398,6 +378,31 @@ struct Story<'a> {
 }
 
 impl Story<'_> {
+    /// A text box no anchor in the main text placed (its shape lives in a
+    /// header, or the drawing tables disagree) still reaches the document:
+    /// at the end of the body, in story order.
+    fn push_unplaced_textboxes(&self, cache: &mut ChpxCache, doc: &mut DoclingDocument) {
+        let mut unplaced: Vec<(u64, u64)> = self
+            .textboxes
+            .iter()
+            .filter(|(spid, _)| !self.placed.borrow().contains(spid))
+            .map(|(_, &range)| range)
+            .collect();
+        unplaced.sort_unstable();
+        for (a, b) in unplaced {
+            let mut inner = DoclingDocument::new("");
+            self.walk(cache, a, b, false, &mut inner);
+            if !inner.nodes().is_empty() {
+                doc.push(Node::Group {
+                    label: "section".into(),
+                    name: Some("textbox".into()),
+                    layer: None,
+                    children: inner.into_nodes(),
+                });
+            }
+        }
+    }
+
     /// A `HYPERLINK` instruction's link (#852): the URL, `#id` for a
     /// bookmark of this document (resolved through [`Self::bookmarks`]; an
     /// unknown one is a `DOCLING_RS_DEBUG` diagnostic and no link), or
@@ -850,6 +855,67 @@ fn parse_textboxes(plc: &[u8], base: u64, len: u64) -> std::collections::HashMap
         }
     }
     out
+}
+
+/// Text box id → its story's CP range.
+type TextboxStories = std::collections::HashMap<u32, (u64, u64)>;
+
+/// The text boxes of a Word 6 / 95 file (#1545), as the anchors and stories
+/// [`Story`] places: `(anchor CP, id)` and id → story range. The pre-97
+/// file has no OfficeArt; its drawn objects are anchored by `PlcfdoaMom`
+/// (`doa`, FIB 0x192: `n + 1` CPs, then `n` 6-byte FDOAs — the object's
+/// offset, then `ctxbx`, how many text boxes it holds), and
+/// `PlcftxbxTxt` (`txbx`, FIB 0x222) splits the text box story with CPs
+/// alone, no FTXBXS. The stories are in the order of the objects holding
+/// them — LibreOffice's reader counts them so (`nDrawTxbx`) — so an
+/// object's boxes are the next `ctxbx` stories, joined into one range
+/// under an id of its own. Stories no object claims (Word's dummy last
+/// one among them) get ids no anchor names: the body's end takes what
+/// they hold. Ranges come back absolute (`base` = the story's first CP),
+/// clamped to its `len`.
+fn word6_textboxes(
+    doa: &[u8],
+    txbx: &[u8],
+    base: u64,
+    len: u64,
+) -> (Vec<(u64, u32)>, TextboxStories) {
+    let mut ranges = Vec::new();
+    let mut prev = 0u64;
+    let cps: Vec<u64> = txbx
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c) as u64)
+        .collect();
+    for pair in cps.windows(2) {
+        let a = pair[0].min(len).max(prev);
+        let b = pair[1].min(len);
+        prev = prev.max(b);
+        ranges.push((base + a, base + b.max(a)));
+    }
+    let mut anchors = Vec::new();
+    let mut boxes = std::collections::HashMap::new();
+    let n = doa.len().saturating_sub(4) / 10;
+    let mut next = 0usize;
+    for i in 0..n {
+        let (Some(cp), Some(count)) = (u32_at(doa, i * 4), u16_at(doa, (n + 1) * 4 + i * 6 + 4))
+        else {
+            break;
+        };
+        let held = ranges.get(next..(next + count as usize).min(ranges.len()));
+        next += count as usize;
+        let Some((first, last)) = held.and_then(|h| Some((h.first()?, h.last()?))) else {
+            continue;
+        };
+        let id = i as u32 + 1;
+        anchors.push((cp as u64, id));
+        boxes.insert(id, (first.0, last.1));
+    }
+    for (k, &range) in ranges.iter().enumerate().skip(next) {
+        boxes.insert(0x8000_0000 | k as u32, range);
+    }
+    boxes.retain(|_, (a, b)| b > a);
+    (anchors, boxes)
 }
 
 /// The text boxes of the headers and footers (#574): `anchors` (PlcSpaHdr)
@@ -1450,8 +1516,8 @@ impl<'a> Fib<'a> {
 /// fields (result text), headers and footers (furniture; which stories a
 /// section has comes from its SEPX's `sprmSGprfIhdt`), footnotes,
 /// autonumber lists (`sprmPAnld`, #700 / #828), inline pictures (the PICF
-/// in `WordDocument`, its metafile bits rendered, #832). Not read: text
-/// boxes, endnotes, merged cells' spans.
+/// in `WordDocument`, its metafile bits rendered, #832), text boxes
+/// ([`word6_textboxes`], #1545). Not read: endnotes, merged cells' spans.
 fn convert_word6(
     name: &str,
     word: &[u8],
@@ -1525,6 +1591,10 @@ fn convert_word6(
     let lists = ListTables::default();
     let drawings = Drawings::default();
     let comment_cps = comment_anchor_cps(part(0x78), Atrd::Word6);
+    // The text box story follows the main text, footnotes, headers,
+    // macros, comments and endnotes (#1545).
+    let txbx_base = (0x34..0x4C).step_by(4).map(ccp).sum::<u64>();
+    let (anchors, textboxes) = word6_textboxes(part(0x192), part(0x222), txbx_base, ccp(0x4C));
     let story = Story {
         format: DocFormat::Word6,
         word,
@@ -1534,9 +1604,9 @@ fn convert_word6(
         stis: &stis,
         // A Word 6 file has no Data stream: `fcPic` points into WordDocument.
         data: word,
-        spa: &[],
+        spa: &anchors,
         drawings: &drawings,
-        textboxes: Default::default(),
+        textboxes,
         placed: Default::default(),
         fonts: &[],
         pages: &pages,
@@ -1549,7 +1619,8 @@ fn convert_word6(
     let mut cache = ChpxCache::default();
     let mut doc = DoclingDocument::new(name);
     doc.inline_run_items = true;
-    story.walk(&mut cache, 0, ccp_text, false, &mut doc);
+    story.walk(&mut cache, 0, ccp_text, true, &mut doc);
+    story.push_unplaced_textboxes(&mut cache, &mut doc);
 
     // Headers / footers (furniture, after the body): a section's stories in
     // `PlcfHdd` are the ones its `grpfIhdt` names, in bit order; shown by
@@ -3687,6 +3758,225 @@ fn hyperlink_instruction(code: &str) -> Option<(Option<String>, Option<String>)>
     (url.is_some() || bookmark.is_some()).then_some((url, bookmark))
 }
 
+/// The text an `EQ` field shows (#1542). Such a field has no result part —
+/// Word draws its instruction — so the text is read out of it: a phonetic
+/// guide `EQ \* jc2 \* "Font:MS Mincho" \* hps11 \o\ad(\s\up 10(とうきょう),東京)`
+/// is its base text and the reading in parentheses, `東京 (とうきょう)`,
+/// as the HWP reader writes ruby; `\f(a,b)` is `a/b`, `\b(…)` the
+/// bracketed argument, `\r(n,x)` `n√x`, a list or an array its arguments,
+/// `\d` (a displacement) nothing. LibreOffice shows the base text; docling,
+/// which reads a `.doc` through LibreOffice's DOCX, loses the field. Any
+/// other instruction is `None`.
+fn eq_field_text(code: &str) -> Option<String> {
+    let chars: Vec<char> = code.trim_start().chars().collect();
+    let head: String = chars.iter().take(2).collect();
+    if !head.eq_ignore_ascii_case("EQ") || chars.get(2).is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    let mut parser = EqParser {
+        chars: chars.get(2..).unwrap_or_default(),
+        pos: 0,
+        depth: 0,
+    };
+    let text = parser.expr(false).text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A recursive reader of an `EQ` instruction ([`eq_field_text`]).
+struct EqParser<'a> {
+    chars: &'a [char],
+    pos: usize,
+    depth: usize,
+}
+
+/// One expression of an `EQ` instruction, as text.
+struct EqExpr {
+    text: String,
+    /// The expression is a raised `\s\up(…)` alone — the reading of a
+    /// phonetic guide, when an overstrike `\o` holds it.
+    raised: bool,
+}
+
+impl EqParser<'_> {
+    fn at(&self, offset: usize) -> Option<char> {
+        self.chars.get(self.pos + offset).copied()
+    }
+
+    /// An expression up to the `,` / `;` or `)` closing an argument
+    /// (`in_args`) or the end of the instruction.
+    fn expr(&mut self, in_args: bool) -> EqExpr {
+        let mut text = String::new();
+        let mut literal = false;
+        let mut commands: Vec<bool> = Vec::new();
+        while let Some(c) = self.at(0) {
+            match c {
+                ',' | ';' | ')' if in_args => break,
+                '\\' => match self.at(1) {
+                    Some(n) if n.is_ascii_alphabetic() => {
+                        let e = self.command();
+                        commands.push(e.raised);
+                        text.push_str(&e.text);
+                    }
+                    // `\* <switch>`: a format switch and its argument.
+                    Some('*') => {
+                        self.pos += 2;
+                        self.switch_argument();
+                    }
+                    // An escaped character: `\(`, `\,`, `\\`.
+                    Some(n) => {
+                        text.push(n);
+                        literal |= !n.is_whitespace();
+                        self.pos += 2;
+                    }
+                    None => self.pos += 1,
+                },
+                _ => {
+                    text.push(c);
+                    literal |= !c.is_whitespace();
+                    self.pos += 1;
+                }
+            }
+        }
+        EqExpr {
+            text,
+            raised: !literal && commands == [true],
+        }
+    }
+
+    /// The argument of a `\*` format switch: one word or quoted string.
+    fn switch_argument(&mut self) {
+        while self.at(0).is_some_and(char::is_whitespace) {
+            self.pos += 1;
+        }
+        if self.at(0) == Some('"') {
+            self.pos += 1;
+            while self.at(0).is_some_and(|c| c != '"') {
+                self.pos += 1;
+            }
+            self.pos += 1;
+        } else {
+            while self.at(0).is_some_and(|c| !c.is_whitespace() && c != '\\') {
+                self.pos += 1;
+            }
+        }
+    }
+
+    /// A command — `\o`, `\s`, `\f`, … — with the options chained after it
+    /// (`\ad`, `\up 10`, `\bc\{`) and its parenthesized arguments.
+    fn command(&mut self) -> EqExpr {
+        let mut name = String::new();
+        let mut options: Vec<(String, String)> = Vec::new();
+        while self.at(0) == Some('\\') && self.at(1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            self.pos += 1;
+            let mut word = String::new();
+            while let Some(c) = self.at(0).filter(char::is_ascii_alphabetic) {
+                word.push(c.to_ascii_lowercase());
+                self.pos += 1;
+            }
+            // An option's value: a number (`\up 10`) or an escaped
+            // character (`\bc\{`, `\lc\(`).
+            let mut value = String::new();
+            loop {
+                match self.at(0) {
+                    Some(c) if c.is_whitespace() || c.is_ascii_digit() || c == '-' => {
+                        value.push(c);
+                        self.pos += 1;
+                    }
+                    Some('\\')
+                        if self
+                            .at(1)
+                            .is_some_and(|c| !c.is_ascii_alphabetic() && c != '*') =>
+                    {
+                        value.extend(self.at(1));
+                        self.pos += 2;
+                    }
+                    _ => break,
+                }
+            }
+            if name.is_empty() {
+                name = word;
+            } else {
+                options.push((word, value.trim().to_string()));
+            }
+        }
+        let mut args = Vec::new();
+        if self.at(0) == Some('(') && self.depth < 32 {
+            self.pos += 1;
+            self.depth += 1;
+            loop {
+                args.push(self.expr(true));
+                match self.at(0) {
+                    Some(',' | ';') => self.pos += 1,
+                    Some(')') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            self.depth -= 1;
+        }
+        let option = |key: &str| {
+            options
+                .iter()
+                .find(|(k, v)| k == key && !v.is_empty())
+                .map(|(_, v)| v.as_str())
+        };
+        let join = |sep: &str, which: &mut dyn Iterator<Item = &EqExpr>| {
+            which.map(|e| e.text.trim()).collect::<Vec<_>>().join(sep)
+        };
+        let text = match name.as_str() {
+            "f" => join("/", &mut args.iter()),
+            "r" => match args.as_slice() {
+                [x] => format!("√{}", x.text.trim()),
+                [n, x, ..] => format!("{}√{}", n.text.trim(), x.text.trim()),
+                [] => String::new(),
+            },
+            "o" => {
+                let raised: Vec<&EqExpr> = args.iter().filter(|a| a.raised).collect();
+                let base: Vec<&EqExpr> = args.iter().filter(|a| !a.raised).collect();
+                if raised.is_empty() || base.is_empty() {
+                    join("", &mut args.iter())
+                } else {
+                    format!(
+                        "{} ({})",
+                        join("", &mut base.into_iter()),
+                        join("", &mut raised.into_iter())
+                    )
+                }
+            }
+            "b" => {
+                let both = option("bc");
+                let open = option("lc").or(both).unwrap_or("(");
+                let close = option("rc")
+                    .map(str::to_string)
+                    .or_else(|| both.map(eq_closing_bracket))
+                    .unwrap_or_else(|| ")".to_string());
+                format!("{open}{}{close}", join("", &mut args.iter()))
+            }
+            "l" => join(",", &mut args.iter()),
+            "a" => join(" ", &mut args.iter()),
+            "d" => String::new(),
+            _ => join("", &mut args.iter()),
+        };
+        EqExpr {
+            text,
+            raised: name == "s" && options.iter().any(|(k, _)| k == "up"),
+        }
+    }
+}
+
+/// The closing bracket `\bc` pairs with its opening one.
+fn eq_closing_bracket(open: &str) -> String {
+    match open {
+        "(" => ")".into(),
+        "[" => "]".into(),
+        "{" => "}".into(),
+        "<" => ">".into(),
+        other => other.into(),
+    }
+}
+
 impl ParaAccum {
     /// Queue a picture anchored at the current position (`None` = a picture
     /// whose bytes couldn't be decoded — still a placeholder node).
@@ -3710,7 +4000,20 @@ impl ParaAccum {
                 }
             }
             '\u{0015}' => {
-                self.field_stack.pop();
+                // A field without a result shows what its instruction
+                // draws when that is an `EQ` (#1542) — Word's phonetic
+                // guides, fractions, brackets: the text goes where the
+                // field stood.
+                if let Some(text) = self
+                    .field_stack
+                    .pop()
+                    .filter(|f| !f.in_result)
+                    .and_then(|f| eq_field_text(&f.code))
+                {
+                    for c in text.chars() {
+                        self.keep(c, fmt);
+                    }
+                }
             }
             // Object/drawing/note anchors and other control marks: dropped.
             '\u{0001}' | '\u{0002}' | '\u{0005}' | '\u{0008}' => {}
@@ -4907,6 +5210,93 @@ mod tests {
     /// number, a bullet ANLD (`nfc` 0xFF) a bullet; a paragraph without one
     /// ends the run, so the next list starts over. The ANLD bytes are the
     /// ticket's fixtures'.
+    /// #1542: an `EQ` field has no result; what it draws is read out of
+    /// its instruction — a phonetic guide as its base and reading, the
+    /// usual constructs as text, anything else nothing.
+    #[test]
+    fn eq_fields_show_what_they_draw() {
+        let cases = [
+            (
+                r#" EQ \* jc2 \* "Font:MS Mincho" \* hps11 \o\ad(\s\up 10(とうきょう),東京)"#,
+                Some("東京 (とうきょう)"),
+            ),
+            (r"eq \o\ac(\s\up 5(ふり);振)", Some("振 (ふり)")),
+            (r" EQ \f(1,2)", Some("1/2")),
+            (r" EQ \b\bc\[(x)", Some("[x]")),
+            (r" EQ \b\lc\{\rc\)(a\,b)", Some("{a,b)")),
+            (r" EQ \r(3,x)", Some("3√x")),
+            (r" EQ \o(=,/)", Some("=/")),
+            (r" EQ \s\do2(n)", Some("n")),
+            (r" EQ \d\fo10()", None),
+            (" PAGE ", None),
+            (" EQUATION ", None),
+            // Unclosed and nested past the depth limit: text, no panic.
+            (r" EQ \f(1,(2", Some("1/(2")),
+        ];
+        for (code, want) in cases {
+            assert_eq!(eq_field_text(code).as_deref(), want, "{code}");
+        }
+        let deep = format!(" EQ {}x{}", r"\s(".repeat(100), ")".repeat(100));
+        assert!(eq_field_text(&deep).is_some_and(|t| t.contains('x')));
+    }
+
+    /// #1542: the field's text lands where the field stands in the
+    /// paragraph; a field with a result keeps showing only that.
+    #[test]
+    fn eq_field_text_is_paragraph_text() {
+        let mut para = ParaAccum::default();
+        let fmt = CharFmt::default();
+        let code = r" EQ \o\ad(\s\up 10(とうきょう),東京)";
+        for ch in "Before "
+            .chars()
+            .chain(['\u{0013}'])
+            .chain(code.chars())
+            .chain(['\u{0015}'])
+            .chain(" and ".chars())
+            .chain(['\u{0013}'])
+            .chain(" PAGE ".chars())
+            .chain(['\u{0014}', '3', '\u{0015}'])
+            .chain(['.'])
+        {
+            para.push(ch, fmt);
+        }
+        assert_eq!(para.plain(), "Before 東京 (とうきょう) and 3.");
+    }
+
+    /// #1545: a Word 6 file's text boxes — `PlcftxbxTxt` splits the story
+    /// with CPs alone; `PlcfdoaMom`'s FDOAs say how many boxes each drawn
+    /// object holds, in story order. A group's boxes are one range; the
+    /// story no object claims (Word's dummy) is left for the body's end.
+    #[test]
+    fn word6_text_boxes_follow_their_objects() {
+        let mut txbx = Vec::new();
+        for cp in [0u32, 20, 31, 47, 76, 79] {
+            txbx.extend_from_slice(&cp.to_le_bytes());
+        }
+        // Four objects at CPs 5, 9, 12, 40: none, one, two and one boxes.
+        let mut doa = Vec::new();
+        for cp in [5u32, 9, 12, 40, 50] {
+            doa.extend_from_slice(&cp.to_le_bytes());
+        }
+        for count in [0u16, 1, 2, 1] {
+            doa.extend_from_slice(&0xF000u32.to_le_bytes());
+            doa.extend_from_slice(&count.to_le_bytes());
+        }
+        let (anchors, boxes) = word6_textboxes(&doa, &txbx, 1000, 77);
+        assert_eq!(anchors, vec![(9, 2), (12, 3), (40, 4)]);
+        assert_eq!(boxes.get(&2), Some(&(1000, 1020)));
+        assert_eq!(boxes.get(&3), Some(&(1020, 1047)));
+        assert_eq!(boxes.get(&4), Some(&(1047, 1076)));
+        // The dummy, clamped to the story's length.
+        assert_eq!(boxes.get(&(0x8000_0000 | 4)), Some(&(1076, 1077)));
+        assert_eq!(boxes.len(), 4);
+        // Truncated or absent tables: no boxes, no panic.
+        assert!(word6_textboxes(&doa[..7], &txbx[..3], 0, 77).1.is_empty());
+        let (anchors, boxes) = word6_textboxes(&[], &txbx, 0, 77);
+        assert!(anchors.is_empty());
+        assert_eq!(boxes.len(), 5);
+    }
+
     #[test]
     fn word6_autonumbers_are_list_items() {
         // sprmPAnld operand: cb 52, nfc 0, 0 chars before, 1 after (`.`),

@@ -192,13 +192,45 @@ impl DeclarativeBackend for OdfBackend {
     }
 }
 
+/// Parse one of the document's XML parts. StarOffice 6 and OpenOffice.org
+/// 1.x open every part with a `<!DOCTYPE … "office.dtd">` (#1546), which
+/// roxmltree refuses by default; the DTD is external and never read, so
+/// allowing it only lets the declaration through. No program writes entity
+/// declarations there, and an entity's content escapes the nesting cap every
+/// part was checked against: a part with one is still refused.
+fn parse_part(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: !xml.contains("<!ENTITY"),
+        ..Default::default()
+    };
+    Document::parse_with_options(xml, opts)
+}
+
+/// The package parts the document's images name (`xlink:href`), in any
+/// folder: LibreOffice stores them in `Pictures/`, Microsoft Word in
+/// `media/` (#1539).
+fn image_parts(dom: &Document) -> HashSet<String> {
+    dom.descendants()
+        .filter(|n| n.has_tag_name("image"))
+        .filter_map(|n| attr(n, "href"))
+        .map(|href| image_part_name(href).to_string())
+        .collect()
+}
+
+/// The package part an image reference names: `./Pictures/x.png` (ODF) and
+/// `#Pictures/x.png` (OO1.x's package-internal marker, #215) are both
+/// `Pictures/x.png`.
+pub(super) fn image_part_name(href: &str) -> &str {
+    href.trim_start_matches("./").trim_start_matches('#')
+}
+
 /// Convert an ODF / OO1.x / flat-ODF document. `policy` at `Remote` allows external
 /// `http(s)` `draw:image` references to be fetched (bounded, SSRF-guarded);
 /// off, an external image reference yields no picture at all — exactly
 /// docling's `ImageResourceLoader` with remote fetch disabled (#4015).
 /// Whether the package manifest marks `content.xml` as encrypted.
 fn manifest_encrypts_content(manifest: &str) -> bool {
-    let Ok(dom) = Document::parse(manifest) else {
+    let Ok(dom) = parse_part(manifest) else {
         return false;
     };
     dom.descendants().any(|e| {
@@ -253,7 +285,7 @@ pub(crate) fn convert_odf(
         };
 
         let content_dom =
-            Document::parse(&content).map_err(|e| ConversionError::with_source("odf", e))?;
+            parse_part(&content).map_err(|e| ConversionError::with_source("odf", e))?;
         if pkg.is_none() {
             let root = content_dom.root_element().tag_name().name();
             if root != "document" && root != "document-content" {
@@ -262,7 +294,7 @@ pub(crate) fn convert_odf(
                 ));
             }
         }
-        let styles_dom = Document::parse(&styles_xml).ok();
+        let styles_dom = parse_part(&styles_xml).ok();
         let mut styles = parse_styles(&content_dom, styles_dom.as_ref());
         // docling#5497: hidden spans, and hidden paragraphs in list items,
         // table cells and notes, are cut out before either walk reads the
@@ -271,18 +303,17 @@ pub(crate) fn convert_odf(
         drop(content_dom);
         let content = stripped.unwrap_or(content);
         let content_dom =
-            Document::parse(&content).map_err(|e| ConversionError::with_source("odf", e))?;
+            parse_part(&content).map_err(|e| ConversionError::with_source("odf", e))?;
         styles.policy = policy.clone();
         if let Some(pkg) = pkg.as_mut() {
             styles.parts = Some(pkg.names().map(str::to_string).collect());
             let (charts, formulas) = load_objects(pkg, &content_dom, &styles);
             styles.charts = charts;
             styles.formulas = formulas;
-            let names: Vec<String> = pkg
-                .names()
-                .filter(|n| n.starts_with("Pictures/"))
-                .map(str::to_string)
-                .collect();
+            let mut names = image_parts(&content_dom);
+            if let Some(dom) = &styles_dom {
+                names.extend(image_parts(dom));
+            }
             for name in names {
                 if let Some(img) = pkg
                     .read_bytes(&name)
@@ -1636,9 +1667,7 @@ fn odf_picture(styles: &Styles, img: XmlNode) -> Option<Node> {
     if href.is_empty() {
         return picture(None); // flat ODF inline payload, magic-checked above
     }
-    // `./Pictures/x.png` (ODF) and `#Pictures/x.png` (OO1.x's package-internal
-    // marker, #215) both name a part.
-    let name = href.trim_start_matches("./").trim_start_matches('#');
+    let name = image_part_name(href);
     match &styles.parts {
         // The decoded part when PIL-equivalent decoding reads it (the JSON
         // tree's payload too), so DocLang names and packages the asset.
@@ -2654,7 +2683,7 @@ fn cell_blocks_of(tc: XmlNode, styles: &Styles, styled_rich: bool) -> Vec<Node> 
 
 /// Whether a cell must render as rich block content — docling's
 /// `_odf_cell_has_rich_content`: it holds an image, a renderable list, a header,
-/// a nested table with content, a paragraph with an image, more than one
+/// a nested table, a paragraph with an image, more than one
 /// non-empty paragraph, or any non-empty paragraph in a cell without a typed
 /// value (`office:value-type`) — presentation tables never type their cells, so
 /// their text cells are all rich (docling's `cell.value is None` clause).
@@ -2671,7 +2700,8 @@ fn is_rich_cell_as(tc: XmlNode, styles: &Styles, styled_rich: bool) -> bool {
         match child.tag_name().name() {
             n if is_list_tag(n) && list_has_renderable(child, styles) => return true,
             "h" if !clean_lines(&para_plain_text(child)).is_empty() => return true,
-            "table" if table_has_content(child) => return true,
+            // An empty one too, a form to fill in (#1553); docling drops it.
+            "table" => return true,
             "p" => {
                 if !clean_lines(&para_plain_text(child)).is_empty() {
                     non_empty_paragraphs += 1;
@@ -2705,14 +2735,6 @@ fn has_styled_run(tc: XmlNode, styles: &Styles) -> bool {
 /// A cell/paragraph holding a bitmap image (`<draw:image>`).
 pub(super) fn cell_has_image(n: XmlNode) -> bool {
     n.descendants().any(|d| d.has_tag_name("image"))
-}
-
-/// Whether a nested table has any non-empty cell.
-pub(super) fn table_has_content(table: XmlNode) -> bool {
-    table
-        .descendants()
-        .filter(|n| n.has_tag_name("table-cell"))
-        .any(|c| !plain_cell_text(c).trim().is_empty() || cell_has_image(c) || cell_has_text_box(c))
 }
 
 /// A plain cell's text: its paragraphs' unformatted text, blank-line-joined
@@ -3733,6 +3755,18 @@ mod tests {
         );
         let md = OdfBackend.convert(&source).unwrap().export_to_markdown();
         assert_eq!(md.trim(), "<!-- image -->");
+    }
+
+    /// #1546: OpenOffice.org 1.x's DOCTYPE is accepted, an entity is not.
+    #[test]
+    fn a_doctype_is_read_and_an_entity_refused() {
+        let part = |subset: &str| {
+            format!(
+                r#"<!DOCTYPE office:document-content PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "office.dtd"{subset}><a/>"#
+            )
+        };
+        assert!(parse_part(&part("")).is_ok());
+        assert!(parse_part(&part(r#" [<!ENTITY e "x">]"#)).is_err());
     }
 
     /// docling PR #3876 / #255: a `<draw:object>` whose package part is

@@ -533,15 +533,108 @@ fn multicolumn_span_is_clamped() {
     // widen it, and none past the HTML caps is honoured.
     let j = json("\\begin{tabular}{cc}\\multicolumn{1000000}{c}{x} & y \\\\ a & b\\end{tabular}");
     let data = &j["tables"][0]["data"];
-    // The capped 1000 columns of the span, then `y` and the empty second
-    // row's cell: upstream's 1002.
-    assert_eq!(data["num_cols"], 1002);
+    // The capped 1000 columns of the span, then `y`.
+    assert_eq!(data["num_cols"], 1001);
     assert_eq!(data["table_cells"][0]["col_span"], 1000);
     assert_eq!(clamp_span("1000000", MAX_COLSPAN), 1000);
     assert_eq!(clamp_span("-3", MAX_COLSPAN), 1);
     assert_eq!(clamp_span("x", MAX_ROWSPAN), 1);
     assert_eq!(clamp_span(" 2 ", MAX_ROWSPAN), 2);
     assert_eq!(clamp_span("99999999999999999999999", MAX_ROWSPAN), 65534);
+}
+
+/// `(row, column, row span, column span, text)` of the first table's cells.
+fn table_cells(tex: &str) -> Vec<(u64, u64, u64, u64, String)> {
+    let j = json(tex);
+    let cells = j["tables"][0]["data"]["table_cells"].as_array().unwrap();
+    cells
+        .iter()
+        .map(|c| {
+            let n = |k: &str| c[k].as_u64().unwrap();
+            (
+                n("start_row_offset_idx"),
+                n("start_col_offset_idx"),
+                n("row_span"),
+                n("col_span"),
+                c["text"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// docling#5725 (#1537): the spans are read from the macros' own arguments,
+/// whatever stands before the table.
+#[test]
+fn span_macros_are_read_with_text_before_the_table() {
+    let cell = |r, c, rs, cs, t: &str| (r, c, rs, cs, t.to_string());
+    assert_eq!(
+        table_cells(
+            r"Text before. \begin{tabular}{lll}
+\multicolumn{2}{c}{Grouped} & Score \\
+\multirow{2}{*}{BERT} & Base & 28.4 \\
+ & Large & 30.1 \\
+\end{tabular}"
+        ),
+        [
+            cell(0, 0, 1, 2, "Grouped"),
+            cell(0, 2, 1, 1, "Score"),
+            cell(1, 0, 2, 1, "BERT"),
+            cell(1, 1, 1, 1, "Base"),
+            cell(1, 2, 1, 1, "28.4"),
+            // The empty cell under `BERT` is the span's.
+            cell(2, 1, 1, 1, "Large"),
+            cell(2, 2, 1, 1, "30.1"),
+        ]
+    );
+    // Optional arguments, unbraced ones, and one macro in the other.
+    assert_eq!(
+        table_cells(
+            r"x \begin{tabular}{ccc}
+\multirow[t]{2}[1]{3cm}[2pt]{A} & \multicolumn2c{B} \\
+ & \multicolumn{2}{c}{\multirow{2}{*}{C}} \\
+D & & \\
+\end{tabular}"
+        ),
+        [
+            cell(0, 0, 2, 1, "A"),
+            cell(0, 1, 1, 2, "B"),
+            cell(1, 1, 2, 2, "C"),
+            cell(2, 0, 1, 1, "D"),
+        ]
+    );
+    // Text under a rowspan is not dropped.
+    assert!(table_cells(
+        r"x \begin{tabular}{cc}\multirow{2}{*}{A} & b \\ kept & c \\\end{tabular}"
+    )
+    .iter()
+    .any(|c| c.4 == "kept"));
+}
+
+/// Rules and colours take their arguments: none of it is cell text.
+#[test]
+fn rule_and_colour_arguments_are_not_cell_text() {
+    let texts: Vec<String> = table_cells(
+        r"x \begin{tabular}[t]{cc}
+\toprule[2pt] a & b \\ \cmidrule[1pt](lr){1-2} \cline{1-2}
+\rowcolor{red}[1pt][2pt] c & \cellcolor[gray]{0.9}[d] \\ \specialrule{1pt}{2pt}{3pt}
+\arrayrulecolor{blue} e & (f) \\ \bottomrule
+\end{tabular}",
+    )
+    .into_iter()
+    .map(|c| c.4)
+    .collect();
+    assert_eq!(texts, ["a", "b", "c", "[d]", "e", "(f)"]);
+}
+
+/// docling#5809: `\&` is a character of its cell, `&` ends it.
+#[test]
+fn an_escaped_ampersand_stays_in_its_cell() {
+    let texts: Vec<String> =
+        table_cells(r"x \begin{tabular}{cc} Vinyals \& Kaiser & b \\ \end{tabular}")
+            .into_iter()
+            .map(|c| c.4)
+            .collect();
+    assert_eq!(texts, ["Vinyals & Kaiser", "b"]);
 }
 
 #[test]
@@ -598,7 +691,7 @@ fn collapse_and_preprocess_helpers() {
 }
 
 /// docling's `test_latex_href_macro` (docling#4600): `\href{url}{text}` stays
-/// in its paragraph as `[text](url)` — it used to split the paragraph into
+/// in its paragraph, `[text](url)` in Markdown — it used to split the paragraph into
 /// `Visit` and the glued `https://example.comExample Site for more.`.
 #[test]
 fn href_macro_stays_inline() {
@@ -607,12 +700,23 @@ fn href_macro_stays_inline() {
 Visit \href{https://example.com}{Example Site} for more.
 \end{document}
 ";
+    let j = json(tex);
+    let runs: Vec<(&str, Option<&str>)> = j["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["content_layer"] == "body")
+        .map(|t| (t["text"].as_str().unwrap(), t["hyperlink"].as_str()))
+        .collect();
+    // #1532: the link is a run of the paragraph with a `hyperlink`.
     assert_eq!(
-        body_texts(&json(tex)),
-        [(
-            "text".to_string(),
-            "Visit [Example Site](https://example.com) for more.".to_string()
-        )]
+        runs,
+        [
+            ("", None),
+            ("Visit ", None),
+            ("Example Site", Some("https://example.com")),
+            (" for more.", None),
+        ]
     );
     assert_eq!(
         md(tex),
@@ -636,15 +740,69 @@ Go \href[pdfnewwindow=true]{https://example.com/my_page#top}{there} now.
 \end{itemize}
 \end{document}
 ";
+    // docling's one string per item is an empty item over runs here; the
+    // Markdown is the same.
     let want = [
-        ("section_header", "About [us](https://example.com)"),
-        ("text", "Go [there](https://example.com/my_page#top) now."),
-        ("list_item", "See [the site](https://example.com) here"),
+        ("section_header", ""),
+        ("text", "About "),
+        ("text", "us"),
+        ("text", ""),
+        ("text", "Go "),
+        ("text", "there"),
+        ("text", " now."),
+        ("list_item", ""),
+        ("text", "See "),
+        ("text", "the site"),
+        ("text", " here"),
     ];
     assert_eq!(
         body_texts(&json(tex)),
         want.map(|(l, t)| (l.to_string(), t.to_string()))
     );
+    assert_eq!(
+        md(tex),
+        "## About [us](https://example.com)\n\n\
+         Go [there](https://example.com/my_page#top) now.\n\n\
+         - See [the site](https://example.com) here"
+    );
+}
+
+/// #1532: a link inside a macro's argument, a custom macro, a description
+/// term or a table cell is a link too, and `\texttt` keeps its dashes.
+#[test]
+fn nested_hrefs_are_links() {
+    let tex = r"\documentclass{article}
+\newcommand{\site}{\href{https://e.org/s}{site}}
+\begin{document}
+\textbf{b \href{https://e.org/b}{bold}} \texttt{--opt \href{https://e.org/t}{tt}} \site{} end.
+\begin{description}
+\item[\href{https://e.org/i}{Term}] text
+\end{description}
+\begin{tabular}{l}
+\href{https://e.org/c}{cell} \
+\end{tabular}
+\end{document}
+";
+    let j = json(tex);
+    let links: Vec<(&str, &str)> = j["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| Some((t["text"].as_str()?, t["hyperlink"].as_str()?)))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("bold", "https://e.org/b"),
+            ("tt", "https://e.org/t"),
+            ("site", "https://e.org/s"),
+            ("Term", "https://e.org/i"),
+            ("cell", "https://e.org/c"),
+        ]
+    );
+    let md = md(tex);
+    assert!(md.contains("--opt [tt](https://e.org/t)"), "{md}");
+    assert!(md.contains("- [Term](https://e.org/i): text"), "{md}");
 }
 
 /// A one-sided `\href`: an empty text keeps the URL, an empty URL the text.

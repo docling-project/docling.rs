@@ -476,7 +476,13 @@ collections, webhooks — lives in the same database (`rag_meta`):
   Content-Security-Policy: its own inline code only, `connect-src` the same
   origin, `img-src 'self' data:` (a converted document's Markdown — rendered
   with marked and sanitized with DOMPurify — cannot make the browser load a
-  remote image or script), `frame-ancestors 'none'`, no referrer. It stores
+  remote image or script), `font-src 'self' data:` (the page's own typeface,
+  inlined into it), `frame-ancestors 'none'`, no referrer. The sanitizer also
+  drops forms, form controls, style sheets and `style` attributes from a
+  document: a form could send the reader to another site at a click, which
+  the policy does not govern, and styling could dress the app up as something
+  else. The browser demo's Markdown preview (`crates/docling-wasm/www/preview.js`)
+  renders with the same two libraries under the same rule. It stores
   the API key and UI preferences in the browser's `localStorage` — anyone
   with access to that browser profile has the key; use a dedicated key per
   person and remove it from `RAG_API_KEYS` to revoke. The page keeps no

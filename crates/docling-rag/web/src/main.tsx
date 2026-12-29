@@ -5,7 +5,7 @@
 
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { apiKey, get, onUnauthorized, setApiKey } from "./api";
+import { apiKey, get, onUnauthorized, prefs, setApiKey, setPref } from "./api";
 import { connectEvents, onStreamState, reconnectEvents } from "./events";
 import { Chat } from "./pages/Chat";
 import { Collections } from "./pages/Collections";
@@ -24,6 +24,30 @@ const PAGES = [
   ["connections", "Connections"],
   ["settings", "Settings"],
 ] as const;
+
+// The colour theme: "system" leaves the attribute off, so the stylesheet's
+// media query follows the system's scheme; "light" and "dark" set it. Applied
+// here, before the first render, so a stored choice never flashes the other.
+const THEMES = ["system", "light", "dark"] as const;
+type Theme = (typeof THEMES)[number];
+
+function storedTheme(): Theme {
+  const t = prefs<string>("theme", "system");
+  return t === "light" || t === "dark" ? t : "system";
+}
+
+function applyTheme(t: Theme) {
+  const root = document.documentElement;
+  if (t === "system") delete root.dataset.theme;
+  else root.dataset.theme = t;
+  // The browser's own chrome follows: both theme-color tags say the chosen one.
+  const tint = { light: "#f4efe2", dark: "#1b1814" };
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    m.content = t === "system" ? (m.media.includes("dark") ? tint.dark : tint.light) : tint[t];
+  });
+}
+
+applyTheme(storedTheme());
 
 function useRoute(): string[] {
   const parse = () => (location.hash.replace(/^#\/?/, "") || "search").split("/").map(decodeURIComponent);
@@ -92,6 +116,12 @@ function App() {
   const [refused, setRefused] = useState(false);
   const [health, setHealth] = useState<{ ok: boolean; llm: boolean; model?: string }>({ ok: false, llm: false });
   const [stream, setStream] = useState(false);
+  const [theme, setTheme] = useState<Theme>(storedTheme);
+  const chooseTheme = (t: Theme) => {
+    setPref("theme", t);
+    applyTheme(t);
+    setTheme(t);
+  };
 
   useEffect(
     () =>
@@ -159,6 +189,13 @@ function App() {
           <a href="#" onClick={(e) => (e.preventDefault(), setRefused(false), setAskKey(true))}>
             API key…
           </a>
+          <div class="theme" role="group" aria-label="Colour theme">
+            {THEMES.map((t) => (
+              <button type="button" key={t} aria-pressed={theme === t} onClick={() => chooseTheme(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
         </div>
       </nav>
       <main key={askKey ? "locked" : "open"}>{askKey ? null : body}</main>

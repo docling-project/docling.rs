@@ -289,6 +289,8 @@ fn lower(
         sink: sink.map(|s| s.1),
         hold: 0,
         last_list_level: None,
+        list_cut: false,
+        list_base: 0,
     };
     for &id in &tree.body {
         if !tree.items[id].deleted {
@@ -864,6 +866,11 @@ struct Lowering<'a, 's> {
     /// The level of the list item the last piece handed over ended on —
     /// what `nodes.last()` would say had the piece stayed.
     last_list_level: Option<u8>,
+    /// A picture in a list item just cut the list ([`Flavor::Office`]), and
+    /// the level the items after such a cut start from: they are written as
+    /// a list of their own ([`Self::level_after_cut`]).
+    list_cut: bool,
+    list_base: u8,
 }
 
 impl<'a, 's> Lowering<'a, 's> {
@@ -910,6 +917,20 @@ impl<'a, 's> Lowering<'a, 's> {
             Some(_) => None,
             None => self.last_list_level,
         }
+    }
+
+    /// The level an Office list item is written at. A picture in an item is a
+    /// block of its own in the nodes, so the list goes on after it as a new
+    /// one: the rest of a nested list starts at the margin, for left at its
+    /// own level it would hang on an empty item nobody wrote (`1.  - b`,
+    /// #1544).
+    fn level_after_cut(&mut self, level: u8) -> u8 {
+        self.list_base = if std::mem::take(&mut self.list_cut) {
+            level
+        } else {
+            self.list_base.min(level)
+        };
+        level - self.list_base
     }
 
     fn is_inline_group(&self, id: usize) -> bool {
@@ -1549,7 +1570,14 @@ impl<'a, 's> Lowering<'a, 's> {
                 continue;
             }
             self.walk(s, level.saturating_add(1));
+            self.list_cut |= self.cuts_list(s);
         }
+    }
+
+    /// Whether a list item's child is a picture block, which cuts the list.
+    fn cuts_list(&self, id: usize) -> bool {
+        self.flavor == Flavor::Office
+            && matches!(self.tree.items[id].kind, TreeKind::Picture { .. })
     }
 
     fn heading_level(&self, id: usize) -> u8 {
@@ -1883,6 +1911,9 @@ impl<'a, 's> Lowering<'a, 's> {
         // a list group of its own under its term, and LaTeX would open an
         // `itemize` for each one.
         let starts = self.flavor != Flavor::Html || level == 0;
+        if level == 0 {
+            (self.list_cut, self.list_base) = (false, 0);
+        }
         let mut first = starts;
         for (pos, &c) in children.iter().enumerate() {
             if self.item_blocks() && tree.items[c].layer.is_none() && self.is_inline_group(c) {
@@ -2074,6 +2105,8 @@ impl<'a, 's> Lowering<'a, 's> {
                 self.item_children(&sub[lead..], level);
                 continue;
             }
+            // The level written; the item's children keep counting from its own.
+            let shown = self.level_after_cut(level);
             if self.flavor == Flavor::Office && !raw_marker.is_empty() {
                 // The DOCX backend's numbered item, as its flat walk built
                 // it: `number` is the marker's last numeric component; a
@@ -2100,7 +2133,7 @@ impl<'a, 's> Lowering<'a, 's> {
                         number,
                         first_in_list: first,
                         text: body,
-                        level,
+                        level: shown,
                         marker: Some(raw_marker.to_string()),
                         location: None,
                         split: None,
@@ -2119,7 +2152,7 @@ impl<'a, 's> Lowering<'a, 's> {
                         } else {
                             body.clone()
                         },
-                        level,
+                        level: shown,
                         marker: None,
                         location: None,
                         split: None,
@@ -2137,6 +2170,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 first = false;
                 for &s in &sub[lead..] {
                     self.walk(s, level.saturating_add(1));
+                    self.list_cut |= self.cuts_list(s);
                 }
                 continue;
             }
@@ -2179,7 +2213,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 number,
                 first_in_list: first,
                 text,
-                level,
+                level: shown,
                 marker: numbered,
                 location,
                 split: None,
@@ -2381,6 +2415,8 @@ impl<'a, 's> Lowering<'a, 's> {
             piece: usize::MAX,
             hold: 0,
             last_list_level: None,
+            list_cut: false,
+            list_base: 0,
         }
     }
 

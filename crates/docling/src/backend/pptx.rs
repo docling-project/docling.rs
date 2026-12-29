@@ -26,7 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use docling_core::tree::{ItemTree, ListMeta, TreeKind, TreeProv};
+use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeKind, TreeProv};
 use docling_core::{
     ContentLayer, DoclingDocument, Node, PictureDescription, PictureImage, Table, TableCell,
     TableStructure,
@@ -541,6 +541,12 @@ fn shape_hyperlink(shape: XmlNode, ctx: &SlideCtx) -> Option<String> {
         .filter(XmlNode::is_element)
         .flat_map(|nv| nv.children().filter(|c| c.has_tag_name("cNvPr")))
         .find_map(|pr| pr.children().find(|c| c.has_tag_name("hlinkClick")))?;
+    click_target(click, ctx)
+}
+
+/// The address an `a:hlinkClick` leads to, by [`shape_hyperlink`]'s rules —
+/// a shape's or, since docling#4443, a run's (#1550).
+fn click_target(click: XmlNode, ctx: &SlideCtx) -> Option<String> {
     if let Some(action) = click.attribute("action") {
         // python-pptx's `action_verb`: the URL before any `?`, past its
         // 11-character `ppaction://` prefix.
@@ -1054,7 +1060,7 @@ const MAX_SMART_ART_LEVEL: usize = 64;
 /// parent were listed since. One listed later, as Office appends a point
 /// added afterwards, keeps its place at level 0. The level never rises by
 /// more than one from an item to the next.
-fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
+pub(super) fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
     let data = super::mc::resolve_alternate_content(data);
     let Ok(dom) = Document::parse(&data) else {
         return Vec::new();
@@ -1708,6 +1714,128 @@ fn is_title_placeholder(ph: Option<XmlNode>) -> bool {
     )
 }
 
+/// A paragraph's text, run by run (docling#4443, #1550): `(text, the
+/// formatting the run sets itself, its link)`, adjacent runs with the same
+/// formatting and link merged — PowerPoint splits a word across runs for
+/// its spell check. A line break is a plain space. `None` when the
+/// paragraph holds an equation, which keeps its own reading, or when no run
+/// sets a style or a link: such a paragraph is one item, as before —
+/// docling then writes a `formatting` of all `false` on every text, which
+/// the corpus mirrored from docling predates and which says nothing.
+fn styled_runs(para: XmlNode, ctx: &SlideCtx) -> Option<Vec<StyledRun>> {
+    let mut runs: Vec<StyledRun> = Vec::new();
+    for child in para.children().filter(XmlNode::is_element) {
+        let run = match child.tag_name().name() {
+            "r" | "fld" => {
+                let text = child
+                    .children()
+                    .find(|n| n.has_tag_name("t"))
+                    .and_then(|t| t.text())
+                    .unwrap_or("")
+                    .to_string();
+                let props = child.children().find(|n| n.has_tag_name("rPr"));
+                let on = |name: &str| {
+                    props
+                        .and_then(|p| p.attribute(name))
+                        .is_some_and(|v| matches!(v, "1" | "true"))
+                };
+                let formatting = Formatting {
+                    bold: on("b"),
+                    italic: on("i"),
+                    // python-pptx's `font.underline`: any line but `none`.
+                    underline: props
+                        .and_then(|p| p.attribute("u"))
+                        .is_some_and(|u| u != "none"),
+                    ..Formatting::default()
+                };
+                let link = props
+                    .and_then(|p| p.children().find(|c| c.has_tag_name("hlinkClick")))
+                    .and_then(|click| click_target(click, ctx));
+                (text, formatting, link)
+            }
+            "br" => (" ".to_string(), Formatting::default(), None),
+            "m" => return None,
+            _ => continue,
+        };
+        match runs.last_mut() {
+            Some(last) if last.1 == run.1 && last.2 == run.2 => last.0.push_str(&run.0),
+            _ => runs.push(run),
+        }
+    }
+    if runs
+        .iter()
+        .all(|(_, formatting, link)| *formatting == Formatting::default() && link.is_none())
+    {
+        return None;
+    }
+    // docling's `_block_runs`: the runs with text; when there are several,
+    // the outer edges of the block trimmed.
+    runs.retain(|(text, _, _)| !text.is_empty());
+    if runs.len() > 1 {
+        if let Some(first) = runs.first_mut() {
+            first.0 = first.0.trim_start().to_string();
+        }
+        if let Some(last) = runs.last_mut() {
+            last.0 = last.0.trim_end().to_string();
+        }
+        runs.retain(|(text, _, _)| !text.is_empty());
+    }
+    Some(runs)
+}
+
+/// A run of [`styled_runs`]: its text, formatting and link.
+type StyledRun = (String, Formatting, Option<String>);
+
+/// The link every run with text of a block shares — docling's
+/// `_shared_hyperlink`, a title's only link.
+fn shared_link(runs: &[StyledRun]) -> Option<&str> {
+    let mut links = runs
+        .iter()
+        .filter(|(text, _, _)| !text.trim().is_empty())
+        .map(|(_, _, link)| link.as_deref());
+    let first = links.next()??;
+    links.all(|l| l == Some(first)).then_some(first)
+}
+
+/// Add a block of [`styled_runs`] under `parent` (#1550): one `label` item
+/// with the run's formatting and link, or, for several runs, an `inline`
+/// group of one item each — docling's `_handle_text_elements`. A run
+/// without a link of its own takes the shape's, `shape_link`.
+fn add_styled_runs(
+    out: &mut SlideOut,
+    parent: usize,
+    label: &str,
+    runs: &[StyledRun],
+    shape_link: Option<&str>,
+    prov: impl Fn(usize) -> TreeProv,
+) {
+    let item = |(text, formatting, link): &StyledRun| TreeKind::Text {
+        label: label.into(),
+        text: text.clone(),
+        orig: None,
+        formatting: Some(*formatting),
+        hyperlink: link.as_deref().or(shape_link).map(str::to_string),
+        level: None,
+        list: None,
+    };
+    let parent = if runs.len() > 1 {
+        out.tree.add(
+            Some(parent),
+            None,
+            TreeKind::Group {
+                label: "inline".into(),
+                name: "group".into(),
+            },
+        )
+    } else {
+        parent
+    };
+    for run in runs {
+        out.tree
+            .add_with_prov(Some(parent), None, item(run), prov(run.0.chars().count()));
+    }
+}
+
 fn handle_text_shape(sp: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
     let Some(tx_body) = descendant(sp, "txBody") else {
         return;
@@ -1787,23 +1915,45 @@ fn handle_text_shape(sp: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                     ListKind::Numbered(scheme) => Some(auto_number_marker(n, scheme)),
                     ListKind::Bulleted => None,
                 };
+                let list = Some(ListMeta {
+                    enumerated: numbered,
+                    marker: marker.clone().unwrap_or_default(),
+                });
+                // #1550: one styled run is the item's own text; several go
+                // into an inline group under an empty item.
+                let styled = styled_runs(para, ctx);
+                let (text, formatting, item_link, inline) = match styled {
+                    Some(mut runs) if runs.len() == 1 => {
+                        let (text, formatting, run_link) = runs.remove(0);
+                        let item_link = run_link.or(link.map(str::to_string));
+                        (text, Some(formatting), item_link, None)
+                    }
+                    Some(runs) if !runs.is_empty() => {
+                        (String::new(), None, link.map(str::to_string), Some(runs))
+                    }
+                    _ => (text.clone(), None, link.map(str::to_string), None),
+                };
+                let prov = shape_prov(sp, ctx, text.chars().count());
                 let item = out.tree.add_with_prov(
                     Some(current.group),
                     None,
                     TreeKind::Text {
                         label: "list_item".into(),
-                        text: text.clone(),
+                        text,
                         orig: None,
-                        formatting: None,
-                        hyperlink: link.map(str::to_string),
+                        formatting,
+                        hyperlink: item_link,
                         level: None,
-                        list: Some(ListMeta {
-                            enumerated: numbered,
-                            marker: marker.clone().unwrap_or_default(),
-                        }),
+                        list,
                     },
                     prov,
                 );
+                if let Some(runs) = inline {
+                    add_styled_runs(out, item, "paragraph", &runs, link, |n| {
+                        shape_prov(sp, ctx, n)
+                    });
+                }
+                let current = open_lists.last_mut().expect("a list is open");
                 current.last_item = Some(item);
             }
             None if !is_title && paragraph_math(para).is_some() => {
@@ -1823,12 +1973,31 @@ fn handle_text_shape(sp: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                 // docling labels a title placeholder's text `title` and any
                 // other non-list text `paragraph` (a `text` in Markdown terms).
                 let label = if is_title { "title" } else { "paragraph" };
-                out.tree.add_with_prov(
-                    Some(out.slide),
-                    None,
-                    linked_text_kind(label, &text, link),
-                    prov,
-                );
+                match styled_runs(para, ctx) {
+                    // #1550: a title is one item; it keeps the link all its
+                    // runs share, not their formatting (the theme's).
+                    Some(runs) if is_title => {
+                        let shared = shared_link(&runs).or(link);
+                        out.tree.add_with_prov(
+                            Some(out.slide),
+                            None,
+                            linked_text_kind(label, &text, shared),
+                            prov,
+                        );
+                    }
+                    Some(runs) => {
+                        let slide = out.slide;
+                        add_styled_runs(out, slide, label, &runs, link, |n| shape_prov(sp, ctx, n));
+                    }
+                    None => {
+                        out.tree.add_with_prov(
+                            Some(out.slide),
+                            None,
+                            linked_text_kind(label, &text, link),
+                            prov,
+                        );
+                    }
+                }
             }
         }
     }
@@ -1990,7 +2159,7 @@ fn list_kind(
 /// Concatenate a paragraph's run text; line breaks (`<a:br>`) become spaces
 /// and each equation (`<a14:m>`, see [`paragraph_math`]) an inline `$…$`,
 /// set off from the surrounding words by a space.
-fn paragraph_text(para: XmlNode) -> String {
+pub(super) fn paragraph_text(para: XmlNode) -> String {
     let mut out = String::new();
     // Just after an equation: the next text gets a separating space unless
     // it brings its own.
@@ -2319,6 +2488,11 @@ mod json_tree_tests {
     /// list groups, the non-empty table cells, pictures with the file's
     /// dpi, chart captions, notes, `comment_section` groups, and every
     /// item's raw-EMU provenance with its per-item `charspan`.
+    /// The fixtures whose groundtruth predates docling#4443 and which have
+    /// runs it reads (#1550).
+    const PREDATES_DOCLING_4443: &[&str] =
+        &["powerpoint_comments.pptx", "powerpoint_issue_2663.pptx"];
+
     #[test]
     fn json_is_structurally_identical_to_docling_groundtruth() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/pptx");
@@ -2331,6 +2505,13 @@ mod json_tree_tests {
             else {
                 continue;
             };
+            // #1550 ports docling#4443 (a link or a style on part of a
+            // paragraph), which the mirrored groundtruth predates; these
+            // fixtures have such runs. The regression suite's expected
+            // files hold their output until the mirror is refreshed.
+            if PREDATES_DOCLING_4443.contains(&name.as_str()) {
+                continue;
+            }
             let bytes = std::fs::read(&path).expect("fixture bytes");
             let doc = PptxBackend
                 .convert(&SourceDocument::from_bytes(&name, InputFormat::Pptx, bytes))
@@ -2347,7 +2528,7 @@ mod json_tree_tests {
             );
             compared += 1;
         }
-        assert!(compared >= 8, "{compared} fixtures compared");
+        assert!(compared >= 6, "{compared} fixtures compared");
     }
 
     /// python-pptx's `Image.dpi`: Pillow's value rounded half-to-even, 72
@@ -2441,5 +2622,37 @@ mod span_tests {
         let cells = tree_table_cells(dom.root_element());
         let spans: Vec<(usize, usize)> = cells.iter().map(|c| (c.row_span, c.col_span)).collect();
         assert_eq!(spans, vec![(1, 2), (1, 1), (1, 1)]);
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use crate::backend::DeclarativeBackend;
+    use crate::source::SourceDocument;
+    use crate::InputFormat;
+
+    /// #1550 (docling#4443): a link or a style on part of a paragraph is
+    /// kept, as an inline group of runs; a plain paragraph stays one item.
+    #[test]
+    fn links_and_formatting_on_part_of_a_paragraph() {
+        let path = format!(
+            "{}/tests/data/pptx/sources/pptx_run_links_and_formatting.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(path).expect("fixture exists");
+        let src = SourceDocument::from_bytes("x.pptx", InputFormat::Pptx, bytes);
+        let doc = super::PptxBackend.convert(&src).expect("converts");
+        let md = doc.export_to_markdown();
+        assert!(
+            md.contains("[the manual](https://example.org/manual?a=1&b=2)"),
+            "{md}"
+        );
+        assert!(md.contains("**first**"), "{md}");
+        assert!(md.contains("*italic*"), "{md}");
+        assert!(
+            md.contains("[whole link](https://example.org/whole)"),
+            "{md}"
+        );
+        assert!(md.contains("\nOnly text\n"), "{md}");
     }
 }

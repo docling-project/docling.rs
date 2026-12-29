@@ -1,0 +1,23 @@
+\documentclass{article}
+\usepackage{booktabs,multirow,colortbl}
+\begin{document}
+Some text before the table.
+
+\begin{tabular}{lcc}
+Model & \multicolumn{2}{c}{Score} \\
+ & EN & FR \\
+Base & 27 & 38 \\
+\end{tabular}
+
+\begin{tabular}[t]{llcc}
+\toprule
+\multirow{2}{*}{\textbf{Model}} & \multirow[t]{2}{3cm}[1ex]{Size} & \multicolumn{2}{c}{Score $s$} \\
+\cmidrule(lr){3-4} \cline{1-2}
+ & & EN & FR \\
+\midrule[1pt]
+\rowcolor{gray!10} Ford \& Son & small & \cellcolor[gray]{0.9}27 & 38 \\
+\multicolumn{4}{c}{\multirow{2}{*}{no data}} \\
+\\
+\bottomrule
+\end{tabular}
+\end{document}

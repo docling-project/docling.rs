@@ -9,92 +9,263 @@
        Harmless when the OCR models are never loaded. -->
   <script src="coi.js"></script>
   <title>docling.rs — document conversion in your browser (wasm)</title>
-  <!-- Inline, so a static host never 404s on /favicon.ico. -->
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>📄</text></svg>">
+  <!-- Named, so a static host never 404s on /favicon.ico. -->
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#f4efe2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1814" media="(prefers-color-scheme: dark)">
+  <script>
+    // The colour theme, before the first paint: the stored choice of the
+    // selector in the top bar, else nothing — and the system's scheme decides.
+    try {
+      const t = localStorage.getItem("docling-theme");
+      if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    } catch (e) { /* storage refused: the system's scheme */ }
+  </script>
   <style>
+    /* One look across the project's web surfaces — this page, docling-serve's
+       (crates/docling-serve/src/index.html) and the docling-rag app
+       (crates/docling-rag/web/src/style.css): paper and ink, four flat
+       colours, square corners, Jost. The palette is spelled out per scheme
+       rather than with light-dark(), which older browsers drop whole. */
+    @font-face {
+      font-family: Jost; font-style: normal; font-weight: 100 900; font-display: swap;
+      src: url(fonts/jost-latin-wght-normal.woff2) format("woff2");
+      unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2C6, U+2DA, U+2DC,
+        U+300-301, U+303-304, U+308, U+2013-2014, U+2018-201A, U+201C-201E, U+2022,
+        U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215;
+    }
+    @font-face {
+      font-family: Jost; font-style: normal; font-weight: 100 900; font-display: swap;
+      src: url(fonts/jost-cyrillic-wght-normal.woff2) format("woff2");
+      unicode-range: U+301, U+400-401, U+403, U+40C-40E, U+410-451, U+453, U+45C-45E;
+    }
     :root {
       color-scheme: light dark;
-      font-family: system-ui, sans-serif;
-      /* docling docs palette: deep blue foundation, bright blue accent */
-      --brand: #003778;
-      --accent: #0094ff;
+      --paper: #f4efe2; --card: #fffdf6; --ink: #15120f; --muted: #5d5548;
+      --line: #b9b09a; --edge: #8a8479; --shade: #e6dfcb; --band: #15120f;
+      --accent: #c92d17; --focus: #2b4c9b;
+      --red: #c92d17; --blue: #2b4c9b; --ochre: #f0b323; --green: #1f6b4f;
+      --plum: #6a3a78; --white: #fffdf6; --black: #15120f;
     }
-    body { margin: 0; }
-    /* Material-docs-style top bar, same deep blue in both color schemes. */
-    header {
-      background: var(--brand); color: #fff;
-      display: flex; align-items: center; gap: 0.8rem;
-      padding: 0.55rem 1.2rem;
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    /* Dark: the system's scheme unless the selector says Light, or the
+       selector's own Dark. The palette stands twice — a media query and an
+       attribute cannot share one rule. */
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --paper: #1b1814; --card: #26221c; --ink: #f4efe2; --muted: #b9b09a;
+        --line: #5d5548; --shade: #36302a; --band: #0b0a08;
+        --accent: #ff765c; --focus: #8fb0ff;
+      }
     }
-    header img { width: 38px; height: 38px; }
-    header .name { font-size: 1.15rem; font-weight: 600; }
-    header .tag { font-size: 0.8rem; opacity: 0.75; }
-    header a.gh {
-      margin-left: auto; color: #fff; text-decoration: none;
-      font-size: 0.85rem; border: 1px solid rgba(255, 255, 255, 0.4);
-      border-radius: 6px; padding: 0.25rem 0.7rem;
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #1b1814; --card: #26221c; --ink: #f4efe2; --muted: #b9b09a;
+      --line: #5d5548; --shade: #36302a; --band: #0b0a08;
+      --accent: #ff765c; --focus: #8fb0ff;
     }
-    header a.gh:hover { background: rgba(255, 255, 255, 0.12); }
-    main { max-width: 62rem; margin: 1.4rem auto 2rem; padding: 0 1rem; }
-    h2 { font-size: 1rem; margin: 1.4rem 0 0.5rem; }
-    .lede { color: #888; margin-top: 0; }
-    a { color: var(--accent); }
-    button {
-      background: var(--accent); color: #fff; border: 0; border-radius: 6px;
-      padding: 0.3rem 0.9rem; font-size: 0.9rem; cursor: pointer;
+    :root[data-theme="light"] { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font: 17px/1.55 Jost, Futura, "Century Gothic", system-ui, sans-serif;
     }
-    button:disabled { opacity: 0.4; cursor: default; }
-    input[type="number"] { width: 4.5rem; }
+    .wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.25rem; }
+    h1, h2 { font-weight: 900; text-transform: uppercase; line-height: 1; margin: 0; text-wrap: balance; }
+    h1 { font-size: clamp(2.1rem, 5vw, 3.5rem); line-height: .95; }
+    h2 { font-size: clamp(1.5rem, 3vw, 2.2rem); margin-bottom: 1rem; }
+    a { color: inherit; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+    a:hover { color: var(--accent); }
+    :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+    code, pre { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .86em; }
+    code { background: var(--shade); padding: .08em .35em; }
+    /* Code samples sit on the dark plate in both schemes. */
+    pre { background: var(--band); color: #f4efe2; padding: .9rem 1rem; overflow-x: auto; margin: .6rem 0; }
+    pre code { background: none; padding: 0; }
+    button, .btn {
+      display: inline-block; background: var(--red); color: var(--white); border: 0; border-radius: 0;
+      font: inherit; font-weight: 700; padding: .5rem 1.2rem; cursor: pointer; text-decoration: none;
+    }
+    button:hover:not(:disabled), .btn:hover { background: var(--ink); color: var(--paper); }
+    button:disabled { opacity: .4; cursor: default; }
+    select, input[type="text"], input[type="number"], input[type="password"] {
+      font: inherit; font-size: .95rem; color: var(--ink); background: var(--card);
+      border: 1.5px solid var(--edge); border-radius: 0; padding: .3rem .5rem;
+    }
+    select { max-width: 100%; }
+    input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 1.05em; height: 1.05em; }
+    input[type="file"] { font: inherit; font-size: .95rem; }
+    input[type="file"]::file-selector-button {
+      font: inherit; font-weight: 700; color: var(--paper); background: var(--ink);
+      border: 0; padding: .3rem .8rem; margin-right: .7rem; cursor: pointer;
+    }
+    ::placeholder { color: var(--muted); opacity: 1; }
+    /* Top bar: the mark, the name, plain links and one plate. */
+    header.top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; padding: .7rem 1.25rem; max-width: 68rem; margin: 0 auto; }
+    header.top img { width: 40px; height: 40px; }
+    header.top .name { font-size: 1.35rem; font-weight: 900; line-height: 1.1; }
+    header.top .tag { font-size: .85rem; color: var(--muted); line-height: 1.2; }
+    header.top nav { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.2rem; }
+    header.top nav a:not(.btn) { text-decoration: none; font-weight: 500; }
+    header.top nav a:not(.btn):hover { text-decoration: underline; }
+    /* A phone: the name alone, then the selector and the plate on a row of
+       their own; the plain links are in the footer too. */
+    @media (max-width: 34rem) {
+      header.top .tag, header.top nav a:not(.btn) { display: none; }
+      header.top nav { margin-left: 0; width: 100%; justify-content: space-between; }
+    }
+    /* The theme selector's three plates: the pressed one is inked. */
+    .theme { display: inline-flex; border: 1.5px solid var(--edge); }
+    .theme button, .theme button:hover:not(:disabled) {
+      background: transparent; color: var(--ink); padding: .22rem .55rem;
+      font-size: .74rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+    }
+    .theme button:hover:not(:disabled) { background: var(--shade); }
+    .theme button[aria-pressed="true"], .theme button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+    /* The four colours as one rule under the bar. */
+    .stripe { height: 8px; background: linear-gradient(90deg, var(--red) 0 25%, var(--ochre) 25% 50%, var(--blue) 50% 75%, var(--green) 75%); }
+    /* Hero: the claim on the left, a cut-paper composition on the right. */
+    .hero { position: relative; overflow: hidden; }
+    .hero .wrap { padding-top: 2.6rem; padding-bottom: 2.6rem; }
+    .hero h1, .hero .lede { max-width: 38rem; position: relative; z-index: 1; }
+    .hero .lede { font-size: 1.12rem; margin: 1.1rem 0 0; }
+    .hero .art { position: absolute; right: 0; top: 0; height: 100%; width: auto; }
+    @media (max-width: 62rem) { .hero .art { display: none; } }
+    section.band { padding: 2.6rem 0; }
+    section.ochre { background: var(--ochre); color: var(--black); }
+    section.ochre code { background: rgba(21, 18, 15, .13); }
+    section.ochre a { text-decoration-color: var(--black); }
+    section.ochre a:hover { color: var(--black); }
+    section.dark { background: var(--band); color: #f4efe2; }
+    footer.foot { background: var(--band); color: #b9b09a; font-size: .9rem; padding: 1.1rem 0; }
+    footer.foot .wrap { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; align-items: center; }
+    footer.foot a { color: #f4efe2; }
+    footer.foot a:hover { color: var(--ochre); }
+    .tool { padding-bottom: 2.6rem; }
     #drop {
-      border: 2px dashed #888; border-radius: 8px; padding: 2.5rem 1rem;
-      text-align: center; cursor: pointer; margin: 1rem 0; transition: opacity .2s;
+      border: 2px dashed var(--ink); padding: 2.6rem 1rem; text-align: center; cursor: pointer;
+      margin: 0 0 1rem; font-size: 1.15rem; font-weight: 700; background: var(--card);
+      transition: opacity .2s, background-color .15s;
     }
-    #drop.hover { border-color: var(--accent); background: rgba(0, 148, 255, .07); }
+    #drop:hover, #drop.hover { background: var(--ochre); color: var(--black); border-style: solid; border-color: var(--black); }
     /* Busy (models loading / conversion running): controls freeze, the drop
        zone dims and its border pulses until the work settles. */
     body.busy #drop { opacity: .55; pointer-events: none; animation: working 1.2s ease-in-out infinite; }
     body.busy select, body.busy input { opacity: .6; }
-    @keyframes working { 0%, 100% { border-color: #888; } 50% { border-color: var(--accent); } }
+    @keyframes working { 0%, 100% { border-color: var(--ink); } 50% { border-color: var(--accent); } }
     .spinner {
       display: inline-block; width: .85em; height: .85em; margin-right: .45em;
-      border: 2px solid rgba(0, 148, 255, .25); border-top-color: var(--accent);
+      border: 2px solid var(--line); border-top-color: var(--accent);
       border-radius: 50%; vertical-align: -.1em; animation: spin .8s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .row { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; margin: .6rem 0; }
-    .row label { display: inline-flex; gap: .35rem; align-items: center; }
-    #meta { color: #888; font-size: .85rem; }
-    #out {
-      width: 100%; min-height: 18rem; white-space: pre-wrap; overflow: auto;
-      border: 1px solid #8884; border-radius: 6px; padding: .8rem;
-      font-family: ui-monospace, monospace; font-size: .85rem;
-    }
-    #preview { display: none; border: 1px solid #8884; border-radius: 6px; padding: .8rem; }
+    .row { display: flex; gap: .5rem 1.3rem; align-items: center; flex-wrap: wrap; margin: .6rem 0; }
+    .row label { display: inline-flex; gap: .4rem; align-items: center; }
+    input[type="number"] { width: 4.8rem; }
+    #meta { color: var(--muted); font-size: .9rem; }
+    #out, #preview { background: var(--card); color: var(--ink); border: 1.5px solid var(--edge); border-top: 6px solid var(--blue); padding: .9rem 1rem; }
+    #out { width: 100%; min-height: 18rem; white-space: pre-wrap; overflow: auto; margin: .8rem 0 0; font-size: .82rem; }
+    #preview { display: none; margin-top: .8rem; }
     #preview img { max-width: 100%; }
-    details { margin: .8rem 0; }
-    summary { cursor: pointer; }
-    small, .hint { color: #888; font-size: .85rem; }
-    code { font-size: .9em; }
-    pre { overflow-x: auto; }
+    /* A document's own headings: its text, not the page's titles. */
+    #preview h1, #preview h2, #preview h3, #preview h4, #preview h5, #preview h6 {
+      font-weight: 700; text-transform: none; line-height: 1.2; margin: 1.1rem 0 .5rem;
+    }
+    #preview h1 { font-size: 1.7rem; } #preview h2 { font-size: 1.35rem; } #preview h3 { font-size: 1.15rem; }
+    #preview h4, #preview h5, #preview h6 { font-size: 1rem; }
+    #preview > :first-child { margin-top: 0; } #preview > :last-child { margin-bottom: 0; }
+    #preview table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
+    #preview th, #preview td { border: 1px solid var(--line); padding: .25rem .5rem; text-align: left; }
+    #preview th { background: var(--shade); }
+    #preview pre { white-space: pre; margin: .8rem 0; }
+    #preview blockquote { margin: .8rem 0; padding: .1rem 0 .1rem 1rem; border-left: 6px solid var(--ochre); }
+    #preview hr { border: 0; border-top: 2px solid var(--ink); margin: 1.2rem 0; }
+    #preview ul, #preview ol { padding-left: 1.5rem; }
+    #preview li > p { margin: .2rem 0; }
+    .hint { color: var(--muted); font-size: .9rem; }
+    section.band .hint { color: inherit; font-size: 1rem; max-width: 52rem; }
+    section.band p.hint { margin: 0 0 .9rem; }
+    ol.hint { padding-left: 1.4rem; }
+    ol.hint li { margin-bottom: .8rem; padding-left: .3rem; }
+    ol.hint li::marker { font-weight: 900; color: var(--accent); font-size: 1.15em; }
+    ol.hint pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
-  <header>
+  <header class="top">
     <img src="logo.svg" alt="docling.rs logo">
     <div>
       <div class="name">docling.rs</div>
       <div class="tag">document conversion in your browser</div>
     </div>
-    <a class="gh" href="https://github.com/docling-project/docling.rs">GitHub</a>
+    <nav>
+      <div class="theme" role="group" aria-label="Colour theme">
+        <button type="button" data-theme-set="system" aria-pressed="true">System</button>
+        <button type="button" data-theme-set="light" aria-pressed="false">Light</button>
+        <button type="button" data-theme-set="dark" aria-pressed="false">Dark</button>
+      </div>
+      <a href="https://github.com/docling-project/docling.rs#readme">Docs</a>
+      <a class="btn" href="https://github.com/docling-project/docling.rs">GitHub</a>
+    </nav>
   </header>
+  <script>
+    // The theme selector: System drops the attribute (the media query decides
+    // again), Light and Dark set it; the choice is kept in this browser.
+    (() => {
+      const root = document.documentElement;
+      const buttons = document.querySelectorAll("[data-theme-set]");
+      const tint = { light: "#f4efe2", dark: "#1b1814" };
+      const show = () => {
+        const chosen = root.dataset.theme || "system";
+        buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === chosen)));
+        // The browser's own chrome follows: both theme-color tags say the chosen one.
+        document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+          m.content = tint[chosen] ?? (m.media.includes("dark") ? tint.dark : tint.light);
+        });
+      };
+      buttons.forEach((b) => b.addEventListener("click", () => {
+        const t = b.dataset.themeSet;
+        if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
+        try {
+          if (t === "system") localStorage.removeItem("docling-theme"); else localStorage.setItem("docling-theme", t);
+        } catch (e) { /* not kept: it holds for this visit */ }
+        show();
+      }));
+      show();
+    })();
+  </script>
+  <div class="stripe"></div>
   <main>
-  <p class="lede">
-    Documents convert to Markdown, docling JSON or DocLang XML
-    <strong>entirely client-side</strong> — nothing is uploaded, no server is
-    involved. Everything below runs from this one page.
-  </p>
-
+  <section class="hero">
+    <div class="wrap">
+      <h1>Documents in.<br>Markdown out.</h1>
+      <p class="lede">
+        Documents convert to Markdown, docling JSON or DocLang XML
+        <strong>entirely client-side</strong> — nothing is uploaded, no server is
+        involved. Everything below runs from this one page.
+      </p>
+    </div>
+    <svg class="art" viewBox="0 0 560 380" aria-hidden="true" focusable="false">
+      <polygon points="150,380 330,0 560,0 560,380" fill="var(--ink)"/>
+      <circle cx="384" cy="205" r="128" fill="var(--paper)"/>
+      <g fill="none" stroke="var(--ink)" stroke-width="6">
+        <polygon points="344,146 404,146 430,172 430,266 344,266" stroke-linejoin="miter"/>
+        <polyline points="404,146 404,172 430,172"/>
+        <path d="M360 198h54M360 218h54M360 238h34"/>
+      </g>
+      <rect x="455" y="26" width="86" height="86" fill="var(--ochre)" transform="rotate(7 498 69)"/>
+      <path d="M424 66l126 80M440 52l120 76" stroke="var(--paper)" stroke-width="3"/>
+      <rect x="262" y="26" width="72" height="72" fill="var(--blue)" transform="rotate(-22 298 62)"/>
+      <polygon points="92,58 366,212 76,246" fill="var(--red)"/>
+      <text x="118" y="196" transform="rotate(7 118 196)" font-size="58" font-weight="900" fill="#fffdf6">MD</text>
+      <rect x="468" y="270" width="92" height="76" fill="var(--green)" transform="rotate(-6 514 308)"/>
+      <circle cx="500" cy="322" r="30" fill="var(--plum)"/>
+      <path d="M124 300l168 52" stroke="var(--red)" stroke-width="8"/>
+      <path d="M120 320l52 16" stroke="var(--ink)" stroke-width="3"/>
+      <path d="M350 318l-16 34" stroke="var(--ochre)" stroke-width="7"/>
+      <circle cx="520" cy="214" r="9" fill="var(--red)"/>
+    </svg>
+  </section>
+  <section class="tool"><div class="wrap">
   <div id="drop">Drop a file here, or click to choose</div>
   <input type="file" id="pick" hidden>
 
@@ -151,7 +322,8 @@
 
   <div id="preview"></div>
   <pre id="out"></pre>
-
+  </div></section>
+  <section class="band ochre"><div class="wrap">
   <h2>What converts without any setup</h2>
   <p class="hint">
     DOCX, PPTX, XLSX, HTML, Markdown, Jupyter notebooks, CSV, AsciiDoc, EPUB, ODF, RTF,
@@ -164,6 +336,8 @@
     has no network of its own.
   </p>
 
+  </div></section>
+  <section class="band"><div class="wrap">
   <h2>Scanned PDFs and images (optional models)</h2>
   <p class="hint">
     A scanned page has no text layer, so it needs the ML pipeline: RT-DETR
@@ -212,6 +386,7 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
     status line shows the time spent in each model and where it ran — toggle the
     box to compare the two paths on your device.
   </p>
+  </div></section>
 
   <script type="module">
     // One page, two conversion paths:
@@ -678,50 +853,27 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
       return Number.isFinite(n) && n > 0 ? n : undefined;
     }
 
-    // Markdown preview: a deliberately tiny renderer (headings, lists, tables,
-    // images, code). It exists to show that `images=embedded` really carries the
-    // pixels — not to be a Markdown implementation.
+    // Markdown preview: preview.js — marked parses, DOMPurify sanitizes, both
+    // vendored and loaded the first time the box is ticked.
+    let previewTurn = 0;
     function show(text) {
       const md = to.value === "md" && render.checked;
       preview.style.display = md ? "block" : "none";
       out.style.display = md ? "none" : "block";
-      if (md) preview.innerHTML = miniMarkdown(text);
-      else out.textContent = text;
-    }
-    function miniMarkdown(src) {
-      const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-      const inline = (s) =>
-        esc(s)
-          .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2">')
-          .replace(/\[([^\]]*)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
-          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/`([^`]+)`/g, "<code>$1</code>");
-      const html = [];
-      for (const block of src.split(/\n{2,}/)) {
-        const b = block.trim();
-        if (!b) continue;
-        const h = b.match(/^(#{1,6})\s+(.*)$/s);
-        if (h) { html.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
-        if (/^\|/.test(b)) {
-          const rows = b.split("\n").filter((r) => !/^\|[\s|:-]+\|$/.test(r));
-          html.push("<table border=1 cellspacing=0 cellpadding=4>" +
-            rows.map((r, i) => {
-              const cells = r.replace(/^\||\|$/g, "").split("|");
-              const tag = i ? "td" : "th";
-              return "<tr>" + cells.map((c) => `<${tag}>${inline(c.trim())}</${tag}>`).join("") + "</tr>";
-            }).join("") + "</table>");
-          continue;
-        }
-        if (/^([-*]|\d+\.)\s/.test(b)) {
-          const ordered = /^\d/.test(b);
-          const items = b.split("\n").map((l) => `<li>${inline(l.replace(/^([-*]|\d+\.)\s+/, ""))}</li>`).join("");
-          html.push(ordered ? `<ol>${items}</ol>` : `<ul>${items}</ul>`);
-          continue;
-        }
-        if (b.startsWith("<!-- image -->")) { html.push("<p><em>[image]</em></p>"); continue; }
-        html.push(`<p>${inline(b)}</p>`);
-      }
-      return html.join("\n");
+      if (!md) { out.textContent = text; return; }
+      // A later call wins: the libraries load once, a re-render may overtake.
+      const turn = ++previewTurn;
+      import("./preview.js").then((m) => m.renderMarkdown(text)).then(
+        (html) => { if (turn === previewTurn) preview.innerHTML = html; },
+        (e) => {
+          if (turn !== previewTurn) return;
+          // No preview is no reason to hide the result: show the source.
+          preview.style.display = "none";
+          out.style.display = "block";
+          out.textContent = text;
+          status(`preview unavailable: ${(e && e.message) || e}`);
+        },
+      );
     }
 
     // ---- events ----------------------------------------------------------
@@ -788,5 +940,12 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
     window.doclingReady = true;
   </script>
   </main>
+  <footer class="foot"><div class="wrap">
+    <span>docling.rs — document conversion in Rust</span>
+    <a href="https://github.com/docling-project/docling.rs#readme">Docs</a>
+    <a href="https://github.com/docling-project/docling.rs">GitHub</a>
+    <a href="llms.txt">llms.txt</a>
+    <span>Typeface: Jost, <a href="fonts/OFL.txt">SIL OFL 1.1</a></span>
+  </div></footer>
 </body>
 </html>

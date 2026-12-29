@@ -55,6 +55,8 @@ struct ListState {
     last_item: Option<usize>,
     enumerated: bool,
     counter: i64,
+    /// Its numbers, in [`Walker::numbers`].
+    numbers: usize,
 }
 
 /// The `list` group a run of style-numbered paragraphs (#826) shares.
@@ -94,6 +96,15 @@ struct Walker<'s> {
     /// current sheet's kept repetitions (#1172).
     repeat_budget: usize,
     sheet_repeats: Option<Repeats>,
+    /// The last number given at each level of every list, and which of them a
+    /// list style and an `xml:id` name last (#1553, [`Walker::list_numbers`]).
+    numbers: Vec<Vec<i64>>,
+    numbers_by_style: HashMap<String, usize>,
+    numbers_by_id: HashMap<String, usize>,
+    /// Inside a slide's frame, whose pictures were all added with it.
+    in_slide_frame: bool,
+    /// A text document: its tables keep their empty rows and columns.
+    whole_tables: bool,
 }
 
 /// `<office:text>` body children.
@@ -104,6 +115,7 @@ pub(super) fn build_text(
     furniture: &[MasterPart],
 ) -> Built {
     let mut w = Walker::new(styles);
+    w.whole_tables = true;
     w.detach_annotations(annotations);
     w.add_children(body.children().filter(XmlNode::is_element), None, None);
     // The master pages' headers and footers (#830): the DOCX backend's
@@ -530,7 +542,7 @@ fn rich_content(cell: XmlNode) -> bool {
                 }
             }
             "h" if !clean_lines_vec(&para_plain_text(child)).is_empty() => return true,
-            "table" if super::odf::table_has_content(child) => return true,
+            "table" => return true,
             "p" if !clean_lines_vec(&para_plain_text(child)).is_empty() => paragraphs += 1,
             _ => {}
         }
@@ -604,6 +616,32 @@ fn data_bounds(grid: &Grid) -> (usize, usize, usize, usize) {
     bounds.unwrap_or((0, 0, 0, 0))
 }
 
+/// The rows and columns a text document's table declares, its empty ones
+/// included (#1553): the column of a form left to fill in is part of the
+/// table, where docling cuts every table to its cells with content. (A
+/// slide's is still cut: Impress pads a new table with rows nobody filled.)
+/// `None` for no cells, or a grid past the repeat budget (#1172) — a sheet's
+/// padding, not a form.
+fn declared_bounds(table: XmlNode) -> Option<(usize, usize)> {
+    let (mut height, mut width, mut total) = (0usize, 0usize, 0usize);
+    for row in table.descendants().filter(|n| {
+        n.has_tag_name("table-row")
+            && n.ancestors().find(|a| a.has_tag_name("table")) == Some(table)
+    }) {
+        let copies = super::odf::repeat(row, "number-rows-repeated");
+        let cells = row
+            .children()
+            .filter(|n| n.has_tag_name("table-cell") || n.has_tag_name("covered-table-cell"))
+            .map(|c| super::odf::repeat(c, "number-columns-repeated"))
+            .fold(0usize, usize::saturating_add);
+        height = height.saturating_add(copies);
+        width = width.max(cells);
+        total = total.saturating_add(copies.saturating_mul(cells));
+    }
+    let area = height.saturating_mul(width).max(total);
+    (area > 0 && area <= max_repeated_cells()).then_some((height, width))
+}
+
 impl<'s> Walker<'s> {
     fn new(styles: &'s Styles) -> Self {
         Walker {
@@ -619,6 +657,11 @@ impl<'s> Walker<'s> {
             threads: Vec::new(),
             repeat_budget: max_repeated_cells(),
             sheet_repeats: None,
+            numbers: Vec::new(),
+            numbers_by_style: HashMap::new(),
+            numbers_by_id: HashMap::new(),
+            in_slide_frame: false,
+            whole_tables: false,
         }
     }
 
@@ -904,14 +947,37 @@ impl<'s> Walker<'s> {
         count
     }
 
+    /// The charts and pictures a heading or a list item's paragraph anchors
+    /// (#1544): docling reads a plain paragraph's alone and drops these
+    /// (docling#6214); placed as its open fix does (docling#6219), in the
+    /// item, and after the heading.
+    fn add_block_pictures(
+        &mut self,
+        el: XmlNode,
+        parent: Option<usize>,
+        layer: Option<ContentLayer>,
+    ) {
+        if self.in_slide_frame {
+            return;
+        }
+        let charts = self.add_charts(el, parent, layer);
+        let images: Vec<XmlNode> = el
+            .descendants()
+            .filter(|n| n.has_tag_name("image") && !in_text_box(*n, el))
+            .collect();
+        self.add_images(&images, parent, layer, charts > 0);
+    }
+
     /// `_image_ref_from_odf_image`: the decoded embedded part, when the
     /// reference can be a bitmap and the package holds it.
     fn image_payload(&self, img: XmlNode, href: &str) -> Option<PictureImage> {
         if !image_can_be_bitmap(img, href) {
             return None;
         }
-        let name = href.trim_start_matches("./").trim_start_matches('#');
-        self.styles.images.get(name).cloned()
+        self.styles
+            .images
+            .get(super::odf::image_part_name(href))
+            .cloned()
     }
 
     /// `_add_odf_paragraph`.
@@ -988,7 +1054,7 @@ impl<'s> Walker<'s> {
         for el in els {
             if is_list_tag(el.tag_name().name()) {
                 style_run = None;
-                prev = self.add_list(el, parent, layer, false, 1, prev);
+                prev = self.add_list(el, parent, layer, false, 1, prev, None);
             } else if let Some((style, level)) = el
                 .has_tag_name("p")
                 .then(|| paragraph_list_style(self.styles, attr(el, "style-name")))
@@ -1019,6 +1085,7 @@ impl<'s> Walker<'s> {
         let runs = runs_of(el, self.styles);
         let text = text_from_runs(&runs);
         if text.is_empty() {
+            self.add_block_pictures(el, parent, layer);
             self.add_text_boxes(el, parent, layer);
             return;
         }
@@ -1058,6 +1125,7 @@ impl<'s> Walker<'s> {
         let item = self.add_list_item(group, layer, &runs, &text, meta);
         self.anchor_notes(el, first_new);
         self.attach_comments(std::iter::once(el.id()), Some(item));
+        self.add_block_pictures(el, Some(item), layer);
         self.add_text_boxes(el, parent, layer);
     }
 
@@ -1124,6 +1192,7 @@ impl<'s> Walker<'s> {
                 self.anchor_notes(el, first_new);
                 let holder = self.block_item(first_new, parent);
                 self.attach_comments(std::iter::once(el.id()), holder);
+                self.add_block_pictures(el, parent, layer);
                 self.add_text_boxes(el, parent, layer);
             }
             "p" => {
@@ -1137,7 +1206,7 @@ impl<'s> Walker<'s> {
                 self.add_text_boxes(el, parent, layer);
             }
             n if is_list_tag(n) => {
-                self.add_list(el, parent, layer, false, 1, None);
+                self.add_list(el, parent, layer, false, 1, None, None);
             }
             "table" => {
                 self.add_table(el, parent, layer, None, None);
@@ -1328,6 +1397,7 @@ impl<'s> Walker<'s> {
             };
             self.add_heading(h, parent, layer);
             self.anchor_notes(h, first_new);
+            self.add_block_pictures(h, parent, layer);
             let Some(group) = group.filter(|&g| self.tree.items[g].children.is_empty()) else {
                 continue;
             };
@@ -1345,7 +1415,38 @@ impl<'s> Walker<'s> {
         }
     }
 
-    /// `_add_odf_list`.
+    /// The numbers a top-level list counts in — an index into
+    /// [`Self::numbers`] — and whether it goes on with an earlier list's
+    /// (#1553): the one `text:continue-list` names, else, under
+    /// `text:continue-numbering`, the last of its style. The standard lets it
+    /// continue the list just before it alone; Word marks every paragraph's
+    /// list so and counts per style, whatever stands in between. docling
+    /// ignores both attributes. `adjacent`: the numbers of the list
+    /// before it, when [`list_starts_with_empty_nested`] joins the two.
+    fn list_numbers(&mut self, list: XmlNode, adjacent: Option<usize>) -> (usize, bool) {
+        let style = attr(list, "style-name").unwrap_or("");
+        let continued = attr(list, "continue-list")
+            .and_then(|id| self.numbers_by_id.get(id))
+            .or_else(|| {
+                (attr(list, "continue-numbering") == Some("true"))
+                    .then(|| self.numbers_by_style.get(style))
+                    .flatten()
+            })
+            .copied();
+        let ix = continued.or(adjacent).unwrap_or_else(|| {
+            self.numbers.push(Vec::new());
+            self.numbers.len() - 1
+        });
+        self.numbers_by_style.insert(style.to_string(), ix);
+        if let Some(id) = attr(list, "id") {
+            self.numbers_by_id.insert(id.to_string(), ix);
+        }
+        (ix, continued.is_some())
+    }
+
+    /// `_add_odf_list`. `numbers`: a nested list's, from the list around it
+    /// ([`Self::list_numbers`]).
+    #[allow(clippy::too_many_arguments)]
     fn add_list(
         &mut self,
         list: XmlNode,
@@ -1354,6 +1455,7 @@ impl<'s> Walker<'s> {
         enumerated: bool,
         level: i64,
         continued: Option<ListState>,
+        numbers: Option<(usize, bool)>,
     ) -> Option<ListState> {
         let styles = self.styles;
         if !list_has_renderable(list, styles) {
@@ -1364,13 +1466,19 @@ impl<'s> Walker<'s> {
         let style_enum = level_is_enumerated(styles, list, level, enumerated);
         let should_continue = continued.is_some_and(|c| c.last_item.is_some())
             && list_starts_with_empty_nested(list, styles);
+        let numbers = numbers.unwrap_or_else(|| {
+            let adjacent = continued.filter(|_| should_continue).map(|c| c.numbers);
+            self.list_numbers(list, adjacent)
+        });
+        let (ix, resumes) = numbers;
+        let depth = usize::try_from(level).unwrap_or(1).max(1);
         if !should_continue && !list_has_direct_text(list, styles) {
             for item in list_items(list) {
                 let (_, nested) = odf_item_content(item, styles);
                 self.add_item_headings(item, parent, layer, None);
                 self.add_item_boxes(item, parent, layer);
                 for n in nested {
-                    self.add_list(n, parent, layer, style_enum, level + 1, None);
+                    self.add_list(n, parent, layer, style_enum, level + 1, None, Some(numbers));
                 }
             }
             return None;
@@ -1387,10 +1495,19 @@ impl<'s> Walker<'s> {
                     },
                 ),
                 style_enum,
-                level_start(styles, list, level) - 1,
+                // An item cuts the numbers of the levels below it, so a
+                // nested list resumes only where no item came in between.
+                self.numbers[ix]
+                    .get(depth - 1)
+                    .copied()
+                    .filter(|&n| resumes && n > 0)
+                    .unwrap_or_else(|| level_start(styles, list, level) - 1),
                 None,
             ),
         };
+        if !resumes && !should_continue {
+            self.numbers[ix].truncate(depth - 1);
+        }
         for item in list_items(list) {
             let (text, nested) = odf_item_content(item, styles);
             let has_content = item_has_content(item, styles);
@@ -1410,11 +1527,26 @@ impl<'s> Walker<'s> {
                 }
                 let nested_parent = previous.or(Some(group));
                 for n in nested {
-                    self.add_list(n, nested_parent, layer, style_enum, level + 1, None);
+                    self.add_list(
+                        n,
+                        nested_parent,
+                        layer,
+                        style_enum,
+                        level + 1,
+                        None,
+                        Some(numbers),
+                    );
                 }
                 continue;
             }
+            // An item can set its own number — how LibreOffice restarts a
+            // list it otherwise marks as continued.
+            if let Some(n) = attr(item, "start-value").and_then(|v| v.parse::<u32>().ok()) {
+                counter = i64::from(n) - 1;
+            }
             counter += 1;
+            self.numbers[ix].resize(depth, 0);
+            self.numbers[ix][depth - 1] = counter;
             // `_odf_list_marker` with the level's number format and affixes
             // (#835): `a)`, `iii.`, `(3)`.
             let marker = if current_enum {
@@ -1436,13 +1568,24 @@ impl<'s> Walker<'s> {
                     .map(|c| c.id()),
                 Some(item_id),
             );
+            for p in item.children().filter(|c| c.has_tag_name("p")) {
+                self.add_block_pictures(p, Some(item_id), layer);
+            }
             self.add_item_boxes(item, Some(item_id), layer);
             for n in bare {
                 self.add_text_boxes(n, Some(item_id), layer);
             }
             previous = Some(item_id);
             for n in nested {
-                self.add_list(n, Some(item_id), layer, style_enum, level + 1, None);
+                self.add_list(
+                    n,
+                    Some(item_id),
+                    layer,
+                    style_enum,
+                    level + 1,
+                    None,
+                    Some(numbers),
+                );
             }
         }
         Some(ListState {
@@ -1450,11 +1593,12 @@ impl<'s> Walker<'s> {
             last_item: previous,
             enumerated: current_enum,
             counter,
+            numbers: ix,
         })
     }
 
-    /// `_add_table_from_odf`: the table over `bounds` (the true data bounds
-    /// when `None`), created before its cells; a rich cell's content walks
+    /// `_add_table_from_odf`: the table over `bounds` (when `None`, the true
+    /// data bounds, or a text document's [`declared_bounds`]), created before its cells; a rich cell's content walks
     /// into a `rich_cell_group_{table}_{col}_{row}` group under it.
     fn add_table(
         &mut self,
@@ -1467,14 +1611,25 @@ impl<'s> Walker<'s> {
         // A sheet region reads through its sheet's repetitions; any other
         // table (a text document's, a slide's) through its own (#1172).
         let own;
+        let mut declared = None;
         let repeats = match &self.sheet_repeats {
             Some(r) => r,
             None => {
-                own = fit_repeats(table, &mut max_repeated_cells()).0;
+                declared = declared_bounds(table).filter(|_| self.whole_tables);
+                own = match declared {
+                    Some(_) => Repeats::default(),
+                    None => fit_repeats(table, &mut max_repeated_cells()).0,
+                };
                 &own
             }
         };
-        let bounds = bounds.unwrap_or_else(|| data_bounds(&grid_of(table, None, repeats)));
+        let bounds = bounds.unwrap_or_else(|| {
+            let data = data_bounds(&grid_of(table, None, repeats));
+            match declared {
+                Some((rows, cols)) => (0, data.1.max(rows - 1), 0, data.3.max(cols - 1)),
+                None => data,
+            }
+        });
         let (min_r, max_r, min_c, mut max_c) = bounds;
         // The table's grid is dense; it stays within docling-core's cell cap.
         let height = max_r - min_r + 1;
@@ -1703,9 +1858,11 @@ impl<'s> Walker<'s> {
         for tbl in tables {
             self.add_table(tbl, Some(slide), None, None, None);
         }
+        // A table cell's pictures came with the cell.
         let images: Vec<XmlNode> = frame
             .descendants()
             .filter(|n| n.has_tag_name("image"))
+            .filter(|n| !n.ancestors().any(|a| a.has_tag_name("table-cell")))
             .collect();
         let first_picture = self.tree.items.len();
         self.add_images(&images, Some(slide), None, charts > 0);
@@ -1714,6 +1871,7 @@ impl<'s> Walker<'s> {
             .descendants()
             .filter(|n| n.has_tag_name("text-box"))
             .collect();
+        self.in_slide_frame = true;
         for tb in boxes {
             self.walk_textbox_children(
                 tb.children().filter(XmlNode::is_element),
@@ -1722,6 +1880,7 @@ impl<'s> Walker<'s> {
                 None,
             );
         }
+        self.in_slide_frame = false;
     }
 
     /// docling#4752's `_add_odf_media_track`: the video or audio a frame's
@@ -1822,7 +1981,7 @@ impl<'s> Walker<'s> {
                     }
                 }
                 n if is_list_tag(n) => {
-                    prev = self.add_list(el, Some(slide), layer, false, 1, prev);
+                    prev = self.add_list(el, Some(slide), layer, false, 1, prev, None);
                 }
                 _ => {}
             }
@@ -2125,6 +2284,143 @@ mod tests {
     /// #826: style-numbered paragraphs are `list` groups of `list_item`s —
     /// one group per run of the same list style, markers along the run — the
     /// DOCX backend's shape for the same document.
+    /// `(marker, text)` of every list item of a text document's body.
+    fn list_items_of(body: &str) -> Vec<(String, String)> {
+        let doc = convert(
+            &format!(
+                r#"<office:document {NS}><office:automatic-styles>
+                <text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-number text:level="2" style:num-format="a" style:num-suffix=")"/></text:list-style>
+                <text:list-style style:name="M"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="." text:start-value="5"/></text:list-style>
+                </office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document>"#
+            ),
+            InputFormat::Odt,
+        );
+        let tree = doc.tree.as_ref().unwrap();
+        tree.items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                TreeKind::Text {
+                    text,
+                    list: Some(meta),
+                    ..
+                } => Some((meta.marker.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1553: `text:continue-numbering`, `text:continue-list` and an item's
+    /// `text:start-value`.
+    #[test]
+    fn a_continued_list_goes_on_counting() {
+        let li = |t: &str| format!("<text:list-item><text:p>{t}</text:p></text:list-item>");
+        let list = |style: &str, attrs: &str, items: &str| {
+            format!(r#"<text:list text:style-name="{style}" {attrs}>{items}</text:list>"#)
+        };
+        let next = r#"text:continue-numbering="true""#;
+        let p = "<text:p>Between.</text:p>";
+        let markers = |body: String| -> Vec<String> {
+            list_items_of(&body).into_iter().map(|(m, _)| m).collect()
+        };
+        let two = li("a") + &li("b");
+        assert_eq!(
+            markers(list("L", "", &two) + p + &list("L", next, &two)),
+            ["1.", "2.", "3.", "4."]
+        );
+        // Unmarked, or with nothing of its style before it: a new list.
+        assert_eq!(
+            markers(list("L", "", &two) + p + &list("L", "", &two)),
+            ["1.", "2.", "1.", "2."]
+        );
+        assert_eq!(
+            markers(list("L", "", &two) + p + &list("M", next, &two)),
+            ["1.", "2.", "5.", "6."]
+        );
+        // Another list in between: by style, or by the list's id.
+        assert_eq!(
+            markers(
+                list("L", r#"xml:id="x""#, &two)
+                    + &list("M", "", &li("c"))
+                    + &list("L", next, &li("d"))
+                    + &list("L", "", &li("e"))
+                    + &list("L", r#"text:continue-list="x""#, &li("f"))
+            ),
+            ["1.", "2.", "5.", "3.", "1.", "4."]
+        );
+        // An item's own number, how LibreOffice restarts a continued list.
+        let restart = r#"<text:list-item text:start-value="1"><text:p>r</text:p></text:list-item>"#;
+        assert_eq!(
+            markers(list("L", "", &two) + p + &list("L", next, &(restart.to_string() + &li("s")))),
+            ["1.", "2.", "1.", "2."]
+        );
+        // A nested list resumes under the item it was in, not under a new one.
+        let sub = |t: &str| format!("<text:list>{}</text:list>", li(t));
+        let inside = |t: &str| format!("<text:list-item>{}</text:list-item>", sub(t));
+        let with_sub = format!(
+            "<text:list-item><text:p>a</text:p>{}</text:list-item>",
+            sub("a1")
+        );
+        let items: Vec<(String, String)> = list_items_of(
+            &(list("L", "", &with_sub) + p + &list("L", next, &(inside("a2") + &with_sub))),
+        );
+        let level_two: Vec<&str> = items
+            .iter()
+            .filter(|(_, t)| t.len() == 2)
+            .map(|(m, _)| m.trim_matches(|c: char| !c.is_alphanumeric()))
+            .collect();
+        assert_eq!(level_two, ["1", "2", "1"]);
+    }
+
+    /// #1553: the empty rows and columns of a text document's table, and an
+    /// empty table in a cell; padding past the repeat budget is still cut.
+    #[test]
+    fn a_text_documents_table_keeps_its_empty_cells() {
+        let sizes = |rows: &str| -> Vec<(usize, usize)> {
+            let doc = convert(
+                &format!(
+                    "<office:document {NS}><office:body><office:text><table:table>{rows}</table:table></office:text></office:body></office:document>"
+                ),
+                InputFormat::Odt,
+            );
+            let tree = doc.tree.as_ref().unwrap();
+            tree.items
+                .iter()
+                .filter_map(|it| match &it.kind {
+                    TreeKind::Table { table, .. } => {
+                        Some((table.rows.len(), table.rows.first().map_or(0, Vec::len)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let row = |cells: &str| format!("<table:table-row>{cells}</table:table-row>");
+        let text = "<table:table-cell><text:p>Name:</text:p></table:table-cell>";
+        let empty = "<table:table-cell/>";
+        assert_eq!(
+            sizes(&(row(&(text.to_string() + empty)) + &row(&(empty.to_string() + empty)))),
+            [(2, 2)]
+        );
+        assert_eq!(
+            sizes(&row(&format!(
+                r#"{text}<table:table-cell table:number-columns-repeated="3"/>"#
+            ))),
+            [(1, 4)]
+        );
+        assert_eq!(
+            sizes(&row(&format!(
+                r#"{text}<table:table-cell table:number-columns-repeated="1000000000"/>"#
+            ))),
+            [(1, 1)]
+        );
+        assert_eq!(
+            sizes(&row(&format!(
+                "<table:table-cell><table:table>{}</table:table></table:table-cell>",
+                row(&empty.repeat(2)).repeat(2)
+            ))),
+            [(1, 1), (2, 2)]
+        );
+    }
+
     #[test]
     fn style_list_name_paragraphs_form_list_groups() {
         let xml = format!(

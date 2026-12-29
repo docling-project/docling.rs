@@ -149,33 +149,77 @@ pub(crate) fn xlsx_xf_formats(styles_xml: &str) -> Vec<Option<String>> {
 }
 
 /// The `s` (style index) attribute of every `<c>` of a worksheet part, keyed
-/// by absolute 0-based `(row, col)` — a linear scan of the start tags, not a
-/// DOM: a sheet may hold millions of cells. Cells without `s` are left out.
+/// by absolute 0-based `(row, col)` — a linear scan of the tags, not a DOM:
+/// a sheet may hold millions of cells. Cells without `s` are left out.
+///
+/// The tags by local name, whatever the prefix (`<x:c>`), and the position
+/// as ECMA-376 defines it when the `r` attribute is absent, which it may be
+/// (Part 1, 18.3.1.4 and 18.3.1.73; #1549): a row without `r` follows the
+/// previous row, a cell without `r` the previous cell of its row — as
+/// calamine places the values, so the formats land on the same cells.
 pub(crate) fn xlsx_cell_styles(sheet_xml: &str) -> HashMap<(u32, u32), u32> {
+    use quick_xml::events::Event;
     let mut out = HashMap::new();
-    let tag = cached_regex!(r"<c\s[^>]*>");
-    let attr_r = cached_regex!(r#"\br="([A-Z]+)(\d+)""#);
-    let attr_s = cached_regex!(r#"\bs="(\d+)""#);
-    for m in tag.find_iter(sheet_xml) {
-        let t = m.as_str();
-        let Some(s) = attr_s.captures(t).and_then(|c| c[1].parse::<u32>().ok()) else {
-            continue;
+    let mut reader = quick_xml::Reader::from_str(sheet_xml);
+    // The row the next cell is in, and the column after the last cell.
+    let (mut row, mut next_col): (Option<u32>, u32) = (None, 0);
+    let mut in_data = false;
+    loop {
+        let tag = match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => e,
+            Ok(Event::End(e)) => {
+                in_data &= e.local_name().as_ref() != b"sheetData";
+                continue;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => continue,
         };
-        let Some(r) = attr_r.captures(t) else {
-            continue;
+        let attr = |name: &[u8]| {
+            tag.attributes()
+                .flatten()
+                .find(|a| a.key.local_name().as_ref() == name && a.key.prefix().is_none())
+                .map(|a| a.value.into_owned())
         };
-        let col = r[1]
-            .bytes()
-            .fold(0u32, |acc, b| acc * 26 + (b - b'A' + 1) as u32);
-        let Ok(row) = r[2].parse::<u32>() else {
-            continue;
-        };
-        if row == 0 || col == 0 {
-            continue;
+        match tag.local_name().as_ref() {
+            b"sheetData" => in_data = true,
+            b"row" if in_data => {
+                let given = attr(b"r")
+                    .and_then(|r| std::str::from_utf8(&r).ok()?.trim().parse::<u32>().ok())
+                    .and_then(|r| r.checked_sub(1));
+                row = Some(given.unwrap_or_else(|| row.map_or(0, |r| r.saturating_add(1))));
+                next_col = 0;
+            }
+            b"c" if in_data => {
+                let at = attr(b"r").and_then(|r| cell_position(&r));
+                let (r, c) = at.unwrap_or((row.unwrap_or(0), next_col));
+                next_col = c.saturating_add(1);
+                if let Some(s) =
+                    attr(b"s").and_then(|s| std::str::from_utf8(&s).ok()?.trim().parse().ok())
+                {
+                    out.insert((r, c), s);
+                }
+            }
+            _ => {}
         }
-        out.insert((row - 1, col - 1), s);
     }
     out
+}
+
+/// A cell reference `B7` as 0-based `(row, col)`; `None` when it is not one.
+fn cell_position(reference: &[u8]) -> Option<(u32, u32)> {
+    let letters = reference
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    let (col, row) = reference.split_at(letters);
+    if col.is_empty() || col.len() > 3 || row.is_empty() || !row.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let col = col
+        .iter()
+        .fold(0u32, |acc, b| acc * 26 + (b - b'A' + 1) as u32);
+    let row: u32 = std::str::from_utf8(row).ok()?.parse().ok()?;
+    Some((row.checked_sub(1)?, col - 1))
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,6 +1051,22 @@ fn format_elapsed(us: i64, fmt: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_styles_without_references_or_with_a_prefix() {
+        // #1549: `r` is optional on rows and cells; the prefix is free.
+        let sheet = r#"<x:worksheet xmlns:x="urn:main"><x:sheetData>
+            <x:row><x:c s="1"><x:v>1</x:v></x:c><x:c/><x:c s="2"><x:v>2</x:v></x:c></x:row>
+            <x:row r="4"><x:c r="B4" s="3"/><x:c s="4"/></x:row>
+            <x:row><x:c s="5"/></x:row></x:sheetData></x:worksheet>"#;
+        let cells = xlsx_cell_styles(sheet);
+        assert_eq!(cells.get(&(0, 0)), Some(&1));
+        assert_eq!(cells.get(&(0, 2)), Some(&2));
+        assert_eq!(cells.get(&(3, 1)), Some(&3));
+        assert_eq!(cells.get(&(3, 2)), Some(&4));
+        assert_eq!(cells.get(&(4, 0)), Some(&5));
+        assert_eq!(cells.len(), 5);
+    }
 
     fn dt(y: i64, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> CellValue {
         CellValue::DateTime(y, mo, d, h, mi, s, 0)

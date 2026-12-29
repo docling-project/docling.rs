@@ -18,8 +18,10 @@
 //! - tables: `\trowd` … `\cell` … `\row` rows, ragged rows padded; nested
 //!   groups inside cells contribute their text
 //! - embedded pictures: `\pict` with `\pngblip`/`\jpegblip` hex data becomes a
-//!   [`Node::Picture`] with the decoded bytes; `\emfblip`/`\wmetafile` ones
-//!   are rendered to PNG (`{\nonshppict}` fallback copies are skipped)
+//!   [`Node::Picture`] with the decoded bytes, as does raw `\binN` data
+//!   (#1605 — the N bytes are data to every brace scanner of the reader);
+//!   `\emfblip`/`\wmetafile` ones are rendered to PNG (`{\nonshppict}`
+//!   fallback copies are skipped)
 //! - equations: `{\mmath{\*\moMath …}}` — OMML in control-word form — is
 //!   rebuilt as OMML and converted to LaTeX by the DOCX backend's `omml.rs`
 //!   (inline `$…$`, or a formula when the paragraph holds nothing else); the
@@ -421,6 +423,11 @@ impl<'a> Parser<'a> {
             "row" => self.end_row(),
             "nestcell" | "nestrow" => {} // nested tables flatten into the cell
             "stylesheet" => self.read_stylesheet(),
+            // `\binN`: the N bytes after it are data, never RTF — a brace
+            // among them would open or close a group (#1605).
+            "bin" => {
+                self.take_binary(param);
+            }
             "pict" if !self.state.nonshppict => self.read_picture(doc),
             // `{\mmathPict …}` is the picture of the equation that precedes
             // it, for readers without math support — skipped like a
@@ -534,7 +541,16 @@ impl<'a> Parser<'a> {
     /// After `\uN`, skip the next `uc` fallback characters (each `\'xx`
     /// counts as one).
     fn skip_unicode_fallback(&mut self) {
-        for _ in 0..self.state.uc {
+        let mut left = self.state.uc;
+        while left > 0 {
+            // A raw line break is no character of the fallback (#1543):
+            // Word wraps its lines anywhere, `\u12293` and its `\'81\'58`
+            // included.
+            if matches!(self.peek(), Some(b'\r' | b'\n')) {
+                self.pos += 1;
+                continue;
+            }
+            left -= 1;
             match self.peek() {
                 Some(b'\\') if self.bytes.get(self.pos + 1) == Some(&b'\'') => {
                     self.pos += 4; // \'xx
@@ -650,14 +666,17 @@ impl<'a> Parser<'a> {
     /// `{\pict \pngblip|\jpegblip … <hex>}` → a picture node with the decoded
     /// bytes. A metafile (`\emfblip`, `\wmetafileN` — a WMF without its
     /// placeable header, sized by `\picwgoal`/`\pichgoal` twips) is rendered
-    /// to PNG (#536); the rare inline-binary `\bin` form is skipped.
+    /// to PNG (#536). The data is the hexadecimal digits directly in the
+    /// group — not those of a nested `{\*\picprop …}` or `{\*\blipuid …}`,
+    /// whose property names spell digits too (#1540) — or the raw bytes of
+    /// a `\binN` (#1605).
     fn read_picture(&mut self, doc: &mut DoclingDocument) {
         let mut depth = 0usize;
         let mut mimetype: Option<&'static str> = None;
         let mut metafile = false;
         let mut goal: (Option<i64>, Option<i64>) = (None, None);
         let mut hex = String::new();
-        let mut skip_binary = false;
+        let mut binary: Vec<u8> = Vec::new();
         while let Some(b) = self.next_byte() {
             match b {
                 b'{' => depth += 1,
@@ -693,22 +712,30 @@ impl<'a> Parser<'a> {
                         "emfblip" | "wmetafile" => metafile = true,
                         "picwgoal" => goal.0 = param,
                         "pichgoal" => goal.1 = param,
-                        "bin" => skip_binary = true,
+                        "bin" => {
+                            let data = self.take_binary(param);
+                            if depth == 0 {
+                                binary.extend_from_slice(data);
+                            }
+                        }
                         _ => {}
                     }
                 }
-                b if b.is_ascii_hexdigit() => hex.push(b as char),
+                b if depth == 0 && b.is_ascii_hexdigit() => hex.push(b as char),
                 _ => {}
             }
         }
-        if skip_binary || hex.is_empty() || (mimetype.is_none() && !metafile) {
+        if (hex.is_empty() && binary.is_empty()) || (mimetype.is_none() && !metafile) {
             return;
         }
-        let data: Vec<u8> = hex
-            .as_bytes()
-            .chunks_exact(2)
-            .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-            .collect();
+        let data: Vec<u8> = if binary.is_empty() {
+            hex.as_bytes()
+                .chunks_exact(2)
+                .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+                .collect()
+        } else {
+            binary
+        };
         let Some(mimetype) = mimetype else {
             // 15 twips per pixel at 96 dpi.
             let hint = match goal {
@@ -747,6 +774,17 @@ impl<'a> Parser<'a> {
         });
     }
 
+    /// The data of a `\binN` whose control word was just read: the next N
+    /// bytes, as they are, cut at the end of the input. The parser moves
+    /// past them.
+    fn take_binary(&mut self, len: Option<i64>) -> &'a [u8] {
+        let bytes = self.bytes;
+        let end = binary_end(bytes.len(), self.pos, len);
+        let data = bytes.get(self.pos..end).unwrap_or_default();
+        self.pos = end;
+        data
+    }
+
     /// Consume the whole `{\field …}` group (its `{` already handled by the
     /// main loop): a HYPERLINK instruction wraps the rendered `\fldrslt` as a
     /// Markdown link; other instructions (PAGEREF, TOC, …) keep the result
@@ -773,9 +811,12 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                 }
                 b'\\' => {
-                    // Escaped braces must not distort the depth count.
+                    // Escaped braces must not distort the depth count, nor
+                    // the braces of `\binN` data (#1605).
                     if matches!(self.peek(), Some(b'{') | Some(b'}') | Some(b'\\')) {
                         self.pos += 1;
+                    } else if let Some(end) = skip_bin(self.bytes, self.pos - 1) {
+                        self.pos = end;
                     }
                 }
                 _ => {}
@@ -1176,12 +1217,47 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// End of the data of a `\binN` whose data starts at `start`: N bytes
+/// later, or the end of the input when fewer are left.
+fn binary_end(input_len: usize, start: usize, len: Option<i64>) -> usize {
+    let len = usize::try_from(len.unwrap_or(0)).unwrap_or(0);
+    start
+        .saturating_add(len)
+        .min(input_len)
+        .max(start.min(input_len))
+}
+
+/// When `bytes[i..]` is a `\binN` control word, the position after its
+/// data: the control word, its one delimiting space and the N raw bytes,
+/// which a scanner of braces must step over (#1605) — a picture's bytes are
+/// any bytes.
+fn skip_bin(bytes: &[u8], i: usize) -> Option<usize> {
+    let rest = bytes.get(i..)?;
+    let after = rest.strip_prefix(b"\\bin")?;
+    if after.first().is_some_and(u8::is_ascii_alphabetic) {
+        return None; // `\binfsxn` and the like
+    }
+    let digits = after.iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut start = i + 4 + digits;
+    let len = std::str::from_utf8(&after[..digits])
+        .ok()
+        .and_then(|d| d.parse::<i64>().ok());
+    if bytes.get(start) == Some(&b' ') {
+        start += 1;
+    }
+    Some(binary_end(bytes.len(), start, len))
+}
+
 /// Position of the `}` closing the group whose content starts at `start`
-/// (or the end of input), stepping over escaped braces.
+/// (or the end of input), stepping over escaped braces and `\binN` data.
 fn group_end(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0usize;
     let mut i = start;
     while i < bytes.len() {
+        if let Some(end) = skip_bin(bytes, i) {
+            i = end;
+            continue;
+        }
         match bytes[i] {
             b'\\' => i += 1,
             b'{' => depth += 1,
@@ -1361,8 +1437,15 @@ fn rtf_math_to_omml(raw: &[u8], codepage: u32) -> String {
                 if let Some(ch) = unicode_char(v, &mut high_surrogate) {
                     text.push(ch);
                 }
-                // Skip the `\uc` fallback characters (`\'xx` counts as one).
-                for _ in 0..frames.last().map_or(1, |f| f.uc) {
+                // Skip the `\uc` fallback characters (`\'xx` counts as one,
+                // a raw line break as none, #1543).
+                let mut left = frames.last().map_or(1, |f| f.uc);
+                while left > 0 {
+                    if matches!(raw.get(i), Some(b'\r' | b'\n')) {
+                        i += 1;
+                        continue;
+                    }
+                    left -= 1;
                     match raw.get(i) {
                         Some(b'\\') if raw.get(i + 1) == Some(&b'\'') => i += 4,
                         Some(b'{' | b'}' | b'\\') | None => break,
@@ -1452,6 +1535,10 @@ fn extract_group<'a>(raw: &'a [u8], dest: &[u8]) -> Option<&'a [u8]> {
     let mut depth = 0usize;
     let mut pos = content_start;
     while let Some(&b) = raw.get(pos) {
+        if let Some(end) = skip_bin(raw, pos) {
+            pos = end;
+            continue;
+        }
         match b {
             b'\\' if matches!(raw.get(pos + 1), Some(b'{' | b'}' | b'\\')) => {
                 pos += 2;
@@ -1481,6 +1568,10 @@ fn field_instruction_url(raw: &[u8]) -> Option<String> {
     let mut text = String::new();
     let mut i = 0usize;
     while let Some(&b) = inst.get(i) {
+        if let Some(end) = skip_bin(inst, i) {
+            i = end;
+            continue;
+        }
         i += 1;
         match b {
             b'\\' => {
@@ -1985,6 +2076,30 @@ mod tests {
         );
     }
 
+    /// #1543: a raw line break between `\uN` and its `\uc` fallback is
+    /// no fallback character — Word wraps lines anywhere — in text and in
+    /// an equation's runs.
+    #[test]
+    fn line_break_is_no_unicode_fallback_character() {
+        let doc = convert(
+            "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Arial;}}\n\\pard\\f0 \\uc2 Before \\u12293\n\\'81\\'58 after\\par\n\\uc1 One\\u8212\r\n- two\\par}",
+        );
+        assert_eq!(
+            doc.nodes(),
+            vec![
+                Node::Paragraph {
+                    text: "Before \u{3005} after".into()
+                },
+                Node::Paragraph {
+                    text: "One\u{2014} two".into()
+                },
+            ]
+        );
+        let omml = rtf_math_to_omml(b"{\\mr \\uc2\\u12293\n\\'81\\'58x}", 1252);
+        assert!(omml.contains("\u{3005}x"), "{omml}");
+        assert!(!omml.contains('X'), "{omml}");
+    }
+
     #[test]
     fn decodes_embedded_png_picture() {
         // A 1×1 PNG, hex-encoded the way Word embeds it.
@@ -2002,6 +2117,107 @@ mod tests {
         assert_eq!(img.mimetype, "image/png");
         assert_eq!((img.width, img.height), (1, 1));
         assert_eq!(&img.data[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// A 1×1 PNG, as bytes.
+    fn one_pixel_png() -> Vec<u8> {
+        let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4\
+                   890000000d49444154789c626001000000ffff03000006000557bfabd4000000\
+                   0049454e44ae426082";
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn picture_data(doc: &DoclingDocument) -> Vec<Vec<u8>> {
+        doc.nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::Picture {
+                    image: Some(img), ..
+                } => Some(img.data.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn doc_paragraphs(doc: &DoclingDocument) -> Vec<String> {
+        doc.nodes()
+            .iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1540: the property names of Word's `{\*\picprop …}` group (and the
+    /// digits of a `{\*\blipuid …}`) are not picture data.
+    #[test]
+    fn picture_properties_are_not_picture_data() {
+        let png = one_pixel_png();
+        let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+        let rtf = format!(
+            r"{{\rtf1\ansi{{\pict{{\*\picprop\shplid1025{{\sp{{\sn shapeType}}{{\sv 75}}}}{{\sp{{\sn fFlipH}}{{\sv 0}}}}}}\pngblip\picw1\pich1{{\*\blipuid 0123456789abcdef0123456789abcdef}}{hex}}}\par Text\par}}"
+        );
+        let doc = convert(&rtf);
+        assert_eq!(picture_data(&doc), vec![png]);
+        assert_eq!(doc_paragraphs(&doc), vec!["Text".to_string()]);
+    }
+
+    /// #1605: the N bytes after `\binN` are the picture, whatever braces,
+    /// backslashes or control-word-like bytes they hold; the text after the
+    /// picture is read.
+    #[test]
+    fn binary_picture_data_is_data() {
+        let mut png = one_pixel_png();
+        // Bytes the parser must not read: an opening brace, a closing one,
+        // a `\par`, a `\bin` and a backslash (PNG readers ignore trailing
+        // bytes after IEND; the test only compares bytes).
+        png.extend_from_slice(b"{\\par}}\\bin9 {{\\");
+        for (prefix, suffix) in [("", ""), (r"{\*\shppict", "}")] {
+            let mut rtf = format!(
+                r"{{\rtf1\ansi Before the picture.\par {prefix}{{\pict\pngblip\picw1\pich1\bin{} ",
+                png.len()
+            )
+            .into_bytes();
+            rtf.extend_from_slice(&png);
+            rtf.extend_from_slice(
+                format!(r"}}{suffix}\par After the picture.\par Last line.\par}}").as_bytes(),
+            );
+            let src = SourceDocument::from_bytes("t.rtf", InputFormat::Rtf, rtf);
+            let doc = RtfBackend.convert(&src).unwrap();
+            assert_eq!(picture_data(&doc), vec![png.clone()]);
+            assert_eq!(
+                doc_paragraphs(&doc),
+                vec!["Before the picture.", "After the picture.", "Last line."]
+            );
+        }
+    }
+
+    /// #1605: a skipped picture (`\nonshppict`) and the groups scanned for
+    /// their end — a field, a footnote — step over `\binN` data too.
+    #[test]
+    fn binary_data_does_not_end_groups() {
+        let data = b"}}}{\\par x";
+        let mut rtf = br"{\rtf1\ansi One{\nonshppict{\pict\wmetafile8\bin10 ".to_vec();
+        rtf.extend_from_slice(data);
+        rtf.extend_from_slice(br"}} two{\footnote Note{\pict\pngblip\bin10 ");
+        rtf.extend_from_slice(data);
+        rtf.extend_from_slice(br"} end.} three {\field{\*\fldinst HYPERLINK http://x{\pict\bin10 ");
+        rtf.extend_from_slice(data);
+        rtf.extend_from_slice(br"}}{\fldrslt link}} four.\par Next.\par}");
+        let src = SourceDocument::from_bytes("t.rtf", InputFormat::Rtf, rtf);
+        let doc = RtfBackend.convert(&src).unwrap();
+        let paras = doc_paragraphs(&doc);
+        assert_eq!(paras.len(), 2, "{paras:?}");
+        assert!(paras[0].starts_with("One two"), "{paras:?}");
+        assert!(
+            paras[0].contains("three [link](http://x) four."),
+            "{paras:?}"
+        );
+        assert_eq!(paras[1], "Next.");
     }
 
     /// A `\wmetafile8` picture renders to PNG at its `\picwgoal`/`\pichgoal`
