@@ -227,6 +227,21 @@ fn clean_sheet_xml(xml: &str) -> Option<String> {
 /// opened again. The other sheets and the media are left out: this one's
 /// cells do not need them.
 fn reopen_with_sheet(bytes: &[u8], part: &str, sheet_xml: &str) -> Option<Xlsx<Cursor<Vec<u8>>>> {
+    let bytes = with_part(bytes, part, sheet_xml.as_bytes(), |name| {
+        !name.contains("/worksheets/") && !name.contains("/media/")
+    })?;
+    Xlsx::new(Cursor::new(bytes)).ok()
+}
+
+/// The package in `bytes` with `data` for its part `part` and the other
+/// members `keep` accepts, copied as they are. `None` when the package does
+/// not open or has no member `part`.
+fn with_part(
+    bytes: &[u8],
+    part: &str,
+    data: &[u8],
+    keep: impl Fn(&str) -> bool,
+) -> Option<Vec<u8>> {
     use std::io::Write;
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -239,13 +254,162 @@ fn reopen_with_sheet(bytes: &[u8], part: &str, sheet_xml: &str) -> Option<Xlsx<C
         if name == part {
             found = true;
             out.start_file(name, stored).ok()?;
-            out.write_all(sheet_xml.as_bytes()).ok()?;
-        } else if !name.contains("/worksheets/") && !name.contains("/media/") {
+            out.write_all(data).ok()?;
+        } else if keep(&name) {
             out.raw_copy_file(entry).ok()?;
         }
     }
     let bytes = out.finish().ok()?.into_inner();
-    found.then(|| Xlsx::new(Cursor::new(bytes)).ok())?
+    found.then_some(bytes)
+}
+
+/// The workbook in `bytes` without its sheets that name no part (#1547),
+/// with their names — `None` when every sheet has one.
+///
+/// ECMA-376 requires the relationship id of a `<sheet>` (XLSX) or a
+/// `BrtBundleSh` record (XLSB), but files in the wild leave it empty —
+/// Apache POI's `60825.xlsx` and `Simple.xlsb` — and calamine then refuses
+/// the whole workbook ("Relationship not found"). openpyxl, docling's
+/// reader, drops such a sheet with a warning and reads the others; so does
+/// this: the listing is rewritten without the sheets whose id is empty or
+/// names no relationship to a member of the package, and calamine opens
+/// that. The sheets are gone from the workbook as from docling's, so the
+/// pages are numbered without them.
+fn without_partless_sheets(bytes: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
+    let mut pkg = Package::open_slice(bytes)?;
+    let names: HashSet<String> = pkg.names().map(str::to_string).collect();
+    let main = pkg.main_part().or_else(|| {
+        ["xl/workbook.xml", "xl/workbook.bin"]
+            .into_iter()
+            .find(|p| names.contains(*p))
+            .map(str::to_string)
+    })?;
+    let dir = part_dir(&main).to_string();
+    let parts: HashSet<String> = pkg
+        .rels_for(&main)
+        .into_iter()
+        .filter(|r| names.contains(&resolve(&dir, &r.target)))
+        .map(|r| r.id)
+        .collect();
+    let has_part = |rid: &str| !rid.is_empty() && parts.contains(rid);
+    let (listing, dropped) = if main.ends_with(".bin") {
+        xlsb_without_partless_sheets(&pkg.read_bytes(&main)?, has_part)?
+    } else {
+        let xml = pkg.read(&main)?;
+        let dom = roxmltree::Document::parse(&xml).ok()?;
+        let mut kept = String::with_capacity(xml.len());
+        let mut at = 0;
+        let mut dropped = Vec::new();
+        for sheet in sheet_elements(&dom) {
+            let (name, rid) = sheet_entry(sheet);
+            if !has_part(&rid) {
+                kept.push_str(xml.get(at..sheet.range().start)?);
+                at = sheet.range().end;
+                dropped.push(name);
+            }
+        }
+        kept.push_str(xml.get(at..)?);
+        (kept.into_bytes(), dropped)
+    };
+    if dropped.is_empty() {
+        return None;
+    }
+    Some((with_part(bytes, &main, &listing, |_| true)?, dropped))
+}
+
+/// `workbook.bin` without the `BrtBundleSh` records whose relationship id
+/// `has_part` refuses, and their sheet names; `None` when a record does not
+/// parse ([`xlsb_records`]).
+fn xlsb_without_partless_sheets(
+    bin: &[u8],
+    has_part: impl Fn(&str) -> bool,
+) -> Option<(Vec<u8>, Vec<String>)> {
+    let mut out = Vec::with_capacity(bin.len());
+    let mut dropped = Vec::new();
+    for (typ, record, data) in xlsb_records(bin)? {
+        if typ == BRT_BUNDLE_SH {
+            let (name, rid) = xlsb_sheet_entry(data)?;
+            if !has_part(&rid) {
+                dropped.push(name);
+                continue;
+            }
+        }
+        out.extend_from_slice(record);
+    }
+    Some((out, dropped))
+}
+
+/// The record type of a sheet's entry in `workbook.bin` ([MS-XLSB] 2.4.304).
+const BRT_BUNDLE_SH: usize = 156;
+
+/// The sheets `workbook.bin` lists, `(name, relationship id)` in order —
+/// what [`workbook_sheets`] reads of an XLSX. Empty when it does not parse.
+fn xlsb_sheets(bin: &[u8]) -> Vec<(String, String)> {
+    xlsb_records(bin)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(typ, _, _)| *typ == BRT_BUNDLE_SH)
+        .filter_map(|(_, _, data)| xlsb_sheet_entry(data))
+        .collect()
+}
+
+/// A binary record: its type, the whole record, and its data.
+type XlsbRecord<'a> = (usize, &'a [u8], &'a [u8]);
+
+/// The records of a binary part, `(type, whole record, data)`; `None` when
+/// one runs past the end. A record is its type and its size, each a
+/// variable-length integer of 7 bits a byte, low bits first ([MS-XLSB]
+/// 2.1.4), then the data.
+fn xlsb_records(bin: &[u8]) -> Option<Vec<XlsbRecord<'_>>> {
+    fn varint(bin: &[u8], at: &mut usize, max_bytes: usize) -> Option<usize> {
+        let mut value = 0usize;
+        for i in 0..max_bytes {
+            let b = *bin.get(*at)?;
+            *at += 1;
+            value |= ((b & 0x7F) as usize) << (7 * i);
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        Some(value)
+    }
+    let mut records = Vec::new();
+    let mut at = 0;
+    while at < bin.len() {
+        let start = at;
+        let typ = varint(bin, &mut at, 2)?;
+        let size = varint(bin, &mut at, 4)?;
+        let end = at.checked_add(size)?;
+        records.push((typ, bin.get(start..end)?, bin.get(at..end)?));
+        at = end;
+    }
+    Some(records)
+}
+
+/// A `BrtBundleSh`'s sheet name and relationship id: after `hsState` and
+/// `iTabID` (4 bytes each), the id as an `XLNullableWideString` and the
+/// name as an `XLWideString` — a 4-byte character count, then UTF-16; a
+/// null id counts `0xFFFFFFFF` and reads as empty.
+fn xlsb_sheet_entry(data: &[u8]) -> Option<(String, String)> {
+    fn wide(data: &[u8], at: &mut usize) -> Option<String> {
+        let count = u32::from_le_bytes(data.get(*at..at.checked_add(4)?)?.try_into().ok()?);
+        *at += 4;
+        if count == u32::MAX {
+            return Some(String::new());
+        }
+        let len = (count as usize).checked_mul(2)?;
+        let units: Vec<u16> = data
+            .get(*at..at.checked_add(len)?)?
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        *at += len;
+        Some(String::from_utf16_lossy(&units))
+    }
+    let mut at = 8;
+    let rid = wide(data, &mut at)?;
+    let name = wide(data, &mut at)?;
+    Some((name, rid))
 }
 
 use docling_core::{DoclingDocument, Node, PictureDescription, Table, TableCell};
@@ -304,11 +468,22 @@ impl DeclarativeBackend for XlsxBackend {
         {
             return convert_xlsb(source, self.skip_empty);
         }
-        let shared: Arc<[u8]> = Arc::from(source.bytes.as_slice());
-        let mut workbook: Xlsx<_> = Xlsx::new(Cursor::new(shared.clone()))
-            .map_err(|e| ConversionError::with_source("xlsx", e))?;
-        let mut pkg = Package::open(&source.bytes)
-            .ok_or_else(|| ConversionError::Parse("xlsx: bad zip".into()))?;
+        let mut shared: Arc<[u8]> = Arc::from(source.bytes.as_slice());
+        let mut workbook: Xlsx<_> = match Xlsx::new(Cursor::new(shared.clone())) {
+            Ok(workbook) => workbook,
+            // A sheet that names no part (#1547): left out, the rest read.
+            Err(e) => {
+                let Some((bytes, dropped)) = without_partless_sheets(&source.bytes) else {
+                    return Err(ConversionError::with_source("xlsx", e));
+                };
+                warn_partless_sheets("xlsx", &dropped);
+                shared = Arc::from(bytes);
+                Xlsx::new(Cursor::new(shared.clone()))
+                    .map_err(|e| ConversionError::with_source("xlsx", e))?
+            }
+        };
+        let mut pkg =
+            Package::open(&shared).ok_or_else(|| ConversionError::Parse("xlsx: bad zip".into()))?;
         // calamine finds the workbook through `_rels/.rels` itself; the
         // package reads below (sheet parts, number formats, placed images)
         // follow the same `officeDocument` relationship (#1236).
@@ -659,6 +834,20 @@ impl DeclarativeBackend for XlsxBackend {
             }
             let mut children = Vec::with_capacity(items.len());
             for (ix, (seq, (l, t, r, b), node)) in items.into_iter().enumerate() {
+                // A SmartArt's points (#1541) stay bare: the list walks
+                // group consecutive items into one list, which a wrapper
+                // would split — their box rides on the DocLang location.
+                let mut node = node;
+                if let Node::ListItem { location, .. } = &mut node {
+                    *location = Some([
+                        location_value(l, page_w),
+                        location_value(t, page_h),
+                        location_value(r, page_w),
+                        location_value(b, page_h),
+                    ]);
+                    children.push(node);
+                    continue;
+                }
                 let node = if let Node::Picture { .. } = &node {
                     Node::Located {
                         location: [
@@ -721,6 +910,16 @@ impl DeclarativeBackend for XlsxBackend {
     }
 }
 
+/// The warning for the sheets [`without_partless_sheets`] left out —
+/// openpyxl's, which docling prints for them.
+fn warn_partless_sheets(format: &str, dropped: &[String]) {
+    for name in dropped {
+        docling_core::warning!(
+            "docling: {format}: sheet {name:?} names no part in the workbook; left out"
+        );
+    }
+}
+
 /// The notice for a sheet nothing could be read of (#1505): it is a page of
 /// the document, left out.
 pub(super) fn unreadable_sheet(
@@ -754,14 +953,42 @@ fn convert_xlsb(
     source: &SourceDocument,
     skip_empty: bool,
 ) -> Result<DoclingDocument, ConversionError> {
-    let cursor = Cursor::new(source.bytes.clone());
     let mut workbook: calamine::Xlsb<_> =
-        calamine::Xlsb::new(cursor).map_err(|e| ConversionError::with_source("xlsb", e))?;
+        match calamine::Xlsb::new(Cursor::new(source.bytes.clone())) {
+            Ok(workbook) => workbook,
+            // A sheet that names no part (#1547), as in an XLSX.
+            Err(e) => {
+                let Some((bytes, dropped)) = without_partless_sheets(&source.bytes) else {
+                    return Err(ConversionError::with_source("xlsb", e));
+                };
+                warn_partless_sheets("xlsb", &dropped);
+                calamine::Xlsb::new(Cursor::new(bytes))
+                    .map_err(|e| ConversionError::with_source("xlsb", e))?
+            }
+        };
     let metas: Vec<(String, calamine::SheetType, calamine::SheetVisible)> = workbook
         .sheets_metadata()
         .iter()
         .map(|s| (s.name.clone(), s.typ, s.visible))
         .collect();
+
+    // Sheet name -> its part, for the drawings (#1541).
+    let mut pkg = Package::open(&source.bytes);
+    let sheet_parts: HashMap<String, String> = pkg
+        .as_mut()
+        .map(|pkg| {
+            let rels: HashMap<String, String> = pkg
+                .rels_for("xl/workbook.bin")
+                .into_iter()
+                .map(|r| (r.id, resolve("xl", &r.target)))
+                .collect();
+            let listing = pkg.read_bytes("xl/workbook.bin").unwrap_or_default();
+            xlsb_sheets(&listing)
+                .into_iter()
+                .filter_map(|(name, rid)| Some((name, rels.get(&rid)?.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut doc = DoclingDocument::new(&source.name);
     let mut prev_sheet_had_items = false;
@@ -811,6 +1038,9 @@ fn convert_xlsb(
                 ),
                 Node::Table(t.table),
             ));
+        }
+        if let (Some(pkg), Some(part)) = (pkg.as_mut(), sheet_parts.get(name)) {
+            items.extend(sheet_drawing_text(pkg, part));
         }
         if items.is_empty() {
             continue;
@@ -946,6 +1176,11 @@ fn sheet_items<F: Fn(&str, &str) -> Vec<String> + Sync>(ctx: SheetCtx<'_, F>) ->
                             },
                         ));
                     }
+                    kind @ (xlsx_drawings::DrawingKind::Text(_)
+                    | xlsx_drawings::DrawingKind::Diagram(_)) => {
+                        let nodes = drawing_text(&mut pkg, &drels, kind);
+                        items.extend(nodes.into_iter().map(|node| (item.bbox, node)));
+                    }
                     xlsx_drawings::DrawingKind::Chart(rid) => {
                         let Some(cpath) = drels.get(&rid) else {
                             continue;
@@ -1036,6 +1271,78 @@ fn sheet_items<F: Fn(&str, &str) -> Vec<String> + Sync>(ctx: SheetCtx<'_, F>) ->
     (items, comments)
 }
 
+/// The items of a text box or shape, or of a SmartArt graphic, in a sheet's
+/// drawing (#1541): a paragraph each, or a SmartArt's points nested as PPTX
+/// reads them (#1411), one bulleted list. `drels` resolves the drawing's
+/// relationship ids to parts. Empty for a picture or a chart.
+fn drawing_text(
+    pkg: &mut Package,
+    drels: &HashMap<String, String>,
+    kind: xlsx_drawings::DrawingKind,
+) -> Vec<Node> {
+    match kind {
+        xlsx_drawings::DrawingKind::Text(paragraphs) => paragraphs
+            .into_iter()
+            .map(|text| Node::Paragraph { text })
+            .collect(),
+        xlsx_drawings::DrawingKind::Diagram(rid) => {
+            let Some(data) = drels.get(&rid).and_then(|p| pkg.read(p)) else {
+                return Vec::new();
+            };
+            super::pptx::smart_art_outline(&data)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (level, text))| Node::ListItem {
+                    ordered: false,
+                    number: 0,
+                    first_in_list: ix == 0,
+                    text,
+                    level: level.min(u8::MAX as usize) as u8,
+                    marker: None,
+                    location: None,
+                    split: None,
+                    dclx: None,
+                    href: None,
+                    layer: None,
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The text items of the drawings of the sheet part `part` (#1541), with
+/// their cell boxes — for the binary workbook, whose drawings are the same
+/// XML parts as an XLSX's but whose pictures and charts are not read.
+fn sheet_drawing_text(pkg: &mut Package, part: &str) -> Vec<((usize, usize, usize, usize), Node)> {
+    let drawings: Vec<String> = pkg
+        .rels_for(part)
+        .iter()
+        .filter(|r| r.rel_type.ends_with("/drawing"))
+        .map(|r| resolve(part_dir(part), &r.target))
+        .collect();
+    let mut items = Vec::new();
+    for dpath in drawings {
+        let Some(dxml) = pkg.read(&dpath) else {
+            continue;
+        };
+        let drels: HashMap<String, String> = pkg
+            .rels_for(&dpath)
+            .iter()
+            .map(|r| (r.id.clone(), resolve(part_dir(&dpath), &r.target)))
+            .collect();
+        for item in xlsx_drawings::parse_drawing(&dxml) {
+            let bbox = item.bbox;
+            items.extend(
+                drawing_text(pkg, &drels, item.kind)
+                    .into_iter()
+                    .map(|node| (bbox, node)),
+            );
+        }
+    }
+    items
+}
+
 /// The directory of an OPC part path (`xl/worksheets/sheet1.xml` → `xl/worksheets`).
 fn part_dir(part: &str) -> &str {
     part.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
@@ -1116,30 +1423,41 @@ fn chart_table(
 }
 
 /// Parse `<sheet name="…" r:id="…">` entries from `workbook.xml`, in order.
+///
+/// By namespace, not by spelling (#1549): the element and the `name` are
+/// read by their local names, the relationship id as the `id` attribute of
+/// whatever prefix the relationships namespace has (`r:` is only Excel's
+/// habit), and the name unescaped — `P&amp;L` is the sheet calamine calls
+/// `P&L`, and a raw key missed it, which lost the sheet's formats,
+/// drawings, charts and comments without a word.
 fn workbook_sheets(xml: &str) -> Vec<(String, String)> {
-    let mut reader = XmlReader::from_str(xml);
-    let mut buf = Vec::new();
-    let mut out = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"sheet" => {
-                let (mut name, mut rid) = (String::new(), String::new());
-                for attr in e.attributes().flatten() {
-                    let value = String::from_utf8_lossy(attr.value.as_ref()).into_owned();
-                    match attr.key.as_ref() {
-                        b"name" => name = value,
-                        b"r:id" => rid = value,
-                        _ => {}
-                    }
-                }
-                out.push((name, rid));
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    out
+    let Ok(dom) = roxmltree::Document::parse(xml) else {
+        return Vec::new();
+    };
+    sheet_elements(&dom).map(sheet_entry).collect()
+}
+
+/// The `<sheet>` elements of a workbook's `<sheets>`, in order.
+fn sheet_elements<'a, 'i>(
+    dom: &'a roxmltree::Document<'i>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'i>> {
+    dom.descendants().filter(|n| {
+        n.is_element()
+            && n.tag_name().name() == "sheet"
+            && n.parent().is_some_and(|p| p.tag_name().name() == "sheets")
+    })
+}
+
+/// A `<sheet>`'s name and relationship id — the id is the namespaced `id`
+/// attribute (`r:id`), not the unprefixed `sheetId`.
+fn sheet_entry(n: roxmltree::Node) -> (String, String) {
+    let attr = |namespaced: bool, local: &str| {
+        n.attributes()
+            .find(|a| a.namespace().is_some() == namespaced && a.name() == local)
+            .map(|a| a.value().to_string())
+            .unwrap_or_default()
+    };
+    (attr(false, "name"), attr(true, "id"))
 }
 
 /// Find every contiguous data region in a sheet (flood fill, strict adjacency —
@@ -2641,6 +2959,90 @@ mod tests {
                 t.rows
             );
         }
+    }
+
+    #[test]
+    fn workbook_sheets_read_by_namespace_and_unescaped() {
+        // #1549: another prefix for both namespaces, and an escaped name.
+        let xml = r#"<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <x:sheets><x:sheet name="P&amp;L" sheetId="1" rel:id="rId7"/>
+            <x:sheet name="Module" sheetId="2" rel:id=""/></x:sheets></x:workbook>"#;
+        assert_eq!(
+            workbook_sheets(xml),
+            vec![
+                ("P&L".to_string(), "rId7".to_string()),
+                ("Module".to_string(), String::new()),
+            ]
+        );
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/tests/data/xlsx/sources/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(path).expect("fixture exists")
+    }
+
+    fn paragraphs(doc: &DoclingDocument) -> Vec<String> {
+        flatten(doc.nodes())
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Paragraph { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sheet_without_a_part_is_left_out() {
+        // #1547: `r:id=""` (XLSX) or an empty `strRelID` (XLSB) on the
+        // second sheet refused the whole workbook.
+        for name in ["xlsx_empty_sheet_id.xlsx", "xlsb_empty_sheet_id.xlsb"] {
+            let src = SourceDocument::from_bytes(name, InputFormat::Xlsx, fixture(name));
+            let doc = XlsxBackend::default().convert(&src).expect(name);
+            let tables = flatten(doc.nodes())
+                .into_iter()
+                .filter(|n| matches!(n, Node::Table(_)))
+                .count();
+            assert_eq!(tables, 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn text_boxes_and_smart_art_are_read() {
+        // #1541.
+        for name in ["xlsx_text_box.xlsx", "xlsb_text_box.xlsb"] {
+            let src = SourceDocument::from_bytes(name, InputFormat::Xlsx, fixture(name));
+            let doc = XlsxBackend::default().convert(&src).expect(name);
+            assert_eq!(paragraphs(&doc), vec!["Text of the box"], "{name}");
+        }
+        let name = "xlsx_smartart.xlsx";
+        let src = SourceDocument::from_bytes(name, InputFormat::Xlsx, fixture(name));
+        let doc = XlsxBackend::default().convert(&src).expect(name);
+        let items: Vec<&str> = flatten(doc.nodes())
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::ListItem { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, vec!["Plan", "Build"]);
+    }
+
+    #[test]
+    fn formats_reach_a_sheet_named_with_an_ampersand_and_cells_without_references() {
+        // #1549: sheet "P&L", prefixed XML, cells without `r`.
+        let name = "xlsx_prefixed_ampersand_sheet.xlsx";
+        let src = SourceDocument::from_bytes(name, InputFormat::Xlsx, fixture(name));
+        let doc = XlsxBackend::default().convert(&src).expect(name);
+        let nodes = flatten(doc.nodes());
+        let Some(Node::Table(table)) = nodes.iter().find(|n| matches!(n, Node::Table(_))) else {
+            panic!("no table");
+        };
+        assert_eq!(table.rows[1], vec!["A", "25%", "31 Jan 2024"]);
+        assert!(nodes.iter().any(|n| matches!(n, Node::Chart { .. })));
     }
 
     /// Binary workbook (issue #210): the visible sheet's table converts with

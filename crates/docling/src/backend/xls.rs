@@ -8,8 +8,9 @@
 //! (`docling` PR #3804); here the format is a first-class input instead.
 //!
 //! Scope: cell data (tables), merged regions, sheet order/visibility and page
-//! breaks. Drawings, charts and comments are OOXML-part features in the XLSX
-//! backend and have no BIFF equivalent here (calamine does not expose them).
+//! breaks, and the text of text boxes and shapes ([`text_boxes`], #1541,
+//! read from the BIFF records themselves). Pictures, charts and comments
+//! are not read (calamine does not expose them).
 
 use std::io::Cursor;
 
@@ -47,10 +48,18 @@ impl DeclarativeBackend for XlsBackend {
         // Number formats (#634): the Workbook stream's FORMAT/XF records and
         // each sheet's cell `ixfe`s, in BOUNDSHEET order — calamine's.
         let is_1904 = workbook.has_1904_epoch();
-        let (xfs, sheet_cells) = crate::backend::cfb::CompoundFile::open(&source.bytes)
-            .and_then(|cfb| cfb.stream("Workbook").or_else(|| cfb.stream("Book")))
-            .map(|stream| numfmt::biff_formats(&stream))
+        let stream = crate::backend::cfb::CompoundFile::open(&source.bytes)
+            .and_then(|cfb| cfb.stream("Workbook").or_else(|| cfb.stream("Book")));
+        let (xfs, sheet_cells) = stream
+            .as_deref()
+            .map(numfmt::biff_formats)
             .unwrap_or_default();
+        // The text boxes and shapes of each sheet (#1541), in the same order.
+        let mut sheet_text = stream
+            .as_deref()
+            .map(text_boxes)
+            .unwrap_or_default()
+            .into_iter();
         let xfs = std::sync::Arc::new(xfs);
         let mut sheet_cells = sheet_cells.into_iter();
 
@@ -66,6 +75,7 @@ impl DeclarativeBackend for XlsBackend {
                 // BIFF has no rich values.
                 images: Default::default(),
             };
+            let text = sheet_text.next().unwrap_or_default();
             if !matches!(typ, calamine::SheetType::WorkSheet) {
                 continue;
             }
@@ -120,6 +130,10 @@ impl DeclarativeBackend for XlsBackend {
                     Node::Table(t.table),
                 ));
             }
+            items.extend(
+                text.into_iter()
+                    .map(|(bbox, text)| (bbox, Node::Paragraph { text })),
+            );
             if items.is_empty() {
                 continue;
             }
@@ -153,6 +167,138 @@ impl DeclarativeBackend for XlsBackend {
         }
         Ok(doc)
     }
+}
+
+/// A text box's cell box `(left col, top row, right col excl, bottom row
+/// excl)` and its text.
+type TextBox = ((usize, usize, usize, usize), String);
+
+/// The text boxes and shapes with text of each sheet of a BIFF8 workbook
+/// stream (#1541), per `BOUNDSHEET` in file order — calamine's sheet order —
+/// each in drawing order. calamine reads cells only, and docling's
+/// LibreOffice route keeps no drawing text either; but the text is visible
+/// content, kept here as in DOCX, PPTX and XLSX.
+///
+/// A shape's text is a `TXO` record ([MS-XLS] 2.4.329: the character count
+/// at offset 10) whose characters follow in `CONTINUE` records, each
+/// starting with its own flag byte (1 = UTF-16, else one byte a character).
+/// The `OBJ` before it says what the shape is: a cell comment (`ot` 0x19)
+/// has a `TXO` too, and is not a text box. Its place is the last client
+/// anchor (`OfficeArtClientAnchorSheet`, record 0xF010: column and row of
+/// each corner) in the `MSODRAWING` records before it. Anything malformed
+/// ends the sheet's walk with what was read; BIFF5 has no `TXO` of this
+/// form and gives nothing.
+fn text_boxes(stream: &[u8]) -> Vec<Vec<TextBox>> {
+    let u16_at = |o: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(
+            stream.get(o..o.checked_add(2)?)?.try_into().ok()?,
+        ))
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            stream.get(o..o.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
+    let mut sheet_offsets = Vec::new();
+    let mut pos = 0usize;
+    while let (Some(id), Some(len)) = (u16_at(pos), u16_at(pos + 2)) {
+        match id {
+            0x0085 => sheet_offsets.extend(u32_at(pos + 4).map(|o| o as usize)),
+            0x000A => break,
+            _ => {}
+        }
+        pos += 4 + len as usize;
+    }
+    sheet_offsets
+        .into_iter()
+        .map(|start| {
+            let mut out = Vec::new();
+            let mut pos = start;
+            let mut first = true;
+            let mut anchor = (0, 0, 1, 1);
+            let mut is_note = false;
+            while let (Some(id), Some(len)) = (u16_at(pos), u16_at(pos + 2)) {
+                let data = pos + 4;
+                let len = len as usize;
+                let Some(record) = stream.get(data..data + len) else {
+                    break;
+                };
+                pos = data + len;
+                match id {
+                    // A BOF that is not the substream's own opens an embedded
+                    // object's stream (a chart); the sheet ends there.
+                    0x0809 if !first => break,
+                    0x000A => break,
+                    // MSODRAWING: the last client anchor in it.
+                    0x00EC => {
+                        if let Some(a) = last_client_anchor(record) {
+                            anchor = a;
+                        }
+                    }
+                    // OBJ: its first subrecord is the `ftCmo`, `ot` at 4.
+                    0x005D => {
+                        is_note = record.get(4..6) == Some(&[0x19, 0x00]);
+                    }
+                    // TXO: the text follows in CONTINUE records.
+                    0x01B6 => {
+                        let Some(count) = record.get(10..12) else {
+                            continue;
+                        };
+                        let mut left = u16::from_le_bytes([count[0], count[1]]) as usize;
+                        let mut text = String::new();
+                        while left > 0 && u16_at(pos) == Some(0x003C) {
+                            let Some(clen) = u16_at(pos + 2) else { break };
+                            let Some(chunk) = stream.get(pos + 4..pos + 4 + clen as usize) else {
+                                break;
+                            };
+                            pos += 4 + clen as usize;
+                            let Some((&wide, chars)) = chunk.split_first() else {
+                                continue;
+                            };
+                            if wide & 1 == 1 {
+                                let units: Vec<u16> = chars
+                                    .chunks_exact(2)
+                                    .take(left)
+                                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                    .collect();
+                                left -= units.len();
+                                text.push_str(&String::from_utf16_lossy(&units));
+                            } else {
+                                let bytes = &chars[..chars.len().min(left)];
+                                left -= bytes.len();
+                                text.extend(bytes.iter().map(|&b| b as char));
+                            }
+                        }
+                        if is_note {
+                            continue;
+                        }
+                        // Excel ends a line with CR or LF; each line a paragraph.
+                        for line in text.split(['\r', '\n']) {
+                            let line = line.trim();
+                            if !line.is_empty() {
+                                out.push((anchor, line.to_string()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                first = false;
+            }
+            out
+        })
+        .collect()
+}
+
+/// The cell box of the last `OfficeArtClientAnchorSheet` (record type
+/// 0xF010, 18 bytes: flags, then column, offset, row, offset of the top-left
+/// corner and of the bottom-right one) in an `MSODRAWING` record.
+fn last_client_anchor(drawing: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    let at = drawing
+        .windows(6)
+        .rposition(|w| w == [0x10, 0xF0, 0x12, 0x00, 0x00, 0x00])?;
+    let a = drawing.get(at + 6..at + 6 + 18)?;
+    let v = |i: usize| u16::from_le_bytes([a[i], a[i + 1]]) as usize;
+    Some((v(2), v(6), v(10) + 1, v(14) + 1))
 }
 
 #[cfg(test)]
@@ -219,6 +365,51 @@ mod tests {
         r.extend((data.len() as u16).to_le_bytes());
         r.extend_from_slice(data);
         r
+    }
+
+    /// #1541: a text box's `TXO` text (its `CONTINUE`, one byte a
+    /// character) at the client anchor before it; a cell comment's `TXO`
+    /// (`OBJ` type 0x19) is not a text box.
+    #[test]
+    fn text_boxes_read_from_txo_records_but_not_comments() {
+        let mut anchor = vec![0u8, 0, 0x10, 0xF0, 0x12, 0, 0, 0];
+        for v in [0u16, 3, 0, 1, 0, 6, 0, 7, 0] {
+            anchor.extend(v.to_le_bytes());
+        }
+        let obj = |ot: u8| {
+            let mut d = vec![0x15, 0x00, 0x12, 0x00, ot, 0x00];
+            d.resize(26, 0);
+            d
+        };
+        let txo = |count: u16| {
+            let mut d = vec![0u8; 18];
+            d[10..12].copy_from_slice(&count.to_le_bytes());
+            d
+        };
+        let mut sheet = biff(0x0809, &[0, 6, 0x10, 0]);
+        sheet.extend(biff(0x00EC, &anchor));
+        sheet.extend(biff(0x005D, &obj(0x02)));
+        sheet.extend(biff(0x01B6, &txo(9)));
+        sheet.extend(biff(0x003C, b"\0Line one\n"));
+        sheet.extend(biff(0x005D, &obj(0x19)));
+        sheet.extend(biff(0x01B6, &txo(4)));
+        sheet.extend(biff(0x003C, b"\0note"));
+        sheet.extend(biff(0x000A, &[]));
+        let mut globals = biff(0x0809, &[0, 6, 5, 0]);
+        let boundsheet_len = 4 + 10;
+        let eof_len = 4;
+        let start = globals.len() + boundsheet_len + eof_len;
+        let mut bs = (start as u32).to_le_bytes().to_vec();
+        bs.extend([0, 0, 1, 0, b'S']);
+        bs.push(0);
+        globals.extend(biff(0x0085, &bs));
+        globals.extend(biff(0x000A, &[]));
+        assert_eq!(globals.len(), start);
+        globals.extend(sheet);
+        assert_eq!(
+            text_boxes(&globals),
+            vec![vec![((3, 1, 7, 8), "Line one".to_string())]]
+        );
     }
 
     /// RUSTSEC-2026-0628 (#1271, calamine < 0.39): a well-formed OLE2

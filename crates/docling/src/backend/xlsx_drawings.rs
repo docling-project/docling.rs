@@ -32,6 +32,12 @@ pub enum DrawingKind {
     Image(String),
     /// `<xdr:graphicFrame>` referencing a chart part by relationship id.
     Chart(String),
+    /// The paragraphs of a text box or shape (`<xdr:sp>/<xdr:txBody>`, every
+    /// shape of a group in document order; #1541), each non-empty.
+    Text(Vec<String>),
+    /// `<xdr:graphicFrame>` holding a SmartArt graphic: the relationship id
+    /// of its data part (`<dgm:relIds r:dm>`; #1541).
+    Diagram(String),
 }
 
 /// Parse a spreadsheet drawing part into its anchored items, in document order.
@@ -91,8 +97,28 @@ pub fn parse_drawing(xml: &str) -> Vec<DrawingItem> {
                 Some(a) => DrawingKind::Chart(a.value().to_string()),
                 None => continue,
             }
+        } else if let Some(ids) = anchor.descendants().find(|n| n.has_tag_name("relIds")) {
+            match ids.attributes().find(|a| a.name() == "dm") {
+                Some(a) => DrawingKind::Diagram(a.value().to_string()),
+                None => continue,
+            }
         } else {
-            continue;
+            // A text box or a shape with text (#1541): docling's openpyxl
+            // reader keeps no drawing but pictures and charts, so the text
+            // was lost, as it is not in DOCX and PPTX. An `mc:Fallback`
+            // repeats its `mc:Choice`, so only the choice is read.
+            let paragraphs: Vec<String> = anchor
+                .descendants()
+                .filter(|n| n.has_tag_name("txBody"))
+                .filter(|n| !n.ancestors().any(|a| a.has_tag_name("Fallback")))
+                .flat_map(|body| body.children().filter(|p| p.has_tag_name("p")))
+                .map(|p| super::pptx::paragraph_text(p).trim().to_string())
+                .filter(|text| !text.is_empty())
+                .collect();
+            if paragraphs.is_empty() {
+                continue;
+            }
+            DrawingKind::Text(paragraphs)
         };
         out.push(DrawingItem { bbox, kind, alt });
     }
@@ -1045,6 +1071,8 @@ mod tests {
                     match &i.kind {
                         DrawingKind::Chart(id) => id.clone(),
                         DrawingKind::Image(id) => format!("img:{id}"),
+                        DrawingKind::Text(p) => format!("text:{}", p.join("|")),
+                        DrawingKind::Diagram(id) => format!("dgm:{id}"),
                     },
                 )
             })
