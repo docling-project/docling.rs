@@ -834,6 +834,10 @@ converted once more as that format with a warning.
   - Pandoc's reader maps them, and the output here is Pandoc's line for line (bar Symbol 0x20, a plain space here, Pandoc's no-break one) on the reporter's synthetic file and Word's native save (`docx_symbol_font_glyphs`, `docx_symbol_font_glyphs_word`)
   - `backend/symbol_fonts.rs` holds the tables, the Markdown, JSON and every other export read through them
   - a symbol font inherited from a *style* rather than set on the run is not resolved
+- #1520 (a deliberate divergence): a `w:altChunk` — a part in another format that Word converts into the document when it opens it — is read where it stands, in the body, a table cell, a content control or a header / footer; docling leaves it out without a word, so a document that is one chunk came out empty (`docx_altchunk`, `docx_altchunk_only`)
+  - read: HTML and XHTML through the HTML backend, the root page of an MHTML archive, and plain text, a paragraph a line; an `<h1>` is Word's Heading 1 here (`##` in Markdown), not a page title, and the page's `<title>` stays out
+  - an image in a chunk is a placeholder, whatever `image_sources` says
+  - anything else (a chunk in RTF or DOCX, one outside the package, which is never fetched, one whose relationship is missing) is skipped with a warning that names it
 - #532 (a deliberate divergence): a table cell whose content is a text box (VML `v:textbox` or DrawingML `wps:txbx`) prints the box's text in that cell in Markdown, LaTeX and DocLang — docling takes such a cell as plain (a text box is not one of `_is_rich_table_cell`'s triggers), so python-docx's `cell.text` leaves it empty and the box lands before the table as a `textbox` section
   - the JSON, and the HTML rendered from it, keep docling's tree (`docx_textbox_only_cell`, `docx_two_textboxes_cell`)
   - every paragraph of a text box is read, as docling's `.//w:p` does, so a table inside a text box reaches the output (`docx_textbox_table_cell`)

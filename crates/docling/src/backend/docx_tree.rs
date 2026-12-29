@@ -41,12 +41,12 @@ use docling_core::{
 use roxmltree::{Document, Node as XmlNode, NodeId};
 
 use super::docx::{
-    attr, build_enum_marker, caption_numbering_marker, chart_rels, child_elements,
+    alt_chunks, attr, build_enum_marker, caption_numbering_marker, chart_rels, child_elements,
     clean_checkbox_symbols, detect_code_language, get_list_counter, grid_span, header_footer_parts,
     heading_labels, hyperlink_target, in_textbox, is_code_by_font, is_code_style, is_title_style,
     numbered_heading_marker, numbered_heading_text, on_off, paragraph_anchors, part_rels,
     revision_of, row_cells, row_grid_offsets, row_kept, run_child_text, style_chain_bold,
-    style_numbering, sync_heading_counter, t_text, visit_notes, Ctx, MAX_TABLE_DEPTH,
+    style_numbering, sync_heading_counter, t_text, visit_notes, AltChunk, Ctx, MAX_TABLE_DEPTH,
 };
 use super::html_tree::docling_href;
 use super::ooxml::Package;
@@ -1331,7 +1331,9 @@ impl Walker {
                                 == Some(element.id())
                 })
             };
-            if tag == "tbl" {
+            if tag == "altChunk" {
+                added.extend(self.handle_alt_chunk(element, ctx));
+            } else if tag == "tbl" {
                 added.extend(self.handle_tables(element, ctx));
             } else if tag == "sdt" {
                 if let Some(content) = element.children().find(|n| n.has_tag_name("sdtContent")) {
@@ -1732,6 +1734,61 @@ impl Walker {
             }
         }
         false
+    }
+
+    /// The content of a `w:altChunk` (#1520), where it stands: Word reads
+    /// the part — an HTML page, mostly — into the document when it opens it.
+    /// docling leaves it out without a word, so a document that is nothing
+    /// but one chunk (a common way to generate a DOCX) comes out empty: a
+    /// deliberate divergence. A chunk in a format not read here is named in
+    /// a warning.
+    fn handle_alt_chunk(&mut self, element: XmlNode, ctx: &Ctx) -> Vec<usize> {
+        let chunk = attr(element, "id").and_then(|id| ctx.chunks.get(id));
+        let mut tree = match chunk {
+            Some(AltChunk::Html(html)) => {
+                let html = super::xhtml::if_declared(html);
+                let mut tree = super::html::fragment_tree(&html, &super::images::NoFetch);
+                super::md_tree::flatten_html(&mut tree);
+                tree
+            }
+            Some(AltChunk::Text(text)) => {
+                let mut tree = ItemTree {
+                    inline_whitespace: true,
+                    ..ItemTree::default()
+                };
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    tree.add_text(None, "text", line);
+                }
+                tree
+            }
+            Some(AltChunk::Skipped(why)) => {
+                docling_core::warning!("docling: docx: embedded content skipped: {why}");
+                return Vec::new();
+            }
+            None => return Vec::new(),
+        };
+        for item in &mut tree.items {
+            item.layer = item.layer.or(self.layer);
+            // Word makes an `<h1>` a "Heading 1", which is a level-1 section
+            // header here; the HTML backend's `<h1>` is the page's title and
+            // its levels are one less.
+            if let TreeKind::Text { label, level, .. } = &mut item.kind {
+                if label == "title" {
+                    *label = "section_header".into();
+                    *level = Some(1);
+                } else if label == "section_header" {
+                    *level = Some(level.unwrap_or(1).saturating_add(1));
+                }
+            }
+        }
+        if tree.body.is_empty() {
+            return Vec::new();
+        }
+        self.close_list_before_table();
+        self.force_new_code_block = true;
+        self.pending_code_blank_lines = 0;
+        let parent = self.parent_at(self.get_level() - 1);
+        self.tree.append_under(tree, parent)
     }
 
     /// `_handle_tables`: a table item, its cells walked once over the rows
@@ -2719,7 +2776,8 @@ impl Walker {
                             .skip(1)
                             .any(|a| a.has_tag_name("p") && is_dml(a)))
             });
-            if !(par || tables || blip || txbx) {
+            let chunk = root.descendants().any(|n| n.has_tag_name("altChunk"));
+            if !(par || tables || blip || txbx || chunk) {
                 continue;
             }
             // A part is parsed in isolation: the heading hierarchy is reset so
@@ -2738,7 +2796,11 @@ impl Walker {
             let images = pkg.image_rels(&part, "word");
             let charts = chart_rels(pkg, &part);
             let smart_art = super::docx_drawingml::smart_art_drawings(pkg, &part);
-            let part_ctx = ctx.for_part(&rels, &images, &charts, &smart_art);
+            let chunks = alt_chunks(pkg, &part, root).unwrap_or_else(|e| {
+                docling_core::warning!("docling: docx: {part}: embedded content skipped: {e}");
+                HashMap::new()
+            });
+            let part_ctx = ctx.for_part(&rels, &images, &charts, &smart_art, &chunks);
             self.walk_linear(root, &part_ctx);
         }
         self.force_new_code_block = true;
