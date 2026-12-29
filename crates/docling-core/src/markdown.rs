@@ -2096,7 +2096,7 @@ pub(crate) fn ext_for(mimetype: &str) -> &str {
 ///   width padding. Matches the committed PDF groundtruth corpus, which predates
 ///   the padded serializer.
 ///
-/// Each cell is first escaped (`\n` → space, `|` → `&#124;`) so it can't break the
+/// Each cell is first escaped (line ending → space, `|` → `&#124;`) so it can't break the
 /// table. The header row is the table's leading `column_header` block flattened
 /// to one row ([`Table::header_row_count`] + [`flatten_header_rows`],
 /// docling-core#723); alignment and widths are computed over the body rows.
@@ -2343,8 +2343,13 @@ fn render_table_inner(table: &Table, compact: bool, plain: bool) -> String {
 
 /// Escape a table cell so it can't break the markdown table: newlines become
 /// spaces and pipes become the `&#124;` HTML entity (matches docling-core).
+/// CR LF and a lone CR are newlines here too (#1613): CommonMark ends a line
+/// at either. docling-core replaces LF alone; docling's CSV reader has already
+/// turned the others into LF.
 fn escape_cell(s: &str) -> String {
-    s.replace('\n', " ").replace('|', "&#124;")
+    s.replace("\r\n", "\n")
+        .replace(['\r', '\n'], " ")
+        .replace('|', "&#124;")
 }
 
 #[cfg(test)]
@@ -2841,6 +2846,34 @@ mod tests {
              |---------|----------------------|---------------------|\n\
              | Caption |                 2.04 |                1.77 |"
         );
+    }
+
+    /// #1613: every line ending in a cell, in the header or the body, is one
+    /// space. A CR left in place is a line ending to CommonMark and cuts the
+    /// row in two.
+    #[test]
+    fn a_line_ending_in_a_table_cell_is_one_space() {
+        for eol in ["\r\n", "\r", "\n"] {
+            let t = Table {
+                rows: vec![
+                    vec![format!("Street{eol}address"), "Town".into()],
+                    vec![format!("12 Long Street{eol}Second floor"), "Rome".into()],
+                ],
+                ..Default::default()
+            };
+            assert_eq!(
+                render_table(&t, true),
+                "| Street address | Town |\n| - | - |\n| 12 Long Street Second floor | Rome |",
+                "{eol:?}"
+            );
+            assert_eq!(
+                render_table(&t, false),
+                "| Street address              | Town   |\n\
+                 |-----------------------------|--------|\n\
+                 | 12 Long Street Second floor | Rome   |",
+                "{eol:?}"
+            );
+        }
     }
 
     /// A header spanning two rows is repeated into the second row by the grid;

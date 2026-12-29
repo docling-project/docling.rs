@@ -1350,7 +1350,7 @@ fn comment_texts(
 /// A `DTTM` ([MS-DOC] 2.9.65) as docling writes a comment's date:
 /// `YYYY-MM-DDTHH:MM:00.000` (minutes 0–5, hours 6–10, day 11–15, month
 /// 16–19, year 20–28 from 1900). `None` for the zero value.
-fn dttm_to_iso(v: u32) -> Option<String> {
+pub(crate) fn dttm_to_iso(v: u32) -> Option<String> {
     if v == 0 {
         return None;
     }
