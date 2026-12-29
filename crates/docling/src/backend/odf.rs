@@ -192,13 +192,27 @@ impl DeclarativeBackend for OdfBackend {
     }
 }
 
+/// Parse one of the document's XML parts. StarOffice 6 and OpenOffice.org
+/// 1.x open every part with a `<!DOCTYPE … "office.dtd">` (#1546), which
+/// roxmltree refuses by default; the DTD is external and never read, so
+/// allowing it only lets the declaration through. No program writes entity
+/// declarations there, and an entity's content escapes the nesting cap every
+/// part was checked against: a part with one is still refused.
+fn parse_part(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: !xml.contains("<!ENTITY"),
+        ..Default::default()
+    };
+    Document::parse_with_options(xml, opts)
+}
+
 /// Convert an ODF / OO1.x / flat-ODF document. `policy` at `Remote` allows external
 /// `http(s)` `draw:image` references to be fetched (bounded, SSRF-guarded);
 /// off, an external image reference yields no picture at all — exactly
 /// docling's `ImageResourceLoader` with remote fetch disabled (#4015).
 /// Whether the package manifest marks `content.xml` as encrypted.
 fn manifest_encrypts_content(manifest: &str) -> bool {
-    let Ok(dom) = Document::parse(manifest) else {
+    let Ok(dom) = parse_part(manifest) else {
         return false;
     };
     dom.descendants().any(|e| {
@@ -253,7 +267,7 @@ pub(crate) fn convert_odf(
         };
 
         let content_dom =
-            Document::parse(&content).map_err(|e| ConversionError::with_source("odf", e))?;
+            parse_part(&content).map_err(|e| ConversionError::with_source("odf", e))?;
         if pkg.is_none() {
             let root = content_dom.root_element().tag_name().name();
             if root != "document" && root != "document-content" {
@@ -262,7 +276,7 @@ pub(crate) fn convert_odf(
                 ));
             }
         }
-        let styles_dom = Document::parse(&styles_xml).ok();
+        let styles_dom = parse_part(&styles_xml).ok();
         let mut styles = parse_styles(&content_dom, styles_dom.as_ref());
         // docling#5497: hidden spans, and hidden paragraphs in list items,
         // table cells and notes, are cut out before either walk reads the
@@ -271,7 +285,7 @@ pub(crate) fn convert_odf(
         drop(content_dom);
         let content = stripped.unwrap_or(content);
         let content_dom =
-            Document::parse(&content).map_err(|e| ConversionError::with_source("odf", e))?;
+            parse_part(&content).map_err(|e| ConversionError::with_source("odf", e))?;
         styles.policy = policy.clone();
         if let Some(pkg) = pkg.as_mut() {
             styles.parts = Some(pkg.names().map(str::to_string).collect());
@@ -3733,6 +3747,18 @@ mod tests {
         );
         let md = OdfBackend.convert(&source).unwrap().export_to_markdown();
         assert_eq!(md.trim(), "<!-- image -->");
+    }
+
+    /// #1546: OpenOffice.org 1.x's DOCTYPE is accepted, an entity is not.
+    #[test]
+    fn a_doctype_is_read_and_an_entity_refused() {
+        let part = |subset: &str| {
+            format!(
+                r#"<!DOCTYPE office:document-content PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "office.dtd"{subset}><a/>"#
+            )
+        };
+        assert!(parse_part(&part("")).is_ok());
+        assert!(parse_part(&part(r#" [<!ENTITY e "x">]"#)).is_err());
     }
 
     /// docling PR #3876 / #255: a `<draw:object>` whose package part is

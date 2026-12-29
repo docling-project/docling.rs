@@ -1575,6 +1575,7 @@ converted once more as that format with a warning.
   - styles ride the content DOM
   - embedded charts become inline `draw:object` documents
   - inline `binary-data` images gate on their decoded raster magic (SVM previews stay out)
+- the DOCTYPE StarOffice 6 and OpenOffice.org 1.x open every part with (`office.dtd`) is accepted, never read (#1546, `staroffice_doctype.sxw`); a part declaring entities is refused, as before
 - UOF is out of scope
 
 #### dBase / DIF / SYLK (.dbf, .dif, .slk/.sylk)
