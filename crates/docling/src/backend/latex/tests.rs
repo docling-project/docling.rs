@@ -691,7 +691,7 @@ fn collapse_and_preprocess_helpers() {
 }
 
 /// docling's `test_latex_href_macro` (docling#4600): `\href{url}{text}` stays
-/// in its paragraph as `[text](url)` — it used to split the paragraph into
+/// in its paragraph, `[text](url)` in Markdown — it used to split the paragraph into
 /// `Visit` and the glued `https://example.comExample Site for more.`.
 #[test]
 fn href_macro_stays_inline() {
@@ -700,12 +700,23 @@ fn href_macro_stays_inline() {
 Visit \href{https://example.com}{Example Site} for more.
 \end{document}
 ";
+    let j = json(tex);
+    let runs: Vec<(&str, Option<&str>)> = j["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["content_layer"] == "body")
+        .map(|t| (t["text"].as_str().unwrap(), t["hyperlink"].as_str()))
+        .collect();
+    // #1532: the link is a run of the paragraph with a `hyperlink`.
     assert_eq!(
-        body_texts(&json(tex)),
-        [(
-            "text".to_string(),
-            "Visit [Example Site](https://example.com) for more.".to_string()
-        )]
+        runs,
+        [
+            ("", None),
+            ("Visit ", None),
+            ("Example Site", Some("https://example.com")),
+            (" for more.", None),
+        ]
     );
     assert_eq!(
         md(tex),
@@ -729,15 +740,69 @@ Go \href[pdfnewwindow=true]{https://example.com/my_page#top}{there} now.
 \end{itemize}
 \end{document}
 ";
+    // docling's one string per item is an empty item over runs here; the
+    // Markdown is the same.
     let want = [
-        ("section_header", "About [us](https://example.com)"),
-        ("text", "Go [there](https://example.com/my_page#top) now."),
-        ("list_item", "See [the site](https://example.com) here"),
+        ("section_header", ""),
+        ("text", "About "),
+        ("text", "us"),
+        ("text", ""),
+        ("text", "Go "),
+        ("text", "there"),
+        ("text", " now."),
+        ("list_item", ""),
+        ("text", "See "),
+        ("text", "the site"),
+        ("text", " here"),
     ];
     assert_eq!(
         body_texts(&json(tex)),
         want.map(|(l, t)| (l.to_string(), t.to_string()))
     );
+    assert_eq!(
+        md(tex),
+        "## About [us](https://example.com)\n\n\
+         Go [there](https://example.com/my_page#top) now.\n\n\
+         - See [the site](https://example.com) here"
+    );
+}
+
+/// #1532: a link inside a macro's argument, a custom macro, a description
+/// term or a table cell is a link too, and `\texttt` keeps its dashes.
+#[test]
+fn nested_hrefs_are_links() {
+    let tex = r"\documentclass{article}
+\newcommand{\site}{\href{https://e.org/s}{site}}
+\begin{document}
+\textbf{b \href{https://e.org/b}{bold}} \texttt{--opt \href{https://e.org/t}{tt}} \site{} end.
+\begin{description}
+\item[\href{https://e.org/i}{Term}] text
+\end{description}
+\begin{tabular}{l}
+\href{https://e.org/c}{cell} \
+\end{tabular}
+\end{document}
+";
+    let j = json(tex);
+    let links: Vec<(&str, &str)> = j["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| Some((t["text"].as_str()?, t["hyperlink"].as_str()?)))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("bold", "https://e.org/b"),
+            ("tt", "https://e.org/t"),
+            ("site", "https://e.org/s"),
+            ("Term", "https://e.org/i"),
+            ("cell", "https://e.org/c"),
+        ]
+    );
+    let md = md(tex);
+    assert!(md.contains("--opt [tt](https://e.org/t)"), "{md}");
+    assert!(md.contains("- [Term](https://e.org/i): text"), "{md}");
 }
 
 /// A one-sided `\href`: an empty text keeps the URL, an empty URL the text.
