@@ -110,6 +110,8 @@ impl DeclarativeBackend for DocxBackend {
         let document = super::docx_hidden::resolve_hidden(&document, &hidden, false);
         let dom =
             Document::parse(&document).map_err(|e| ConversionError::with_source("docx", e))?;
+        let chunks = alt_chunks(&mut pkg, "word/document.xml", dom.root_element())
+            .map_err(|e| ConversionError::with_source("docx", e))?;
         let ctx = Ctx {
             style_names: &sm.names,
             style_nums: &sm.nums,
@@ -125,6 +127,7 @@ impl DeclarativeBackend for DocxBackend {
             images: &images,
             charts: &charts,
             smart_art: &smart_art,
+            chunks: &chunks,
             theme: &theme,
             even_and_odd_headers,
             table_depth: std::cell::Cell::new(0),
@@ -295,7 +298,9 @@ pub(super) fn visit_notes(pkg: &mut Package, ctx: &Ctx, mut visit: impl FnMut(Do
         let images = pkg.image_rels(&part, "word");
         let charts = chart_rels(pkg, &part);
         let smart_art = super::docx_drawingml::smart_art_drawings(pkg, &part);
-        let note_ctx = ctx.for_part(&rels, &images, &charts, &smart_art);
+        // A note is read by its paragraphs; a chunk has no place in one.
+        let no_chunks = HashMap::new();
+        let note_ctx = ctx.for_part(&rels, &images, &charts, &smart_art, &no_chunks);
         for note in dom
             .root_element()
             .children()
@@ -345,6 +350,93 @@ pub(super) fn part_rels(pkg: &mut Package, part: &str) -> HashMap<String, String
             (r.id.clone(), t)
         })
         .collect()
+}
+
+/// What a `w:altChunk` brings in (#1520): a part in another format, which
+/// Word converts into the document when it opens it.
+pub(super) enum AltChunk {
+    /// An HTML page, the root page of an MHTML archive included.
+    Html(String),
+    /// Plain text, a paragraph a line.
+    Text(String),
+    /// Not read, and why.
+    Skipped(String),
+}
+
+/// The chunks the `w:altChunk` elements under `root` name, by relationship
+/// id. Each is converted once per element naming it, so their sizes count
+/// once per reference against the package's limit, as a repeated slide's do
+/// (docling#5602). A part outside the package is never fetched.
+pub(super) fn alt_chunks(
+    pkg: &mut Package,
+    part: &str,
+    root: XmlNode,
+) -> Result<HashMap<String, AltChunk>, docling_core::LimitExceeded> {
+    let ids: Vec<&str> = root
+        .descendants()
+        .filter(|n| n.has_tag_name("altChunk"))
+        .filter_map(|n| attr(n, "id"))
+        .collect();
+    let mut chunks = HashMap::new();
+    if ids.is_empty() {
+        return Ok(chunks);
+    }
+    let base = part.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let rels: HashMap<String, (String, bool)> = pkg
+        .rels_for(part)
+        .into_iter()
+        .map(|r| (r.id, (resolve(base, &r.target), r.external)))
+        .collect();
+    let parts: Vec<String> = ids
+        .iter()
+        .filter_map(|id| rels.get(*id).map(|(part, _)| part.clone()))
+        .collect();
+    pkg.check_reference_total(&parts, &super::ooxml::PackageLimits::from_env())?;
+    let types = pkg.read("[Content_Types].xml").unwrap_or_default();
+    for id in ids {
+        if chunks.contains_key(id) {
+            continue;
+        }
+        let chunk = match rels.get(id) {
+            None => AltChunk::Skipped("its relationship is missing".into()),
+            Some((_, true)) => AltChunk::Skipped("it is outside the document".into()),
+            Some((part, false)) => read_alt_chunk(pkg, part, &types),
+        };
+        chunks.insert(id.to_string(), chunk);
+    }
+    Ok(chunks)
+}
+
+fn read_alt_chunk(pkg: &mut Package, part: &str, types: &str) -> AltChunk {
+    let Some(bytes) = pkg.read_bytes(part) else {
+        return AltChunk::Skipped(format!("{part} cannot be read"));
+    };
+    // The type without its parameters (`text/html; charset=utf-8`); a part
+    // of no stated or a generic type goes by its extension.
+    let declared = super::ooxml::content_type(types, part).unwrap_or_default();
+    let media = declared.split(';').next().unwrap_or("").trim();
+    let media = media.to_ascii_lowercase();
+    let ext = part.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let ext = ext.to_ascii_lowercase();
+    let kind = match (media.as_str(), ext.as_str()) {
+        ("text/html" | "application/xhtml+xml", _) => "html",
+        ("message/rfc822" | "multipart/related" | "application/x-mimearchive", _) => "mht",
+        ("text/plain", _) => "txt",
+        ("" | "application/octet-stream" | "application/xml", "html" | "htm" | "xhtml") => "html",
+        ("" | "application/octet-stream", "mht" | "mhtml") => "mht",
+        ("" | "application/octet-stream", "txt") => "txt",
+        _ => "",
+    };
+    match kind {
+        "html" => AltChunk::Html(super::html::decode_html_bytes(&bytes).into_owned()),
+        "mht" => match super::mhtml::root_html(&bytes) {
+            Some(html) => AltChunk::Html(html),
+            None => AltChunk::Skipped(format!("{part} has no HTML page")),
+        },
+        "txt" => AltChunk::Text(super::html::decode_html_bytes(&bytes).into_owned()),
+        _ if declared.is_empty() => AltChunk::Skipped(format!("{part} is of an unknown type")),
+        _ => AltChunk::Skipped(format!("{part} is {declared}, which is not read here")),
+    }
 }
 
 /// Parse `word/comments.xml` into `(w:id, note)` pairs, the note being
@@ -427,6 +519,8 @@ pub(super) struct Ctx<'a> {
     /// The part's SmartArt graphics with the drawings Office cached for
     /// them (#1382), by the `r:dm` relationship id of their data.
     pub(super) smart_art: &'a super::docx_drawingml::SmartArt,
+    /// The part's `w:altChunk` contents by relationship id (#1520).
+    pub(super) chunks: &'a HashMap<String, AltChunk>,
     /// `word/settings.xml` has `<w:evenAndOddHeaders/>`: the sections' even-page
     /// headers/footers are in use (#590).
     pub(super) even_and_odd_headers: bool,
@@ -456,6 +550,7 @@ impl<'a> Ctx<'a> {
         images: &'a HashMap<String, PictureImage>,
         charts: &'a HashMap<String, (String, Option<String>, docling_core::Table)>,
         smart_art: &'a super::docx_drawingml::SmartArt,
+        chunks: &'a HashMap<String, AltChunk>,
     ) -> Ctx<'a> {
         Ctx {
             style_names: self.style_names,
@@ -472,6 +567,7 @@ impl<'a> Ctx<'a> {
             images,
             charts,
             smart_art,
+            chunks,
             theme: self.theme,
             even_and_odd_headers: self.even_and_odd_headers,
             table_depth: std::cell::Cell::new(0),
@@ -494,7 +590,13 @@ impl<'a> Ctx<'a> {
     pub(super) fn with_bookmarks(&self, bookmarks: &'a HashMap<String, String>) -> Ctx<'a> {
         Ctx {
             bookmarks,
-            ..self.for_part(self.rels, self.images, self.charts, self.smart_art)
+            ..self.for_part(
+                self.rels,
+                self.images,
+                self.charts,
+                self.smart_art,
+                self.chunks,
+            )
         }
     }
 }

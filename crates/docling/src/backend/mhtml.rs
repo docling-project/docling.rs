@@ -102,6 +102,14 @@ impl DeclarativeBackend for MhtmlBackend {
     }
 }
 
+/// The root page of an MHTML archive alone, for a DOCX's MHTML chunk (#1520).
+/// `None` when there is no such page.
+pub(super) fn root_html(bytes: &[u8]) -> Option<String> {
+    let msg = MessageParser::default().parse(bytes)?;
+    let (_, root) = find_root(&msg.parts).ok()?;
+    msg.parts[root].text_contents().map(str::to_string)
+}
+
 /// docling's `ValueError`s from `_parse_mhtml`, surfaced as a conversion failure.
 fn fail(msg: &str) -> ConversionError {
     ConversionError::Parse(format!("mhtml: {msg}"))

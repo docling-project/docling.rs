@@ -815,6 +815,62 @@ fn reparse_as_html(
     Some(super::html_tree::build_tree(&parsed, &keys, false, false))
 }
 
+/// Make an HTML item tree ready to stand inside another document — a raw HTML
+/// block in Markdown, a DOCX's HTML chunk (#1520) — its items marked as the
+/// HTML backend's own. They stand as Markdown's do: a heading does not hold
+/// what follows it, only the group of its own runs, and there is no `section`
+/// group for a skipped heading level. A list group without an item is what a
+/// `<ul>` that never closes leaves.
+pub(super) fn flatten_html(html: &mut ItemTree) {
+    // The block numbering (#903) is an HTML document's, not a block's.
+    html.blocks.clear();
+    html.containers.clear();
+    for item in &mut html.items {
+        item.block = None;
+    }
+    html.wrap_misplaced_list_items();
+    let mut body = Vec::new();
+    let mut stack: Vec<usize> = html.body.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let empty = html.items[id].children.is_empty();
+        match &html.items[id].kind {
+            TreeKind::Group { label, name }
+                if label == "section" && name.starts_with("header-") =>
+            {
+                html.items[id].deleted = true;
+                let below = std::mem::take(&mut html.items[id].children);
+                stack.extend(below.into_iter().rev());
+                continue;
+            }
+            TreeKind::Group { label, .. } if label == "list" && empty => {
+                html.items[id].deleted = true;
+                continue;
+            }
+            _ => body.push(id),
+        }
+        let own_runs = match &html.items[id].kind {
+            TreeKind::Text { label, text, .. } if label == "title" || label == "section_header" => {
+                let first = html.items[id].children.first().copied();
+                usize::from(
+                    text.is_empty()
+                        && first.is_some_and(|c| {
+                            matches!(&html.items[c].kind,
+                                TreeKind::Group { label, .. } if label == "inline")
+                        }),
+                )
+            }
+            _ => continue,
+        };
+        let below = html.items[id].children.split_off(own_runs);
+        stack.extend(below.into_iter().rev());
+    }
+    for &id in &body {
+        html.items[id].parent = None;
+        html.items[id].flavor = Some(TreeFlavor::Html);
+    }
+    html.body = body;
+}
+
 fn text_kind(
     label: &str,
     text: &str,
@@ -940,60 +996,9 @@ impl<'a> Walker<'a> {
     }
 
     /// Insert what the HTML backend made of raw HTML under `parent`, marked
-    /// as its own. Its items stand as Markdown's do — a heading does not
-    /// hold what follows it, only the group of its own runs, and there is no
-    /// `section` group for a skipped heading level. A list group without an
-    /// item is what a `<ul>` that never closes leaves.
+    /// as its own.
     fn insert_html(&mut self, mut html: ItemTree, parent: Option<usize>) {
-        // The block numbering (#903) is an HTML document's, not a block's.
-        html.blocks.clear();
-        html.containers.clear();
-        for item in &mut html.items {
-            item.block = None;
-        }
-        html.wrap_misplaced_list_items();
-        let mut body = Vec::new();
-        let mut stack: Vec<usize> = html.body.iter().rev().copied().collect();
-        while let Some(id) = stack.pop() {
-            let empty = html.items[id].children.is_empty();
-            match &html.items[id].kind {
-                TreeKind::Group { label, name }
-                    if label == "section" && name.starts_with("header-") =>
-                {
-                    html.items[id].deleted = true;
-                    let below = std::mem::take(&mut html.items[id].children);
-                    stack.extend(below.into_iter().rev());
-                    continue;
-                }
-                TreeKind::Group { label, .. } if label == "list" && empty => {
-                    html.items[id].deleted = true;
-                    continue;
-                }
-                _ => body.push(id),
-            }
-            let own_runs = match &html.items[id].kind {
-                TreeKind::Text { label, text, .. }
-                    if label == "title" || label == "section_header" =>
-                {
-                    let first = html.items[id].children.first().copied();
-                    usize::from(
-                        text.is_empty()
-                            && first.is_some_and(|c| {
-                                matches!(&html.items[c].kind,
-                                    TreeKind::Group { label, .. } if label == "inline")
-                            }),
-                    )
-                }
-                _ => continue,
-            };
-            let below = html.items[id].children.split_off(own_runs);
-            stack.extend(below.into_iter().rev());
-        }
-        for &id in &body {
-            html.items[id].parent = None;
-            html.items[id].flavor = Some(TreeFlavor::Html);
-        }
-        html.body = body;
+        flatten_html(&mut html);
         self.tree.append_under(html, parent);
     }
 
