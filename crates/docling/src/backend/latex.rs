@@ -19,11 +19,9 @@
 //!   formula parts (headings, captions and list items alike);
 //! - front matter in `metadata` / `authors` / `affiliations` groups,
 //!   `\and`-split, `\inst` markers as superscript formulas;
-//! - a `tabular` read cell by cell, a cell with math a rich cell, with
-//!   `\multicolumn` and `\multirow` looked up at absolute source offsets
-//!   (upstream slices the environment's own text with the node's document
-//!   position, so the lookup usually finds nothing and the macro's groups
-//!   become cell text);
+//! - a `tabular` read cell by cell, a cell with math a rich cell, the
+//!   spans of `\multicolumn` and `\multirow` read from their parsed
+//!   arguments (docling#5725);
 //! - whitespace runs holding a line break collapsed in every item but
 //!   formulas and code.
 //!
@@ -250,6 +248,20 @@ const MACROS_IGNORED: &[&str] = &[
     "hyphenation",
     "overfullrule",
     "protect",
+    // A table's rules and colours: their arguments are lengths, column
+    // ranges and colours, not text (docling#5725's context).
+    "cline",
+    "cmidrule",
+    "toprule",
+    "midrule",
+    "bottomrule",
+    "specialrule",
+    "rule",
+    "cellcolor",
+    "rowcolor",
+    "rowcolors",
+    "arrayrulecolor",
+    "doublerulesepcolor",
 ];
 /// Accent macros (docling#4517): converted with latex2text's combining marks.
 const MACROS_ACCENTS: &[&str] = &[
@@ -432,6 +444,12 @@ impl N {
     /// The last argument (`argnlist[-1]`), when it is present.
     fn last_arg(&self) -> Option<&N> {
         self.args().and_then(|a| a.last()).and_then(Option::as_ref)
+    }
+
+    /// `_extract_arg_nodes`: what an argument holds — a group's nodes, or the
+    /// single node of an unbraced one (`\multicolumn2c{…}`).
+    fn arg_nodes(&self) -> &[N] {
+        self.group_list().unwrap_or(std::slice::from_ref(self))
     }
 
     /// The node list of a group node.
@@ -2576,25 +2594,60 @@ impl Converter {
 
     // -- tables (`utils/table.py`) ---------------------------------------------------
 
-    /// `_parse_table`: cells split at `&`, rows at `\\`, `\multicolumn` /
-    /// `\multirow` arguments read from the source at the node's (document)
-    /// offset — into the environment's own text, as upstream does, so the
-    /// lookup usually misses and, when it lands somewhere, reads whatever
-    /// braces follow. A cell holding math is a rich cell: its nodes are
+    /// `_parse_span_macro`: a `\multicolumn`'s or `\multirow`'s column span,
+    /// row span and content; one nested in the other gives its span too
+    /// (docling#5725). `None` when an argument is missing.
+    fn parse_span_macro(&self, node: &N) -> Option<(usize, usize, Vec<N>)> {
+        let is_col_span = match node.macro_name()? {
+            "multicolumn" => true,
+            "multirow" => false,
+            _ => return None,
+        };
+        let args = node.args()?;
+        // `{n}{spec}{content}`, `[vpos]{n}[bigstruts]{width}[vmove]{content}`.
+        let (count, content, limit) = if is_col_span {
+            (0, 2, MAX_COLSPAN)
+        } else {
+            (1, 5, MAX_ROWSPAN)
+        };
+        let count = clamp_span(
+            &self.nodes_to_text(args.get(count)?.as_ref()?.arg_nodes()),
+            limit,
+        );
+        let (mut col_span, mut row_span) = if is_col_span { (count, 1) } else { (1, count) };
+        let mut nodes = Vec::new();
+        for child in args.get(content)?.as_ref()?.arg_nodes() {
+            match self.parse_span_macro(child) {
+                Some((cols, rows, inner)) => {
+                    col_span = col_span.max(cols);
+                    row_span = row_span.max(rows);
+                    nodes.extend(inner);
+                }
+                None => nodes.push(child.clone()),
+            }
+        }
+        Some((col_span, row_span, nodes))
+    }
+
+    /// `_parse_table`: cells split at `&`, rows at `\\`. A cell takes the
+    /// spans of the `\multicolumn` / `\multirow` in it and is finished at its
+    /// `&` like any other; the empty cells LaTeX wants under a `\multirow`
+    /// are left to it. A cell holding math is a rich cell: its nodes are
     /// processed into a group under the table (docling#4817).
     fn parse_table(&self, node: &N) -> Option<ParsedTable> {
         let K::Env { nodelist, .. } = &node.kind else {
             return None;
         };
-        let source_latex = node.verbatim();
         let mut rows: Vec<Vec<Option<PendingCell>>> = Vec::new();
         let mut current_row: Vec<Option<PendingCell>> = Vec::new();
         let mut current_cell: Vec<N> = Vec::new();
+        // The spans of the cell being read, once a span macro gave them.
+        let mut span: Option<(usize, usize)> = None;
 
         let finish_cell = |current_cell: &mut Vec<N>,
                            current_row: &mut Vec<Option<PendingCell>>,
-                           col_span: usize,
-                           row_span: usize| {
+                           span: &mut Option<(usize, usize)>| {
+            let (col_span, row_span) = span.take().unwrap_or((1, 1));
             let rich = self
                 .contains_math(current_cell)
                 .then(|| current_cell.clone());
@@ -2620,13 +2673,15 @@ impl Converter {
         // trailing cell is kept when the row has cells or it has content.
         let finish_row = |current_cell: &mut Vec<N>,
                           current_row: &mut Vec<Option<PendingCell>>,
+                          span: &mut Option<(usize, usize)>,
                           rows: &mut Vec<Vec<Option<PendingCell>>>| {
-            if !current_cell.is_empty()
-                && (!current_row.is_empty()
-                    || self.contains_math(current_cell)
-                    || !self.nodes_to_text(current_cell).trim().is_empty())
+            if span.is_some()
+                || (!current_cell.is_empty()
+                    && (!current_row.is_empty()
+                        || self.contains_math(current_cell)
+                        || !self.nodes_to_text(current_cell).trim().is_empty()))
             {
-                finish_cell(current_cell, current_row, 1, 1);
+                finish_cell(current_cell, current_row, span);
             }
             current_cell.clear();
             if !current_row.is_empty() {
@@ -2639,37 +2694,20 @@ impl Converter {
                 K::Macro { name, .. } => match name.as_str() {
                     // `\tabularnewline` ends a row like `\\` (docling#5560).
                     "\\" | "tabularnewline" => {
-                        finish_row(&mut current_cell, &mut current_row, &mut rows);
+                        finish_row(&mut current_cell, &mut current_row, &mut span, &mut rows);
                     }
-                    "multicolumn" | "multirow" => {
-                        // Upstream slices the environment's text with the
-                        // node's *document* offset, a character index.
-                        let char_pos = n.src[..n.pos].chars().count();
-                        let remaining: String = source_latex.chars().skip(char_pos).collect();
-                        let args = parse_brace_args(&remaining);
-                        if args.len() >= 3 {
-                            let limit = if name == "multicolumn" {
-                                MAX_COLSPAN
-                            } else {
-                                MAX_ROWSPAN
-                            };
-                            let count = clamp_span(&args[0], limit);
-                            if !args[2].is_empty() {
-                                current_cell.extend(parse(&args[2]));
-                            }
-                            if name == "multicolumn" {
-                                finish_cell(&mut current_cell, &mut current_row, count, 1);
-                            } else {
-                                finish_cell(&mut current_cell, &mut current_row, 1, count);
-                            }
-                        } else {
-                            current_cell.push(n.clone());
+                    "multicolumn" | "multirow" => match self.parse_span_macro(n) {
+                        Some((cols, rows, nodes)) => {
+                            let (c, r) = span.unwrap_or((1, 1));
+                            span = Some((c.max(cols), r.max(rows)));
+                            current_cell.extend(nodes);
                         }
-                    }
+                        None => current_cell.push(n.clone()),
+                    },
                     m if TABLE_MACROS_RULE.contains(&m)
                         || TABLE_MACROS_IGNORE.contains(&m)
                         || m == "caption" => {}
-                    "&" => finish_cell(&mut current_cell, &mut current_row, 1, 1),
+                    // `\&` too is the cell's own character (docling#5809).
                     _ => current_cell.push(n.clone()),
                 },
                 K::Chars(text) => {
@@ -2680,7 +2718,7 @@ impl Converter {
                                 current_cell.push(N::chars(part));
                             }
                             if i < parts.len() - 1 {
-                                finish_cell(&mut current_cell, &mut current_row, 1, 1);
+                                finish_cell(&mut current_cell, &mut current_row, &mut span);
                             }
                         }
                     } else {
@@ -2688,12 +2726,12 @@ impl Converter {
                     }
                 }
                 K::Specials(c) if c == "&" => {
-                    finish_cell(&mut current_cell, &mut current_row, 1, 1);
+                    finish_cell(&mut current_cell, &mut current_row, &mut span);
                 }
                 _ => current_cell.push(n.clone()),
             }
         }
-        finish_row(&mut current_cell, &mut current_row, &mut rows);
+        finish_row(&mut current_cell, &mut current_row, &mut span, &mut rows);
         if rows.is_empty() {
             return None;
         }
@@ -2717,6 +2755,8 @@ impl Converter {
             .min(table_width(&spans));
         let mut cells: Vec<TableCell> = Vec::new();
         let mut rich: Vec<(usize, Vec<N>)> = Vec::new();
+        // The slots a span cell reaches beyond its own.
+        let mut covered: HashSet<(usize, usize)> = HashSet::new();
         for (i, row) in rows.into_iter().enumerate() {
             let len = row.len();
             let mut row = row.into_iter();
@@ -2729,11 +2769,21 @@ impl Converter {
                 } else {
                     (String::new(), 1, 1, None)
                 };
-                // Upstream writes the span into the cell's end offsets (and
-                // so into the grid) but leaves its `row_span` / `col_span`
-                // fields at 1; here the two agree.
                 let end_row = (i + row_span).min(num_rows);
                 let end_col = (j + col_span).min(num_cols);
+                // An empty cell under a span is the span's.
+                if text.is_empty()
+                    && nodes.is_none()
+                    && row_span == 1
+                    && (j..end_col).all(|c| covered.contains(&(i, c)))
+                {
+                    continue;
+                }
+                if end_row - i > 1 || end_col - j > 1 {
+                    for r in i..end_row {
+                        covered.extend((j..end_col).map(|c| (r, c)));
+                    }
+                }
                 if let Some(nodes) = nodes {
                     rich.push((cells.len(), nodes));
                 }
@@ -2964,33 +3014,6 @@ fn table_width(rows: &[Vec<(usize, usize)>]) -> usize {
         }
     }
     declared.max((last_start + 1).max(0) as usize)
-}
-
-/// Upstream's `parse_brace_args`: every top-level `{…}` in `text`.
-fn parse_brace_args(text: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '{' {
-            let mut depth = 1;
-            let start = i + 1;
-            i += 1;
-            while i < chars.len() && depth > 0 {
-                match chars[i] {
-                    '{' => depth += 1,
-                    '}' => depth -= 1,
-                    _ => {}
-                }
-                i += 1;
-            }
-            let end = if depth == 0 { i - 1 } else { i };
-            args.push(chars[start..end.max(start)].iter().collect());
-        } else {
-            i += 1;
-        }
-    }
-    args
 }
 
 // ---------------------------------------------------------------------------
