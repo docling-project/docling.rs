@@ -71,7 +71,8 @@ pub(crate) struct Args {
 // Specs (`_defaultspecs.py`)
 
 /// The macros pylatexenc knows, with their argument specification (`*` a
-/// possible star, `[` an optional argument, `{` a mandatory one). Anything
+/// possible star, `[` an optional argument, `{` a mandatory one, `(` the
+/// optional trim of `\cmidrule(lr){2-3}`, read and left out). Anything
 /// else takes no arguments.
 const MACRO_SPECS: &[(&str, &str)] = &[
     ("documentclass", "[{"),
@@ -297,8 +298,9 @@ const ENV_SPECS: &[(&str, &str, bool)] = &[
     ("table", "[", false),
     ("table*", "[", false),
     ("abstract", "", false),
-    ("tabular", "{", false),
-    ("tabular*", "{{", false),
+    // The optional position is docling's addition too.
+    ("tabular", "[{", false),
+    ("tabular*", "{[{", false),
     ("tabularx", "{[{", false),
     // docling's own addition to pylatexenc's context (`latex_context.py`,
     // docling#4325): without it a longtable's column specification would be
@@ -366,6 +368,23 @@ const DOCLING_MACRO_SPECS: &[(&str, &str)] = &[
     ("bibitem", "[{"),
     ("bibliographystyle", "{"),
     ("newtheorem", "*{[{["),
+    // docling's `docling-tables` category (docling#5725 and its follow-ups):
+    // a table's own macros take their arguments, which are not cell text.
+    ("multicolumn", "{{{"),
+    ("multirow", "[{[{[{"),
+    ("cline", "{"),
+    ("specialrule", "{{{"),
+    ("rule", "[{{"),
+    ("toprule", "["),
+    ("midrule", "["),
+    ("bottomrule", "["),
+    ("cmidrule", "[({"),
+    // Only `\rowcolor` takes overhangs: a bracket after `\cellcolor` is
+    // cell text.
+    ("cellcolor", "[{"),
+    ("rowcolor", "[{[["),
+    ("arrayrulecolor", "[{"),
+    ("doublerulesepcolor", "[{"),
 ];
 
 fn macro_argspec(name: &str) -> &'static str {
@@ -924,6 +943,15 @@ impl<'s> Walker<'s> {
                         }
                         _ => argnlist.push(None),
                     }
+                }
+                '(' => {
+                    let rest = self.s.get(p..).unwrap_or("");
+                    let trim = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+                    let close = trim.find(')').filter(|&c| c < 32);
+                    if let (true, Some(close)) = (trim.starts_with('('), close) {
+                        p += rest.len() - trim.len() + close + 1;
+                    }
+                    argnlist.push(None);
                 }
                 _ => return Err(Fail::Parse),
             }
