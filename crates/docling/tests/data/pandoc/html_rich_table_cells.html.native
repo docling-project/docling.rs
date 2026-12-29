@@ -139,7 +139,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Strong [ Str "Large" ]
                     , Str ","
                     , Space
@@ -251,7 +251,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "Aythya"
                     , LineBreak
                     , Str "(Diving"
@@ -280,7 +280,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "Lophonetta"
                     , LineBreak
                     , Str "(Pintail"
@@ -309,7 +309,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "Oxyura"
                     , LineBreak
                     , Str "(Benthic"
@@ -365,13 +365,13 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para [ Strong [ Str "Swim" ] ] ]
+                [ Plain [ Strong [ Str "Swim" ] ] ]
             , Cell
                 ( "" , [] , [] )
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "Gracefully"
                     , Space
                     , Str "glide"
@@ -393,7 +393,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para [ Emph [ Str "Fly" ] ] ]
+                [ Plain [ Emph [ Str "Fly" ] ] ]
             , Cell
                 ( "" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) []
             ]
@@ -404,7 +404,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para [ Underline [ Str "Quack" ] ] ]
+                [ Plain [ Underline [ Str "Quack" ] ] ]
             , Cell
                 ( "" , [] , [] )
                 AlignDefault
@@ -541,7 +541,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Link
                         ( "" , [] , [] )
                         [ Str "View" , Space , Str "PNG" ]
@@ -658,7 +658,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Link
                         ( "" , [] , [] )
                         [ Str "View"

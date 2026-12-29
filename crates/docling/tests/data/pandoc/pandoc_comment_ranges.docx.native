@@ -127,7 +127,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Span
                         ( ""
                         , [ "comment-start" ]

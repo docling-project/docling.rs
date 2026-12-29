@@ -2258,7 +2258,15 @@ impl<'a> Serializer<'a> {
                     Some(cref) => match self.resolve(cref) {
                         Some(target) => {
                             self.visited.insert(cref.to_string());
-                            self.serialize(target)
+                            let mut blocks = self.serialize(target);
+                            // One paragraph is `Plain`, as a cell without
+                            // formatting is and as Pandoc's Markdown reader
+                            // has it: Word spaces a `Para` wider, and the
+                            // rows of one table came out uneven (#1530).
+                            match ast::lone_para(&mut blocks) {
+                                Some(inlines) => vec![ast::plain(inlines)],
+                                None => blocks,
+                            }
                         }
                         None => Vec::new(),
                     },
@@ -2705,6 +2713,65 @@ mod tests {
         assert!(!s.contains("base64") && !s.contains("RawBlock"), "{s}");
         assert_eq!(s.matches("docling-placeholder").count(), 3, "{s}");
         assert!(!s.contains("\"Image\""), "{s}");
+    }
+
+    /// #1530: a cell of one formatted paragraph is `Plain`, as its plain
+    /// neighbour; a cell of two keeps its paragraphs.
+    #[test]
+    fn a_one_paragraph_cell_is_plain() {
+        let cell = |t: &str, c: usize, group: Option<&str>| {
+            let mut v = json!({"text": t, "start_row_offset_idx": 0, "end_row_offset_idx": 1,
+                "start_col_offset_idx": c, "end_col_offset_idx": c + 1,
+                "row_span": 1, "col_span": 1, "column_header": false,
+                "row_header": false, "row_section": false});
+            if let Some(g) = group {
+                v["ref"] = json!({"$ref": g});
+            }
+            v
+        };
+        let group = |i: usize, texts: &[&str]| {
+            let children: Vec<Value> = texts.iter().map(|t| json!({"$ref": t})).collect();
+            json!({"self_ref": format!("#/groups/{i}"), "label": "unspecified",
+                   "name": "rich_cell", "content_layer": "body", "children": children})
+        };
+        let mut j = doc(
+            &["#/tables/0"],
+            json!([
+                text(0, "text", "bold", json!({"formatting": {"bold": true}})),
+                text(1, "text", "one", json!({})),
+                text(2, "text", "two", json!({})),
+            ]),
+            json!([
+                group(0, &["#/texts/0"]),
+                group(1, &["#/texts/1", "#/texts/2"])
+            ]),
+            json!([]),
+        );
+        j["tables"] = json!([{"self_ref": "#/tables/0", "children": [], "label": "table",
+        "content_layer": "body", "captions": [], "footnotes": [],
+        "data": {"num_rows": 1, "num_cols": 3, "table_cells": [
+            cell("plain", 0, None),
+            cell("bold", 1, Some("#/groups/0")),
+            cell("one two", 2, Some("#/groups/1"))
+        ]}}]);
+        let b = blocks(&j);
+        let cells = &b[0]["c"][4][0][3][0][1];
+        let of = |i: usize| cells[i][4].clone();
+        assert_eq!(of(0), json!([ast::plain(vec![ast::str_("plain")])]));
+        assert_eq!(
+            of(1),
+            json!([ast::plain(vec![ast::wrap(
+                "Strong",
+                vec![ast::str_("bold")]
+            )])])
+        );
+        assert_eq!(
+            of(2),
+            json!([
+                ast::para(vec![ast::str_("one")]),
+                ast::para(vec![ast::str_("two")])
+            ])
+        );
     }
 
     /// #1528: a header cell merged down takes the rows it covers into the

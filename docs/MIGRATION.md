@@ -2453,6 +2453,7 @@ pointed at the wrong item).
   - figures (`Para [Image]` / `Figure`; pictures embedded unless the image mode says otherwise, one without a target a `Span` of its alt text classed `docling-placeholder`, #537 — an `Image` with an empty target until #1529, which stopped Typst from compiling the document and was a broken image in HTML; chart data as a table)
   - #1527: an image inside a sentence stays there, an `Image` between the paragraph's words (it came out as a paragraph after it, in a table cell a second one); docling keeps the alt text as a run beside the picture, and so does the AST
   - #1528: a header cell merged over the rows below it takes those rows into the `TableHead` — Pandoc cuts a row span at the end of the head and moves the cells below it a column to the left; when it reaches the last row the table has no head
+  - #1530: a table cell holding one paragraph is `Plain` whether or not it is formatted (a formatted one was a `Para`, which Word spaces wider); a cell of several blocks keeps them
   - table/picture footnotes as `Note` in the caption and DOCX footnotes / endnotes and ODT notes as `Note` at their reference (#538; a footnote without a recorded call site, e.g. from Python docling's JSON, as a trailing `Note`)
   - key-value graphs and form field regions as `DefinitionList`s
   - other labels as `Div .docling-<label>`

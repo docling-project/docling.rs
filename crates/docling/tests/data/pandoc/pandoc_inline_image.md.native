@@ -60,7 +60,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "see"
                     , Space
                     , Image ( "" , [] , [] ) [] ( "icon.png" , "" )
