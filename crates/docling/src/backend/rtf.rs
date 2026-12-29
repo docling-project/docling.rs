@@ -839,8 +839,22 @@ impl<'a> Parser<'a> {
             })
             .collect::<Vec<_>>()
             .join(" ");
+        // The nested parser trims its paragraphs, so the spaces at the edges
+        // of the result are read off its source (#1615): a field per word,
+        // the space between two words a field of its own, joined the words
+        // ("the" " " "manual" → "themanual"). They go around the link, as
+        // a space never belongs inside `[…]`.
+        let plain = group_text(inner);
+        let lead = plain.starts_with(char::is_whitespace);
+        let trail = plain.ends_with(char::is_whitespace);
         if result.is_empty() {
+            if lead {
+                self.push_space_run();
+            }
             return;
+        }
+        if lead {
+            self.push_space_run();
         }
         // Inside a table cell docling renders a hyperlink as its plain text
         // (the DOCX backend's cell convention); body text gets the Markdown
@@ -854,6 +868,21 @@ impl<'a> Parser<'a> {
         // The nested parser already baked the formatting — append verbatim.
         self.runs.push(Run {
             text,
+            bold: false,
+            italic: false,
+            strike: false,
+            math: false,
+            baked: true,
+        });
+        if trail {
+            self.push_space_run();
+        }
+    }
+
+    /// One space as a plain run — the edge of a field's result (#1615).
+    fn push_space_run(&mut self) {
+        self.runs.push(Run {
+            text: " ".to_string(),
             bold: false,
             italic: false,
             strike: false,
@@ -964,7 +993,20 @@ impl<'a> Parser<'a> {
     /// whitespace outside the markers so the Markdown stays valid.
     fn take_text(&mut self) -> String {
         let mut out = String::new();
+        // The last thing written is a field's edge space (#1615), which the
+        // text's own space after it replaces — one space, not two.
+        let mut edge_space = false;
         for run in self.runs.drain(..) {
+            if run.baked && run.text == " " {
+                if !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                    edge_space = true;
+                }
+                continue;
+            }
+            if std::mem::take(&mut edge_space) && run.text.starts_with(char::is_whitespace) {
+                out.pop();
+            }
             if run.math {
                 // The DOCX backend's inline-equation spacing (docling joins
                 // the paragraph's text and formula parts with a space, so a
@@ -1560,11 +1602,11 @@ fn extract_group<'a>(raw: &'a [u8], dest: &[u8]) -> Option<&'a [u8]> {
     raw.get(content_start..pos)
 }
 
-/// The URL of a `HYPERLINK "…"` field instruction, if that is what the field
-/// is (`\l` local anchors and non-HYPERLINK instructions → `None`).
-fn field_instruction_url(raw: &[u8]) -> Option<String> {
-    let inst = extract_group(raw, b"fldinst")?;
-    // Plain text of the instruction: control words stripped, groups flattened.
+/// The plain text of a part of a field: control words stripped, groups
+/// flattened, a control symbol (`\\\\`, `\\{`, `\\'hh`) its character —
+/// enough to read an instruction's argument and the spaces at the edges of
+/// a result, not to render text.
+fn group_text(inst: &[u8]) -> String {
     let mut text = String::new();
     let mut i = 0usize;
     while let Some(&b) = inst.get(i) {
@@ -1574,6 +1616,25 @@ fn field_instruction_url(raw: &[u8]) -> Option<String> {
         }
         i += 1;
         match b {
+            // A control symbol is its character (#1552): Word writes the
+            // field's `\\` as `\\\\`, and reading the second backslash as
+            // the start of a control word dropped the folder name after it
+            // (`..\\Folder\\File.doc` → `...doc`).
+            b'\\' if matches!(inst.get(i), Some(b'\\' | b'{' | b'}')) => {
+                text.push(inst[i] as char);
+                i += 1;
+            }
+            b'\\' if inst.get(i) == Some(&b'\'') => {
+                let hex = inst
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok());
+                if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    text.push(byte as char);
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
             b'\\' => {
                 while inst
                     .get(i)
@@ -1585,17 +1646,56 @@ fn field_instruction_url(raw: &[u8]) -> Option<String> {
                     i += 1;
                 }
             }
-            b'{' | b'}' => {}
+            // Line breaks in the source are not text in RTF.
+            b'{' | b'}' | b'\r' | b'\n' => {}
             _ => text.push(b as char),
         }
     }
+    text
+}
+
+/// The URL of a `HYPERLINK "…"` field instruction, if that is what the field
+/// is (`\l` local anchors and non-HYPERLINK instructions → `None`).
+fn field_instruction_url(raw: &[u8]) -> Option<String> {
+    let text = group_text(extract_group(raw, b"fldinst")?);
     let rest = text.trim().strip_prefix("HYPERLINK")?.trim();
-    let url = if let Some(stripped) = rest.strip_prefix('"') {
-        stripped.split('"').next()?.to_string()
+    if rest.starts_with("\\l") {
+        // A local anchor (`HYPERLINK \\l "bookmark"`), not a target.
+        return None;
+    }
+    let url = if let Some(quoted) = rest.strip_prefix('"') {
+        // A field argument is a string of its own: `\\` is one backslash
+        // and `\\"` a quote (#1552).
+        let mut url = String::new();
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => url.extend(chars.next()),
+                c => url.push(c),
+            }
+        }
+        url
     } else {
         rest.split_whitespace().next()?.to_string()
     };
-    (!url.is_empty() && !url.starts_with("\\l")).then_some(url)
+    if url.is_empty() || url.starts_with("\\l") {
+        return None;
+    }
+    // A Windows path (`..\\Folder\\File.doc`) is written with slashes, as
+    // a URL is: a backslash would reach the Markdown as `%5C`, which no
+    // browser takes for a folder separator. docling (LibreOffice) writes
+    // the same path with `/`, resolved against the source's folder.
+    let has_scheme = url.split_once(':').is_some_and(|(s, _)| {
+        s.len() > 1
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    });
+    Some(if has_scheme {
+        url
+    } else {
+        url.replace('\\', "/")
+    })
 }
 
 /// Type a `\listtext` marker: `1.` / `12)` → ordered with that number;
@@ -1996,6 +2096,64 @@ mod tests {
             let rtf = format!("{{\\rtf1\\ansi{header}\\pard {body}\\par}}");
             assert_eq!(paragraphs(&rtf), [text], "{header}");
         }
+    }
+
+    /// A HYPERLINK target written with Word's escaped backslashes keeps its
+    /// folders (#1552), as slashes; a URL and a local anchor are untouched.
+    #[test]
+    fn hyperlink_target_keeps_backslashed_folders() {
+        let field = |inst: &str| {
+            let rtf = format!(
+                "{{\\rtf1\\ansi\\ansicpg1252\\deff0{{\\fonttbl{{\\f0 Arial;}}}}\n\\pard\\f0 See {{\\field{{\\*\\fldinst {inst}}}{{\\fldrslt Link text}}}}.\\par}}"
+            );
+            paragraphs(&rtf)
+        };
+        assert_eq!(
+            field(r#"HYPERLINK "..\\\\Folder\\\\File.doc""#),
+            ["See [Link text](../Folder/File.doc)."]
+        );
+        assert_eq!(
+            field(r#"HYPERLINK "../Folder/File.doc""#),
+            ["See [Link text](../Folder/File.doc)."]
+        );
+        // Tika's testRTFHyperlinkAndStyles.rtf.
+        assert_eq!(
+            field(r#"HYPERLINK "..\\\\..\\\\SAUCES\\\\Dips\\\\Dip, Caesar.doc""#),
+            ["See [Link text](../../SAUCES/Dips/Dip,%20Caesar.doc)."]
+        );
+        assert_eq!(
+            field(r#"HYPERLINK "https://example.org/a?b=1" \\o "tip""#),
+            ["See [Link text](https://example.org/a?b=1)."]
+        );
+        assert_eq!(field(r#"HYPERLINK \\l "_Toc1""#), ["See Link text."]);
+    }
+
+    /// A field whose result is a space is that space (#1615), and the
+    /// spaces at the edges of a result stay outside the link, once.
+    #[test]
+    fn space_only_field_result_keeps_the_words_apart() {
+        let link = |word: &str| {
+            format!("{{\\field{{\\*\\fldinst HYPERLINK \"https://example.org/x\"}}{{\\fldrslt {word}}}}}")
+        };
+        let rtf = format!(
+            "{{\\rtf1\\ansi\\pard Read {}{}{} first.\\par}}",
+            link("the"),
+            link(" "),
+            link("manual")
+        );
+        assert_eq!(
+            paragraphs(&rtf),
+            ["Read [the](https://example.org/x) [manual](https://example.org/x) first."]
+        );
+        // Edge spaces: outside the link, never doubled by the text's own.
+        let rtf = format!("{{\\rtf1\\ansi\\pard Read{} first.\\par}}", link("  the  "));
+        assert_eq!(
+            paragraphs(&rtf),
+            ["Read [the](https://example.org/x) first."]
+        );
+        // A plain field (no link) whose result is a space.
+        let rtf = "{\\rtf1\\ansi\\pard a{\\field{\\*\\fldinst SYMBOL 32}{\\fldrslt  }}b\\par}";
+        assert_eq!(paragraphs(rtf), ["a b"]);
     }
 
     /// A character past U+FFFF is two `\u`, signed or not; half of one is
