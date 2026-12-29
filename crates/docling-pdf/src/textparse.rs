@@ -1327,9 +1327,11 @@ fn type3_scale(doc: &Document, fdict: &Dictionary) -> Option<((f64, f64), Option
         return None;
     }
     let bbox = numbers(b"FontBBox")
-        .filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()) && b[3] > b[1])
+        .filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()))
         .map(|b| {
-            // A flipped matrix (negative `d`) turns the box upside down.
+            // A flipped matrix (negative `d`) turns the box upside down, and
+            // such a font often writes its box flipped too (`[166 357 2554
+            // -1795]` under `[1/2048 0 0 -1/2048 0 0]`): the scaled edges decide.
             let (y0, y1) = (b[1] * sy, b[3] * sy);
             (y0.max(y1).max(0.0), y0.min(y1).min(0.0))
         })
@@ -6318,6 +6320,17 @@ mod base14_fonts {
         // below (the usual matrix keeps the reading it had, the descriptor's
         // or a typical box).
         for p in &pixel {
+            assert!((p.b - p.t - 12.0).abs() < 0.01, "{p:?}");
+        }
+        // A flipped matrix with its box written flipped too (the emoji
+        // fonts of dotnet-csharp-language-reference: 1/2048 units, `-d`).
+        let flipped = cells(&pdf_with_content(
+            &font("0.0005 0 0 -0.0005 0 0", 16000, "0 4000 16000 -20000"),
+            &content,
+        ));
+        assert_eq!(text(&flipped), TEXT, "{flipped:?}");
+        assert_eq!(extent(&flipped), extent(&pixel), "{flipped:?}");
+        for p in &flipped {
             assert!((p.b - p.t - 12.0).abs() < 0.01, "{p:?}");
         }
     }
