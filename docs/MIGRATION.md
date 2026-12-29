@@ -2785,6 +2785,9 @@ These are deliberate or unavoidable divergences, not bugs.
    written unpadded, as under `compact_tables` — the same table to a
    renderer. Ordinary tables are 1–3× and are not affected; none of the
    corpus is.
+   **A CR LF or a lone CR in a cell is one space**, as LF is (#1613):
+   docling-core replaces LF alone, and `tabulate` then splits a cell with a CR
+   over two table rows.
 
 5. **The PDF pipeline is discriminative and byte-measured.** Ported from
    docling's standard pipeline:
