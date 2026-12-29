@@ -2,7 +2,7 @@
     [ Span
         ( ""
         , [ "comment-start" ]
-        , [ ( "comment-id" , "1" )
+        , [ ( "id" , "1" )
           , ( "author" , "Synthetic Reviewer (SR)" )
           , ( "date" , "2026-01-15T12:00:00Z" )
           ]
@@ -32,7 +32,6 @@
     , Str "30"
     , Space
     , Str "seconds."
-    , Span
-        ( "" , [ "comment-end" ] , [ ( "comment-id" , "1" ) ] ) []
+    , Span ( "" , [ "comment-end" ] , [ ( "id" , "1" ) ] ) []
     ]
 ]
