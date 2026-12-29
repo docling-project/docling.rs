@@ -120,6 +120,37 @@ async fn serves_its_logo_and_openapi_description() {
     );
     assert!(body_string(response).await.contains("<svg"));
 
+    // The page's typeface is baked in too, under the path the page's
+    // `@font-face` names — a page that asked another host for its font would
+    // fail on an air-gapped server.
+    let response = app()
+        .oneshot(
+            Request::get("/fonts/jost.woff2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "font/woff2");
+    let font = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(font.starts_with(b"wOF2"), "a WOFF2 file");
+    // … and its licence beside it: the page links to it.
+    let response = app()
+        .oneshot(Request::get("/fonts/OFL.txt").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_string(response)
+        .await
+        .contains("SIL OPEN FONT LICENSE Version 1.1"));
+    let page = include_str!("../src/index.html");
+    assert!(page.contains("url(/fonts/jost.woff2)"));
+    assert!(page.contains("href=\"/fonts/OFL.txt\""));
+    for other_host in ["fonts.googleapis.com", "fonts.gstatic.com", "@import"] {
+        assert!(!page.contains(other_host), "{other_host}");
+    }
+
     let response = app()
         .oneshot(Request::get("/openapi.yaml").body(Body::empty()).unwrap())
         .await
@@ -479,6 +510,9 @@ async fn ui_can_be_switched_off_keeping_the_api() {
     assert!(!body.contains("<html"), "{body}");
     assert!(body.contains("/openapi.yaml"), "{body}");
     assert_eq!(get("/logo.svg").await.status(), StatusCode::NOT_FOUND);
+    for path in ["/fonts/jost.woff2", "/fonts/OFL.txt"] {
+        assert_eq!(get(path).await.status(), StatusCode::NOT_FOUND, "{path}");
+    }
     for path in ["/openapi.yaml", "/health", "/ready", "/v1/config"] {
         assert_eq!(get(path).await.status(), StatusCode::OK, "{path}");
     }
