@@ -1866,6 +1866,25 @@ fn append_li_blocks<'a>(
     }
 }
 
+/// The `<dt>` and `<dd>` entries of a `<dl>`, in document order. HTML allows
+/// one level of `<div>` to group these entries (#1606).
+pub(super) fn description_list_entries(dl: ElementRef<'_>) -> Vec<ElementRef<'_>> {
+    let mut entries = Vec::new();
+    for child in dl.children().filter_map(ElementRef::wrap) {
+        match child.value().name() {
+            "dt" | "dd" => entries.push(child),
+            "div" if !is_hidden(child.value()) => entries.extend(
+                child
+                    .children()
+                    .filter_map(ElementRef::wrap)
+                    .filter(|c| matches!(c.value().name(), "dt" | "dd")),
+            ),
+            _ => {}
+        }
+    }
+    entries
+}
+
 /// A description list: each `<dt>` is a bold list item, each `<dd>` an item one
 /// level deeper, recursing into nested `<dl>`/`<ul>`/`<ol>` (docling's rendering).
 fn walk_dl(
@@ -1880,10 +1899,7 @@ fn walk_dl(
     // first term opens a new list, so the Markdown blank-separates it from
     // a list right before it.
     let mut first = level == 0;
-    for child in dl.children() {
-        let Some(c) = ElementRef::wrap(child) else {
-            continue;
-        };
+    for c in description_list_entries(dl) {
         match c.value().name() {
             "dt" => {
                 // docling#5536: a `<dl>` nested in the term is processed under
@@ -5208,5 +5224,33 @@ mod tests {
             let doc = convert(html);
             assert_eq!(doc.export_to_markdown(), expected);
         }
+    }
+
+    /// #1606: grouped description lists render like ungrouped ones, in both walks.
+    #[test]
+    fn dl_div_groups_render_like_plain_entries() {
+        let grouped = "<h1>Terms</h1><dl>\n<div><dt>Apple</dt><dd>A red fruit.</dd></div>\n<div><dt>Pear</dt><dd>A green fruit.</dd></div>\n</dl><p>End.</p>";
+        let plain = "<h1>Terms</h1><dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Pear</dt><dd>A green fruit.</dd></dl><p>End.</p>";
+        let md = convert(grouped).export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "# Terms\n\n- **Apple**\n    - A red fruit.\n- **Pear**\n    - A green fruit.\n\nEnd."
+        );
+        assert_eq!(md, convert(plain).export_to_markdown());
+
+        let flat = |html: &str| {
+            convert_html_flat("t", html, &crate::backend::images::NoFetch, false, false)
+                .export_to_markdown()
+        };
+        assert_eq!(flat(grouped), flat(plain));
+        assert!(flat(grouped).contains("Apple"));
+
+        let mixed = r#"<h1>Terms</h1><dl><div></div><dt>A</dt><dd>a</dd><div><dt>B</dt><dd>b<dl><div><dt>Inner</dt><dd>inner</dd></div></dl></dd></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><div><div><dt>Deep</dt></div></div></dl>"#;
+        let expected = r#"<h1>Terms</h1><dl><dt>A</dt><dd>a</dd><dt>B</dt><dd>b<dl><dt>Inner</dt><dd>inner</dd></dl></dd></dl>"#;
+        assert_eq!(flat(mixed), flat(expected));
+        assert_eq!(
+            convert(mixed).export_to_markdown(),
+            convert(expected).export_to_markdown()
+        );
     }
 }
