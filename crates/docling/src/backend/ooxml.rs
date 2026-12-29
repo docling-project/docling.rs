@@ -574,16 +574,24 @@ pub fn resolve(base_dir: &str, target: &str) -> String {
 /// crate cannot read, is rendered to PNG instead (#536); `None` for anything
 /// else it can't read.
 pub fn picture_image(path: &str, data: Vec<u8>) -> Option<PictureImage> {
-    let dims = image::ImageReader::new(Cursor::new(&data))
+    let reader = image::ImageReader::new(Cursor::new(&data))
         .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok());
+        .ok();
+    let format = reader.as_ref().and_then(|r| r.format());
+    let dims = reader.and_then(|r| r.into_dimensions().ok());
     let Some((width, height)) = dims else {
         return super::metafile::render(&data, None);
     };
+    // The type the bytes are, not the one the part's name suggests (#1551):
+    // a JPEG stored as `image1.jfif` or `image1.png` was declared
+    // `image/png`, exported as `image_000000.png` with JPEG bytes, and
+    // Typst refused the whole document. The bytes are kept as they are.
+    let mimetype = format
+        .and_then(content_mime)
+        .unwrap_or_else(|| mime_for(path));
     Some(PictureImage {
         dpi: PictureImage::DEFAULT_DPI,
-        mimetype: mime_for(path).to_string(),
+        mimetype: mimetype.to_string(),
         width,
         height,
         data,
@@ -608,6 +616,20 @@ pub fn is_metafile(data: &[u8]) -> bool {
 /// then reports 72, and docling's `ImageRef.dpi` follows it.
 pub fn image_dpi(data: &[u8]) -> Option<f64> {
     docling_core::image_dpi::resolution(data).map(|(x, _)| x)
+}
+
+/// The MIME type of a decoded picture format the exports name files for.
+fn content_mime(format: image::ImageFormat) -> Option<&'static str> {
+    use image::ImageFormat as F;
+    Some(match format {
+        F::Png => "image/png",
+        F::Jpeg => "image/jpeg",
+        F::Gif => "image/gif",
+        F::Bmp => "image/bmp",
+        F::Tiff => "image/tiff",
+        F::WebP => "image/webp",
+        _ => return None,
+    })
 }
 
 fn mime_for(path: &str) -> &'static str {
@@ -668,6 +690,26 @@ pub fn content_type(content_types_xml: &str, part: &str) -> Option<String> {
         buf.clear();
     }
     default
+}
+
+#[cfg(test)]
+mod picture_type_tests {
+    /// #1551: the type follows the bytes, whatever the part's name.
+    #[test]
+    fn a_picture_is_typed_by_its_content() {
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        for name in ["word/media/image1.jfif", "word/media/image1.png"] {
+            let pic = super::picture_image(name, jpeg.clone()).expect("decodes");
+            assert_eq!(pic.mimetype, "image/jpeg", "{name}");
+            assert_eq!(pic.data, jpeg);
+        }
+    }
 }
 
 #[cfg(test)]
