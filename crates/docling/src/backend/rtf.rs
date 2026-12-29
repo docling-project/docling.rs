@@ -1543,7 +1543,7 @@ fn unicode_char(unit: u32, high: &mut Option<u32>) -> Option<char> {
 /// The Windows code page of a `\fcharset`. `None` for a charset that names
 /// no script: ANSI (0) and default (1), under which many writers put text of
 /// the document's own code page, and symbol (2).
-fn charset_code_page(charset: u32) -> Option<u32> {
+pub(super) fn charset_code_page(charset: u32) -> Option<u32> {
     Some(match charset {
         77 => 10000,
         128 => 932,
