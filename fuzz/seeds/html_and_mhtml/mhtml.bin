@@ -1,0 +1,8 @@
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="b"
+
+--b
+Content-Type: text/html
+
+<a href="cid:a">x</a>
+--b--

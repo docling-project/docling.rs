@@ -43,6 +43,8 @@ members = [
     # Minimal C ABI for embedders (issue #193): cdylib + staticlib + cbindgen header.
     "crates/docling-ffi",
 ]
+# Standalone nightly cargo-fuzz harness (own Cargo.lock, prerelease only).
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "2.128.10"

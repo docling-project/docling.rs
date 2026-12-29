@@ -1,0 +1,124 @@
+[workspace]
+
+[package]
+name = "docling-fuzz"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/docling-project/docling.rs"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fast_image_resize = "5.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
+libfuzzer-sys = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
+
+# Pure-Rust declarative formats + PDF text layer + chunking (zero ONNX/C++).
+docling = { path = "../crates/docling", default-features = false, features = ["pdf-text", "preserve-order", "chunking"] }
+docling-core = { path = "../crates/docling-core", features = ["preserve-order", "chunking"] }
+# Pure-Rust page renderer (tiny-skia, skrifa, read-fonts, hayro-jpeg2000, hayro-jbig2, type1.rs) + HEIF (heifer).
+docling-pdf = { path = "../crates/docling-pdf", default-features = false, features = ["render", "heif", "cid-collections", "glyph-list"] }
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+
+[profile.release]
+opt-level = 3
+debug = "line-tables-only"
+
+[[bin]]
+name = "pdf_text_layer"
+path = "fuzz_targets/pdf_text_layer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf_render_and_heif"
+path = "fuzz_targets/pdf_render_and_heif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ooxml_docx"
+path = "fuzz_targets/ooxml_docx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ooxml_pptx_xlsx"
+path = "fuzz_targets/ooxml_pptx_xlsx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_ole2_binary"
+path = "fuzz_targets/legacy_ole2_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "odf_containers"
+path = "fuzz_targets/odf_containers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtf_and_epub"
+path = "fuzz_targets/rtf_and_epub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_and_mhtml"
+path = "fuzz_targets/html_and_mhtml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown_asciidoc_vtt_csv"
+path = "fuzz_targets/markdown_asciidoc_vtt_csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "email_and_zip_archive"
+path = "fuzz_targets/email_and_zip_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_json_doctags_chunker"
+path = "fuzz_targets/core_json_doctags_chunker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_decode_and_resize"
+path = "fuzz_targets/image_decode_and_resize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hf_tokenizer_chunker"
+path = "fuzz_targets/hf_tokenizer_chunker.rs"
+test = false
+doc = false
+bench = false
