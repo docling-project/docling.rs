@@ -94,6 +94,8 @@ struct Walker<'s> {
     /// current sheet's kept repetitions (#1172).
     repeat_budget: usize,
     sheet_repeats: Option<Repeats>,
+    /// Inside a slide's frame, whose pictures were all added with it.
+    in_slide_frame: bool,
 }
 
 /// `<office:text>` body children.
@@ -619,6 +621,7 @@ impl<'s> Walker<'s> {
             threads: Vec::new(),
             repeat_budget: max_repeated_cells(),
             sheet_repeats: None,
+            in_slide_frame: false,
         }
     }
 
@@ -904,6 +907,27 @@ impl<'s> Walker<'s> {
         count
     }
 
+    /// The charts and pictures a heading or a list item's paragraph anchors
+    /// (#1544): docling reads a plain paragraph's alone and drops these
+    /// (docling#6214); placed as its open fix does (docling#6219), in the
+    /// item, and after the heading.
+    fn add_block_pictures(
+        &mut self,
+        el: XmlNode,
+        parent: Option<usize>,
+        layer: Option<ContentLayer>,
+    ) {
+        if self.in_slide_frame {
+            return;
+        }
+        let charts = self.add_charts(el, parent, layer);
+        let images: Vec<XmlNode> = el
+            .descendants()
+            .filter(|n| n.has_tag_name("image") && !in_text_box(*n, el))
+            .collect();
+        self.add_images(&images, parent, layer, charts > 0);
+    }
+
     /// `_image_ref_from_odf_image`: the decoded embedded part, when the
     /// reference can be a bitmap and the package holds it.
     fn image_payload(&self, img: XmlNode, href: &str) -> Option<PictureImage> {
@@ -1021,6 +1045,7 @@ impl<'s> Walker<'s> {
         let runs = runs_of(el, self.styles);
         let text = text_from_runs(&runs);
         if text.is_empty() {
+            self.add_block_pictures(el, parent, layer);
             self.add_text_boxes(el, parent, layer);
             return;
         }
@@ -1060,6 +1085,7 @@ impl<'s> Walker<'s> {
         let item = self.add_list_item(group, layer, &runs, &text, meta);
         self.anchor_notes(el, first_new);
         self.attach_comments(std::iter::once(el.id()), Some(item));
+        self.add_block_pictures(el, Some(item), layer);
         self.add_text_boxes(el, parent, layer);
     }
 
@@ -1126,6 +1152,7 @@ impl<'s> Walker<'s> {
                 self.anchor_notes(el, first_new);
                 let holder = self.block_item(first_new, parent);
                 self.attach_comments(std::iter::once(el.id()), holder);
+                self.add_block_pictures(el, parent, layer);
                 self.add_text_boxes(el, parent, layer);
             }
             "p" => {
@@ -1330,6 +1357,7 @@ impl<'s> Walker<'s> {
             };
             self.add_heading(h, parent, layer);
             self.anchor_notes(h, first_new);
+            self.add_block_pictures(h, parent, layer);
             let Some(group) = group.filter(|&g| self.tree.items[g].children.is_empty()) else {
                 continue;
             };
@@ -1438,6 +1466,9 @@ impl<'s> Walker<'s> {
                     .map(|c| c.id()),
                 Some(item_id),
             );
+            for p in item.children().filter(|c| c.has_tag_name("p")) {
+                self.add_block_pictures(p, Some(item_id), layer);
+            }
             self.add_item_boxes(item, Some(item_id), layer);
             for n in bare {
                 self.add_text_boxes(n, Some(item_id), layer);
@@ -1705,9 +1736,11 @@ impl<'s> Walker<'s> {
         for tbl in tables {
             self.add_table(tbl, Some(slide), None, None, None);
         }
+        // A table cell's pictures came with the cell.
         let images: Vec<XmlNode> = frame
             .descendants()
             .filter(|n| n.has_tag_name("image"))
+            .filter(|n| !n.ancestors().any(|a| a.has_tag_name("table-cell")))
             .collect();
         let first_picture = self.tree.items.len();
         self.add_images(&images, Some(slide), None, charts > 0);
@@ -1716,6 +1749,7 @@ impl<'s> Walker<'s> {
             .descendants()
             .filter(|n| n.has_tag_name("text-box"))
             .collect();
+        self.in_slide_frame = true;
         for tb in boxes {
             self.walk_textbox_children(
                 tb.children().filter(XmlNode::is_element),
@@ -1724,6 +1758,7 @@ impl<'s> Walker<'s> {
                 None,
             );
         }
+        self.in_slide_frame = false;
     }
 
     /// docling#4752's `_add_odf_media_track`: the video or audio a frame's
