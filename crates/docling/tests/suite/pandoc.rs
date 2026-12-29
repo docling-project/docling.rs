@@ -59,6 +59,9 @@ const CASES: &[&str] = &[
     // #836: document metadata as `meta`, a reviewer comment as spans.
     "docx/pandoc_meta_and_comments.docx",
     "odf/pandoc_meta_and_comments.odt",
+    // #1527: an image inside a sentence, a formatted run, a list item and a
+    // table cell.
+    "md/pandoc_inline_image.md",
     // #1516: comments on a paragraph in mixed formatting (bold, a link, an
     // equation, a table cell) and over two paragraphs.
     "docx/pandoc_comment_ranges.docx",

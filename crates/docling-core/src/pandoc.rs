@@ -32,7 +32,7 @@
 //! | `formula` | `Para [Math DisplayMath]` (`Math InlineMath` inline) |
 //! | `checkbox_selected` / `_unselected` | the text after `☒` / `☐` — Pandoc's own task-list convention |
 //! | `table` | `Table`: leading all-header rows as `TableHead`, `rowspan` / `colspan`, rich cells as their blocks, captions as the caption |
-//! | `picture` | `Para [Image]` (Pandoc's readers' shape), or a `Figure` holding it when there is a caption or a tabular chart's data `Table`; the `Image`'s alt text is the picture's description — the alt text a DOCX / PPTX / XLSX / ODT author typed (#834) — else its caption; its `width` / `height` attributes the size the document displays it at; the target per [`ImageMode`] |
+//! | `picture` | `Para [Image]` (Pandoc's readers' shape), the `Image` alone inside an `inline` group (#1527), or a `Figure` holding it when there is a caption or a tabular chart's data `Table`; the `Image`'s alt text is the picture's description — the alt text a DOCX / PPTX / XLSX / ODT author typed (#834) — else its caption; its `width` / `height` attributes the size the document displays it at; the target per [`ImageMode`] |
 //! | footnotes of a table / picture | `Note` at the end of its caption (the float is the call site) |
 //! | key-value / form graph | `Div .key-value-region` / `.form-container` holding a `DefinitionList` (or the nested `BulletList` of a hierarchical graph) |
 //! | form `field_region` | `Div .field-region` holding a `DefinitionList`: `marker` + `field_key` as the term, each `field_value` a definition |
@@ -376,6 +376,19 @@ pub mod ast {
 
     pub fn para(inlines: Vec<Value>) -> Value {
         node("Para", Value::Array(inlines))
+    }
+    /// The inlines of `blocks`' one block, taken out of it, when that is a
+    /// `Para`; the blocks are as they were otherwise.
+    pub fn lone_para(blocks: &mut [Value]) -> Option<Vec<Value>> {
+        match blocks {
+            [b] if b.get("t").and_then(Value::as_str) == Some("Para") => {
+                match b.get_mut("c").map(Value::take) {
+                    Some(Value::Array(inlines)) => Some(inlines),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
     pub fn plain(inlines: Vec<Value>) -> Value {
         node("Plain", Value::Array(inlines))
@@ -1905,8 +1918,9 @@ impl<'a> Serializer<'a> {
 
     /// An inline group's runs as inlines, concatenated as they are — each
     /// run's edge whitespace becomes the `Space` between it and its
-    /// neighbour (#997); anything in it that has no inline form (a nested list, a table) comes back as
-    /// blocks for after the paragraph.
+    /// neighbour (#997), a picture without a caption an `Image` where it
+    /// stands (#1527); anything in it that has no inline form (a nested list,
+    /// a table) comes back as blocks for after the paragraph.
     fn inline_group(&mut self, group: &'a Value) -> (Vec<Value>, Vec<Value>) {
         let mut nodes = Vec::new();
         self.descendants(group, &mut nodes);
@@ -1951,7 +1965,16 @@ impl<'a> Serializer<'a> {
                 rest.append(&mut more);
                 continue;
             }
-            rest.extend(self.serialize(node));
+            let mut blocks = self.serialize(node);
+            // A picture in a sentence stays in it (#1527): one without a
+            // caption or a data table is a paragraph of its own `Image`.
+            if r.starts_with("#/pictures/") {
+                if let Some(image) = ast::lone_para(&mut blocks) {
+                    runs.extend(image);
+                    continue;
+                }
+            }
+            rest.extend(blocks);
         }
         (concat_runs(runs), rest)
     }
@@ -2667,6 +2690,52 @@ mod tests {
         let (s, _) = from_docling_json(&j, &opts).unwrap();
         assert!(!s.contains("base64") && !s.contains("RawBlock"), "{s}");
         assert_eq!(s.matches("docling-placeholder").count(), 3, "{s}");
+    }
+
+    /// #1527: an image inside a sentence is an inline of its paragraph, not
+    /// a paragraph after it; a captioned one is still a `Figure` after it.
+    #[test]
+    fn a_picture_in_a_sentence_stays_in_it() {
+        let mut j = doc(
+            &["#/groups/0"],
+            json!([
+                text(0, "text", "Press ", json!({})),
+                text(1, "text", "play", json!({})),
+                text(2, "text", " to start.", json!({})),
+                text(3, "caption", "Cap", json!({})),
+            ]),
+            json!([{
+                "self_ref": "#/groups/0", "label": "inline", "name": "group",
+                "content_layer": "body", "children": [
+                    {"$ref": "#/texts/0"}, {"$ref": "#/pictures/0"},
+                    {"$ref": "#/texts/1"}, {"$ref": "#/pictures/1"},
+                    {"$ref": "#/texts/2"}
+                ]
+            }]),
+            json!([]),
+        );
+        j["pictures"] = json!([
+            {"self_ref": "#/pictures/0", "children": [], "label": "picture", "content_layer": "body",
+             "image": {"uri": "data:image/png;base64,AAAA"}, "captions": []},
+            {"self_ref": "#/pictures/1", "children": [], "label": "picture", "content_layer": "body",
+             "image": {"uri": "data:image/png;base64,BBBB"}, "captions": [{"$ref": "#/texts/3"}]},
+        ]);
+        let b = blocks(&j);
+        assert_eq!(
+            b[0],
+            ast::para(vec![
+                ast::str_("Press"),
+                ast::space(),
+                ast::image(&[], vec![], "data:image/png;base64,AAAA"),
+                ast::str_("play"),
+                ast::space(),
+                ast::str_("to"),
+                ast::space(),
+                ast::str_("start.")
+            ])
+        );
+        assert_eq!(b[1]["t"], "Figure");
+        assert_eq!(b.len(), 2);
     }
 
     /// #833: a caption of formatted runs (an inline group under the caption

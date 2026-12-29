@@ -2451,6 +2451,7 @@ pointed at the wrong item).
   - headings, nested/ordered lists, inline formatting and links, code, inline/display math, checkboxes
   - tables (`TableHead`, row/col spans, rich cells, captions)
   - figures (`Para [Image]` / `Figure`; pictures embedded unless the image mode says otherwise, and an `Image` even without a target — classed `docling-placeholder` — so `pandoc -t docx` keeps every picture, #537; chart data as a table)
+  - #1527: an image inside a sentence stays there, an `Image` between the paragraph's words (it came out as a paragraph after it, in a table cell a second one); docling keeps the alt text as a run beside the picture, and so does the AST
   - table/picture footnotes as `Note` in the caption and DOCX footnotes / endnotes and ODT notes as `Note` at their reference (#538; a footnote without a recorded call site, e.g. from Python docling's JSON, as a trailing `Note`)
   - key-value graphs and form field regions as `DefinitionList`s
   - other labels as `Div .docling-<label>`

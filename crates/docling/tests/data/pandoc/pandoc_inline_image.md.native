@@ -1,0 +1,81 @@
+[ Para
+    [ Str "Press"
+    , Space
+    , Image ( "" , [] , [] ) [] ( "play.png" , "" )
+    , Str "play"
+    , Space
+    , Str "to"
+    , Space
+    , Str "start."
+    ]
+, Para [ Image ( "" , [] , [] ) [] ( "alone.png" , "" ) ]
+, Para [ Str "alone" ]
+, BulletList
+    [ [ Plain
+          [ Str "Press"
+          , Space
+          , Strong [ Str "now" ]
+          , Space
+          , Image ( "" , [] , [] ) [] ( "stop.png" , "" )
+          , Str "stop"
+          , Space
+          , Str "to"
+          , Space
+          , Str "stop."
+          ]
+      ]
+    ]
+, Table
+    ( "" , [] , [] )
+    (Caption Nothing [])
+    [ ( AlignDefault , ColWidthDefault )
+    , ( AlignDefault , ColWidthDefault )
+    ]
+    (TableHead
+       ( "" , [] , [] )
+       [ Row
+           ( "" , [] , [] )
+           [ Cell
+               ( "" , [] , [] )
+               AlignDefault
+               (RowSpan 1)
+               (ColSpan 1)
+               [ Plain [ Str "A" ] ]
+           , Cell
+               ( "" , [] , [] )
+               AlignDefault
+               (RowSpan 1)
+               (ColSpan 1)
+               [ Plain [ Str "B" ] ]
+           ]
+       ])
+    [ TableBody
+        ( "" , [] , [] )
+        (RowHeadColumns 0)
+        []
+        [ Row
+            ( "" , [] , [] )
+            [ Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Para
+                    [ Str "see"
+                    , Space
+                    , Image ( "" , [] , [] ) [] ( "icon.png" , "" )
+                    , Space
+                    , Str "here"
+                    ]
+                ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "plain" ] ]
+            ]
+        ]
+    ]
+    (TableFoot ( "" , [] , [] ) [])
+]
