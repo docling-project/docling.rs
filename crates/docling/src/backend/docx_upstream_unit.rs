@@ -355,15 +355,23 @@ fn a_bookmark_on_a_list_item_is_its_anchor() {
     let doc = list_docx(&body, list_styles(""), numbering);
     let t = tree(&doc);
     assert_eq!(t.items[item(t, "Oak")].anchors, ["oak"]);
-    let pandoc = doc.export_to_pandoc_json();
-    assert!(
-        pandoc.contains(r##"["#oak",""]"##),
-        "{pandoc}"
-    );
-    assert!(
-        pandoc.contains(r#"{"t":"Span","c":[["oak",["anchor"],[]],[]]}"#),
-        "{pandoc}"
-    );
+    // Compared as values: the keys' order is a cargo feature's
+    // (`preserve-order`), and this test runs without it too.
+    fn holds(v: &serde_json::Value, wanted: &serde_json::Value) -> bool {
+        v == wanted
+            || match v {
+                serde_json::Value::Array(a) => a.iter().any(|v| holds(v, wanted)),
+                serde_json::Value::Object(o) => o.values().any(|v| holds(v, wanted)),
+                _ => false,
+            }
+    }
+    let pandoc: serde_json::Value = serde_json::from_str(&doc.export_to_pandoc_json()).unwrap();
+    for wanted in [
+        serde_json::json!(["#oak", ""]),
+        serde_json::json!({"t": "Span", "c": [["oak", ["anchor"], []], []]}),
+    ] {
+        assert!(holds(&pandoc, &wanted), "{wanted} in {pandoc}");
+    }
 }
 
 // ---------------------------------------------------------------------------
