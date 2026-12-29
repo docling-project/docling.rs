@@ -647,3 +647,9 @@ source with the licence (`crates/docling-wasm/www/fonts/`,
 whatever serves a page carries both: docling-serve at `/fonts/jost.woff2` and
 `/fonts/OFL.txt`, docling-rag inside its one page, the demo site as files. No
 page asks another host for a font.
+
+The browser demo's Markdown preview uses [marked](https://github.com/markedjs/marked)
+(MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0 or
+MPL-2.0), vendored with their licences in
+[`crates/docling-wasm/www/vendor/`](./crates/docling-wasm/www/vendor/); the
+docling-rag app bundles the same two into its page.
