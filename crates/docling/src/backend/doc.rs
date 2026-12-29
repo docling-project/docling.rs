@@ -58,9 +58,10 @@
 //! file has no Data stream — whose WMF / EMF bits render to the picture
 //! (#832). Not read there: text boxes, endnotes, merged cells' spans. A bin
 //! table the FIB does not place leaves default properties — the
-//! body-paragraph output this reader gave before. Text decodes as
-//! Windows-1252, the code page of the Western editions, or as UTF-16LE when
-//! the FIB's `fExtChar` is set (the Far East editions).
+//! body-paragraph output this reader gave before. The 8-bit text decodes in
+//! the code page of its font's character set ([`FontPage`], #1518) —
+//! Windows-1252 where the font names no other — or as UTF-16LE when the
+//! FIB's `fExtChar` is set (the Far East editions).
 //!
 //! **Word for Windows 1.x / 2.0** (`wIdent` 0xA59B / 0xA59C / 0xA5DB,
 //! `nFib` ≤ 63, #566) is not a compound file at all: the FIB sits at byte 0
@@ -239,6 +240,7 @@ impl DeclarativeBackend for DocBackend {
             ),
             placed: Default::default(),
             fonts: &fonts,
+            pages: &[],
             lists: &lists,
             comment_cps: &comment_cps,
             track_changes: policy,
@@ -378,6 +380,9 @@ struct Story<'a> {
     placed: std::cell::RefCell<std::collections::HashSet<u32>>,
     /// The font table (`SttbfFfn`): name per `ftc` (#588).
     fonts: &'a [String],
+    /// A Word 6/95 file's code page per `ftc` (#1518); empty for text that
+    /// is not 8-bit.
+    pages: &'a [FontPage],
     lists: &'a ListTables,
     /// The main-text CP of each comment's reference mark (#699), in
     /// comment order — the paragraph holding it gets the back-reference.
@@ -476,11 +481,7 @@ impl Story<'_> {
             }
             let base = if heading {
                 let mut para = ParaAccum::default();
-                for c in start..end {
-                    if let Some((ch, _)) = self.char_at(c) {
-                        para.push(ch, CharFmt::default());
-                    }
-                }
+                self.for_each_char(start, end, |_, ch, _| para.push(ch, CharFmt::default()));
                 docling_core::pandoc::auto_identifier(para.plain().trim())
             } else {
                 name.chars()
@@ -514,16 +515,20 @@ impl Story<'_> {
         let k = self.pieces.partition_point(|p| p.cp_end <= cp);
         let piece = self.pieces.get(k).filter(|p| p.cp_start <= cp)?;
         let i = cp - piece.cp_start;
-        Some((piece_char(self.word, piece, i)?, piece_fc(piece, i)))
+        let ch = piece_char(self.word, piece, i)?.unwrap_or(char::REPLACEMENT_CHARACTER);
+        Some((ch, piece_fc(piece, i)))
     }
 
     /// Yield `(cp, ch, fc)` for every readable character in `from..to` by
     /// iterating directly over the overlapping pieces, jumping over any CP
-    /// gaps left when a damaged piece is clamped or skipped.
+    /// gaps left when a damaged piece is clamped or skipped. A surrogate
+    /// pair is one character, at the CP of its first half — the halves may
+    /// lie in two pieces (a fast save) — and half a pair is U+FFFD.
     fn for_each_char(&self, from: u64, to: u64, mut f: impl FnMut(u64, char, u64)) {
         if from >= to {
             return;
         }
+        let mut high: Option<(u64, u16, u64)> = None;
         let start_idx = self.pieces.partition_point(|p| p.cp_end <= from);
         for piece in &self.pieces[start_idx..] {
             if piece.cp_start >= to {
@@ -534,9 +539,91 @@ impl Story<'_> {
                 let Some(ch) = piece_char(self.word, piece, i) else {
                     break;
                 };
-                f(cp, ch, piece_fc(piece, i));
+                let fc = piece_fc(piece, i);
+                if let Some((high_cp, unit, high_fc)) = high.take() {
+                    let low = ch.err().filter(|_| cp == high_cp + 1);
+                    let pair = low.and_then(|low| char::decode_utf16([unit, low]).next()?.ok());
+                    f(
+                        high_cp,
+                        pair.unwrap_or(char::REPLACEMENT_CHARACTER),
+                        high_fc,
+                    );
+                    if pair.is_some() {
+                        continue;
+                    }
+                }
+                match ch {
+                    Ok(ch) => f(cp, ch, fc),
+                    Err(unit @ 0xD800..=0xDBFF) => high = Some((cp, unit, fc)),
+                    Err(_) => f(cp, char::REPLACEMENT_CHARACTER, fc),
+                }
             }
         }
+        if let Some((cp, _, fc)) = high {
+            f(cp, char::REPLACEMENT_CHARACTER, fc);
+        }
+    }
+
+    /// A Word 6/95 character in its font's code page (#1518): the font of
+    /// the run (`sprmCFtc`), of its character style, of the paragraph style
+    /// — the first whose character set says something. ANSI does not: such
+    /// files declare it for text in the style's script as well, and
+    /// LibreOffice reads them the same way. Everything that is not 8-bit
+    /// text leaves `ch` alone.
+    fn in_font_page(
+        &self,
+        cp: u64,
+        ch: char,
+        fc: u64,
+        fmt: &CharFmt,
+        style: &mut ParaStyle,
+    ) -> char {
+        if ch.is_ascii() || self.pages.is_empty() {
+            return ch;
+        }
+        let said = |ftc: Option<u16>| {
+            let page = self.pages.get(ftc? as usize)?;
+            (!matches!(page, FontPage::Ansi)).then_some(page)
+        };
+        let page = said(fmt.ftc_ascii)
+            .or_else(|| said(fmt.cistd.and_then(|i| style_font(self.stis, i))))
+            .or_else(|| {
+                let font = style_font(self.stis, style.istd_at(self, cp));
+                said(font.or(fmt.ftc_ascii).or(Some(0)))
+            });
+        let byte = usize::try_from(fc).ok().and_then(|o| self.word.get(o));
+        match (page, byte) {
+            (Some(FontPage::Page(page)), Some(&b)) => page.decode(b),
+            _ => ch,
+        }
+    }
+
+    /// 8-bit text no font is given for — a reviewer's name — in the page of
+    /// the default style's font (#1518).
+    fn unstyled(&self, bytes: &[u8]) -> String {
+        let font = style_font(self.stis, 0).unwrap_or(0);
+        match self.pages.get(font as usize) {
+            Some(FontPage::Page(page)) => bytes.iter().map(|&b| page.decode(b)).collect(),
+            _ => bytes.iter().map(|&b| cp1252(b)).collect(),
+        }
+    }
+
+    /// The CP of the mark ending the paragraph `cp` is in, and the
+    /// paragraph's style — for the 8-bit text of a Word 6/95 file, whose
+    /// style is needed before the walk reaches the mark (#1518).
+    fn style_ahead(&self, cp: u64) -> (u64, u16) {
+        let start = self.pieces.partition_point(|p| p.cp_end <= cp);
+        for piece in &self.pieces[start..] {
+            for cp in piece.cp_start.max(cp)..piece.cp_end {
+                let fc = piece_fc(piece, cp - piece.cp_start);
+                let byte = usize::try_from(fc).ok().and_then(|o| self.word.get(o));
+                if matches!(byte, Some(b'\r' | 0x07 | 0x0C)) {
+                    let props = paragraph_props(self.word, self.bte, self.data, fc, self.format);
+                    return (cp, props.istd);
+                }
+            }
+        }
+        (u64::MAX, 0)
     }
 
     /// A text character into the paragraph, as Word shows it (#588): an
@@ -610,6 +697,7 @@ impl Story<'_> {
     ) {
         let mut builder = NodeBuilder::new(self.lists.clone());
         let mut para = ParaAccum::default();
+        let mut style = ParaStyle::default();
         let mut para_start = from;
         // The comments anchored in CPs `a..=b` (#699), by index.
         let comments_in = |a: u64, b: u64| -> Vec<usize> {
@@ -671,11 +759,11 @@ impl Story<'_> {
                     }
                 }
             }
-            _ => self.push_char(
-                &mut para,
-                ch,
-                cache.props(self.word, self.btec, fc, self.format),
-            ),
+            _ => {
+                let fmt = cache.props(self.word, self.btec, fc, self.format);
+                let ch = self.in_font_page(cp, ch, fc, &fmt, &mut style);
+                self.push_char(&mut para, ch, fmt);
+            }
         });
         para.comments = comments_in(para_start, to);
         para.anchors = anchors_in(para_start, to);
@@ -689,7 +777,8 @@ impl Story<'_> {
     fn paragraphs(&self, cache: &mut ChpxCache, from: u64, to: u64) -> Vec<String> {
         let mut out = Vec::new();
         let mut para = ParaAccum::default();
-        self.for_each_char(from, to, |_, ch, fc| match ch {
+        let mut style = ParaStyle::default();
+        self.for_each_char(from, to, |cp, ch, fc| match ch {
             '\r' | '\u{0007}' | '\u{000C}' => {
                 let text = para.plain().trim().to_string();
                 para.segments.clear();
@@ -698,17 +787,39 @@ impl Story<'_> {
                     out.push(text);
                 }
             }
-            _ => self.push_char(
-                &mut para,
-                ch,
-                cache.props(self.word, self.btec, fc, self.format),
-            ),
+            _ => {
+                let fmt = cache.props(self.word, self.btec, fc, self.format);
+                let ch = self.in_font_page(cp, ch, fc, &fmt, &mut style);
+                self.push_char(&mut para, ch, fmt);
+            }
         });
         let text = para.plain().trim().to_string();
         if !text.is_empty() {
             out.push(text);
         }
         out
+    }
+}
+
+/// The style of the paragraph a walk is in, looked up once per paragraph
+/// ([`Story::style_ahead`]).
+#[derive(Default)]
+struct ParaStyle {
+    /// The first CP after the paragraph `istd` is of.
+    until: u64,
+    istd: u16,
+}
+
+impl ParaStyle {
+    fn istd_at(&mut self, story: &Story, cp: u64) -> u16 {
+        if cp >= self.until {
+            let (mark, istd) = story.style_ahead(cp);
+            *self = Self {
+                until: mark.saturating_add(1),
+                istd,
+            };
+        }
+        self.istd
     }
 }
 
@@ -1037,7 +1148,7 @@ impl Atrd {
     }
 
     /// The reviewer's initials and the index of their name.
-    fn initials_and_owner(self, atrd: &[u8]) -> (String, Option<usize>) {
+    fn initials_and_owner(self, atrd: &[u8], story: &Story) -> (String, Option<usize>) {
         match self {
             Atrd::Word97 => {
                 let cch = u16_at(atrd, 0).unwrap_or(0).min(9) as usize;
@@ -1047,12 +1158,7 @@ impl Atrd {
             }
             Atrd::Word6 => {
                 let cb = atrd.first().copied().unwrap_or(0).min(9) as usize;
-                let initials: String = atrd
-                    .get(1..1 + cb)
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|&b| cp1252(b))
-                    .collect();
+                let initials = story.unstyled(atrd.get(1..1 + cb).unwrap_or(&[]));
                 (
                     initials.trim().to_string(),
                     u16_at(atrd, 10).map(usize::from),
@@ -1064,7 +1170,7 @@ impl Atrd {
     /// The reviewers' names: Word 97's `GrpXstAtnOwners` (XSTs — a 2-byte
     /// count, then UTF-16 units), Word 6/95's `grpStAtnOwners` (8-bit
     /// Pascal strings).
-    fn owners(self, grp: &[u8]) -> Vec<String> {
+    fn owners(self, grp: &[u8], story: &Story) -> Vec<String> {
         let mut out = Vec::new();
         let mut at = 0;
         match self {
@@ -1079,12 +1185,7 @@ impl Atrd {
             }
             Atrd::Word6 => {
                 while let Some(&cb) = grp.get(at) {
-                    let name: String = grp
-                        .get(at + 1..at + 1 + cb as usize)
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|&b| cp1252(b))
-                        .collect();
+                    let name = story.unstyled(grp.get(at + 1..at + 1 + cb as usize).unwrap_or(&[]));
                     out.push(name.trim().to_string());
                     at += 1 + cb as usize;
                 }
@@ -1137,7 +1238,7 @@ fn comment_texts(
     if n == 0 || len == 0 {
         return Vec::new();
     }
-    let owners = layout.owners(owners);
+    let owners = layout.owners(owners, story);
     let mut prev = 0u64;
     (0..n)
         .filter_map(|i| {
@@ -1151,7 +1252,7 @@ fn comment_texts(
             };
             let at = (n + 1) * 4 + i * layout.size();
             let atrd = refs.get(at..at + layout.size()).unwrap_or(&[]);
-            let (initials, ibst) = layout.initials_and_owner(atrd);
+            let (initials, ibst) = layout.initials_and_owner(atrd, story);
             let author = ibst
                 .and_then(|i| owners.get(i))
                 .cloned()
@@ -1416,6 +1517,11 @@ fn convert_word6(
             .unwrap_or(&[])
     };
     let stis = style_outlines(parse_stsh(part(0x60), DocFormat::Word6), outline_headings);
+    let pages = if unicode {
+        Vec::new()
+    } else {
+        word6_font_pages(part(0xD0))
+    };
     let lists = ListTables::default();
     let drawings = Drawings::default();
     let comment_cps = comment_anchor_cps(part(0x78), Atrd::Word6);
@@ -1433,6 +1539,7 @@ fn convert_word6(
         textboxes: Default::default(),
         placed: Default::default(),
         fonts: &[],
+        pages: &pages,
         lists: &lists,
         comment_cps: &comment_cps,
         track_changes: policy,
@@ -1812,17 +1919,19 @@ struct Piece {
     compressed: bool,
 }
 
-/// The `i`-th character of a piece, or `None` past the end of `word`.
-fn piece_char(word: &[u8], piece: &Piece, i: u64) -> Option<char> {
+/// The `i`-th character of a piece, or `None` past the end of `word`. A
+/// character outside the BMP (an emoji) takes two CPs, each a surrogate:
+/// `Err`, for [`Story::for_each_char`] to put together.
+fn piece_char(word: &[u8], piece: &Piece, i: u64) -> Option<Result<char, u16>> {
     if piece.compressed {
         let o = usize::try_from(piece.fc.checked_add(i)?).ok()?;
         let b = *word.get(o)?;
-        Some(cp1252(b))
+        Some(Ok(cp1252(b)))
     } else {
         let byte_off = i.checked_mul(2).and_then(|d| piece.fc.checked_add(d))?;
         let o = usize::try_from(byte_off).ok()?;
         let u = u16_at(word, o)?;
-        Some(char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+        Some(char::from_u32(u as u32).ok_or(u))
     }
 }
 
@@ -2418,6 +2527,9 @@ struct StyleDef {
     /// The style's own `sprmCFVanish` operand (#1348), the same encoding;
     /// read from a paragraph style's CHPX UPX and a character style's.
     vanish: Option<u8>,
+    /// A Word 6/95 style's own font (`sprmCFtc`), whose character set its
+    /// runs' text is in (#1518).
+    ftc: Option<u16>,
     /// A Word 6/95 style's autonumber (#828): the `sprmPAnld` / `sprmPNLvlAnm`
     /// of its PAPX UPX — "List Bullet" and the like carry the list here,
     /// their paragraphs only the `istd`.
@@ -2435,6 +2547,7 @@ impl StyleDef {
         bold: None,
         italic: None,
         vanish: None,
+        ftc: None,
         anld: None,
         anld_level: None,
     };
@@ -2454,6 +2567,19 @@ fn style_anld(stis: &[StyleDef], istd: u16) -> Option<(Anld, Option<u8>)> {
         }
         if style.base == 0x0FFF || style.base == cur {
             return None;
+        }
+        cur = style.base;
+    }
+    None
+}
+
+/// The font style `istd` or the nearest style it is based on sets (#1518).
+fn style_font(stis: &[StyleDef], istd: u16) -> Option<u16> {
+    let mut cur = istd;
+    for _ in 0..MAX_STYLE_CHAIN {
+        let style = stis.get(cur as usize)?;
+        if style.ftc.is_some() || style.base == 0x0FFF || style.base == cur {
+            return style.ftc;
         }
         cur = style.base;
     }
@@ -2715,6 +2841,22 @@ fn parse_stsh(stsh: &[u8], format: DocFormat) -> Vec<StyleDef> {
                     }
                 }
             }
+            // Word 6's, for its font (#1518): the CHPX UPX right after the
+            // 8-bit name and its null.
+            if sgc == 2 && format == DocFormat::Word6 {
+                if let Some(&cch) = std.get(cb_std_base) {
+                    let name_end = cb_std_base + 1 + cch as usize + 1;
+                    let upx = name_end + (name_end & 1);
+                    if let Some(cb_upx) = u16_at(std, upx) {
+                        let g = std.get(upx + 2..upx + 2 + cb_upx as usize).unwrap_or(&[]);
+                        walk_word6_sprms(g, |op, operand| {
+                            if op == 93 {
+                                def.ftc = u16_at(operand, 0);
+                            }
+                        });
+                    }
+                }
+            }
             if sgc == 1 {
                 match format {
                     DocFormat::Word97 => {
@@ -2785,6 +2927,7 @@ fn parse_stsh(stsh: &[u8], format: DocFormat) -> Vec<StyleDef> {
                                         85 => def.bold = Some(operand[0]),
                                         86 => def.italic = Some(operand[0]),
                                         92 => def.vanish = Some(operand[0]),
+                                        93 => def.ftc = u16_at(operand, 0),
                                         _ => {}
                                     });
                                 }
@@ -3074,6 +3217,79 @@ fn parse_sttbf_ffn(sttb: &[u8]) -> Vec<String> {
         pos += 1 + cch as usize + cb_extra;
     }
     names
+}
+
+/// How a Word 6/95 font's text reads (#1518), by the character set (`chs`)
+/// of its FFN.
+enum FontPage {
+    /// ANSI or default: a set of no particular script, which leaves the
+    /// text to the style's font.
+    Ansi,
+    /// The code page of one script.
+    Page(Box<CharsetPage>),
+    /// Windows-1252 whatever the style says: a symbol font's glyph codes,
+    /// and the East Asian sets — two bytes a character, which Word's
+    /// editions for them write as UTF-16 (`fExtChar`) instead; Western
+    /// files name such fonts too.
+    Fixed,
+}
+
+impl FontPage {
+    fn of(chs: u8) -> Self {
+        if chs < 2 {
+            return Self::Ansi;
+        }
+        super::rtf::charset_code_page(chs.into())
+            .filter(|cp| !matches!(cp, 932 | 936 | 949 | 950))
+            .and_then(super::msg::code_page_encoding)
+            .map_or(Self::Fixed, |encoding| {
+                Self::Page(Box::new(CharsetPage::of(encoding)))
+            })
+    }
+}
+
+/// The upper half of a single-byte code page.
+struct CharsetPage([char; 128]);
+
+impl CharsetPage {
+    fn of(encoding: &'static encoding_rs::Encoding) -> Self {
+        Self(std::array::from_fn(|i| {
+            let byte = [0x80 + i as u8];
+            let (text, _) = encoding.decode_without_bom_handling(&byte);
+            // A code the page leaves out stays what it was.
+            text.chars()
+                .next()
+                .filter(|&c| c != '\u{FFFD}')
+                .unwrap_or_else(|| cp1252(byte[0]))
+        }))
+    }
+
+    fn decode(&self, b: u8) -> char {
+        match b.checked_sub(0x80) {
+            Some(i) => self.0[i as usize],
+            None => b as char,
+        }
+    }
+}
+
+/// The code page of each font of a Word 6/95 font table (#1518): its byte
+/// count, then `FFN`s — the bytes that follow the first, `prq` / `ff`,
+/// `wWeight`, `chs` (byte 4), `ixchSzAlt`, then the 8-bit names. Empty
+/// when no font names a page, so Western text is not looked at again.
+fn word6_font_pages(sttb: &[u8]) -> Vec<FontPage> {
+    let mut pages = Vec::new();
+    let mut rest = sttb.get(2..).unwrap_or(&[]);
+    while let Some((&cb, ffn)) = rest.split_first() {
+        let Some(ffn) = ffn.get(..cb as usize) else {
+            break;
+        };
+        pages.push(ffn.get(3).map_or(FontPage::Ansi, |&chs| FontPage::of(chs)));
+        rest = &rest[1 + cb as usize..];
+    }
+    if !pages.iter().any(|p| matches!(p, FontPage::Page(_))) {
+        pages.clear();
+    }
+    pages
 }
 
 /// Parse the PlcfSpa: floating-shape anchors as `(anchor CP, spid)`.
@@ -5514,6 +5730,50 @@ mod tests {
         assert_eq!(text, "Hello!!");
     }
 
+    /// #1518: the character sets that name a single-byte page, a style's
+    /// font through its based-on chain, and a font table cut short.
+    #[test]
+    fn word6_fonts_name_their_code_page() {
+        let page = |chs: u8| match FontPage::of(chs) {
+            FontPage::Page(p) => p,
+            _ => panic!("charset {chs} has a page"),
+        };
+        for (chs, b, want) in [
+            (204, 0xCF, 'П'),
+            (238, 0xA3, 'Ł'),
+            (161, 0xEA, 'κ'),
+            (162, 0xFE, 'ş'),
+            (186, 0xF0, 'š'),
+            (177, 0xE0, 'א'),
+            (204, b'a', 'a'),
+        ] {
+            assert_eq!(page(chs).decode(b), want, "charset {chs}");
+        }
+        // 0xAA is no letter of windows-1253: windows-1252's stays.
+        assert_eq!(page(161).decode(0xAA), 'ª');
+        assert!(matches!(FontPage::of(0), FontPage::Ansi));
+        assert!(matches!(FontPage::of(2), FontPage::Fixed));
+        assert!(matches!(FontPage::of(128), FontPage::Fixed));
+
+        let mut table = vec![0, 0];
+        for chs in [0, 204] {
+            table.extend_from_slice(&[7, 0x16, 0x90, 1, chs, 0, b'A', 0]);
+        }
+        let pages = word6_font_pages(&table);
+        assert!(matches!(pages[..], [FontPage::Ansi, FontPage::Page(_)]));
+        // Cut in the second font, only a Western one is left.
+        assert!(word6_font_pages(&table[..12]).is_empty());
+        assert!(word6_font_pages(&[]).is_empty());
+
+        let mut stis = vec![StyleDef::NONE; 3];
+        stis[0].ftc = Some(4);
+        stis[1].base = 0;
+        stis[2].base = 2;
+        assert_eq!(style_font(&stis, 1), Some(4));
+        assert_eq!(style_font(&stis, 2), None);
+        assert_eq!(style_font(&stis, 9), None);
+    }
+
     #[test]
     fn piece_table_clamps_to_stream_and_caps_total_cps() {
         // (a) Single piece declaring cp_end = 10_000_000 past a 16-byte stream.
@@ -5609,6 +5869,7 @@ mod tests {
             textboxes,
             placed: Default::default(),
             fonts: &[],
+            pages: &[],
             lists: &lists,
             comment_cps: &[],
             track_changes: None,
@@ -5662,6 +5923,64 @@ mod tests {
         );
     }
 
+    /// A surrogate pair is one character, also when a fast save cut it in
+    /// two pieces; half of one is U+FFFD and takes nothing with it.
+    #[test]
+    fn surrogate_pairs_are_one_character() {
+        let units: Vec<u16> = "a🎉b🎯".encode_utf16().chain([0xD83C, 0x63]).collect();
+        let mut word: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        word.extend_from_slice(&0xDF89u16.to_le_bytes());
+        word.extend_from_slice(&0xD83Cu16.to_le_bytes());
+        let piece = |cp_start: u64, cp_end: u64| Piece {
+            cp_start,
+            cp_end,
+            fc: cp_start * 2,
+            compressed: false,
+        };
+        // The cut at CP 2 is inside the first emoji.
+        let pieces = [piece(0, 2), piece(2, 10)];
+        let lists = ListTables::default();
+        let drawings = Drawings::default();
+        let story = Story {
+            format: DocFormat::Word97,
+            word: &word,
+            pieces: &pieces,
+            bte: &[],
+            btec: &[],
+            stis: &[],
+            data: &[],
+            spa: &[],
+            drawings: &drawings,
+            textboxes: HashMap::new(),
+            placed: Default::default(),
+            fonts: &[],
+            pages: &[],
+            lists: &lists,
+            comment_cps: &[],
+            track_changes: None,
+            bookmarks: HashMap::new(),
+            anchor_cps: Vec::new(),
+        };
+        let mut got = Vec::new();
+        story.for_each_char(0, 10, |cp, ch, fc| {
+            assert_eq!(fc, cp * 2);
+            got.push((cp, ch));
+        });
+        assert_eq!(
+            got,
+            [
+                (0, 'a'),
+                (1, '🎉'),
+                (3, 'b'),
+                (4, '🎯'),
+                (6, '\u{FFFD}'),
+                (7, 'c'),
+                (8, '\u{FFFD}'),
+                (9, '\u{FFFD}'),
+            ]
+        );
+    }
+
     #[test]
     fn story_walk_and_paragraphs_skip_piece_gaps() {
         let word = b"Hello\rWorld!\r";
@@ -5698,6 +6017,7 @@ mod tests {
             textboxes: HashMap::new(),
             placed: Default::default(),
             fonts: &[],
+            pages: &[],
             lists: &lists,
             comment_cps: &[],
             track_changes: None,
