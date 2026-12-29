@@ -20,7 +20,10 @@
 //!   as syntax is backslash-escaped, line-start markers only at a line
 //!   start), an in-text line break → Typst's `\` line break;
 //! - lists → `-` / `+` items, nesting by two-space indentation; a checkbox
-//!   item is a bullet with `☐` / `☒`;
+//!   item is a bullet with `☐` / `☒`. A numbered item keeps the number the
+//!   document shows (#1538): `3.` where `+` would count differently (Typst
+//!   reads lists in a row as one), `#enum(numbering: …)` for any other
+//!   marker (`a)`, `Step 1:`);
 //! - code → a fenced raw block with its language (a fence longer than any
 //!   backtick run inside); inline code → `#raw("…")`;
 //! - tables → `#table(columns: N, …)`, header rows as `table.header(…)`,
@@ -74,6 +77,9 @@ struct Ctx {
     artifacts_dir: String,
     pic_index: usize,
     artifacts: Vec<(String, Vec<u8>)>,
+    /// The number Typst gives the next `+` item here: past the first after
+    /// a numbered list with nothing but comments in between.
+    next_number: u64,
 }
 
 /// Serialize `doc` as Typst body markup, ending in one newline (an empty
@@ -84,10 +90,13 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
         artifacts_dir: options.artifacts_dir.trim_end_matches('/').to_string(),
         pic_index: 0,
         artifacts: Vec::new(),
+        next_number: 1,
     };
     // A run at a time (#1448): owed nodes are rendered as they are lowered.
     let mut parts = Vec::new();
+    UNTRANSLATED.with_borrow_mut(Vec::clear);
     doc.for_each_node_run(&mut |run| parts.extend(render_nodes(&mut ctx, run, 0)));
+    warn_untranslated(&UNTRANSLATED.with_borrow_mut(std::mem::take));
     let body = parts.join("\n\n");
     let body = if body.is_empty() {
         body
@@ -465,9 +474,46 @@ fn formula(latex: &str, block: bool) -> String {
     match translate_math(latex) {
         Some(math) if block => format!("$ {} $", math.text),
         Some(math) if !math.multiline => format!("${}$", math.text),
-        _ if block => crate::markdown::code_fence("latex", latex),
-        _ => format!("#raw({}, lang: \"latex\")", string_lit(latex)),
+        _ => {
+            UNTRANSLATED.with_borrow_mut(|u| {
+                if !u.iter().any(|seen| seen == latex) {
+                    u.push(latex.to_string());
+                }
+            });
+            if block {
+                crate::markdown::code_fence("latex", latex)
+            } else {
+                format!("#raw({}, lang: \"latex\")", string_lit(latex))
+            }
+        }
     }
+}
+
+thread_local! {
+    /// The formulas the running export left as LaTeX source, each once: a
+    /// document that shows source to its reader still compiles, so the
+    /// export says so (#1531).
+    static UNTRANSLATED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One line for the whole document, naming the first formula.
+fn warn_untranslated(formulas: &[String]) {
+    let Some(first) = formulas.first() else {
+        return;
+    };
+    let mut shown: String = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((cut, _)) = shown.char_indices().nth(60) {
+        shown.truncate(cut);
+        shown.push('…');
+    }
+    let (n, noun) = match formulas.len() {
+        1 => (1, "formula has"),
+        n => (n, "formulas have"),
+    };
+    crate::warning!(
+        "docling: typst: {n} {noun} no Typst translation and will print as LaTeX source: {shown}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -496,17 +542,41 @@ fn render_nodes(ctx: &mut Ctx, nodes: &[Node], indent: usize) -> Vec<String> {
                 }
             }
             for group in sibling_lists(&nodes[start..i]) {
-                let text = render_list(group, indent);
+                let text = render_list(group, indent, &mut ctx.next_number);
                 if !text.is_empty() {
                     parts.push(text);
                 }
             }
         } else {
+            let before = parts.len();
             render_one(ctx, &nodes[i], indent, &mut parts);
+            // Anything but a comment ends the numbered list before it; a
+            // container's content has counted for itself.
+            if !holds_nodes(&nodes[i])
+                && parts[before..]
+                    .iter()
+                    .any(|p| !(p.starts_with("/*") && p.ends_with("*/")))
+            {
+                ctx.next_number = 1;
+            }
             i += 1;
         }
     }
     parts
+}
+
+/// Whether [`render_one`] renders `node` through nodes inside it.
+fn holds_nodes(node: &Node) -> bool {
+    match node {
+        Node::Commented { inner, .. }
+        | Node::ScriptText { inner, .. }
+        | Node::Located { inner, .. }
+        | Node::Prov { inner, .. }
+        | Node::Track { inner, .. } => holds_nodes(inner),
+        Node::Group { label, .. } => label != "inline",
+        Node::ListItem { .. } => true,
+        _ => false,
+    }
 }
 
 fn render_one(ctx: &mut Ctx, node: &Node, indent: usize, parts: &mut Vec<String>) {
@@ -596,7 +666,7 @@ fn render_one(ctx: &mut Ctx, node: &Node, indent: usize, parts: &mut Vec<String>
             render_one(ctx, inner, indent, parts)
         }
         Node::ListItem { .. } => {
-            let text = render_list(std::slice::from_ref(node), indent);
+            let text = render_list(std::slice::from_ref(node), indent, &mut ctx.next_number);
             push(parts, text);
         }
         Node::DoclangOnly(_)
@@ -700,7 +770,13 @@ fn cell_content(ctx: &mut Ctx, t: &Table, anchor: (usize, usize), flat: &str) ->
         .and_then(|row| row.get(anchor.1))
         .filter(|b| !b.is_empty());
     match blocks {
-        Some(blocks) => render_nodes(ctx, blocks, 0).join("\n\n"),
+        Some(blocks) => {
+            // A cell counts its own lists.
+            let outer = std::mem::replace(&mut ctx.next_number, 1);
+            let content = render_nodes(ctx, blocks, 0).join("\n\n");
+            ctx.next_number = outer;
+            content
+        }
         None => inline_cell(flat),
     }
 }
@@ -909,14 +985,25 @@ fn sibling_lists(run: &[Node]) -> Vec<&[Node]> {
     groups
 }
 
-/// One list: `- item` / `+ item` lines indented by `depth` steps of two
-/// spaces; deeper successors nest one step further. An item's continuation
-/// lines are indented under its text. Two sibling lists in a row are
-/// separated by a blank line, which Typst keeps as two lists.
-fn render_list(items: &[Node], depth: usize) -> String {
+/// One item of a list as it is written.
+struct ListEntry {
+    /// The marker of a numbered item — empty when the document gives none
+    /// that can be relied on — or `None` for a bullet.
+    marker: Option<String>,
+    /// The item's text and nested lists, continuation lines not indented.
+    body: String,
+}
+
+/// One list, indented by `depth` steps of two spaces: `- item` lines and
+/// numbered runs ([`write_numbered`]); deeper successors nest one step
+/// further, an item's continuation lines are indented under its text.
+/// `next` is the number Typst would give a `+` item written here, and is
+/// left at the one after the list: a blank line does not end a Typst list,
+/// so two numbered lists in a row are one to it.
+fn render_list(items: &[Node], depth: usize, next: &mut u64) -> String {
     let base = level_of(&items[0]);
     let pad = "  ".repeat(depth);
-    let mut lines: Vec<String> = Vec::new();
+    let mut entries: Vec<ListEntry> = Vec::new();
     let mut i = 0;
     while i < items.len() {
         let Node::ListItem {
@@ -924,6 +1011,8 @@ fn render_list(items: &[Node], depth: usize) -> String {
             dclx,
             layer,
             ordered,
+            number,
+            marker,
             ..
         } = &items[i]
         else {
@@ -939,33 +1028,219 @@ fn render_list(items: &[Node], depth: usize) -> String {
             j += 1;
         }
         if layer.is_none() {
-            let ordered = dclx.as_ref().map_or(*ordered, |d| d.ordered);
+            // As the DocLang override has it: a docx multilevel item is
+            // `- 1.1. Sub one` in Markdown, but numbered `1.1.` in the model.
+            let is_numbered = dclx.as_ref().map_or(*ordered, |d| d.ordered);
+            let shown = dclx
+                .as_ref()
+                .and_then(|d| d.marker.as_deref())
+                .or(marker.as_deref())
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+            let marker = is_numbered.then(|| match shown {
+                Some(m) => m.to_string(),
+                None if *ordered => format!("{number}."),
+                None => String::new(),
+            });
             let text = dclx
                 .as_ref()
                 .filter(|d| !d.text.is_empty())
                 .map_or(text.as_str(), |d| d.text.as_str());
-            let marker = if ordered { "+" } else { "-" };
-            let body = inline_md(text).replace('\n', &format!("\n{pad}  "));
-            lines.push(format!("{pad}{marker} {body}").trim_end().to_string());
-            if j > i + 1 {
-                let nested: Vec<Node> = items[i + 1..j]
-                    .iter()
-                    .filter(|n| matches!(n, Node::ListItem { .. }))
-                    .cloned()
-                    .collect();
-                if !nested.is_empty() {
-                    for group in sibling_lists(&nested) {
-                        let text = render_list(group, depth + 1);
-                        if !text.is_empty() {
-                            lines.push(text);
-                        }
+            let mut body = inline_md(text);
+            let nested: Vec<Node> = items[i + 1..j]
+                .iter()
+                .filter(|n| matches!(n, Node::ListItem { .. }))
+                .cloned()
+                .collect();
+            if !nested.is_empty() {
+                let mut next = 1;
+                for group in sibling_lists(&nested) {
+                    let text = render_list(group, 0, &mut next);
+                    if !text.is_empty() {
+                        body.push('\n');
+                        body.push_str(&text);
                     }
                 }
             }
+            entries.push(ListEntry { marker, body });
         }
         i = j;
     }
-    lines.join("\n")
+    let mut lines: Vec<String> = Vec::new();
+    for run in entries.chunk_by(|a, b| a.marker.is_some() == b.marker.is_some()) {
+        if run[0].marker.is_some() {
+            write_numbered(run, next, &mut lines);
+        } else {
+            *next = 1;
+            lines.extend(run.iter().map(|e| list_line("-", &e.body)));
+        }
+    }
+    indent_lines(&lines.join("\n"), &pad)
+}
+
+/// `marker body`, the body's further lines indented under it.
+fn list_line(marker: &str, body: &str) -> String {
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    let mut line = format!("{marker} {first}").trim_end().to_string();
+    if !rest.is_empty() {
+        line.push('\n');
+        line.push_str(&indent_lines(rest, "  "));
+    }
+    line
+}
+
+/// Numbered items in a row, each with the marker the document shows (#1538):
+/// - `1.`, `2.` … as `+`, or as `N.` where Typst would count otherwise — the
+///   first item of a list that restarts, or a number left out;
+/// - any other marker through `#enum`: a numbering pattern where one prints
+///   exactly these markers, else a function that looks them up.
+fn write_numbered(run: &[ListEntry], next: &mut u64, lines: &mut Vec<String>) {
+    let markers: Vec<&str> = run
+        .iter()
+        .map(|e| e.marker.as_deref().unwrap_or(""))
+        .collect();
+    let plain: Option<Vec<Option<u64>>> = markers
+        .iter()
+        .map(|m| match *m {
+            "" => Some(None),
+            m => plain_number(m).map(Some),
+        })
+        .collect();
+    if let Some(numbers) = plain {
+        for (entry, number) in run.iter().zip(numbers) {
+            let line = match number.filter(|n| n != next) {
+                Some(n) => {
+                    *next = n;
+                    list_line(&format!("{n}."), &entry.body)
+                }
+                None => list_line("+", &entry.body),
+            };
+            lines.push(line);
+            *next += 1;
+        }
+        return;
+    }
+    *next = 1;
+    lines.push("#enum(".into());
+    match numbering_pattern(&markers) {
+        Some((pattern, start)) => {
+            lines.push(format!("  numbering: {},", string_lit(&pattern)));
+            if start != 1 {
+                lines.push(format!("  start: {start},"));
+            }
+        }
+        None => {
+            let mut shown: Vec<String> = markers.iter().map(|m| string_lit(m)).collect();
+            if shown.len() == 1 {
+                // The trailing comma makes it an array.
+                shown[0].push(',');
+            }
+            lines.push(format!(
+                "  numbering: n => ({}).at(n - 1),",
+                shown.join(", ")
+            ));
+        }
+    }
+    for entry in run {
+        lines.push(format!("  [{}],", indent_lines(&entry.body, "  ").trim()));
+    }
+    lines.push(")".into());
+}
+
+/// The number of a `12.` marker — what Typst's default numbering prints for
+/// it, so none with a leading zero.
+fn plain_number(marker: &str) -> Option<u64> {
+    let digits = marker.strip_suffix('.')?;
+    let canonical = (1..=9).contains(&digits.len())
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
+    canonical.then(|| digits.parse().ok()).flatten()
+}
+
+/// The Typst numbering pattern and first number that print exactly
+/// `markers`: one counter (`1`, `a`, `A`, `i`, `I`) going up by one between
+/// ASCII punctuation, `(a)`. Other text stays out of a pattern, whose every
+/// letter and `*` may be a counter (`Step 1:` is safe, `Article 1.` is not).
+fn numbering_pattern(markers: &[&str]) -> Option<(String, u64)> {
+    let first = markers.first()?;
+    let begin = first.find(|c: char| c.is_ascii_alphanumeric())?;
+    let end = first.rfind(|c: char| c.is_ascii_alphanumeric())? + 1;
+    let (prefix, rest) = first.split_at_checked(begin)?;
+    let (counter, suffix) = rest.split_at_checked(end - begin)?;
+    let fixed = |s: &str| {
+        s.bytes()
+            .all(|b| b == b' ' || (b.is_ascii_punctuation() && b != b'*'))
+    };
+    if !fixed(prefix) || !fixed(suffix) {
+        return None;
+    }
+    ['1', 'a', 'A', 'i', 'I'].into_iter().find_map(|kind| {
+        let start = counter_value(kind, counter)?;
+        let matches = markers.iter().zip(start..).all(|(m, n)| {
+            counter_text(kind, n).is_some_and(|c| **m == format!("{prefix}{c}{suffix}"))
+        });
+        matches.then(|| (format!("{prefix}{kind}{suffix}"), start))
+    })
+}
+
+/// The number the counter `kind` prints as `text`.
+fn counter_value(kind: char, text: &str) -> Option<u64> {
+    match kind {
+        '1' => text.parse().ok(),
+        // Roman numerals past this are too long to be told from a word.
+        _ => (1..=100).find(|&n| counter_text(kind, n).as_deref() == Some(text)),
+    }
+}
+
+/// The number `n` as Typst's counter symbol `kind` prints it. Letters end
+/// at `z`: Word goes on with `bb`, Typst with `ab`.
+fn counter_text(kind: char, n: u64) -> Option<String> {
+    let lower = match kind.to_ascii_lowercase() {
+        '1' => return Some(n.to_string()),
+        'a' => {
+            char::from(b'a' + u8::try_from(n.checked_sub(1)?).ok().filter(|k| *k < 26)?).to_string()
+        }
+        _ => {
+            let mut left = n;
+            let mut out = String::new();
+            for (value, digits) in [
+                (100, "c"),
+                (90, "xc"),
+                (50, "l"),
+                (40, "xl"),
+                (10, "x"),
+                (9, "ix"),
+                (5, "v"),
+                (4, "iv"),
+                (1, "i"),
+            ] {
+                while left >= value {
+                    out.push_str(digits);
+                    left -= value;
+                }
+            }
+            out
+        }
+    };
+    Some(if kind.is_ascii_uppercase() {
+        lower.to_ascii_uppercase()
+    } else {
+        lower
+    })
+}
+
+/// `text` with every line but the empty ones behind `pad`.
+fn indent_lines(text: &str, pad: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("{pad}{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -982,13 +1257,12 @@ fn render_list(items: &[Node], depth: usize) -> String {
 /// names).
 ///
 /// #1273: `\left…\right` pairs become Typst's scaling `lr(…)`; `cases`
-/// becomes `cases(…)`, the matrices `mat(…)` with their delimiter, a
-/// uniformly aligned `array` a delimiter-less `mat` with its `|` / `\hline`
-/// rules as `augment`; `aligned`, `align(*)`, `split` (rows `\`, alignment
+/// becomes `cases(…)`, the matrices `mat(…)` with their delimiter, an
+/// `array` a delimiter-less `mat` with its `|` / `\hline` rules as `augment`; `aligned`, `align(*)`, `split` (rows `\`, alignment
 /// points `&`) and `gather(*)`, `gathered` (rows) are translated when they
 /// are the whole formula — Typst's `&` / `\` only align at an equation's
 /// top level. Each cell is translated on its own; a cell outside the
-/// subset, a column spec mixing alignments or a rule on the outer edge
+/// subset, another column type or a rule on the outer edge
 /// sends the whole formula back to LaTeX rather than losing the layout.
 pub fn latex_to_typst_math(latex: &str) -> Option<String> {
     translate_math(latex).map(|m| m.text)
@@ -1262,8 +1536,9 @@ fn call_arg(math: &str) -> String {
 }
 
 /// A matrix-like call's rows: cells `, `, rows `; `, short rows padded with
-/// empty cells (Typst wants a rectangle), an empty cell as `""`.
-fn mat_rows(rows: &[Vec<String>]) -> Option<String> {
+/// empty cells (Typst wants a rectangle), an empty cell as `""`. `aligns`:
+/// the columns' `l` / `c` / `r` when an alignment point has to say it.
+fn mat_rows(rows: &[Vec<String>], aligns: &[char]) -> Option<String> {
     let width = rows.iter().map(Vec::len).max()?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1273,10 +1548,11 @@ fn mat_rows(rows: &[Vec<String>]) -> Option<String> {
                 Some(c) => math_cell(c)?,
                 None => String::new(),
             };
-            cells.push(if cell.is_empty() {
-                "\"\"".to_string()
-            } else {
-                call_arg(&cell)
+            cells.push(match aligns.get(i) {
+                _ if cell.is_empty() => "\"\"".to_string(),
+                Some('l') => format!("& {}", call_arg(&cell)),
+                Some('r') => format!("{} &", call_arg(&cell)),
+                _ => call_arg(&cell),
             });
         }
         out.push(cells.join(", "));
@@ -1319,6 +1595,45 @@ fn lr_delimiter(p: &mut MathParser) -> Option<&'static str> {
         },
         _ => return None,
     })
+}
+
+/// A font call around a run of math: what opens and closes it.
+type Font = (&'static str, &'static str);
+
+/// The old font switches (`{\rm x}`), which set everything after them in
+/// their group. TeX's `\bf` is upright bold.
+fn font_switch(name: &str) -> Option<Font> {
+    Some(match name {
+        "rm" => ("upright(", ")"),
+        "bf" => ("bold(upright(", "))"),
+        "it" | "mit" => ("italic(", ")"),
+        "sf" => ("sans(", ")"),
+        "tt" => ("mono(", ")"),
+        "cal" => ("cal(", ")"),
+        _ => return None,
+    })
+}
+
+/// A [`font_switch`] in `latex` outside its `{…}` groups.
+fn has_font_switch(latex: &str) -> bool {
+    let mut p = MathParser {
+        chars: latex.chars().collect(),
+        pos: 0,
+    };
+    let mut depth = 0usize;
+    while let Some(c) = p.peek() {
+        if depth == 0 && p.font_switch().is_some() {
+            return true;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '\\' => p.pos += 1,
+            _ => {}
+        }
+        p.pos += 1;
+    }
+    false
 }
 
 struct MathParser {
@@ -1510,6 +1825,11 @@ impl MathParser {
     fn delimited(&mut self, kind: Delim) -> Option<String> {
         let (close_at, close_len) = self.plain_closer(kind)?;
         let body: String = self.chars[self.pos..close_at].iter().collect();
+        // Plain delimiters are no group: a font switch between them holds
+        // after the closer too, so it is left to the sequence.
+        if has_font_switch(&body) {
+            return None;
+        }
         let body = math_cell(&body)?;
         if body.is_empty() {
             return None;
@@ -1630,17 +1950,56 @@ impl MathParser {
         Some(self.chars[start..self.pos].iter().collect())
     }
 
-    /// Tokens up to the end, or to the `}` closing a group when `group`.
+    /// Tokens up to the end, or to the `}` closing a group when `group`. A
+    /// font switch (`\rm`, `\bf`, …) sets what follows it up to there, or up
+    /// to the next switch (#1531).
     fn seq(&mut self, group: bool) -> Option<String> {
+        let mut done = String::new();
+        let mut font = None;
+        loop {
+            let (run, next) = self.run(group)?;
+            match font {
+                Some((open, close)) if !run.trim().is_empty() => {
+                    done.push_str(&format!("{open}{}{close} ", call_arg(run.trim())));
+                }
+                Some(_) => {}
+                None => done.push_str(&run),
+            }
+            if next.is_none() {
+                return Some(done);
+            }
+            font = next;
+        }
+    }
+
+    /// The font switch at the cursor, read: `\rm`, `\bf`, …
+    fn font_switch(&mut self) -> Option<Font> {
+        if self.peek() != Some('\\') {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        let font = self.command().and_then(|name| font_switch(&name));
+        if font.is_none() {
+            self.pos = start;
+        }
+        font
+    }
+
+    /// [`Self::seq`]'s tokens in one font, and the switch that ended them.
+    fn run(&mut self, group: bool) -> Option<(String, Option<Font>)> {
         let mut out = String::new();
         loop {
             self.skip_ws();
+            if let Some(font) = self.font_switch() {
+                return Some((out, Some(font)));
+            }
             match self.peek() {
                 None if group => return None,
-                None => return Some(out),
+                None => return Some((out, None)),
                 Some('}') if group => {
                     self.pos += 1;
-                    return Some(out);
+                    return Some((out, None));
                 }
                 Some('}') => return None,
                 Some('^' | '_') => {
@@ -1797,6 +2156,25 @@ impl MathParser {
         None
     }
 
+    /// The text of a `\text{…}`-like macro as a Typst string: TeX's escaped
+    /// specials (`\_`, `\&`, `\{`, …) are the characters (#1531). `None` for
+    /// any other command — a string has no math or formatting in it.
+    fn text_string(&mut self) -> Option<String> {
+        let raw = self.raw_argument()?;
+        let mut text = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            text.push(match c {
+                '\\' => match chars.next()? {
+                    c @ ('_' | '&' | '%' | '$' | '#' | '{' | '}' | ' ') => c,
+                    _ => return None,
+                },
+                c => c,
+            });
+        }
+        Some(string_lit(&text))
+    }
+
     fn atom(&mut self) -> Option<String> {
         let c = self.peek()?;
         self.pos += 1;
@@ -1924,8 +2302,11 @@ impl MathParser {
             "vmatrix" => "delim: \"|\", ",
             "Vmatrix" => "delim: \"‖\", ",
             "array" => {
-                // One alignment for every column (`mat` has one); `|`
-                // between columns and `\hline` between rows as `augment`
+                // `mat` has one alignment for all columns. Columns that
+                // differ (#1531) are centred, and an alignment point in
+                // every cell of an `l` or `r` one lines it up: the point's
+                // left side is set flush right, its right side flush left.
+                // `|` between columns and `\hline` between rows as `augment`
                 // lines. A rule on the outer edge or another column type
                 // has no `mat` spelling — keep the LaTeX.
                 let spec = spec?;
@@ -1942,7 +2323,6 @@ impl MathParser {
                 let width = rows.iter().map(Vec::len).max()?;
                 if cols == 0
                     || width > cols
-                    || aligns.iter().any(|&a| a != aligns[0])
                     || vlines.iter().any(|&v| v == 0 || v >= cols)
                     || hlines.iter().any(|&h| h == 0 || h >= rows.len())
                 {
@@ -1952,9 +2332,10 @@ impl MathParser {
                 for row in &mut rows {
                     row.resize(cols, String::new());
                 }
+                let mixed = aligns.iter().any(|&a| a != aligns[0]);
                 let align = match aligns[0] {
-                    'l' => "align: #left, ",
-                    'r' => "align: #right, ",
+                    'l' if !mixed => "align: #left, ",
+                    'r' if !mixed => "align: #right, ",
                     _ => "",
                 };
                 let list = |v: &[usize]| match v {
@@ -1981,7 +2362,7 @@ impl MathParser {
                 };
                 return Some(format!(
                     "mat(delim: #none, {align}{augment}{})",
-                    mat_rows(&rows)?
+                    mat_rows(&rows, if mixed { &aligns } else { &[] })?
                 ));
             }
             _ => return None,
@@ -1989,7 +2370,7 @@ impl MathParser {
         if !hlines.is_empty() {
             return None;
         }
-        Some(format!("mat({delim}{})", mat_rows(&rows)?))
+        Some(format!("mat({delim}{})", mat_rows(&rows, &[])?))
     }
 
     fn macro_atom(&mut self) -> Option<String> {
@@ -2094,8 +2475,8 @@ impl MathParser {
                     }
                 }
             }
-            "text" | "textrm" | "textit" | "textbf" | "mbox" => string_lit(&self.text_argument()?),
-            "operatorname" => format!("op({})", string_lit(&self.text_argument()?)),
+            "text" | "textrm" | "textit" | "textbf" | "mbox" => self.text_string()?,
+            "operatorname" => format!("op({})", self.text_string()?),
             "hat" | "widehat" => format!("hat({})", self.call_argument()?),
             "bar" | "overline" => format!("overline({})", self.call_argument()?),
             "underline" => format!("underline({})", self.call_argument()?),
@@ -2260,29 +2641,121 @@ mod tests {
         assert_eq!(typ(vec![para("[x](javascript:alert(1))")]), "x\n");
     }
 
-    #[test]
-    fn lists_nest_and_order() {
-        let item = |level: u8, ordered: bool, first: bool, text: &str| Node::ListItem {
-            ordered,
+    fn list_item(level: u8, marker: Option<&str>, first: bool, text: &str) -> Node {
+        Node::ListItem {
+            ordered: marker.is_some(),
             number: 1,
             first_in_list: first,
             text: text.into(),
             level,
-            marker: None,
+            marker: marker.map(str::to_string),
             location: None,
             dclx: None,
             split: None,
             href: None,
             layer: None,
-        };
+        }
+    }
+
+    #[test]
+    fn lists_nest_and_order() {
         let out = typ(vec![
-            item(0, false, true, "one"),
-            item(1, true, true, "one.a"),
-            item(1, true, false, "one.b"),
-            item(0, false, false, "two"),
-            item(0, true, true, "fresh list"),
+            list_item(0, None, true, "one"),
+            list_item(1, Some("1."), true, "one.a"),
+            list_item(1, Some("2."), false, "one.b"),
+            list_item(0, None, false, "two"),
+            list_item(0, Some("1."), true, "fresh list"),
+            list_item(0, Some("2."), false, ""),
+            list_item(1, None, true, "in an empty item"),
         ]);
-        assert_eq!(out, "- one\n  + one.a\n  + one.b\n- two\n\n+ fresh list\n");
+        assert_eq!(
+            out,
+            "- one\n  + one.a\n  + one.b\n- two\n\n\
+             + fresh list\n+\n  - in an empty item\n"
+        );
+    }
+
+    /// #1538: a list that restarts, starts elsewhere or leaves a number out.
+    /// Typst joins lists that only a blank line or a comment separates.
+    #[test]
+    fn plain_numbers_are_the_documents() {
+        let one = |m: &str, first: bool| list_item(0, Some(m), first, "x");
+        let out = typ(vec![
+            one("1.", true),
+            one("2.", false),
+            one("1.", true),
+            one("2.", false),
+            one("5.", false),
+            one("6.", false),
+            Node::Picture {
+                caption: None,
+                caption_href: None,
+                image: None,
+                classification: None,
+                description: None,
+                caption_location: None,
+                caption_parent: Default::default(),
+            },
+            one("1.", true),
+            para("text"),
+            one("1.", true),
+            one("01.", true),
+        ]);
+        assert_eq!(
+            out,
+            "+ x\n+ x\n\n1. x\n+ x\n5. x\n+ x\n\n/* image */\n\n1. x\n\ntext\n\n+ x\n\n\
+             #enum(\n  numbering: n => (\"01.\",).at(n - 1),\n  [x],\n)\n"
+        );
+    }
+
+    /// #1538: any other marker goes through `#enum`.
+    #[test]
+    fn other_markers_are_an_enum() {
+        let out = typ(vec![
+            list_item(0, Some("a)"), true, "Alpha *x*\nmore"),
+            list_item(1, Some("Step 1:"), true, "[in]"),
+            list_item(1, Some("Step 2:"), false, "b"),
+            list_item(0, Some("b)"), false, "- Beta"),
+        ]);
+        assert_eq!(
+            out,
+            r##"#enum(
+  numbering: "a)",
+  [Alpha #emph[x] \
+  more
+  #enum(
+    numbering: n => ("Step 1:", "Step 2:").at(n - 1),
+    [\[in\]],
+    [b],
+  )],
+  [\- Beta],
+)
+"##
+        );
+    }
+
+    #[test]
+    fn numbering_patterns() {
+        let p = |m: &[&str]| numbering_pattern(m);
+        let some = |s: &str, n| Some((s.to_string(), n));
+        assert_eq!(p(&["(a)", "(b)"]), some("(a)", 1));
+        assert_eq!(p(&["C.", "D."]), some("A.", 3));
+        assert_eq!(p(&["iv", "v"]), some("i", 4));
+        assert_eq!(p(&["I.", "II."]), some("I.", 1));
+        assert_eq!(p(&["h.", "i.", "j."]), some("a.", 8));
+        assert_eq!(p(&["[9]", "[10]"]), some("[1]", 9));
+        for none in [
+            &["1.1.", "1.2."][..],
+            &["a.", "c."],
+            &["z.", "aa."],
+            &["Article 1."],
+            &["*1"],
+            &["①"],
+            &["•"],
+            &["01)"],
+        ] {
+            assert_eq!(p(none), None, "{none:?}");
+        }
     }
 
     #[test]
@@ -2417,6 +2890,32 @@ mod tests {
         assert_eq!(latex_to_typst_math(r"\frac{a,b}{c}"), None);
         assert_eq!(latex_to_typst_math(r"\unknownmacro x"), None);
         assert_eq!(latex_to_typst_math("{a"), None);
+    }
+
+    /// #1531: `\rm` and its like hold to the end of their group.
+    #[test]
+    fn font_switches_and_escaped_text() {
+        let t = |s: &str| latex_to_typst_math(s);
+        for (latex, typst) in [
+            (r"\rm SO_4^{2-}", "upright(S O_(4)^(2 -))"),
+            (r"{\rm SO}_4 + x", "upright(S O)_(4) + x"),
+            (r"x_{\rm max}", "x_(upright(m a x))"),
+            (r"\bf a \rm b, c", r"bold(upright(a)) upright(b \, c)"),
+            (r"\frac{\rm d}{x}", "frac(upright(d), x)"),
+            // Parentheses are no group: `b` is upright too.
+            (r"(\rm a) b", r"\( upright(a \) b)"),
+            (r"({\rm a}) b", r"lr(\( upright(a) \)) b"),
+            (r"\left(\rm a\right) b", r"lr(\( upright(a) \)) b"),
+            (r"x \rm", "x"),
+            (r"\text{var\_name}", r#""var_name""#),
+            (r"\text{a \& b\ c \{d\}}", r#""a & b c {d}""#),
+            (r"\operatorname{a\_b}", r#"op("a_b")"#),
+        ] {
+            assert_eq!(t(latex).as_deref(), Some(typst), "{latex}");
+        }
+        // Another command inside text has no string form.
+        assert_eq!(t(r"\text{\ae{} b}"), None);
+        assert_eq!(t(r"\rmx a"), None);
     }
 
     /// #1377: chemistry in Markdown math — `\mathrm` with scripts is
@@ -2635,8 +3134,16 @@ mod tests {
             t(r"\begin{array}{c|c} a & b \\ \hline c & \end{array}").as_deref(),
             Some(r#"mat(delim: #none, augment: #(hline: (1,), vline: (1,)), a, b; c, "")"#)
         );
-        // Mixed alignments, outer rules, other column types: kept LaTeX.
-        assert_eq!(t(r"\begin{array}{lr} a & b \end{array}"), None);
+        // #1531: columns aligned differently, by a point in each cell.
+        assert_eq!(
+            t("\\begin{array}{lcl}\na & \\rightarrow & b\n\\end{array}").as_deref(),
+            Some("mat(delim: #none, & a, →, & b)")
+        );
+        assert_eq!(
+            t(r"\begin{array}{r|l} a, b & c \\ d & \end{array}").as_deref(),
+            Some(r#"mat(delim: #none, augment: #(vline: (1,)), a \, b &, & c; d &, "")"#)
+        );
+        // Outer rules, other column types: kept LaTeX.
         assert_eq!(t(r"\begin{array}{|c|} a \end{array}"), None);
         assert_eq!(t(r"\begin{array}{c} \hline a \end{array}"), None);
         assert_eq!(t(r"\begin{array}{p{2cm}} a \end{array}"), None);

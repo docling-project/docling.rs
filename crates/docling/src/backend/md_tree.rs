@@ -786,7 +786,7 @@ fn reparse_as_html(
     // HTML backend reads the text of both. Its own form of an inline formula
     // is docling#5536's `data-math-tex` span.
     let math = cached_regex!(
-        r#"(?s)<math\b[^>]*>.*?<annotation encoding="TeX">(.*?)</annotation></math>"#
+        r#"(?s)<math\b[^>]*>.*?<annotation encoding="application/x-tex">(.*?)</annotation></semantics></math>"#
     );
     let html = math.replace_all(&html, |c: &regex::Captures| {
         let tex = &c[1];

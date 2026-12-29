@@ -30,8 +30,8 @@
 //! `<div class="key-value-region">` / `<div class="form-container">`, and
 //! `dir="rtl"` on captions and cells whose text reads right-to-left, and
 //! formulas as MathML through [`crate::mathml`] — a port of the
-//! `latex2mathml` library upstream runs, with the `<annotation
-//! encoding="TeX">` source and upstream's `<pre>` fallback for LaTeX the
+//! `latex2mathml` library upstream runs, with the TeX source as its
+//! `<annotation>` and upstream's `<pre>` fallback for LaTeX the
 //! library rejects. Escaping follows Python's `html.escape`: `&<>`
 //! everywhere, plus `"` and `'` where upstream calls it with `quote=True`
 //! (captions, table cells, the title, meta names); code and formula source
@@ -948,7 +948,7 @@ impl<'a> Serializer<'a> {
     }
 
     /// Upstream's `_process_formula`: `latex2mathml` (see [`crate::mathml`])
-    /// with the `<annotation encoding="TeX">` child, `<div>`-wrapped for a
+    /// with the TeX source as its `<annotation>`, `<div>`-wrapped for a
     /// block formula; its `except Exception` branch — `<pre>{text}</pre>` —
     /// for LaTeX the library rejects; the `formula-not-decoded` placeholders
     /// for an empty formula. The image fallbacks (a formula crop from a
@@ -1942,7 +1942,7 @@ mod tests {
             assert!(!html.contains("<svg") && !html.contains("<img"), "{html}");
             assert!(
                 html.contains(&format!(
-                    "<annotation encoding=\"TeX\">{annotation}</annotation></math>"
+                    "<annotation encoding=\"application/x-tex\">{annotation}</annotation></semantics></math>"
                 )),
                 "{html}"
             );
