@@ -638,3 +638,12 @@ which every build of the PDF text parser contains. One notice,
 covers both and travels as `LICENSE-adobe-glyph-list.txt` in the same places
 — plus the wasm package and the demo site, which leave the list out but carry
 the AFM-derived tables.
+
+The web pages — the browser demo, docling-serve's page and the docling-rag
+app — are set in [Jost](https://github.com/indestructible-type/Jost), under
+the SIL Open Font License 1.1. Subset files of it sit beside each page's
+source with the licence (`crates/docling-wasm/www/fonts/`,
+`crates/docling-serve/src/fonts/`, `crates/docling-rag/web/src/fonts/`), and
+whatever serves a page carries both: docling-serve at `/fonts/jost.woff2` and
+`/fonts/OFL.txt`, docling-rag inside its one page, the demo site as files. No
+page asks another host for a font.

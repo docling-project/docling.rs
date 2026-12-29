@@ -212,6 +212,16 @@ async fn ui_page_is_public_and_self_contained() {
         "{csp}"
     );
     let body = r.text().await.unwrap();
+    // The page's typeface is inlined like its script and style: the policy
+    // admits a `data:` font, and the page names no font on another host.
+    assert!(csp.contains("font-src 'self' data:"), "{csp}");
+    assert!(
+        body.contains("data:font/woff2;base64,"),
+        "the font is inlined"
+    );
+    for other_host in ["fonts.googleapis.com", "fonts.gstatic.com"] {
+        assert!(!body.contains(other_host), "{other_host}");
+    }
     // The icon browsers ask for by themselves, without the key.
     let icon = client
         .get(format!("{base}/favicon.ico"))
