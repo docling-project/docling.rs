@@ -910,8 +910,10 @@ impl<'s> Walker<'s> {
         if !image_can_be_bitmap(img, href) {
             return None;
         }
-        let name = href.trim_start_matches("./").trim_start_matches('#');
-        self.styles.images.get(name).cloned()
+        self.styles
+            .images
+            .get(super::odf::image_part_name(href))
+            .cloned()
     }
 
     /// `_add_odf_paragraph`.

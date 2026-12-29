@@ -206,6 +206,24 @@ fn parse_part(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
     Document::parse_with_options(xml, opts)
 }
 
+/// The package parts the document's images name (`xlink:href`), in any
+/// folder: LibreOffice stores them in `Pictures/`, Microsoft Word in
+/// `media/` (#1539).
+fn image_parts(dom: &Document) -> HashSet<String> {
+    dom.descendants()
+        .filter(|n| n.has_tag_name("image"))
+        .filter_map(|n| attr(n, "href"))
+        .map(|href| image_part_name(href).to_string())
+        .collect()
+}
+
+/// The package part an image reference names: `./Pictures/x.png` (ODF) and
+/// `#Pictures/x.png` (OO1.x's package-internal marker, #215) are both
+/// `Pictures/x.png`.
+pub(super) fn image_part_name(href: &str) -> &str {
+    href.trim_start_matches("./").trim_start_matches('#')
+}
+
 /// Convert an ODF / OO1.x / flat-ODF document. `policy` at `Remote` allows external
 /// `http(s)` `draw:image` references to be fetched (bounded, SSRF-guarded);
 /// off, an external image reference yields no picture at all — exactly
@@ -292,11 +310,10 @@ pub(crate) fn convert_odf(
             let (charts, formulas) = load_objects(pkg, &content_dom, &styles);
             styles.charts = charts;
             styles.formulas = formulas;
-            let names: Vec<String> = pkg
-                .names()
-                .filter(|n| n.starts_with("Pictures/"))
-                .map(str::to_string)
-                .collect();
+            let mut names = image_parts(&content_dom);
+            if let Some(dom) = &styles_dom {
+                names.extend(image_parts(dom));
+            }
             for name in names {
                 if let Some(img) = pkg
                     .read_bytes(&name)
@@ -1650,9 +1667,7 @@ fn odf_picture(styles: &Styles, img: XmlNode) -> Option<Node> {
     if href.is_empty() {
         return picture(None); // flat ODF inline payload, magic-checked above
     }
-    // `./Pictures/x.png` (ODF) and `#Pictures/x.png` (OO1.x's package-internal
-    // marker, #215) both name a part.
-    let name = href.trim_start_matches("./").trim_start_matches('#');
+    let name = image_part_name(href);
     match &styles.parts {
         // The decoded part when PIL-equivalent decoding reads it (the JSON
         // tree's payload too), so DocLang names and packages the asset.
