@@ -503,12 +503,22 @@ pub fn parse_rels(xml: &str) -> Vec<Relationship> {
     let mut out = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e))
+                if e.local_name().as_ref() == b"Relationship" =>
+            {
                 let (mut id, mut rel_type, mut target) =
                     (String::new(), String::new(), String::new());
                 let mut external = false;
                 for attr in e.attributes().flatten() {
-                    let value = String::from_utf8_lossy(attr.value.as_ref()).into_owned();
+                    // The value as XML means it (#1597): `a=1&amp;b=2` is
+                    // the address `a=1&b=2`, and `plan&amp;map.png` the
+                    // part `plan&map.png` — the raw bytes kept the entity,
+                    // which broke the link and lost the picture. A value
+                    // that does not unescape stays as written.
+                    let raw = String::from_utf8_lossy(attr.value.as_ref());
+                    let value = quick_xml::escape::unescape(&raw)
+                        .map(|v| v.into_owned())
+                        .unwrap_or_else(|_| raw.into_owned());
                     match attr.key.as_ref() {
                         b"Id" => id = value,
                         b"Type" => rel_type = value,
@@ -999,5 +1009,21 @@ mod package_limit_tests {
             assert_eq!((limit.limit, limit.actual), (10_000, 10_001));
             assert!(err.to_string().contains("10001 members exceeds"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rels_tests {
+    /// #1597: a relationship's target is the attribute as XML means it —
+    /// `&amp;` is `&`, in an address and in a part name alike.
+    #[test]
+    fn relationship_targets_are_unescaped() {
+        let xml = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="t/hyperlink" Target="https://example.org/s?a=1&amp;b=2" TargetMode="External"/>
+            <Relationship Id="rId2" Type="t/image" Target="media/plan&amp;map.png"/></Relationships>"#;
+        let rels = super::parse_rels(xml);
+        assert_eq!(rels[0].target, "https://example.org/s?a=1&b=2");
+        assert!(rels[0].external);
+        assert_eq!(rels[1].target, "media/plan&map.png");
     }
 }
