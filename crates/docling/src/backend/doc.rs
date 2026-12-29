@@ -481,11 +481,7 @@ impl Story<'_> {
             }
             let base = if heading {
                 let mut para = ParaAccum::default();
-                for c in start..end {
-                    if let Some((ch, _)) = self.char_at(c) {
-                        para.push(ch, CharFmt::default());
-                    }
-                }
+                self.for_each_char(start, end, |_, ch, _| para.push(ch, CharFmt::default()));
                 docling_core::pandoc::auto_identifier(para.plain().trim())
             } else {
                 name.chars()
@@ -519,16 +515,20 @@ impl Story<'_> {
         let k = self.pieces.partition_point(|p| p.cp_end <= cp);
         let piece = self.pieces.get(k).filter(|p| p.cp_start <= cp)?;
         let i = cp - piece.cp_start;
-        Some((piece_char(self.word, piece, i)?, piece_fc(piece, i)))
+        let ch = piece_char(self.word, piece, i)?.unwrap_or(char::REPLACEMENT_CHARACTER);
+        Some((ch, piece_fc(piece, i)))
     }
 
     /// Yield `(cp, ch, fc)` for every readable character in `from..to` by
     /// iterating directly over the overlapping pieces, jumping over any CP
-    /// gaps left when a damaged piece is clamped or skipped.
+    /// gaps left when a damaged piece is clamped or skipped. A surrogate
+    /// pair is one character, at the CP of its first half — the halves may
+    /// lie in two pieces (a fast save) — and half a pair is U+FFFD.
     fn for_each_char(&self, from: u64, to: u64, mut f: impl FnMut(u64, char, u64)) {
         if from >= to {
             return;
         }
+        let mut high: Option<(u64, u16, u64)> = None;
         let start_idx = self.pieces.partition_point(|p| p.cp_end <= from);
         for piece in &self.pieces[start_idx..] {
             if piece.cp_start >= to {
@@ -539,8 +539,28 @@ impl Story<'_> {
                 let Some(ch) = piece_char(self.word, piece, i) else {
                     break;
                 };
-                f(cp, ch, piece_fc(piece, i));
+                let fc = piece_fc(piece, i);
+                if let Some((high_cp, unit, high_fc)) = high.take() {
+                    let low = ch.err().filter(|_| cp == high_cp + 1);
+                    let pair = low.and_then(|low| char::decode_utf16([unit, low]).next()?.ok());
+                    f(
+                        high_cp,
+                        pair.unwrap_or(char::REPLACEMENT_CHARACTER),
+                        high_fc,
+                    );
+                    if pair.is_some() {
+                        continue;
+                    }
+                }
+                match ch {
+                    Ok(ch) => f(cp, ch, fc),
+                    Err(unit @ 0xD800..=0xDBFF) => high = Some((cp, unit, fc)),
+                    Err(_) => f(cp, char::REPLACEMENT_CHARACTER, fc),
+                }
             }
+        }
+        if let Some((cp, _, fc)) = high {
+            f(cp, char::REPLACEMENT_CHARACTER, fc);
         }
     }
 
@@ -1899,17 +1919,19 @@ struct Piece {
     compressed: bool,
 }
 
-/// The `i`-th character of a piece, or `None` past the end of `word`.
-fn piece_char(word: &[u8], piece: &Piece, i: u64) -> Option<char> {
+/// The `i`-th character of a piece, or `None` past the end of `word`. A
+/// character outside the BMP (an emoji) takes two CPs, each a surrogate:
+/// `Err`, for [`Story::for_each_char`] to put together.
+fn piece_char(word: &[u8], piece: &Piece, i: u64) -> Option<Result<char, u16>> {
     if piece.compressed {
         let o = usize::try_from(piece.fc.checked_add(i)?).ok()?;
         let b = *word.get(o)?;
-        Some(cp1252(b))
+        Some(Ok(cp1252(b)))
     } else {
         let byte_off = i.checked_mul(2).and_then(|d| piece.fc.checked_add(d))?;
         let o = usize::try_from(byte_off).ok()?;
         let u = u16_at(word, o)?;
-        Some(char::from_u32(u as u32).unwrap_or('\u{FFFD}'))
+        Some(char::from_u32(u as u32).ok_or(u))
     }
 }
 
@@ -3204,7 +3226,7 @@ enum FontPage {
     /// text to the style's font.
     Ansi,
     /// The code page of one script.
-    Page(CharsetPage),
+    Page(Box<CharsetPage>),
     /// Windows-1252 whatever the style says: a symbol font's glyph codes,
     /// and the East Asian sets — two bytes a character, which Word's
     /// editions for them write as UTF-16 (`fExtChar`) instead; Western
@@ -3221,7 +3243,7 @@ impl FontPage {
             .filter(|cp| !matches!(cp, 932 | 936 | 949 | 950))
             .and_then(super::msg::code_page_encoding)
             .map_or(Self::Fixed, |encoding| {
-                Self::Page(CharsetPage::of(encoding))
+                Self::Page(Box::new(CharsetPage::of(encoding)))
             })
     }
 }
@@ -5898,6 +5920,64 @@ mod tests {
         assert_eq!(
             note_texts(&story, &mut cache, &fnd_refs3, &fnd_txt_dup, 0, 7),
             vec!["Header".to_string()]
+        );
+    }
+
+    /// A surrogate pair is one character, also when a fast save cut it in
+    /// two pieces; half of one is U+FFFD and takes nothing with it.
+    #[test]
+    fn surrogate_pairs_are_one_character() {
+        let units: Vec<u16> = "a🎉b🎯".encode_utf16().chain([0xD83C, 0x63]).collect();
+        let mut word: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        word.extend_from_slice(&0xDF89u16.to_le_bytes());
+        word.extend_from_slice(&0xD83Cu16.to_le_bytes());
+        let piece = |cp_start: u64, cp_end: u64| Piece {
+            cp_start,
+            cp_end,
+            fc: cp_start * 2,
+            compressed: false,
+        };
+        // The cut at CP 2 is inside the first emoji.
+        let pieces = [piece(0, 2), piece(2, 10)];
+        let lists = ListTables::default();
+        let drawings = Drawings::default();
+        let story = Story {
+            format: DocFormat::Word97,
+            word: &word,
+            pieces: &pieces,
+            bte: &[],
+            btec: &[],
+            stis: &[],
+            data: &[],
+            spa: &[],
+            drawings: &drawings,
+            textboxes: HashMap::new(),
+            placed: Default::default(),
+            fonts: &[],
+            pages: &[],
+            lists: &lists,
+            comment_cps: &[],
+            track_changes: None,
+            bookmarks: HashMap::new(),
+            anchor_cps: Vec::new(),
+        };
+        let mut got = Vec::new();
+        story.for_each_char(0, 10, |cp, ch, fc| {
+            assert_eq!(fc, cp * 2);
+            got.push((cp, ch));
+        });
+        assert_eq!(
+            got,
+            [
+                (0, 'a'),
+                (1, '🎉'),
+                (3, 'b'),
+                (4, '🎯'),
+                (6, '\u{FFFD}'),
+                (7, 'c'),
+                (8, '\u{FFFD}'),
+                (9, '\u{FFFD}'),
+            ]
         );
     }
 
