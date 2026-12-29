@@ -31,7 +31,7 @@
 //! | `code` | `CodeBlock` with the language as its class (`Code` inline) |
 //! | `formula` | `Para [Math DisplayMath]` (`Math InlineMath` inline) |
 //! | `checkbox_selected` / `_unselected` | the text after `☒` / `☐` — Pandoc's own task-list convention |
-//! | `table` | `Table`: leading all-header rows as `TableHead`, `rowspan` / `colspan`, rich cells as their blocks, captions as the caption |
+//! | `table` | `Table`: leading all-header rows as `TableHead`, with the rows a cell of theirs is merged into (#1528), `rowspan` / `colspan`, rich cells as their blocks, captions as the caption |
 //! | `picture` | `Para [Image]` (Pandoc's readers' shape), the `Image` alone inside an `inline` group (#1527), or a `Figure` holding it when there is a caption or a tabular chart's data `Table`; the `Image`'s alt text is the picture's description — the alt text a DOCX / PPTX / XLSX / ODT author typed (#834) — else its caption; its `width` / `height` attributes the size the document displays it at; the target per [`ImageMode`] |
 //! | footnotes of a table / picture | `Note` at the end of its caption (the float is the call site) |
 //! | key-value / form graph | `Div .key-value-region` / `.form-container` holding a `DefinitionList` (or the nested `BulletList` of a hierarchical graph) |
@@ -2233,10 +2233,13 @@ impl<'a> Serializer<'a> {
             return None;
         }
         let mut rows: Vec<(bool, Value)> = Vec::new();
+        // The row each row's cells reach down to (its own, unmerged).
+        let mut reach: Vec<usize> = Vec::new();
         for (i, row) in grid.iter().enumerate() {
             let mut cells = Vec::new();
             let mut all_header = true;
             let mut anchored = 0;
+            let mut end = i + 1;
             for (j, slot) in row.iter().enumerate() {
                 let Some(g) = slot else {
                     // A position no cell covers (a table's empty corner) is
@@ -2248,6 +2251,7 @@ impl<'a> Serializer<'a> {
                     continue;
                 }
                 anchored += 1;
+                end = end.max(i + g.row_span);
                 let cell = &table.cells[g.cell];
                 all_header &= cell.column_header;
                 let blocks = match cell.cell_ref {
@@ -2270,9 +2274,18 @@ impl<'a> Serializer<'a> {
                 cells.push(ast::cell(g.row_span, g.col_span, blocks));
             }
             rows.push((all_header && anchored > 0, ast::row(cells)));
+            reach.push(end);
         }
         // Leading all-header rows form the head; the rest is the body.
-        let head_len = rows.iter().take_while(|(h, _)| *h).count();
+        let mut head_len = rows.iter().take_while(|(h, _)| *h).count();
+        // Pandoc cuts a row span at the end of the head, and the cells below
+        // then move a column to the left (#1528): the head goes on to the
+        // last row its cells cover.
+        let mut i = 0;
+        while i < head_len {
+            head_len = head_len.max(reach[i]);
+            i += 1;
+        }
         let head_len = if head_len == rows.len() { 0 } else { head_len };
         let mut head = Vec::new();
         let mut body = Vec::new();
@@ -2690,6 +2703,39 @@ mod tests {
         let (s, _) = from_docling_json(&j, &opts).unwrap();
         assert!(!s.contains("base64") && !s.contains("RawBlock"), "{s}");
         assert_eq!(s.matches("docling-placeholder").count(), 3, "{s}");
+    }
+
+    /// #1528: a header cell merged down takes the rows it covers into the
+    /// head, a cell of those rows as well — Pandoc would cut the span.
+    #[test]
+    fn the_head_holds_the_rows_its_cells_cover() {
+        let cell = |t: &str, r: usize, c: usize, end: usize, header: bool| {
+            json!({"text": t, "start_row_offset_idx": r, "end_row_offset_idx": end,
+                   "start_col_offset_idx": c, "end_col_offset_idx": c + 1,
+                   "row_span": end - r, "col_span": 1, "column_header": header,
+                   "row_header": false, "row_section": false})
+        };
+        let table = |rows: usize, first: usize, second: usize| {
+            let mut cells = vec![cell("H", 0, 0, first, true), cell("K", 0, 1, 1, true)];
+            cells.push(cell("a", 1, 1, second, false));
+            for r in first..rows {
+                cells.push(cell("x", r, 0, r + 1, false));
+            }
+            for r in second..rows {
+                cells.push(cell("y", r, 1, r + 1, false));
+            }
+            let mut j = doc(&["#/tables/0"], json!([]), json!([]), json!([]));
+            j["tables"] = json!([{"self_ref": "#/tables/0", "children": [], "label": "table",
+                "content_layer": "body", "captions": [], "footnotes": [],
+                "data": {"table_cells": cells, "num_rows": rows, "num_cols": 2}}]);
+            let b = blocks(&j);
+            let len = |v: &Value| v.as_array().unwrap().len();
+            (len(&b[0]["c"][3][1]), len(&b[0]["c"][4][0][3]))
+        };
+        assert_eq!(table(4, 1, 2), (1, 3), "nothing merged");
+        assert_eq!(table(4, 2, 2), (2, 2));
+        assert_eq!(table(5, 2, 3), (3, 2), "a covered row's cell reaches on");
+        assert_eq!(table(3, 3, 2), (0, 3), "no row left: all of it the body");
     }
 
     /// #1527: an image inside a sentence is an inline of its paragraph, not

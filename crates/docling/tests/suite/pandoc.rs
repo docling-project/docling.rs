@@ -62,6 +62,8 @@ const CASES: &[&str] = &[
     // #1527: an image inside a sentence, a formatted run, a list item and a
     // table cell.
     "md/pandoc_inline_image.md",
+    // #1528: a header cell merged over the rows below it.
+    "xlsx/pandoc_header_rowspan.xlsx",
     // #1516: comments on a paragraph in mixed formatting (bold, a link, an
     // equation, a table cell) and over two paragraphs.
     "docx/pandoc_comment_ranges.docx",

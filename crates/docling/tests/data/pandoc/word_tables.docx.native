@@ -767,44 +767,42 @@
     , ( AlignDefault , ColWidthDefault )
     , ( AlignDefault , ColWidthDefault )
     ]
-    (TableHead
-       ( "" , [] , [] )
-       [ Row
-           ( "" , [] , [] )
-           [ Cell
-               ( "" , [] , [] )
-               AlignDefault
-               (RowSpan 1)
-               (ColSpan 1)
-               [ Plain [ Str "Header" , Space , Str "0.0" ] ]
-           , Cell
-               ( "" , [] , [] )
-               AlignDefault
-               (RowSpan 1)
-               (ColSpan 1)
-               [ Plain [ Str "Header" , Space , Str "0.1" ] ]
-           , Cell
-               ( "" , [] , [] )
-               AlignDefault
-               (RowSpan 2)
-               (ColSpan 1)
-               [ Plain
-                   [ Str "Merged"
-                   , Space
-                   , Str "Cell"
-                   , Space
-                   , Str "0.2"
-                   , Space
-                   , Str "1.2"
-                   ]
-               ]
-           ]
-       ])
+    (TableHead ( "" , [] , [] ) [])
     [ TableBody
         ( "" , [] , [] )
         (RowHeadColumns 0)
         []
         [ Row
+            ( "" , [] , [] )
+            [ Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "Header" , Space , Str "0.0" ] ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "Header" , Space , Str "0.1" ] ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 2)
+                (ColSpan 1)
+                [ Plain
+                    [ Str "Merged"
+                    , Space
+                    , Str "Cell"
+                    , Space
+                    , Str "0.2"
+                    , Space
+                    , Str "1.2"
+                    ]
+                ]
+            ]
+        , Row
             ( "" , [] , [] )
             [ Cell
                 ( "" , [] , [] ) AlignDefault (RowSpan 1) (ColSpan 1) []
