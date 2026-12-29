@@ -40,7 +40,7 @@
 //! | Pandoc citation syntax in a Markdown source's text (#1275, [`DoclingDocument::pandoc_citations`]) | `Cite`: `[@a; see @b, p. 3]` one `Citation` per part (prefix, suffix, `-@` `SuppressAuthor`), a bare `@a` `AuthorInText` — for `--citeproc` |
 //! | the document's metadata (#836; a Markdown source's YAML frontmatter, #1275) | `meta`: `title`, `subject`, `description`, `date` (the document's own, else its creation date), `publisher`, `rights`, `identifier` as `MetaInlines`, `author` and `keywords` as `MetaList`s of `MetaInlines`, `lang` as `MetaString` |
 //! | a tracked change kept under `track_changes=all` (#851: a DOCX `w:ins` / `w:del` / `w:moveTo` / `w:moveFrom` run, `_revision`) | `Span .insertion` / `Span .deletion` with `author` and `date` around the run's inlines — Pandoc's docx reader's `--track-changes=all` shape; under an explicit `accept` / `reject` the document holds that view's text alone and the comments below are left out, as Pandoc leaves them |
-//! | a reviewer comment on an item (#836) | Pandoc's docx reader's `--track-changes=all` shape: a `Span .comment-start` with `comment-id`, `author` and `date` holding the comment's text before the item's inlines, and an empty `Span .comment-end` with the `comment-id` after them; a thread's replies follow as further pairs |
+//! | a reviewer comment on an item (#836) | Pandoc's docx reader's `--track-changes=all` shape: a `Span .comment-start` with `comment-id`, `author` and `date` holding the comment's text before the item's inlines, and an empty `Span .comment-end` with the `comment-id` after them; a thread's replies follow as further pairs. A comment on several items (the runs of a mixed paragraph, a range over paragraphs) is one pair, from the first to the last (#1516) |
 //!
 //! No Pandoc equivalent, so not written: provenance (pages, bounding boxes),
 //! confidence and classification meta, form field geometry; furniture
@@ -1103,6 +1103,73 @@ fn split_comment(note: &str) -> (Option<String>, Option<String>, String) {
     (author, date, body)
 }
 
+/// The key [`Serializer::with_comments`] leaves in a comment span's
+/// identifier, and which end of the comment the span is.
+fn comment_mark(v: &Value) -> Option<(&str, bool)> {
+    if v.get("t").and_then(Value::as_str) != Some("Span") {
+        return None;
+    }
+    let attr = v.get("c")?.get(0)?;
+    let start = match attr.get(1)?.get(0)?.as_str()? {
+        "comment-start" => true,
+        "comment-end" => false,
+        _ => return None,
+    };
+    attr.get(0)?
+        .as_str()
+        .filter(|key| !key.is_empty())
+        .map(|key| (key, start))
+}
+
+/// One `comment-start` / `comment-end` pair per comment (#1516). docling's
+/// JSON refers to a comment from every item it touches — each run of a
+/// paragraph in mixed formatting, each paragraph of a longer range — so
+/// every one of them comes with a pair of its own, and `pandoc -t docx`
+/// would write as many `w:comment`s under one id. The first start and the
+/// last end in the document stay, as Pandoc's docx reader writes a range.
+/// Run on the finished blocks, where the items that were not written (a
+/// layer that is off, an empty list item) can no longer hold either end.
+fn pair_comment_spans(blocks: &mut [Value]) {
+    fn count_ends(v: &Value, ends: &mut HashMap<String, usize>) {
+        if let Some((key, false)) = comment_mark(v) {
+            *ends.entry(key.to_string()).or_default() += 1;
+        }
+        match v {
+            Value::Array(items) => items.iter().for_each(|i| count_ends(i, ends)),
+            Value::Object(node) => node.values().for_each(|i| count_ends(i, ends)),
+            _ => {}
+        }
+    }
+    fn pair(v: &mut Value, started: &mut HashSet<String>, ends: &mut HashMap<String, usize>) {
+        match v {
+            Value::Array(items) => items.retain_mut(|item| {
+                let keep = match comment_mark(item) {
+                    Some((key, true)) => started.insert(key.to_string()),
+                    Some((key, false)) => ends.get_mut(key).is_none_or(|left| {
+                        *left -= 1;
+                        *left == 0
+                    }),
+                    None => {
+                        pair(item, started, ends);
+                        return true;
+                    }
+                };
+                // The key was only ours: Pandoc's spans have no identifier.
+                item["c"][0][0] = "".into();
+                keep
+            }),
+            Value::Object(node) => node.values_mut().for_each(|i| pair(i, started, ends)),
+            _ => {}
+        }
+    }
+    let mut ends = HashMap::new();
+    blocks.iter().for_each(|b| count_ends(b, &mut ends));
+    let mut started = HashSet::new();
+    for b in blocks {
+        pair(b, &mut started, &mut ends);
+    }
+}
+
 /// A length in inches as Pandoc's readers write it: `2.5in`, `1.25in` —
 /// up to four decimals, trailing zeros dropped.
 fn inches(v: f64) -> String {
@@ -1237,6 +1304,9 @@ struct Serializer<'a> {
     /// The citation clusters written so far — Pandoc's `citationNoteNum`
     /// counts them through the document, 1-based.
     cite_clusters: std::cell::Cell<u32>,
+    /// Some item wrote comment spans, which [`pair_comment_spans`] then has
+    /// to reduce to one pair per comment.
+    commented: bool,
 }
 
 impl<'a> Serializer<'a> {
@@ -1278,6 +1348,7 @@ impl<'a> Serializer<'a> {
             owned_footnotes,
             citations: false,
             cite_clusters: std::cell::Cell::new(0),
+            commented: false,
         }
     }
 
@@ -1397,6 +1468,9 @@ impl<'a> Serializer<'a> {
         let mut blocks = self.blocks_of(body);
         let notes = self.unplaced_notes();
         blocks.extend(notes);
+        if self.commented {
+            pair_comment_spans(&mut blocks);
+        }
         blocks
     }
 
@@ -1595,7 +1669,9 @@ impl<'a> Serializer<'a> {
     /// docling's note head, the comment's text inside — before the inlines
     /// and an empty `Span .comment-end` after them, Pandoc's docx reader's
     /// `--track-changes=all` shape. The groups are then visited, so a notes
-    /// layer that is on does not write them again as blocks.
+    /// layer that is on does not write them again as blocks. Each span
+    /// carries its comment's ref as identifier until
+    /// [`pair_comment_spans`] has reduced them to one pair per comment.
     fn with_comments(&mut self, item: &'a Value, inlines: Vec<Value>) -> Vec<Value> {
         let refs = Self::refs(item.get("comments"));
         if refs.is_empty() {
@@ -1647,17 +1723,22 @@ impl<'a> Serializer<'a> {
                 if let Some(d) = date {
                     attrs.push(("date".to_string(), d));
                 }
-                starts.push(ast::span(&["comment-start"], &attrs, text_inlines(&text)));
-                ends.push(ast::span(
+                let mut start = ast::span(&["comment-start"], &attrs, text_inlines(&text));
+                let mut end = ast::span(
                     &["comment-end"],
                     &[("comment-id".to_string(), comment_id)],
                     Vec::new(),
-                ));
+                );
+                start["c"][0][0] = r.into();
+                end["c"][0][0] = r.into();
+                starts.push(start);
+                ends.push(end);
             }
         }
         if starts.is_empty() {
             return inlines;
         }
+        self.commented = true;
         let mut out = starts;
         out.extend(inlines);
         out.extend(ends);
@@ -1801,7 +1882,9 @@ impl<'a> Serializer<'a> {
                     push_edge(&mut runs, lead);
                 }
                 runs.append(&mut run);
-                runs.append(&mut self.formatted(node));
+                // A comment sits on the runs of a mixed paragraph (#1516).
+                let formatted = self.formatted(node);
+                runs.append(&mut self.with_comments(node, formatted));
                 if edges {
                     push_edge(&mut runs, trail);
                 }
@@ -1841,7 +1924,8 @@ impl<'a> Serializer<'a> {
             "formula" => {
                 let tex = Self::text(item).trim();
                 if !tex.is_empty() {
-                    out.push(ast::para(vec![ast::math(true, tex)]));
+                    let math = self.with_comments(item, vec![ast::math(true, tex)]);
+                    out.push(ast::para(math));
                 }
             }
             _ => {
@@ -1996,7 +2080,7 @@ impl<'a> Serializer<'a> {
     /// linked `<caption>` used to come out as bare words, a multi-run one
     /// as an empty caption plus a stray `Para`).
     fn caption(&mut self, item: &'a Value) -> Value {
-        let mut inlines = self.caption_text(item);
+        let mut inlines = self.caption_text(item, true);
         for cref in Self::refs(item.get("footnotes")) {
             if let Some(note) = self.resolve(cref) {
                 if cref.starts_with("#/texts/") && !self.excluded(note) {
@@ -2015,8 +2099,10 @@ impl<'a> Serializer<'a> {
     }
 
     /// The owner's caption texts alone (no notes) — a picture's alt text,
-    /// as Pandoc's readers give a captioned image.
-    fn caption_text(&mut self, item: &'a Value) -> Vec<Value> {
+    /// as Pandoc's readers give a captioned image. Only the caption itself
+    /// is written `with_comments`: in the alt text too, a comment would open
+    /// in the one and close in the other.
+    fn caption_text(&mut self, item: &'a Value, with_comments: bool) -> Vec<Value> {
         let caps: Vec<&'a Value> = Self::refs(item.get("captions"))
             .into_iter()
             .filter(|cref| cref.starts_with("#/texts/"))
@@ -2025,7 +2111,10 @@ impl<'a> Serializer<'a> {
             .collect();
         let mut parts = Vec::new();
         for cap in caps {
-            let (inlines, _, _) = self.own_inlines(cap);
+            let (mut inlines, _, _) = self.own_inlines(cap);
+            if with_comments {
+                inlines = self.with_comments(cap, inlines);
+            }
             parts.push(inlines);
         }
         join_inlines(parts)
@@ -2182,7 +2271,7 @@ impl<'a> Serializer<'a> {
             .filter(|t| !t.is_empty());
         let alt = match description {
             Some(alt) => alt,
-            None => self.caption_text(item),
+            None => self.caption_text(item, false),
         };
         // The displayed size (`_display`, inches) as `width` / `height`
         // attributes, Pandoc's readers' shape for a sized image (#834).
@@ -2914,6 +3003,103 @@ mod tests {
         );
         assert_eq!(split_comment("bare"), (None, None, "bare".into()));
         assert_eq!(meta_of(&json!({})), json!({}));
+    }
+
+    /// #1516: a comment is one span pair wherever its items are — the runs
+    /// of a paragraph in mixed formatting, several paragraphs, a picture's
+    /// caption (not its alt text again) — and two comments on overlapping
+    /// items, or two groups of one name, keep a pair each.
+    #[test]
+    fn a_comment_over_several_items_is_one_span_pair() {
+        let on = |groups: &[usize]| {
+            let refs: Vec<Value> = groups
+                .iter()
+                .map(|g| json!({"$ref": format!("#/groups/{g}")}))
+                .collect();
+            json!({ "comments": refs })
+        };
+        let mut bold = on(&[1]);
+        bold["formatting"] = json!({"bold": true});
+        let section = |i: usize, name: &str, t: usize| {
+            json!({"self_ref": format!("#/groups/{i}"), "children": [{"$ref": format!("#/texts/{t}")}],
+                "label": "comment_section", "name": name, "content_layer": "notes"})
+        };
+        let note = |i: usize, t: &str| text(i, "text", t, json!({"content_layer": "notes"}));
+        let mut j = doc(
+            &[
+                "#/groups/0",
+                "#/texts/3",
+                "#/pictures/0",
+                "#/groups/1",
+                "#/groups/2",
+                "#/groups/3",
+            ],
+            json!([
+                text(0, "text", "Alpha ", on(&[1])),
+                text(1, "text", "beta", bold),
+                text(2, "text", " gamma.", on(&[1])),
+                text(3, "text", "Second.", on(&[1, 2])),
+                text(4, "caption", "Cap", on(&[3])),
+                note(5, "One"),
+                note(6, "Two"),
+                note(7, "Three"),
+            ]),
+            json!([
+                {"self_ref": "#/groups/0", "label": "inline", "name": "group",
+                    "children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}, {"$ref": "#/texts/2"}]},
+                section(1, "comment-0", 5),
+                section(2, "comment-7", 6),
+                section(3, "comment-7", 7),
+            ]),
+            json!([]),
+        );
+        j["pictures"] = json!([{"self_ref": "#/pictures/0", "label": "picture", "children": [],
+            "captions": [{"$ref": "#/texts/4"}]}]);
+        let start = |id: &str, t: &str| {
+            ast::span(
+                &["comment-start"],
+                &[("comment-id".into(), id.into())],
+                vec![ast::str_(t)],
+            )
+        };
+        let end = |id: &str| {
+            ast::span(
+                &["comment-end"],
+                &[("comment-id".into(), id.into())],
+                Vec::new(),
+            )
+        };
+        let b = blocks(&j);
+        assert_eq!(
+            b[0],
+            ast::para(vec![
+                start("0", "One"),
+                ast::str_("Alpha"),
+                ast::space(),
+                ast::wrap("Strong", vec![ast::str_("beta")]),
+                ast::space(),
+                ast::str_("gamma."),
+            ])
+        );
+        assert_eq!(
+            b[1],
+            ast::para(vec![
+                start("7", "Two"),
+                ast::str_("Second."),
+                end("0"),
+                end("7"),
+            ])
+        );
+        assert_eq!(
+            b[2]["c"][1],
+            ast::caption(vec![ast::plain(vec![
+                start("7", "Three"),
+                ast::str_("Cap"),
+                end("7"),
+            ])])
+        );
+        assert_eq!(b[2].to_string().matches("comment-start").count(), 1);
+        assert_eq!(b.len(), 3);
     }
 
     /// #1503: a `\n` at the edge of a run — before or after a formatted

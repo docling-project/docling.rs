@@ -1,0 +1,161 @@
+[ Para
+    [ Span
+        ( ""
+        , [ "comment-start" ]
+        , [ ( "comment-id" , "0" )
+          , ( "author" , "Reviewer (R)" )
+          , ( "date" , "2020-01-01T00:00:00.000+00:00" )
+          ]
+        )
+        [ Str "Remark" , Space , Str "0." ]
+    , Str "Alpha"
+    , Space
+    , Strong [ Str "beta" ]
+    , Space
+    , Str "gamma."
+    , Span
+        ( "" , [ "comment-end" ] , [ ( "comment-id" , "0" ) ] ) []
+    ]
+, Para
+    [ Span
+        ( ""
+        , [ "comment-start" ]
+        , [ ( "comment-id" , "1" )
+          , ( "author" , "Reviewer (R)" )
+          , ( "date" , "2020-01-01T00:00:00.000+00:00" )
+          ]
+        )
+        [ Str "Remark" , Space , Str "1." ]
+    , Str "See"
+    , Space
+    , Link
+        ( "" , [] , [] )
+        [ Str "the" , Space , Str "site" ]
+        ( "https://example.com/" , "" )
+    , Space
+    , Str "for"
+    , Space
+    , Str "more."
+    , Span
+        ( "" , [ "comment-end" ] , [ ( "comment-id" , "1" ) ] ) []
+    ]
+, Para
+    [ Span
+        ( ""
+        , [ "comment-start" ]
+        , [ ( "comment-id" , "2" )
+          , ( "author" , "Reviewer (R)" )
+          , ( "date" , "2020-01-01T00:00:00.000+00:00" )
+          ]
+        )
+        [ Str "Remark" , Space , Str "2." ]
+    , Str "Energy"
+    , Space
+    , Math InlineMath "E=m"
+    , Space
+    , Str "here."
+    , Span
+        ( "" , [ "comment-end" ] , [ ( "comment-id" , "2" ) ] ) []
+    ]
+, Para
+    [ Span
+        ( ""
+        , [ "comment-start" ]
+        , [ ( "comment-id" , "3" )
+          , ( "author" , "Reviewer (R)" )
+          , ( "date" , "2020-01-01T00:00:00.000+00:00" )
+          ]
+        )
+        [ Str "Remark" , Space , Str "3." ]
+    , Str "The"
+    , Space
+    , Str "range"
+    , Space
+    , Str "starts"
+    , Space
+    , Str "here."
+    ]
+, Para
+    [ Str "It"
+    , Space
+    , Strong [ Str "ends" ]
+    , Space
+    , Str "here"
+    , Space
+    , Str "and"
+    , Space
+    , Str "not"
+    , Space
+    , Str "before."
+    , Span
+        ( "" , [ "comment-end" ] , [ ( "comment-id" , "3" ) ] ) []
+    ]
+, Table
+    ( "" , [] , [] )
+    (Caption Nothing [])
+    [ ( AlignDefault , ColWidthDefault )
+    , ( AlignDefault , ColWidthDefault )
+    ]
+    (TableHead
+       ( "" , [] , [] )
+       [ Row
+           ( "" , [] , [] )
+           [ Cell
+               ( "" , [] , [] )
+               AlignDefault
+               (RowSpan 1)
+               (ColSpan 1)
+               [ Plain [ Str "Head" ] ]
+           , Cell
+               ( "" , [] , [] )
+               AlignDefault
+               (RowSpan 1)
+               (ColSpan 1)
+               [ Plain [ Str "Value" ] ]
+           ]
+       ])
+    [ TableBody
+        ( "" , [] , [] )
+        (RowHeadColumns 0)
+        []
+        [ Row
+            ( "" , [] , [] )
+            [ Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "Rate" ] ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Para
+                    [ Span
+                        ( ""
+                        , [ "comment-start" ]
+                        , [ ( "comment-id" , "4" )
+                          , ( "author" , "Reviewer (R)" )
+                          , ( "date" , "2020-01-01T00:00:00.000+00:00" )
+                          ]
+                        )
+                        [ Str "Remark" , Space , Str "4." ]
+                    , Strong [ Str "30" ]
+                    , Space
+                    , Str "s"
+                    , Span
+                        ( ""
+                        , [ "comment-end" ]
+                        , [ ( "comment-id" , "4" ) ]
+                        )
+                        []
+                    ]
+                ]
+            ]
+        ]
+    ]
+    (TableFoot ( "" , [] , [] ) [])
+, Para
+    [ Str "No" , Space , Str "comment" , Space , Str "here." ]
+]
