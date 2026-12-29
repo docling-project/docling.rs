@@ -19,10 +19,9 @@
     ]
 , Para [ Str "P_img.emf" ]
 , Para
-    [ Image
+    [ Span
         ( "" , [ "docling-placeholder" ] , [] )
         [ Str "a" , Space , Str "metafile" ]
-        ( "" , "" )
     ]
 , Para [ Str "after" ]
 ]

@@ -52,10 +52,10 @@
 //! docx` embeds every picture (#537); [`ImageMode::Referenced`] links files
 //! under the artifacts directory (relative paths, resolved from where
 //! `pandoc` runs). A picture without a target — [`ImageMode::Placeholder`],
-//! or one whose payload docling cannot decode (EMF/WMF) — is still an
-//! `Image`, classed `docling-placeholder` with an empty target: it survives
-//! into every writer (which reports the missing resource and prints the alt
-//! text) instead of vanishing as raw HTML.
+//! or one whose payload docling cannot decode (EMF/WMF) — is a `Span`
+//! classed `docling-placeholder` around the alt text: it survives into every
+//! writer instead of vanishing as raw HTML, and none of them has an empty
+//! address to load (#1529).
 //!
 //! Version: the output is stamped [`PANDOC_API_VERSION`] — the latest
 //! `pandoc-types` (Pandoc 3.x). Pandoc accepts a document whose
@@ -2352,11 +2352,12 @@ impl<'a> Serializer<'a> {
                 .map(str::to_string),
             _ => None,
         };
-        // #537: every picture is an `Image`, so it survives into whatever
-        // Pandoc writes and can be counted — one without a target
-        // (placeholder mode, or a payload docling could not decode: EMF/WMF)
-        // carries the `docling-placeholder` class and an empty target, which
-        // a writer reports as a missing resource and renders as the alt text.
+        // #537: every picture survives into the AST and can be counted: an
+        // `Image`, or, without a target (placeholder mode, a payload docling
+        // could not decode: EMF/WMF, a chart), a `docling-placeholder` span
+        // of the alt text. It was an `Image` with an empty target, but a
+        // writer that loads images fails on one: Typst did not compile the
+        // document, HTML showed a broken image (#1529).
         // The alt text is the author's (`meta.description`, #834) — what
         // Pandoc's docx reader takes from `wp:docPr descr` — and only
         // without one the caption, as before.
@@ -2387,7 +2388,7 @@ impl<'a> Serializer<'a> {
             .unwrap_or_default();
         let image = match &src {
             Some(src) => ast::image_sized(&[], &attrs, alt, src),
-            None => ast::image_sized(&["docling-placeholder"], &attrs, alt, ""),
+            None => ast::span(&["docling-placeholder"], &attrs, alt),
         };
         // A native chart's data grid (`meta.tabular_chart.chart_data`).
         let chart = item
@@ -2649,10 +2650,10 @@ mod tests {
         );
     }
 
-    /// #537: every picture is an `Image` — embedded by default, in a `Para`
+    /// #537: every picture is kept — an `Image`, embedded by default, in a `Para`
     /// without a caption, in a `Figure` (caption = alt text) with one; with
-    /// no target (placeholder mode, an undecodable payload) it is classed
-    /// `docling-placeholder` instead of vanishing as raw HTML.
+    /// no target (placeholder mode, an undecodable payload) it is a
+    /// `docling-placeholder` span, never an `Image` of nothing (#1529).
     #[test]
     fn pictures_are_always_images() {
         let mut j = doc(
@@ -2692,7 +2693,7 @@ mod tests {
         );
         assert_eq!(
             b[2],
-            ast::para(vec![ast::image(&["docling-placeholder"], vec![], "")])
+            ast::para(vec![ast::span(&["docling-placeholder"], &[], vec![])])
         );
         assert_eq!(b.len(), 3);
         // Placeholder mode keeps the node, without the pixels.
@@ -2703,6 +2704,7 @@ mod tests {
         let (s, _) = from_docling_json(&j, &opts).unwrap();
         assert!(!s.contains("base64") && !s.contains("RawBlock"), "{s}");
         assert_eq!(s.matches("docling-placeholder").count(), 3, "{s}");
+        assert!(!s.contains("\"Image\""), "{s}");
     }
 
     /// #1528: a header cell merged down takes the rows it covers into the

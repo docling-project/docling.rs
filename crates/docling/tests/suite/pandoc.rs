@@ -64,6 +64,8 @@ const CASES: &[&str] = &[
     "md/pandoc_inline_image.md",
     // #1528: a header cell merged over the rows below it.
     "xlsx/pandoc_header_rowspan.xlsx",
+    // #1529: a chart, a picture without a target.
+    "pptx/pandoc_chart.pptx",
     // #1516: comments on a paragraph in mixed formatting (bold, a link, an
     // equation, a table cell) and over two paragraphs.
     "docx/pandoc_comment_ranges.docx",
@@ -201,7 +203,8 @@ fn convert(fmt: &str, file: &str) -> docling::DoclingDocument {
 }
 
 /// The issues' acceptance checks, end to end: #537's PNG / GIF / EMF are
-/// three `Image`s (the EMF, which has no decodable payload, a placeholder),
+/// all there (the EMF, which has no decodable payload, a placeholder `Span`
+/// since #1529),
 /// and a DOCX that `pandoc` rebuilds from the AST holds the two raster
 /// pictures; #538's five notes are `Note`s and land in the rebuilt DOCX's
 /// `word/footnotes.xml` / `endnotes.xml`. The rebuild needs a `pandoc`
@@ -211,7 +214,8 @@ fn a_docx_rebuilt_from_the_ast_keeps_pictures_and_notes() {
     let images = convert("docx", "pandoc_images.docx").export_to_pandoc_json();
     let notes = convert("docx", "pandoc_footnotes.docx").export_to_pandoc_json();
     let ast: serde_json::Value = serde_json::from_str(&images).unwrap();
-    assert_eq!(count(&ast, "Image"), 3, "{images}");
+    assert_eq!(count(&ast, "Image"), 2, "{images}");
+    assert_eq!(images.matches("docling-placeholder").count(), 1, "{images}");
     assert_eq!(count(&ast, "RawBlock"), 0, "{images}");
     assert_eq!(
         images.matches("data:image/").count(),

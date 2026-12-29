@@ -610,7 +610,7 @@
                            ]
                        ])
                     [ Plain
-                        [ Image
+                        [ Span
                             ( "" , [ "docling-placeholder" ] , [] )
                             [ Link
                                 ( "" , [] , [] )
@@ -624,7 +624,6 @@
                                 , ""
                                 )
                             ]
-                            ( "" , "" )
                         ]
                     ]
                 ]
