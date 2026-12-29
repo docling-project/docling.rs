@@ -176,6 +176,9 @@ pub(super) struct Styles {
     /// (`presentation:visibility="hidden"` on their
     /// `style:drawing-page-properties`; #753, docling#4767).
     hidden_pages: HashSet<String>,
+    /// The `table` styles that hide a sheet (`table:display="false"` on
+    /// their `style:table-properties`, #1599).
+    pub(super) hidden_tables: HashSet<String>,
     /// The body's reviewer comments (#829) by their `<office:annotation>`
     /// node, each the index of its [`Node::CommentSection`] in the flat
     /// stream — what a [`Node::Commented`] wrapper on the annotated node
@@ -416,6 +419,7 @@ pub(crate) fn convert_odf(
                     height: height as f32,
                 });
             }
+            doc.notices.extend(built.notices);
             doc.tree = Some(built.tree);
             super::lower::lower_tree(&mut doc, docling_core::tree::TreeFlavor::Office);
         }
@@ -462,6 +466,7 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
     let mut map = HashMap::new();
     let mut lists = HashMap::new();
     let mut hidden_pages = HashSet::new();
+    let mut hidden_tables = HashSet::new();
     for dom in [Some(content), styles].into_iter().flatten() {
         for s in dom.descendants() {
             match s.tag_name().name() {
@@ -475,6 +480,14 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
                             });
                         if hides_page {
                             hidden_pages.insert(name.to_string());
+                        }
+                        let hides_table = attr(s, "family") == Some("table")
+                            && s.children().any(|c| {
+                                c.has_tag_name("table-properties")
+                                    && attr(c, "display") == Some("false")
+                            });
+                        if hides_table {
+                            hidden_tables.insert(name.to_string());
                         }
                     }
                 }
@@ -519,6 +532,7 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
         parts: None,
         policy: ImagePolicy::default(),
         hidden_pages,
+        hidden_tables,
         comment_slots: HashMap::new(),
         drawings: None,
     }
@@ -2535,7 +2549,10 @@ fn parse_table_as(table: XmlNode, styles: &Styles, styled_rich: bool) -> Option<
     // The grid is dense: one wide row widens every row. It stays within
     // docling-core's table cell cap (`DOCLING_RS_MAX_TABLE_CELLS`), the
     // columns past it cut.
-    let num_cols = dense_table_width(num_cols, tr_rows.len());
+    let (num_cols, cut) = dense_table_width(num_cols, tr_rows.len());
+    if let Some(cut) = cut {
+        eprintln!("docling: {cut}");
+    }
 
     // The text grid plus the OTSL span overlay. ODF marks a span on its anchor
     // (`number-columns-spanned`/`number-rows-spanned`) and emits an explicit
@@ -2985,18 +3002,19 @@ impl Repeats {
 }
 
 /// A dense table grid's width within docling-core's cell cap
-/// (`DOCLING_RS_MAX_TABLE_CELLS`), warning when columns are cut.
-pub(super) fn dense_table_width(width: usize, height: usize) -> usize {
+/// (`DOCLING_RS_MAX_TABLE_CELLS`), and when columns are cut, what was cut —
+/// the caller reports it (a sheet's notice, #1603).
+pub(super) fn dense_table_width(width: usize, height: usize) -> (usize, Option<String>) {
     let cap = (docling_core::limits::max_table_cells() / height.max(1)).max(1);
     if width > cap {
-        eprintln!(
-            "docling: a {height} × {width} table exceeds DOCLING_RS_MAX_TABLE_CELLS ({}); \
+        let cut = format!(
+            "a {height} × {width} table exceeds DOCLING_RS_MAX_TABLE_CELLS ({}); \
              columns past {cap} dropped",
             docling_core::limits::max_table_cells()
         );
-        return cap;
+        return (cap, Some(cut));
     }
-    width
+    (width, None)
 }
 
 /// Whether a spreadsheet cell holds anything the readers keep: a covered

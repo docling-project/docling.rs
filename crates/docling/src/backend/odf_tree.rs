@@ -46,6 +46,8 @@ use super::odf::{
 pub(super) struct Built {
     pub(super) tree: ItemTree,
     pub(super) pages: Vec<(usize, f64, f64)>,
+    /// What the walk left out to stay within a limit (#1603).
+    pub(super) notices: Vec<docling_core::Notice>,
 }
 
 /// docling's `_OdfListState`: what a following sibling list may continue.
@@ -96,6 +98,13 @@ struct Walker<'s> {
     /// current sheet's kept repetitions (#1172).
     repeat_budget: usize,
     sheet_repeats: Option<Repeats>,
+    /// The current sheet's rows with the grid row each starts at, read once
+    /// per sheet (#1584): each of its regions reads only its own rows.
+    sheet_rows: Option<Vec<(usize, roxmltree::NodeId)>>,
+    /// The current sheet's page number and name, for its notices (#1603).
+    sheet: Option<(usize, String)>,
+    /// What a sheet lost to a limit (#1603): the result says so.
+    notices: Vec<docling_core::Notice>,
     /// The last number given at each level of every list, and which of them a
     /// list style and an `xml:id` name last (#1553, [`Walker::list_numbers`]).
     numbers: Vec<Vec<i64>>,
@@ -183,6 +192,7 @@ pub(super) fn build_text(
     Built {
         tree: w.tree,
         pages: Vec::new(),
+        notices: w.notices,
     }
 }
 
@@ -227,6 +237,7 @@ pub(super) fn build_presentation(pres: XmlNode, styles: &Styles) -> Built {
     Built {
         tree: w.tree,
         pages: Vec::new(),
+        notices: w.notices,
     }
 }
 
@@ -253,7 +264,14 @@ pub(super) fn build_spreadsheet(
         .enumerate()
     {
         let page_no = ix + 1;
-        let layer = (attr(table, "display") == Some("false")).then_some(ContentLayer::Invisible);
+        // #1599: OpenDocument hides a sheet in its table style's
+        // `style:table-properties` (`table:display="false"`) — where
+        // LibreOffice writes it, also for the hidden copy of another
+        // workbook's values it keeps for an external reference; docling
+        // reads the attribute on `table:table`, which is kept.
+        let hidden = attr(table, "display") == Some("false")
+            || attr(table, "style-name").is_some_and(|s| w.styles.hidden_tables.contains(s));
+        let layer = hidden.then_some(ContentLayer::Invisible);
         let group = w.tree.add(
             None,
             layer,
@@ -267,6 +285,8 @@ pub(super) fn build_spreadsheet(
         // #1382: the sheet's drawings, after its tables.
         w.add_drawings(|| OdfDrawings::find(table, true), Some(group), layer);
         w.sheet_repeats = None;
+        w.sheet_rows = None;
+        w.sheet = None;
         // `_find_page_size` (docling#5300, #1173): the largest right and
         // bottom edge of the page's items, every content layer, in cell
         // units — 0×0 for a sheet without any. It used to be the extent
@@ -289,6 +309,7 @@ pub(super) fn build_spreadsheet(
     Built {
         tree: w.tree,
         pages,
+        notices: w.notices,
     }
 }
 
@@ -423,22 +444,31 @@ struct Grid<'a, 'i> {
 /// recorded, empty ones included, as docling records a `TableCell` for each.
 /// A repetition expands to the copies `repeats` keeps — the workbook's
 /// repeat budget (#1172), as the flat spreadsheet walk reads it.
+///
+/// `rows` is the table's [`row_index`]: a region below other rows starts at
+/// its own first row (#1584) — every region of a sheet re-read the sheet
+/// from its top, so a sheet of N small tables cost N² rows.
 fn grid_of<'a, 'i>(
     table: XmlNode<'a, 'i>,
     within: Option<(usize, usize, usize, usize)>,
     repeats: &Repeats,
+    rows: &[(usize, roxmltree::NodeId)],
 ) -> Grid<'a, 'i> {
     let mut anchors = HashMap::new();
     let mut covered = HashSet::new();
-    let rows = table.descendants().filter(|n| {
-        n.has_tag_name("table-row")
-            && n.ancestors().find(|a| a.has_tag_name("table")) == Some(table)
-    });
     let inside = |r: usize, c: usize| {
         within.is_none_or(|(r0, r1, c0, c1)| (r0..=r1).contains(&r) && (c0..=c1).contains(&c))
     };
-    let mut r = 0usize;
-    for row in rows {
+    // The last row starting at or before the region's first: it may repeat
+    // into the region.
+    let from = within.map_or(0, |(r0, ..)| {
+        rows.partition_point(|&(s, _)| s <= r0).saturating_sub(1)
+    });
+    let doc = table.document();
+    for &(r, id) in &rows[from..] {
+        let Some(row) = doc.get_node(id) else {
+            continue;
+        };
         let rrep = repeats.get(row, "number-rows-repeated");
         if let Some((_, r1, _, _)) = within {
             if r > r1 {
@@ -474,9 +504,26 @@ fn grid_of<'a, 'i>(
                 }
             }
         }
-        r += rrep;
     }
     Grid { anchors, covered }
+}
+
+/// A table's own rows in document order (not a nested table's), each with
+/// the grid row it starts at under `repeats` — what [`grid_of`] reads.
+fn row_index(table: XmlNode, repeats: &Repeats) -> Vec<(usize, roxmltree::NodeId)> {
+    let mut r = 0usize;
+    table
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("table-row")
+                && n.ancestors().find(|a| a.has_tag_name("table")) == Some(table)
+        })
+        .map(|row| {
+            let start = r;
+            r += repeats.get(row, "number-rows-repeated");
+            (start, row.id())
+        })
+        .collect()
 }
 
 fn span(cell: XmlNode, name: &str) -> usize {
@@ -657,6 +704,9 @@ impl<'s> Walker<'s> {
             threads: Vec::new(),
             repeat_budget: max_repeated_cells(),
             sheet_repeats: None,
+            sheet_rows: None,
+            sheet: None,
+            notices: Vec::new(),
             numbers: Vec::new(),
             numbers_by_style: HashMap::new(),
             numbers_by_id: HashMap::new(),
@@ -1611,20 +1661,22 @@ impl<'s> Walker<'s> {
         // A sheet region reads through its sheet's repetitions; any other
         // table (a text document's, a slide's) through its own (#1172).
         let own;
+        let own_rows;
         let mut declared = None;
-        let repeats = match &self.sheet_repeats {
-            Some(r) => r,
-            None => {
+        let (repeats, rows) = match (&self.sheet_repeats, &self.sheet_rows) {
+            (Some(r), Some(rows)) => (r, rows.as_slice()),
+            _ => {
                 declared = declared_bounds(table).filter(|_| self.whole_tables);
                 own = match declared {
                     Some(_) => Repeats::default(),
                     None => fit_repeats(table, &mut max_repeated_cells()).0,
                 };
-                &own
+                own_rows = row_index(table, &own);
+                (&own, own_rows.as_slice())
             }
         };
         let bounds = bounds.unwrap_or_else(|| {
-            let data = data_bounds(&grid_of(table, None, repeats));
+            let data = data_bounds(&grid_of(table, None, repeats, rows));
             match declared {
                 Some((rows, cols)) => (0, data.1.max(rows - 1), 0, data.3.max(cols - 1)),
                 None => data,
@@ -1633,8 +1685,20 @@ impl<'s> Walker<'s> {
         let (min_r, max_r, min_c, mut max_c) = bounds;
         // The table's grid is dense; it stays within docling-core's cell cap.
         let height = max_r - min_r + 1;
-        max_c = min_c + dense_table_width(max_c - min_c + 1, height) - 1;
-        let grid = grid_of(table, Some((min_r, max_r, min_c, max_c)), repeats);
+        let (fit, cut) = dense_table_width(max_c - min_c + 1, height);
+        max_c = min_c + fit - 1;
+        let grid = grid_of(table, Some((min_r, max_r, min_c, max_c)), repeats, rows);
+        if let Some(cut) = cut {
+            // A sheet's result says so (#1603): it was only a line on
+            // standard error, and the conversion a success.
+            match &self.sheet {
+                Some((page_no, name)) => self.notices.push(docling_core::Notice::page_incomplete(
+                    *page_no,
+                    format!("sheet {name:?}: {cut}; the rest was converted"),
+                )),
+                None => eprintln!("docling: {cut}"),
+            }
+        }
         let width = max_c - min_c + 1;
         if width == 0 || height == 0 {
             return None;
@@ -2000,11 +2064,25 @@ impl<'s> Walker<'s> {
         page_no: usize,
         layer: Option<ContentLayer>,
     ) {
-        // The workbook's repeat budget, spent in sheet order (#1172); the
-        // flat walk warns about what it cut.
-        let (repeats, _) = fit_repeats(table, &mut self.repeat_budget);
-        let grid = grid_of(table, None, &repeats);
+        // The workbook's repeat budget, spent in sheet order (#1172); what it
+        // cut is a notice of the sheet (#1603), as docling logs it.
+        let (repeats, removed) = fit_repeats(table, &mut self.repeat_budget);
+        if removed > 0 {
+            let name = attr(table, "name").unwrap_or("");
+            self.notices.push(docling_core::Notice::page_incomplete(
+                page_no,
+                format!(
+                    "sheet {name:?} repeats more cells than DOCLING_RS_ODS_MAX_REPEATED_CELLS \
+                     ({}) allows; {removed} repeated cells were not converted, the rest was",
+                    max_repeated_cells()
+                ),
+            ));
+        }
+        let rows = row_index(table, &repeats);
+        let grid = grid_of(table, None, &repeats, &rows);
         self.sheet_repeats = Some(repeats);
+        self.sheet_rows = Some(rows);
+        self.sheet = Some((page_no, attr(table, "name").unwrap_or("").to_string()));
         let (min_r, max_r, min_c, max_c) = data_bounds(&grid);
         let has_any = !grid.anchors.is_empty() || !grid.covered.is_empty();
         if has_any {
@@ -2952,6 +3030,171 @@ mod tests {
                 .map(|k| bbox[k].as_f64().unwrap())
                 .collect();
             assert_eq!(edges, [1.0, 1.0, 3.0, 3.0], "hidden={hidden}");
+        }
+    }
+
+    fn ods_cell(t: &str) -> String {
+        format!(
+            r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#
+        )
+    }
+
+    /// #1599: a sheet hidden by its table style (`table:display` in
+    /// `style:table-properties`, where LibreOffice writes it) and the hidden
+    /// copy of another workbook's values are on the invisible layer.
+    #[test]
+    fn ods_sheet_hidden_by_its_style_is_invisible() {
+        let xml = format!(
+            r#"<office:document {NS}><office:automatic-styles>
+                <style:style style:name="ta1" style:family="table"><style:table-properties table:display="true"/></style:style>
+                <style:style style:name="ta2" style:family="table"><style:table-properties table:display="false"/></style:style>
+                <style:style style:name="ta_extref" style:family="table"><style:table-properties table:display="false"/></style:style>
+              </office:automatic-styles><office:body><office:spreadsheet>
+                <table:table table:name="Fruit" table:style-name="ta1">
+                  <table:table-row>{}{}</table:table-row>
+                  <table:table-row>{}{}</table:table-row>
+                </table:table>
+                <table:table table:name="Codes" table:style-name="ta2">
+                  <table:table-row>{}{}</table:table-row>
+                </table:table>
+                <table:table table:name="'file:///other.ods'#$Sheet1" table:style-name="ta_extref">
+                  <table:table-source xlink:href="file:///other.ods" table:table-name="Sheet1" xmlns:xlink="l"/>
+                  <table:table-row>{}</table:table-row>
+                </table:table>
+              </office:spreadsheet></office:body></office:document>"#,
+            ods_cell("Fruit"),
+            ods_cell("Price"),
+            ods_cell("Apple"),
+            ods_cell("12"),
+            ods_cell("K7"),
+            ods_cell("Kiwi"),
+            ods_cell("Stored copy"),
+        );
+        let doc = convert(&xml, InputFormat::Ods);
+        let md = doc.export_to_markdown();
+        assert!(md.contains("Apple"), "{md}");
+        for gone in ["K7", "Kiwi", "Stored copy"] {
+            assert!(!md.contains(gone), "{gone} in {md}");
+        }
+        let v: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let layers: Vec<&str> = v["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["content_layer"].as_str().unwrap())
+            .collect();
+        assert_eq!(layers, ["body", "invisible", "invisible"]);
+    }
+
+    /// #1603: what a sheet loses to the repeat budget or to the table cell
+    /// cap is a notice of the result, not only a line on standard error.
+    #[test]
+    fn ods_cut_repeats_and_columns_are_notices() {
+        let xml = format!(
+            r#"<office:document {NS}><office:body><office:spreadsheet>
+                <table:table table:name="Prices">
+                  <table:table-row table:number-rows-repeated="60000">{}{}</table:table-row>
+                  <table:table-row table:number-rows-repeated="5">{}{}</table:table-row>
+                </table:table>
+              </office:spreadsheet></office:body></office:document>"#,
+            ods_cell("open"),
+            ods_cell("north"),
+            ods_cell("closed"),
+            ods_cell("south"),
+        );
+        let doc = convert(&xml, InputFormat::Ods);
+        assert_eq!(doc.notices.len(), 1, "{:?}", doc.notices);
+        let n = &doc.notices[0];
+        assert!(
+            matches!(
+                n.kind,
+                docling_core::NoticeKind::PageIncomplete { page_no: 1 }
+            ),
+            "{n:?}"
+        );
+        assert!(n.message.contains("\"Prices\""), "{}", n.message);
+        assert!(
+            n.message.contains("DOCLING_RS_ODS_MAX_REPEATED_CELLS"),
+            "{}",
+            n.message
+        );
+        // 59 999 copies requested, 50 000 kept (2 cells each), and 4 of the
+        // second row's copies over the spent budget.
+        assert!(n.message.contains(" 20006 repeated cells"), "{}", n.message);
+
+        // A 60 000 × 18 region: a cell spanning every row, the rows below
+        // covered — columns past 16 are cut, and the sheet says so.
+        let mut head = String::from(
+            r#"<table:table-cell table:number-rows-spanned="60000" office:value-type="string"><text:p>Item</text:p></table:table-cell>"#,
+        );
+        for c in 2..=18 {
+            head.push_str(&ods_cell(&format!("Column {c}")));
+        }
+        let xml = format!(
+            r#"<office:document {NS}><office:body><office:spreadsheet>
+                <table:table table:name="Wide">
+                  <table:table-row>{head}</table:table-row>
+                  <table:table-row table:number-rows-repeated="59999"><table:covered-table-cell/></table:table-row>
+                </table:table>
+              </office:spreadsheet></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Ods);
+        assert_eq!(doc.notices.len(), 1, "{:?}", doc.notices);
+        let n = &doc.notices[0];
+        assert!(
+            matches!(
+                n.kind,
+                docling_core::NoticeKind::PageIncomplete { page_no: 1 }
+            ),
+            "{n:?}"
+        );
+        assert!(n.message.contains("\"Wide\""), "{}", n.message);
+        assert!(
+            n.message.contains("columns past 16 dropped"),
+            "{}",
+            n.message
+        );
+    }
+
+    /// #1584: each region of a sheet reads its own rows — a region starting
+    /// inside a repeated row, and many regions separated by empty rows, keep
+    /// their cells.
+    #[test]
+    fn ods_regions_read_their_own_rows() {
+        let mut rows = String::new();
+        rows.push_str(&format!(
+            r#"<table:table-row table:number-rows-repeated="3">{}</table:table-row><table:table-row><table:table-cell/></table:table-row>"#,
+            ods_cell("rep")
+        ));
+        for i in 0..300 {
+            rows.push_str(&format!(
+                r#"<table:table-row>{}{}</table:table-row><table:table-row table:number-rows-repeated="2"><table:table-cell table:number-columns-repeated="2"/></table:table-row>"#,
+                ods_cell(&format!("k{i}")),
+                ods_cell(&format!("v{i}")),
+            ));
+        }
+        let xml = format!(
+            r#"<office:document {NS}><office:body><office:spreadsheet>
+                <table:table table:name="S">{rows}</table:table>
+              </office:spreadsheet></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Ods);
+        let v: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let tables = v["tables"].as_array().unwrap();
+        assert_eq!(tables.len(), 301);
+        let cells = |t: &serde_json::Value| -> Vec<String> {
+            t["data"]["table_cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(cells(&tables[0]), ["rep", "rep", "rep"]);
+        for (i, t) in tables[1..].iter().enumerate() {
+            assert_eq!(cells(t), [format!("k{i}"), format!("v{i}")]);
+            let top = t["prov"][0]["bbox"]["t"].as_f64().unwrap();
+            assert_eq!(top, (4 + 3 * i) as f64);
         }
     }
 
