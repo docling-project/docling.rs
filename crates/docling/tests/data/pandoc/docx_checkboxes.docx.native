@@ -15,7 +15,7 @@
                AlignDefault
                (RowSpan 1)
                (ColSpan 1)
-               [ Para
+               [ Plain
                    [ Strong
                        [ Str "List"
                        , Space

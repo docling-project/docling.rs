@@ -227,14 +227,14 @@
                AlignDefault
                (RowSpan 1)
                (ColSpan 1)
-               [ Para [ Strong [ Str "Bold" , Space , Str "Heading" ] ]
+               [ Plain [ Strong [ Str "Bold" , Space , Str "Heading" ] ]
                ]
            , Cell
                ( "" , [] , [] )
                AlignDefault
                (RowSpan 1)
                (ColSpan 1)
-               [ Para [ Emph [ Str "Italic" , Space , Str "Heading" ] ]
+               [ Plain [ Emph [ Str "Italic" , Space , Str "Heading" ] ]
                ]
            ]
        ])
@@ -264,7 +264,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para [ Strong [ Str "C" ] , Space , Str "Cadre" ] ]
+                [ Plain [ Strong [ Str "C" ] , Space , Str "Cadre" ] ]
             , Cell
                 ( "" , [] , [] )
                 AlignDefault
@@ -279,7 +279,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para [ Str "foo" , Space , Strong [ Str "bar" ] ] ]
+                [ Plain [ Str "foo" , Space , Strong [ Str "bar" ] ] ]
             , Cell
                 ( "" , [] , [] )
                 AlignDefault
@@ -294,7 +294,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Strong [ Str "A" ] , Space , Strong [ Str "B" ] ]
                 ]
             , Cell
@@ -311,7 +311,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Emph [ Str "italic" ]
                     , Space
                     , Str "and"
@@ -337,7 +337,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "run"
                     , Space
                     , Code ( "" , [] , [] ) "build"
@@ -368,7 +368,7 @@
                 AlignDefault
                 (RowSpan 1)
                 (ColSpan 1)
-                [ Para
+                [ Plain
                     [ Str "visit"
                     , Space
                     , Link

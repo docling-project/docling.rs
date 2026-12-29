@@ -31,8 +31,8 @@
 //! | `code` | `CodeBlock` with the language as its class (`Code` inline) |
 //! | `formula` | `Para [Math DisplayMath]` (`Math InlineMath` inline) |
 //! | `checkbox_selected` / `_unselected` | the text after `☒` / `☐` — Pandoc's own task-list convention |
-//! | `table` | `Table`: leading all-header rows as `TableHead`, `rowspan` / `colspan`, rich cells as their blocks, captions as the caption |
-//! | `picture` | `Para [Image]` (Pandoc's readers' shape), or a `Figure` holding it when there is a caption or a tabular chart's data `Table`; the `Image`'s alt text is the picture's description — the alt text a DOCX / PPTX / XLSX / ODT author typed (#834) — else its caption; its `width` / `height` attributes the size the document displays it at; the target per [`ImageMode`] |
+//! | `table` | `Table`: leading all-header rows as `TableHead`, with the rows a cell of theirs is merged into (#1528), `rowspan` / `colspan`, rich cells as their blocks, captions as the caption |
+//! | `picture` | `Para [Image]` (Pandoc's readers' shape), the `Image` alone inside an `inline` group (#1527), or a `Figure` holding it when there is a caption or a tabular chart's data `Table`; the `Image`'s alt text is the picture's description — the alt text a DOCX / PPTX / XLSX / ODT author typed (#834) — else its caption; its `width` / `height` attributes the size the document displays it at; the target per [`ImageMode`] |
 //! | footnotes of a table / picture | `Note` at the end of its caption (the float is the call site) |
 //! | key-value / form graph | `Div .key-value-region` / `.form-container` holding a `DefinitionList` (or the nested `BulletList` of a hierarchical graph) |
 //! | form `field_region` | `Div .field-region` holding a `DefinitionList`: `marker` + `field_key` as the term, each `field_value` a definition |
@@ -52,10 +52,10 @@
 //! docx` embeds every picture (#537); [`ImageMode::Referenced`] links files
 //! under the artifacts directory (relative paths, resolved from where
 //! `pandoc` runs). A picture without a target — [`ImageMode::Placeholder`],
-//! or one whose payload docling cannot decode (EMF/WMF) — is still an
-//! `Image`, classed `docling-placeholder` with an empty target: it survives
-//! into every writer (which reports the missing resource and prints the alt
-//! text) instead of vanishing as raw HTML.
+//! or one whose payload docling cannot decode (EMF/WMF) — is a `Span`
+//! classed `docling-placeholder` around the alt text: it survives into every
+//! writer instead of vanishing as raw HTML, and none of them has an empty
+//! address to load (#1529).
 //!
 //! Version: the output is stamped [`PANDOC_API_VERSION`] — the latest
 //! `pandoc-types` (Pandoc 3.x). Pandoc accepts a document whose
@@ -376,6 +376,19 @@ pub mod ast {
 
     pub fn para(inlines: Vec<Value>) -> Value {
         node("Para", Value::Array(inlines))
+    }
+    /// The inlines of `blocks`' one block, taken out of it, when that is a
+    /// `Para`; the blocks are as they were otherwise.
+    pub fn lone_para(blocks: &mut [Value]) -> Option<Vec<Value>> {
+        match blocks {
+            [b] if b.get("t").and_then(Value::as_str) == Some("Para") => {
+                match b.get_mut("c").map(Value::take) {
+                    Some(Value::Array(inlines)) => Some(inlines),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
     pub fn plain(inlines: Vec<Value>) -> Value {
         node("Plain", Value::Array(inlines))
@@ -1905,8 +1918,9 @@ impl<'a> Serializer<'a> {
 
     /// An inline group's runs as inlines, concatenated as they are — each
     /// run's edge whitespace becomes the `Space` between it and its
-    /// neighbour (#997); anything in it that has no inline form (a nested list, a table) comes back as
-    /// blocks for after the paragraph.
+    /// neighbour (#997), a picture without a caption an `Image` where it
+    /// stands (#1527); anything in it that has no inline form (a nested list,
+    /// a table) comes back as blocks for after the paragraph.
     fn inline_group(&mut self, group: &'a Value) -> (Vec<Value>, Vec<Value>) {
         let mut nodes = Vec::new();
         self.descendants(group, &mut nodes);
@@ -1951,7 +1965,16 @@ impl<'a> Serializer<'a> {
                 rest.append(&mut more);
                 continue;
             }
-            rest.extend(self.serialize(node));
+            let mut blocks = self.serialize(node);
+            // A picture in a sentence stays in it (#1527): one without a
+            // caption or a data table is a paragraph of its own `Image`.
+            if r.starts_with("#/pictures/") {
+                if let Some(image) = ast::lone_para(&mut blocks) {
+                    runs.extend(image);
+                    continue;
+                }
+            }
+            rest.extend(blocks);
         }
         (concat_runs(runs), rest)
     }
@@ -2212,10 +2235,13 @@ impl<'a> Serializer<'a> {
             return None;
         }
         let mut rows: Vec<(bool, Value)> = Vec::new();
+        // The row each row's cells reach down to (its own, unmerged).
+        let mut reach: Vec<usize> = Vec::new();
         for (i, row) in grid.iter().enumerate() {
             let mut cells = Vec::new();
             let mut all_header = true;
             let mut anchored = 0;
+            let mut end = i + 1;
             for (j, slot) in row.iter().enumerate() {
                 let Some(g) = slot else {
                     // A position no cell covers (a table's empty corner) is
@@ -2227,13 +2253,22 @@ impl<'a> Serializer<'a> {
                     continue;
                 }
                 anchored += 1;
+                end = end.max(i + g.row_span);
                 let cell = &table.cells[g.cell];
                 all_header &= cell.column_header;
                 let blocks = match cell.cell_ref {
                     Some(cref) => match self.resolve(cref) {
                         Some(target) => {
                             self.visited.insert(cref.to_string());
-                            self.serialize(target)
+                            let mut blocks = self.serialize(target);
+                            // One paragraph is `Plain`, as a cell without
+                            // formatting is and as Pandoc's Markdown reader
+                            // has it: Word spaces a `Para` wider, and the
+                            // rows of one table came out uneven (#1530).
+                            match ast::lone_para(&mut blocks) {
+                                Some(inlines) => vec![ast::plain(inlines)],
+                                None => blocks,
+                            }
                         }
                         None => Vec::new(),
                     },
@@ -2249,9 +2284,18 @@ impl<'a> Serializer<'a> {
                 cells.push(ast::cell(g.row_span, g.col_span, blocks));
             }
             rows.push((all_header && anchored > 0, ast::row(cells)));
+            reach.push(end);
         }
         // Leading all-header rows form the head; the rest is the body.
-        let head_len = rows.iter().take_while(|(h, _)| *h).count();
+        let mut head_len = rows.iter().take_while(|(h, _)| *h).count();
+        // Pandoc cuts a row span at the end of the head, and the cells below
+        // then move a column to the left (#1528): the head goes on to the
+        // last row its cells cover.
+        let mut i = 0;
+        while i < head_len {
+            head_len = head_len.max(reach[i]);
+            i += 1;
+        }
         let head_len = if head_len == rows.len() { 0 } else { head_len };
         let mut head = Vec::new();
         let mut body = Vec::new();
@@ -2318,11 +2362,12 @@ impl<'a> Serializer<'a> {
                 .map(str::to_string),
             _ => None,
         };
-        // #537: every picture is an `Image`, so it survives into whatever
-        // Pandoc writes and can be counted — one without a target
-        // (placeholder mode, or a payload docling could not decode: EMF/WMF)
-        // carries the `docling-placeholder` class and an empty target, which
-        // a writer reports as a missing resource and renders as the alt text.
+        // #537: every picture survives into the AST and can be counted: an
+        // `Image`, or, without a target (placeholder mode, a payload docling
+        // could not decode: EMF/WMF, a chart), a `docling-placeholder` span
+        // of the alt text. It was an `Image` with an empty target, but a
+        // writer that loads images fails on one: Typst did not compile the
+        // document, HTML showed a broken image (#1529).
         // The alt text is the author's (`meta.description`, #834) — what
         // Pandoc's docx reader takes from `wp:docPr descr` — and only
         // without one the caption, as before.
@@ -2353,7 +2398,7 @@ impl<'a> Serializer<'a> {
             .unwrap_or_default();
         let image = match &src {
             Some(src) => ast::image_sized(&[], &attrs, alt, src),
-            None => ast::image_sized(&["docling-placeholder"], &attrs, alt, ""),
+            None => ast::span(&["docling-placeholder"], &attrs, alt),
         };
         // A native chart's data grid (`meta.tabular_chart.chart_data`).
         let chart = item
@@ -2615,10 +2660,10 @@ mod tests {
         );
     }
 
-    /// #537: every picture is an `Image` — embedded by default, in a `Para`
+    /// #537: every picture is kept — an `Image`, embedded by default, in a `Para`
     /// without a caption, in a `Figure` (caption = alt text) with one; with
-    /// no target (placeholder mode, an undecodable payload) it is classed
-    /// `docling-placeholder` instead of vanishing as raw HTML.
+    /// no target (placeholder mode, an undecodable payload) it is a
+    /// `docling-placeholder` span, never an `Image` of nothing (#1529).
     #[test]
     fn pictures_are_always_images() {
         let mut j = doc(
@@ -2658,7 +2703,7 @@ mod tests {
         );
         assert_eq!(
             b[2],
-            ast::para(vec![ast::image(&["docling-placeholder"], vec![], "")])
+            ast::para(vec![ast::span(&["docling-placeholder"], &[], vec![])])
         );
         assert_eq!(b.len(), 3);
         // Placeholder mode keeps the node, without the pixels.
@@ -2669,6 +2714,145 @@ mod tests {
         let (s, _) = from_docling_json(&j, &opts).unwrap();
         assert!(!s.contains("base64") && !s.contains("RawBlock"), "{s}");
         assert_eq!(s.matches("docling-placeholder").count(), 3, "{s}");
+        assert!(!s.contains("\"Image\""), "{s}");
+    }
+
+    /// #1530: a cell of one formatted paragraph is `Plain`, as its plain
+    /// neighbour; a cell of two keeps its paragraphs.
+    #[test]
+    fn a_one_paragraph_cell_is_plain() {
+        let cell = |t: &str, c: usize, group: Option<&str>| {
+            let mut v = json!({"text": t, "start_row_offset_idx": 0, "end_row_offset_idx": 1,
+                "start_col_offset_idx": c, "end_col_offset_idx": c + 1,
+                "row_span": 1, "col_span": 1, "column_header": false,
+                "row_header": false, "row_section": false});
+            if let Some(g) = group {
+                v["ref"] = json!({"$ref": g});
+            }
+            v
+        };
+        let group = |i: usize, texts: &[&str]| {
+            let children: Vec<Value> = texts.iter().map(|t| json!({"$ref": t})).collect();
+            json!({"self_ref": format!("#/groups/{i}"), "label": "unspecified",
+                   "name": "rich_cell", "content_layer": "body", "children": children})
+        };
+        let mut j = doc(
+            &["#/tables/0"],
+            json!([
+                text(0, "text", "bold", json!({"formatting": {"bold": true}})),
+                text(1, "text", "one", json!({})),
+                text(2, "text", "two", json!({})),
+            ]),
+            json!([
+                group(0, &["#/texts/0"]),
+                group(1, &["#/texts/1", "#/texts/2"])
+            ]),
+            json!([]),
+        );
+        j["tables"] = json!([{"self_ref": "#/tables/0", "children": [], "label": "table",
+        "content_layer": "body", "captions": [], "footnotes": [],
+        "data": {"num_rows": 1, "num_cols": 3, "table_cells": [
+            cell("plain", 0, None),
+            cell("bold", 1, Some("#/groups/0")),
+            cell("one two", 2, Some("#/groups/1"))
+        ]}}]);
+        let b = blocks(&j);
+        let cells = &b[0]["c"][4][0][3][0][1];
+        let of = |i: usize| cells[i][4].clone();
+        assert_eq!(of(0), json!([ast::plain(vec![ast::str_("plain")])]));
+        assert_eq!(
+            of(1),
+            json!([ast::plain(vec![ast::wrap(
+                "Strong",
+                vec![ast::str_("bold")]
+            )])])
+        );
+        assert_eq!(
+            of(2),
+            json!([
+                ast::para(vec![ast::str_("one")]),
+                ast::para(vec![ast::str_("two")])
+            ])
+        );
+    }
+
+    /// #1528: a header cell merged down takes the rows it covers into the
+    /// head, a cell of those rows as well — Pandoc would cut the span.
+    #[test]
+    fn the_head_holds_the_rows_its_cells_cover() {
+        let cell = |t: &str, r: usize, c: usize, end: usize, header: bool| {
+            json!({"text": t, "start_row_offset_idx": r, "end_row_offset_idx": end,
+                   "start_col_offset_idx": c, "end_col_offset_idx": c + 1,
+                   "row_span": end - r, "col_span": 1, "column_header": header,
+                   "row_header": false, "row_section": false})
+        };
+        let table = |rows: usize, first: usize, second: usize| {
+            let mut cells = vec![cell("H", 0, 0, first, true), cell("K", 0, 1, 1, true)];
+            cells.push(cell("a", 1, 1, second, false));
+            for r in first..rows {
+                cells.push(cell("x", r, 0, r + 1, false));
+            }
+            for r in second..rows {
+                cells.push(cell("y", r, 1, r + 1, false));
+            }
+            let mut j = doc(&["#/tables/0"], json!([]), json!([]), json!([]));
+            j["tables"] = json!([{"self_ref": "#/tables/0", "children": [], "label": "table",
+                "content_layer": "body", "captions": [], "footnotes": [],
+                "data": {"table_cells": cells, "num_rows": rows, "num_cols": 2}}]);
+            let b = blocks(&j);
+            let len = |v: &Value| v.as_array().unwrap().len();
+            (len(&b[0]["c"][3][1]), len(&b[0]["c"][4][0][3]))
+        };
+        assert_eq!(table(4, 1, 2), (1, 3), "nothing merged");
+        assert_eq!(table(4, 2, 2), (2, 2));
+        assert_eq!(table(5, 2, 3), (3, 2), "a covered row's cell reaches on");
+        assert_eq!(table(3, 3, 2), (0, 3), "no row left: all of it the body");
+    }
+
+    /// #1527: an image inside a sentence is an inline of its paragraph, not
+    /// a paragraph after it; a captioned one is still a `Figure` after it.
+    #[test]
+    fn a_picture_in_a_sentence_stays_in_it() {
+        let mut j = doc(
+            &["#/groups/0"],
+            json!([
+                text(0, "text", "Press ", json!({})),
+                text(1, "text", "play", json!({})),
+                text(2, "text", " to start.", json!({})),
+                text(3, "caption", "Cap", json!({})),
+            ]),
+            json!([{
+                "self_ref": "#/groups/0", "label": "inline", "name": "group",
+                "content_layer": "body", "children": [
+                    {"$ref": "#/texts/0"}, {"$ref": "#/pictures/0"},
+                    {"$ref": "#/texts/1"}, {"$ref": "#/pictures/1"},
+                    {"$ref": "#/texts/2"}
+                ]
+            }]),
+            json!([]),
+        );
+        j["pictures"] = json!([
+            {"self_ref": "#/pictures/0", "children": [], "label": "picture", "content_layer": "body",
+             "image": {"uri": "data:image/png;base64,AAAA"}, "captions": []},
+            {"self_ref": "#/pictures/1", "children": [], "label": "picture", "content_layer": "body",
+             "image": {"uri": "data:image/png;base64,BBBB"}, "captions": [{"$ref": "#/texts/3"}]},
+        ]);
+        let b = blocks(&j);
+        assert_eq!(
+            b[0],
+            ast::para(vec![
+                ast::str_("Press"),
+                ast::space(),
+                ast::image(&[], vec![], "data:image/png;base64,AAAA"),
+                ast::str_("play"),
+                ast::space(),
+                ast::str_("to"),
+                ast::space(),
+                ast::str_("start.")
+            ])
+        );
+        assert_eq!(b[1]["t"], "Figure");
+        assert_eq!(b.len(), 2);
     }
 
     /// #833: a caption of formatted runs (an inline group under the caption

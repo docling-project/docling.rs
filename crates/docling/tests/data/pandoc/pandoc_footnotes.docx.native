@@ -115,7 +115,7 @@
                AlignDefault
                (RowSpan 1)
                (ColSpan 1)
-               [ Para
+               [ Plain
                    [ Str "Cell"
                    , Space
                    , Str "B"

@@ -61,8 +61,8 @@ def export_to_pandoc(
 
     ``doc`` is a ``DoclingDocument``, a docling-JSON dict or a JSON string.
     ``image_mode`` is ``"embedded"`` (default: pictures as data URIs, so
-    ``pandoc -t docx`` rebuilds them, #537) or ``"placeholder"`` (an
-    ``Image`` with no target, classed ``docling-placeholder``); use
+    ``pandoc -t docx`` rebuilds them, #537) or ``"placeholder"`` (a
+    ``Span`` of the alt text, classed ``docling-placeholder``); use
     :func:`save_as_pandoc` for ``"referenced"`` images.
     ``api_version`` (e.g. ``"1.23"``) must name the version the serializer
     writes; any other raises ``ValueError``.
