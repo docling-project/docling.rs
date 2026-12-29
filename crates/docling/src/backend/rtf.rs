@@ -74,6 +74,17 @@ impl DeclarativeBackend for RtfBackend {
                 text,
             });
         }
+        // The comments (#1554), after the notes as the `.doc` reader's: a
+        // notes-layer `comment_section` each, named `comment-{i}`, which the
+        // paragraph holding the reference mark points at.
+        for (i, text) in parser.comments.into_iter().enumerate() {
+            doc.push(Node::CommentSection {
+                name: format!("comment-{i}"),
+                text,
+                refs_note_text: false,
+                grouped: true,
+            });
+        }
         Ok(doc)
     }
 }
@@ -153,6 +164,17 @@ struct Parser<'a> {
     list_marker: Option<ListMarker>,
     /// The text of each footnote and endnote, in document order.
     notes: Vec<String>,
+    /// The text of each comment (`{\*\annotation …}`, #1554), in document
+    /// order: docling's `[author: {name} ({initials}), time: {date}]: {text}`.
+    comments: Vec<String>,
+    /// The comments anchored since the last item was written, each with
+    /// whether its mark sits in a table: the paragraph (or the table) that
+    /// is written next points at them.
+    anchored: Vec<(usize, bool)>,
+    /// `{\*\atnid …}` / `{\*\atnauthor …}`: the initials and the name of
+    /// the reviewer of the comment that follows.
+    atn_id: String,
+    atn_author: String,
     /// Reading a note, whose node holds plain text: no Markdown markers.
     plain: bool,
     prev_was_list: bool,
@@ -211,6 +233,10 @@ impl<'a> Parser<'a> {
             runs: Vec::new(),
             list_marker: None,
             notes: Vec::new(),
+            comments: Vec::new(),
+            anchored: Vec::new(),
+            atn_id: String::new(),
+            atn_author: String::new(),
             plain: false,
             prev_was_list: false,
             prev_list_key: None,
@@ -446,6 +472,11 @@ impl<'a> Parser<'a> {
                 self.state.skip = true;
             }
             "footnote" => self.read_note(),
+            // A comment (#1554): who wrote it comes first, the text in the
+            // `{\*\annotation}` destination after the reference mark.
+            "atnid" => self.atn_id = self.capture_group_text().trim().to_string(),
+            "atnauthor" => self.atn_author = self.capture_group_text().trim().to_string(),
+            "annotation" => self.read_annotation(),
             // Text inside a shape (`{\shp{\*\shpinst …{\shptxt …}}}`) is body
             // content — re-enable it inside the otherwise-skipped shape
             // destination, the way docling renders DOCX textboxes.
@@ -907,6 +938,80 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The `{\*\annotation …}` group (#1554): the comment's paragraphs,
+    /// joined with a space like a note's, behind docling's head — the
+    /// reviewer from the `\atnid` / `\atnauthor` before it, the date from
+    /// its `{\*\atndate N}` (a `DTTM`, as in a `.doc`). The `\*` before it
+    /// skipped the group; whether it is in a skipped destination is the
+    /// enclosing group's state.
+    fn read_annotation(&mut self) {
+        let start = self.pos;
+        self.pos = group_end(self.bytes, start);
+        let initials = std::mem::take(&mut self.atn_id);
+        let author = std::mem::take(&mut self.atn_author);
+        let skipped = self.stack.last().is_some_and(|s| s.skip);
+        if skipped || self.field_depth >= MAX_FIELD_DEPTH {
+            return;
+        }
+        let bytes = self.bytes;
+        let raw = bytes.get(start..self.pos).unwrap_or_default();
+        let note = self.read_nested(raw, true);
+        let mut parts: Vec<&str> = Vec::new();
+        for node in note.nodes() {
+            match node {
+                Node::Paragraph { text }
+                | Node::Heading { text, .. }
+                | Node::ListItem { text, .. } => parts.push(text),
+                Node::Formula { latex, .. } => parts.push(latex),
+                Node::Table(table) => parts.extend(table.rows.iter().flatten().map(String::as_str)),
+                _ => {}
+            }
+        }
+        parts.retain(|p| !p.trim().is_empty());
+        let text = parts.join(" ");
+        let date = extract_group(raw, b"atndate")
+            .and_then(|d| std::str::from_utf8(d).ok()?.trim().parse::<i64>().ok())
+            // A long, written signed by some writers.
+            .and_then(|v| crate::backend::doc::dttm_to_iso(v as u32));
+        let mut head: Vec<String> = Vec::new();
+        match (author.is_empty(), initials.is_empty()) {
+            (false, false) => head.push(format!("author: {author} ({initials})")),
+            (false, true) => head.push(format!("author: {author}")),
+            (true, false) => head.push(format!("author: {initials}")),
+            (true, true) => {}
+        }
+        if let Some(date) = date {
+            head.push(format!("time: {date}"));
+        }
+        let text = if head.is_empty() {
+            text
+        } else {
+            format!("[{}]: {text}", head.join(", "))
+        };
+        self.anchored
+            .push((self.comments.len(), self.state.in_table));
+        self.comments.push(text);
+    }
+
+    /// Point the item just written (if any was) at the comments anchored
+    /// in it (#1554): docling's `comments` back-references, as the DOCX
+    /// and `.doc` backends write them.
+    fn attach_comments(&mut self, doc: &mut DoclingDocument, before: usize, table: bool) {
+        if doc.nodes().len() <= before || !self.anchored.iter().any(|&(_, t)| t == table) {
+            return;
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.anchored)
+            .into_iter()
+            .partition(|&(_, t)| t == table);
+        self.anchored = rest;
+        if let Some(inner) = doc.nodes_mut().pop() {
+            doc.push(Node::Commented {
+                comments: mine.into_iter().map(|(i, _)| i).collect(),
+                inner: Box::new(inner),
+            });
+        }
+    }
+
     fn push_char(&mut self, ch: char) {
         self.flush_bytes();
         self.append(ch);
@@ -1018,6 +1123,12 @@ impl<'a> Parser<'a> {
     }
 
     fn flush_table(&mut self, doc: &mut DoclingDocument) {
+        let before = doc.nodes().len();
+        self.write_table(doc);
+        self.attach_comments(doc, before, true);
+    }
+
+    fn write_table(&mut self, doc: &mut DoclingDocument) {
         self.end_row();
         if self.rows.is_empty() {
             return;
@@ -1103,6 +1214,16 @@ impl<'a> Parser<'a> {
     }
 
     fn flush_paragraph(&mut self, doc: &mut DoclingDocument) {
+        // The table this paragraph ends takes its own comments first.
+        if !self.state.in_table {
+            self.flush_table(doc);
+        }
+        let before = doc.nodes().len();
+        self.write_paragraph(doc);
+        self.attach_comments(doc, before, false);
+    }
+
+    fn write_paragraph(&mut self, doc: &mut DoclingDocument) {
         if self.state.in_table {
             // \par inside a cell is a soft break within that cell's text.
             self.push_char('\n');
@@ -1996,6 +2117,54 @@ mod tests {
             let rtf = format!("{{\\rtf1\\ansi{header}\\pard {body}\\par}}");
             assert_eq!(paragraphs(&rtf), [text], "{header}");
         }
+    }
+
+    /// #1554: a `{\*\annotation}` is a notes-layer comment after the body,
+    /// headed by its reviewer and date, which the paragraph (or the table)
+    /// holding its mark points at; it is no text of the body.
+    #[test]
+    fn annotations_are_comments_of_their_paragraph() {
+        let doc = convert(
+            "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0 Arial;}}\n\\pard\\f0 Body text{\\*\\atnid R}{\\*\\atnauthor Reviewer}\\chatn{\\*\\annotation\\pard\\plain Text of the comment.}.\\par\n\\pard Plain.\\par\n\\trowd\\cellx1000\\pard\\intbl Cell{\\*\\atnid JE}{\\*\\atnauthor Jane}\\chatn{\\*\\annotation{\\*\\atnref 1}{\\*\\atndate 132194672}\\pard\\plain In a cell.}\\cell\\row\n\\pard After{\\*\\atnid }{\\*\\atnauthor }\\chatn{\\*\\annotation\\pard Anonymous.}\\par}",
+        );
+        let nodes = doc.nodes();
+        assert!(
+            matches!(&nodes[0], Node::Commented { comments, inner }
+                if comments == &[0] && matches!(&**inner, Node::Paragraph { text } if text == "Body text.")),
+            "{nodes:?}"
+        );
+        assert!(matches!(&nodes[1], Node::Paragraph { text } if text == "Plain."));
+        assert!(
+            matches!(&nodes[2], Node::Commented { comments, inner }
+                if comments == &[1] && matches!(&**inner, Node::Table(_))),
+            "{nodes:?}"
+        );
+        assert!(
+            matches!(&nodes[3], Node::Commented { comments, inner }
+                if comments == &[2] && matches!(&**inner, Node::Paragraph { text } if text == "After")),
+            "{nodes:?}"
+        );
+        let sections: Vec<(&str, &str)> = nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::CommentSection { name, text, .. } => Some((name.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                ("comment-0", "[author: Reviewer (R)]: Text of the comment."),
+                (
+                    "comment-1",
+                    "[author: Jane (JE), time: 2026-01-04T05:48:00.000]: In a cell."
+                ),
+                ("comment-2", "Anonymous."),
+            ]
+        );
+        // On the notes layer: the Markdown is the body alone.
+        let md = doc.export_to_markdown();
+        assert!(!md.contains("Text of the"), "{md}");
     }
 
     /// A character past U+FFFF is two `\u`, signed or not; half of one is
