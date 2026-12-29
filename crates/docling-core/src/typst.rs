@@ -94,7 +94,9 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
     };
     // A run at a time (#1448): owed nodes are rendered as they are lowered.
     let mut parts = Vec::new();
+    UNTRANSLATED.with_borrow_mut(Vec::clear);
     doc.for_each_node_run(&mut |run| parts.extend(render_nodes(&mut ctx, run, 0)));
+    warn_untranslated(&UNTRANSLATED.with_borrow_mut(std::mem::take));
     let body = parts.join("\n\n");
     let body = if body.is_empty() {
         body
@@ -472,9 +474,46 @@ fn formula(latex: &str, block: bool) -> String {
     match translate_math(latex) {
         Some(math) if block => format!("$ {} $", math.text),
         Some(math) if !math.multiline => format!("${}$", math.text),
-        _ if block => crate::markdown::code_fence("latex", latex),
-        _ => format!("#raw({}, lang: \"latex\")", string_lit(latex)),
+        _ => {
+            UNTRANSLATED.with_borrow_mut(|u| {
+                if !u.iter().any(|seen| seen == latex) {
+                    u.push(latex.to_string());
+                }
+            });
+            if block {
+                crate::markdown::code_fence("latex", latex)
+            } else {
+                format!("#raw({}, lang: \"latex\")", string_lit(latex))
+            }
+        }
     }
+}
+
+thread_local! {
+    /// The formulas the running export left as LaTeX source, each once: a
+    /// document that shows source to its reader still compiles, so the
+    /// export says so (#1531).
+    static UNTRANSLATED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One line for the whole document, naming the first formula.
+fn warn_untranslated(formulas: &[String]) {
+    let Some(first) = formulas.first() else {
+        return;
+    };
+    let mut shown: String = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((cut, _)) = shown.char_indices().nth(60) {
+        shown.truncate(cut);
+        shown.push('…');
+    }
+    let (n, noun) = match formulas.len() {
+        1 => (1, "formula has"),
+        n => (n, "formulas have"),
+    };
+    crate::warning!(
+        "docling: typst: {n} {noun} no Typst translation and will print as LaTeX source: {shown}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1218,13 +1257,12 @@ fn indent_lines(text: &str, pad: &str) -> String {
 /// names).
 ///
 /// #1273: `\left…\right` pairs become Typst's scaling `lr(…)`; `cases`
-/// becomes `cases(…)`, the matrices `mat(…)` with their delimiter, a
-/// uniformly aligned `array` a delimiter-less `mat` with its `|` / `\hline`
-/// rules as `augment`; `aligned`, `align(*)`, `split` (rows `\`, alignment
+/// becomes `cases(…)`, the matrices `mat(…)` with their delimiter, an
+/// `array` a delimiter-less `mat` with its `|` / `\hline` rules as `augment`; `aligned`, `align(*)`, `split` (rows `\`, alignment
 /// points `&`) and `gather(*)`, `gathered` (rows) are translated when they
 /// are the whole formula — Typst's `&` / `\` only align at an equation's
 /// top level. Each cell is translated on its own; a cell outside the
-/// subset, a column spec mixing alignments or a rule on the outer edge
+/// subset, another column type or a rule on the outer edge
 /// sends the whole formula back to LaTeX rather than losing the layout.
 pub fn latex_to_typst_math(latex: &str) -> Option<String> {
     translate_math(latex).map(|m| m.text)
@@ -1498,8 +1536,9 @@ fn call_arg(math: &str) -> String {
 }
 
 /// A matrix-like call's rows: cells `, `, rows `; `, short rows padded with
-/// empty cells (Typst wants a rectangle), an empty cell as `""`.
-fn mat_rows(rows: &[Vec<String>]) -> Option<String> {
+/// empty cells (Typst wants a rectangle), an empty cell as `""`. `aligns`:
+/// the columns' `l` / `c` / `r` when an alignment point has to say it.
+fn mat_rows(rows: &[Vec<String>], aligns: &[char]) -> Option<String> {
     let width = rows.iter().map(Vec::len).max()?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1509,10 +1548,11 @@ fn mat_rows(rows: &[Vec<String>]) -> Option<String> {
                 Some(c) => math_cell(c)?,
                 None => String::new(),
             };
-            cells.push(if cell.is_empty() {
-                "\"\"".to_string()
-            } else {
-                call_arg(&cell)
+            cells.push(match aligns.get(i) {
+                _ if cell.is_empty() => "\"\"".to_string(),
+                Some('l') => format!("& {}", call_arg(&cell)),
+                Some('r') => format!("{} &", call_arg(&cell)),
+                _ => call_arg(&cell),
             });
         }
         out.push(cells.join(", "));
@@ -1555,6 +1595,45 @@ fn lr_delimiter(p: &mut MathParser) -> Option<&'static str> {
         },
         _ => return None,
     })
+}
+
+/// A font call around a run of math: what opens and closes it.
+type Font = (&'static str, &'static str);
+
+/// The old font switches (`{\rm x}`), which set everything after them in
+/// their group. TeX's `\bf` is upright bold.
+fn font_switch(name: &str) -> Option<Font> {
+    Some(match name {
+        "rm" => ("upright(", ")"),
+        "bf" => ("bold(upright(", "))"),
+        "it" | "mit" => ("italic(", ")"),
+        "sf" => ("sans(", ")"),
+        "tt" => ("mono(", ")"),
+        "cal" => ("cal(", ")"),
+        _ => return None,
+    })
+}
+
+/// A [`font_switch`] in `latex` outside its `{…}` groups.
+fn has_font_switch(latex: &str) -> bool {
+    let mut p = MathParser {
+        chars: latex.chars().collect(),
+        pos: 0,
+    };
+    let mut depth = 0usize;
+    while let Some(c) = p.peek() {
+        if depth == 0 && p.font_switch().is_some() {
+            return true;
+        }
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '\\' => p.pos += 1,
+            _ => {}
+        }
+        p.pos += 1;
+    }
+    false
 }
 
 struct MathParser {
@@ -1746,6 +1825,11 @@ impl MathParser {
     fn delimited(&mut self, kind: Delim) -> Option<String> {
         let (close_at, close_len) = self.plain_closer(kind)?;
         let body: String = self.chars[self.pos..close_at].iter().collect();
+        // Plain delimiters are no group: a font switch between them holds
+        // after the closer too, so it is left to the sequence.
+        if has_font_switch(&body) {
+            return None;
+        }
         let body = math_cell(&body)?;
         if body.is_empty() {
             return None;
@@ -1866,17 +1950,56 @@ impl MathParser {
         Some(self.chars[start..self.pos].iter().collect())
     }
 
-    /// Tokens up to the end, or to the `}` closing a group when `group`.
+    /// Tokens up to the end, or to the `}` closing a group when `group`. A
+    /// font switch (`\rm`, `\bf`, …) sets what follows it up to there, or up
+    /// to the next switch (#1531).
     fn seq(&mut self, group: bool) -> Option<String> {
+        let mut done = String::new();
+        let mut font = None;
+        loop {
+            let (run, next) = self.run(group)?;
+            match font {
+                Some((open, close)) if !run.trim().is_empty() => {
+                    done.push_str(&format!("{open}{}{close} ", call_arg(run.trim())));
+                }
+                Some(_) => {}
+                None => done.push_str(&run),
+            }
+            if next.is_none() {
+                return Some(done);
+            }
+            font = next;
+        }
+    }
+
+    /// The font switch at the cursor, read: `\rm`, `\bf`, …
+    fn font_switch(&mut self) -> Option<Font> {
+        if self.peek() != Some('\\') {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        let font = self.command().and_then(|name| font_switch(&name));
+        if font.is_none() {
+            self.pos = start;
+        }
+        font
+    }
+
+    /// [`Self::seq`]'s tokens in one font, and the switch that ended them.
+    fn run(&mut self, group: bool) -> Option<(String, Option<Font>)> {
         let mut out = String::new();
         loop {
             self.skip_ws();
+            if let Some(font) = self.font_switch() {
+                return Some((out, Some(font)));
+            }
             match self.peek() {
                 None if group => return None,
-                None => return Some(out),
+                None => return Some((out, None)),
                 Some('}') if group => {
                     self.pos += 1;
-                    return Some(out);
+                    return Some((out, None));
                 }
                 Some('}') => return None,
                 Some('^' | '_') => {
@@ -2033,6 +2156,25 @@ impl MathParser {
         None
     }
 
+    /// The text of a `\text{…}`-like macro as a Typst string: TeX's escaped
+    /// specials (`\_`, `\&`, `\{`, …) are the characters (#1531). `None` for
+    /// any other command — a string has no math or formatting in it.
+    fn text_string(&mut self) -> Option<String> {
+        let raw = self.raw_argument()?;
+        let mut text = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            text.push(match c {
+                '\\' => match chars.next()? {
+                    c @ ('_' | '&' | '%' | '$' | '#' | '{' | '}' | ' ') => c,
+                    _ => return None,
+                },
+                c => c,
+            });
+        }
+        Some(string_lit(&text))
+    }
+
     fn atom(&mut self) -> Option<String> {
         let c = self.peek()?;
         self.pos += 1;
@@ -2160,8 +2302,11 @@ impl MathParser {
             "vmatrix" => "delim: \"|\", ",
             "Vmatrix" => "delim: \"‖\", ",
             "array" => {
-                // One alignment for every column (`mat` has one); `|`
-                // between columns and `\hline` between rows as `augment`
+                // `mat` has one alignment for all columns. Columns that
+                // differ (#1531) are centred, and an alignment point in
+                // every cell of an `l` or `r` one lines it up: the point's
+                // left side is set flush right, its right side flush left.
+                // `|` between columns and `\hline` between rows as `augment`
                 // lines. A rule on the outer edge or another column type
                 // has no `mat` spelling — keep the LaTeX.
                 let spec = spec?;
@@ -2178,7 +2323,6 @@ impl MathParser {
                 let width = rows.iter().map(Vec::len).max()?;
                 if cols == 0
                     || width > cols
-                    || aligns.iter().any(|&a| a != aligns[0])
                     || vlines.iter().any(|&v| v == 0 || v >= cols)
                     || hlines.iter().any(|&h| h == 0 || h >= rows.len())
                 {
@@ -2188,9 +2332,10 @@ impl MathParser {
                 for row in &mut rows {
                     row.resize(cols, String::new());
                 }
+                let mixed = aligns.iter().any(|&a| a != aligns[0]);
                 let align = match aligns[0] {
-                    'l' => "align: #left, ",
-                    'r' => "align: #right, ",
+                    'l' if !mixed => "align: #left, ",
+                    'r' if !mixed => "align: #right, ",
                     _ => "",
                 };
                 let list = |v: &[usize]| match v {
@@ -2217,7 +2362,7 @@ impl MathParser {
                 };
                 return Some(format!(
                     "mat(delim: #none, {align}{augment}{})",
-                    mat_rows(&rows)?
+                    mat_rows(&rows, if mixed { &aligns } else { &[] })?
                 ));
             }
             _ => return None,
@@ -2225,7 +2370,7 @@ impl MathParser {
         if !hlines.is_empty() {
             return None;
         }
-        Some(format!("mat({delim}{})", mat_rows(&rows)?))
+        Some(format!("mat({delim}{})", mat_rows(&rows, &[])?))
     }
 
     fn macro_atom(&mut self) -> Option<String> {
@@ -2330,8 +2475,8 @@ impl MathParser {
                     }
                 }
             }
-            "text" | "textrm" | "textit" | "textbf" | "mbox" => string_lit(&self.text_argument()?),
-            "operatorname" => format!("op({})", string_lit(&self.text_argument()?)),
+            "text" | "textrm" | "textit" | "textbf" | "mbox" => self.text_string()?,
+            "operatorname" => format!("op({})", self.text_string()?),
             "hat" | "widehat" => format!("hat({})", self.call_argument()?),
             "bar" | "overline" => format!("overline({})", self.call_argument()?),
             "underline" => format!("underline({})", self.call_argument()?),
@@ -2747,6 +2892,32 @@ mod tests {
         assert_eq!(latex_to_typst_math("{a"), None);
     }
 
+    /// #1531: `\rm` and its like hold to the end of their group.
+    #[test]
+    fn font_switches_and_escaped_text() {
+        let t = |s: &str| latex_to_typst_math(s);
+        for (latex, typst) in [
+            (r"\rm SO_4^{2-}", "upright(S O_(4)^(2 -))"),
+            (r"{\rm SO}_4 + x", "upright(S O)_(4) + x"),
+            (r"x_{\rm max}", "x_(upright(m a x))"),
+            (r"\bf a \rm b, c", r"bold(upright(a)) upright(b \, c)"),
+            (r"\frac{\rm d}{x}", "frac(upright(d), x)"),
+            // Parentheses are no group: `b` is upright too.
+            (r"(\rm a) b", r"\( upright(a \) b)"),
+            (r"({\rm a}) b", r"lr(\( upright(a) \)) b"),
+            (r"\left(\rm a\right) b", r"lr(\( upright(a) \)) b"),
+            (r"x \rm", "x"),
+            (r"\text{var\_name}", r#""var_name""#),
+            (r"\text{a \& b\ c \{d\}}", r#""a & b c {d}""#),
+            (r"\operatorname{a\_b}", r#"op("a_b")"#),
+        ] {
+            assert_eq!(t(latex).as_deref(), Some(typst), "{latex}");
+        }
+        // Another command inside text has no string form.
+        assert_eq!(t(r"\text{\ae{} b}"), None);
+        assert_eq!(t(r"\rmx a"), None);
+    }
+
     /// #1377: chemistry in Markdown math — `\mathrm` with scripts is
     /// upright math, reaction arrows (plain, labelled, stacked) and the
     /// empty base of an isotope's scripts.
@@ -2963,8 +3134,16 @@ mod tests {
             t(r"\begin{array}{c|c} a & b \\ \hline c & \end{array}").as_deref(),
             Some(r#"mat(delim: #none, augment: #(hline: (1,), vline: (1,)), a, b; c, "")"#)
         );
-        // Mixed alignments, outer rules, other column types: kept LaTeX.
-        assert_eq!(t(r"\begin{array}{lr} a & b \end{array}"), None);
+        // #1531: columns aligned differently, by a point in each cell.
+        assert_eq!(
+            t("\\begin{array}{lcl}\na & \\rightarrow & b\n\\end{array}").as_deref(),
+            Some("mat(delim: #none, & a, →, & b)")
+        );
+        assert_eq!(
+            t(r"\begin{array}{r|l} a, b & c \\ d & \end{array}").as_deref(),
+            Some(r#"mat(delim: #none, augment: #(vline: (1,)), a \, b &, & c; d &, "")"#)
+        );
+        // Outer rules, other column types: kept LaTeX.
         assert_eq!(t(r"\begin{array}{|c|} a \end{array}"), None);
         assert_eq!(t(r"\begin{array}{c} \hline a \end{array}"), None);
         assert_eq!(t(r"\begin{array}{p{2cm}} a \end{array}"), None);

@@ -1,0 +1,31 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+
+\begin{document}
+
+$$\begin{aligned} a &= b \\ c &= d \end{aligned}$$
+
+Inline $x_1$ here.
+
+$$\begin{aligned}[t] f(x) &= x^2 + 1 & g(x) &= \frac{1}{x} \\ f(x) + h &= x^2 & g(x) &= 0 \\ \end{aligned}$$
+
+$$\begin{gathered} a + b + c = d \\ e = \frac{1}{f} \end{gathered}$$
+
+$$\begin{eqnarray} a &=& b + c \\ a + b &\leq& \end{eqnarray}$$
+
+$$|x| = \begin{cases} x + 1 & x \ge 0 \\ -x & \text{otherwise} \end{cases}$$
+
+$$\begin{array}{lcr} a & \rightarrow & b \\ aaa & = & bbb \end{array}$$
+
+\end{document}

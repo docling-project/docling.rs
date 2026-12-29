@@ -3710,7 +3710,7 @@ mod tests {
         let html = doc.export_to_html();
         assert!(html.contains("<code>a_b</code>"), "{html}");
         assert!(
-            html.contains("<annotation encoding=\"TeX\">E=mc^2</annotation>"),
+            html.contains("<annotation encoding=\"application/x-tex\">E=mc^2</annotation>"),
             "{html}"
         );
     }
