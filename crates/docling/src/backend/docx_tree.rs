@@ -1928,10 +1928,16 @@ impl Walker {
         if !ctx.bookmarks.is_empty() {
             let anchors = paragraph_anchors(p, ctx);
             if !anchors.is_empty() {
-                if let Some(&item) = refs
-                    .iter()
-                    .find(|&&i| matches!(self.tree.items[i].kind, TreeKind::Text { .. }))
-                {
+                let is_text =
+                    |i: &usize| matches!(&self.tree.items[*i].kind, TreeKind::Text { .. });
+                // A list item is not among the returned refs, which hold the
+                // list groups it opened: it is the first item with a text
+                // made since (a formatted one is an empty item over runs).
+                let in_list = (first_new..self.tree.items.len()).find(|&i| {
+                    matches!(&self.tree.items[i].kind,
+                        TreeKind::Text { text, .. } if !text.is_empty())
+                });
+                if let Some(item) = refs.iter().copied().find(is_text).or(in_list) {
                     self.tree.items[item].anchors = anchors;
                 }
             }

@@ -1,0 +1,56 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+
+\begin{document}
+
+See \href{\#first}{first}
+
+See \href{\#plain}{plain}
+
+See \href{\#mixed}{mixed}
+
+See \href{\#equation}{equation}
+
+See \href{\#eqfirst}{eqfirst}
+
+See \href{\#resumed}{resumed}
+
+See \href{\#incell}{incell}
+
+See \href{\#body}{body}
+
+\begin{enumerate}
+\item first item
+\item second item
+\item third, \textbf{bold} text
+\item mass is $m$
+\item $m$ is mass
+\end{enumerate}
+
+Body text.
+
+\begin{enumerate}
+\item list goes on
+\end{enumerate}
+
+\begin{table}[h]
+\begin{tabular}{|l|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
+\hline
+Cell & \begin{enumerate} \item item in a cell \item another \end{enumerate} \\ \hline
+\end{tabular}
+\end{table}
+
+End.
+
+\end{document}

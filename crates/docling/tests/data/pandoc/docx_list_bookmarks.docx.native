@@ -1,0 +1,151 @@
+[ Para
+    [ Str "See"
+    , Space
+    , Link ( "" , [] , [] ) [ Str "first" ] ( "#first" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link ( "" , [] , [] ) [ Str "plain" ] ( "#plain" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link ( "" , [] , [] ) [ Str "mixed" ] ( "#mixed" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link
+        ( "" , [] , [] ) [ Str "equation" ] ( "#equation" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link
+        ( "" , [] , [] ) [ Str "eqfirst" ] ( "#eqfirst" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link
+        ( "" , [] , [] ) [ Str "resumed" ] ( "#resumed" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link ( "" , [] , [] ) [ Str "incell" ] ( "#incell" , "" )
+    ]
+, Para
+    [ Str "See"
+    , Space
+    , Link ( "" , [] , [] ) [ Str "body" ] ( "#body" , "" )
+    ]
+, OrderedList
+    ( 1 , Decimal , Period )
+    [ [ Plain
+          [ Span ( "first" , [ "anchor" ] , [] ) []
+          , Str "first"
+          , Space
+          , Str "item"
+          ]
+      ]
+    , [ Plain
+          [ Span ( "plain" , [ "anchor" ] , [] ) []
+          , Str "second"
+          , Space
+          , Str "item"
+          ]
+      ]
+    , [ Plain
+          [ Span ( "mixed" , [ "anchor" ] , [] ) []
+          , Str "third,"
+          , Space
+          , Strong [ Str "bold" ]
+          , Space
+          , Str "text"
+          ]
+      ]
+    , [ Plain
+          [ Span ( "equation" , [ "anchor" ] , [] ) []
+          , Str "mass"
+          , Space
+          , Str "is"
+          , Space
+          , Math InlineMath "m"
+          ]
+      ]
+    , [ Plain
+          [ Span ( "eqfirst" , [ "anchor" ] , [] ) []
+          , Math InlineMath "m"
+          , Space
+          , Str "is"
+          , Space
+          , Str "mass"
+          ]
+      ]
+    ]
+, Para
+    [ Span ( "body" , [ "anchor" ] , [] ) []
+    , Str "Body"
+    , Space
+    , Str "text."
+    ]
+, OrderedList
+    ( 6 , Decimal , Period )
+    [ [ Plain
+          [ Span ( "resumed" , [ "anchor" ] , [] ) []
+          , Str "list"
+          , Space
+          , Str "goes"
+          , Space
+          , Str "on"
+          ]
+      ]
+    ]
+, Table
+    ( "" , [] , [] )
+    (Caption Nothing [])
+    [ ( AlignDefault , ColWidthDefault )
+    , ( AlignDefault , ColWidthDefault )
+    ]
+    (TableHead ( "" , [] , [] ) [])
+    [ TableBody
+        ( "" , [] , [] )
+        (RowHeadColumns 0)
+        []
+        [ Row
+            ( "" , [] , [] )
+            [ Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "Cell" ] ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ OrderedList
+                    ( 7 , Decimal , Period )
+                    [ [ Plain
+                          [ Span ( "incell" , [ "anchor" ] , [] ) []
+                          , Str "item"
+                          , Space
+                          , Str "in"
+                          , Space
+                          , Str "a"
+                          , Space
+                          , Str "cell"
+                          ]
+                      ]
+                    , [ Plain [ Str "another" ] ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+    (TableFoot ( "" , [] , [] ) [])
+, Para [ Str "End." ]
+]

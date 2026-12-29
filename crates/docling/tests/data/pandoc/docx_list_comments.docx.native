@@ -1,0 +1,162 @@
+[ Para [ Str "A" , Space , Str "list:" ]
+, OrderedList
+    ( 1 , Decimal , Period )
+    [ [ Plain
+          [ Span
+              ( ""
+              , [ "comment-start" ]
+              , [ ( "id" , "0" )
+                , ( "author" , "Reviewer (R)" )
+                , ( "date" , "2026-01-01T10:00:00.000+00:00" )
+                ]
+              )
+              [ Str "On" , Space , Str "one" , Space , Str "item." ]
+          , Str "first"
+          , Space
+          , Str "item"
+          , Span ( "" , [ "comment-end" ] , [ ( "id" , "0" ) ] ) []
+          ]
+      ]
+    , [ Plain
+          [ Span
+              ( ""
+              , [ "comment-start" ]
+              , [ ( "id" , "1" )
+                , ( "author" , "Reviewer (R)" )
+                , ( "date" , "2026-01-02T10:00:00.000+00:00" )
+                ]
+              )
+              [ Str "On"
+              , Space
+              , Str "a"
+              , Space
+              , Str "formatted"
+              , Space
+              , Str "item."
+              ]
+          , Str "second"
+          , Space
+          , Str "item,"
+          , Space
+          , Strong [ Str "bold" ]
+          , Space
+          , Str "text"
+          , Span ( "" , [ "comment-end" ] , [ ( "id" , "1" ) ] ) []
+          ]
+      ]
+    , [ Plain [ Str "no" , Space , Str "comment" ] ]
+    , [ Plain
+          [ Span
+              ( ""
+              , [ "comment-start" ]
+              , [ ( "id" , "2" )
+                , ( "author" , "Reviewer (R)" )
+                , ( "date" , "2026-01-03T10:00:00.000+00:00" )
+                ]
+              )
+              [ Str "Over" , Space , Str "two" , Space , Str "items." ]
+          , Str "range"
+          , Space
+          , Str "starts"
+          , Space
+          , Str "here"
+          ]
+      ]
+    , [ Plain
+          [ Str "and"
+          , Space
+          , Str "ends"
+          , Space
+          , Str "here"
+          , Span ( "" , [ "comment-end" ] , [ ( "id" , "2" ) ] ) []
+          ]
+      ]
+    , [ Plain
+          [ Span
+              ( ""
+              , [ "comment-start" ]
+              , [ ( "id" , "3" )
+                , ( "author" , "Reviewer (R)" )
+                , ( "date" , "2026-01-04T10:00:00.000+00:00" )
+                ]
+              )
+              [ Str "On" , Space , Str "an" , Space , Str "equation." ]
+          , Str "mass"
+          , Space
+          , Str "is"
+          , Space
+          , Math InlineMath "m"
+          , Span ( "" , [ "comment-end" ] , [ ( "id" , "3" ) ] ) []
+          ]
+      ]
+    ]
+, Para [ Str "Between." ]
+, Table
+    ( "" , [] , [] )
+    (Caption Nothing [])
+    [ ( AlignDefault , ColWidthDefault )
+    , ( AlignDefault , ColWidthDefault )
+    ]
+    (TableHead ( "" , [] , [] ) [])
+    [ TableBody
+        ( "" , [] , [] )
+        (RowHeadColumns 0)
+        []
+        [ Row
+            ( "" , [] , [] )
+            [ Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ Plain [ Str "Cell" ] ]
+            , Cell
+                ( "" , [] , [] )
+                AlignDefault
+                (RowSpan 1)
+                (ColSpan 1)
+                [ OrderedList
+                    ( 7 , Decimal , Period )
+                    [ [ Plain
+                          [ Span
+                              ( ""
+                              , [ "comment-start" ]
+                              , [ ( "id" , "4" )
+                                , ( "author" , "Reviewer (R)" )
+                                , ( "date"
+                                  , "2026-01-05T10:00:00.000+00:00"
+                                  )
+                                ]
+                              )
+                              [ Str "In"
+                              , Space
+                              , Str "a"
+                              , Space
+                              , Str "table"
+                              , Space
+                              , Str "cell."
+                              ]
+                          , Str "item"
+                          , Space
+                          , Str "in"
+                          , Space
+                          , Str "a"
+                          , Space
+                          , Str "cell"
+                          , Span
+                              ( ""
+                              , [ "comment-end" ]
+                              , [ ( "id" , "4" ) ]
+                              )
+                              []
+                          ]
+                      ]
+                    , [ Plain [ Str "another" ] ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+    (TableFoot ( "" , [] , [] ) [])
+, Para [ Str "End." ]
+]
