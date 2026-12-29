@@ -209,12 +209,15 @@ fn branch_text(doc: &Document, alt: Node) -> String {
     // Declarations in scope inside the branch but not outside the
     // alternative: those lived on the wrapper elements being removed.
     let outside = alt.parent().unwrap_or_else(|| doc.root());
-    let hoisted: Vec<String> = branch
+    let hoisted: Vec<(Option<&str>, String)> = branch
         .namespaces()
         .filter(|ns| outside.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
-        .map(|ns| match ns.name() {
-            Some(p) => format!(" xmlns:{p}=\"{}\"", ns.uri()),
-            None => format!(" xmlns=\"{}\"", ns.uri()),
+        .map(|ns| {
+            let decl = match ns.name() {
+                Some(p) => format!(" xmlns:{p}=\"{}\"", ns.uri()),
+                None => format!(" xmlns=\"{}\"", ns.uri()),
+            };
+            (ns.name(), decl)
         })
         .collect();
     if hoisted.is_empty() {
@@ -223,14 +226,58 @@ fn branch_text(doc: &Document, alt: Node) -> String {
     // Insert after each top-level element's qualified name, back to front so
     // the earlier offsets stay valid.
     let mut text = src[inner.clone()].to_string();
-    let decls = hoisted.concat();
     let mut tops: Vec<Node> = branch.children().filter(Node::is_element).collect();
     tops.reverse();
     for el in tops {
+        // An element's own declaration takes precedence over the wrapper's.
+        // Copying it as well would make the rewritten XML invalid (#1577).
+        let own = own_namespaces(src, el);
+        let decls: String = hoisted
+            .iter()
+            .filter(|(name, _)| !own.contains(name))
+            .map(|(_, decl)| decl.as_str())
+            .collect();
         let at = qname_end(src, el.range().start) - inner.start;
         text.insert_str(at, &decls);
     }
     text
+}
+
+/// Namespace prefixes declared directly on an element. roxmltree exposes all
+/// namespaces in scope, without saying which element declared each one.
+fn own_namespaces<'a>(src: &'a str, el: Node) -> Vec<Option<&'a str>> {
+    let mut names = Vec::new();
+    let start = qname_end(src, el.range().start);
+    let Some(mut rest) = src.get(start..el.range().end) else {
+        return names;
+    };
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+        if rest.is_empty() || rest.starts_with('>') {
+            break;
+        }
+        let Some((name, value)) = rest.split_once('=') else {
+            break;
+        };
+        let name = name.trim();
+        if name == "xmlns" {
+            names.push(None);
+        } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+            names.push(Some(prefix));
+        }
+        let value = value.trim_start();
+        let Some(quote) = value.chars().next() else {
+            break;
+        };
+        let Some((_, after)) = value
+            .get(quote.len_utf8()..)
+            .and_then(|v| v.split_once(quote))
+        else {
+            break;
+        };
+        rest = after;
+    }
+    names
 }
 
 /// The offset just past an element's qualified name, `start` being its `<`:
@@ -415,5 +462,45 @@ mod tests {
             resolve_alternate_content("<a><b"),
             Cow::Borrowed(_)
         ));
+    }
+    #[test]
+    fn hoisted_namespaces_keep_declarations_on_the_content() {
+        let xml = format!(
+            r#"{HEAD}<mc:AlternateContent xmlns:x="urn:x" xmlns:y="urn:y" xmlns="urn:default"><mc:Choice Requires="wps"><x:a xmlns:x="urn:x" xmlns="urn:default" note=" > xmlns:y='fake'"><w:t>same</w:t></x:a><x:a xmlns:x='urn:other' xmlns=''><w:t>different</w:t></x:a><x:a note="xmlns:x='fake' >"><w:t>inherited</w:t></x:a></mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>{TAIL}"#
+        );
+        // Quoted attribute values may contain '>' or text that looks like a namespace declaration.
+        let out = resolve_alternate_content(&xml);
+        let doc = Document::parse(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        let items: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("a")).collect();
+        assert_eq!(items.len(), 3);
+        let got: Vec<_> = items
+            .iter()
+            .map(|n| {
+                (
+                    n.lookup_namespace_uri(Some("x")),
+                    n.lookup_namespace_uri(Some("y")),
+                    n.lookup_namespace_uri(None),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Some("urn:x"), Some("urn:y"), Some("urn:default")),
+                (Some("urn:other"), Some("urn:y"), Some("")),
+                (Some("urn:x"), Some("urn:y"), Some("urn:default")),
+            ]
+        );
+        assert_eq!(paragraphs(&out), ["same", "different", "inherited"]);
+        assert!(!out.contains("AlternateContent"), "{out}");
+    }
+
+    #[test]
+    fn repeated_namespace_on_a_fallback_is_read() {
+        let xml = format!(
+            r#"{HEAD}<mc:AlternateContent xmlns:x="urn:x"><mc:Choice Requires="wpi"><w:t>skip</w:t></mc:Choice><mc:Fallback><w:t xmlns:x='urn:x'>kept</w:t></mc:Fallback></mc:AlternateContent>{TAIL}"#
+        );
+        let out = resolve_alternate_content(&xml);
+        assert_eq!(paragraphs(&out), ["kept"], "{out}");
     }
 }
