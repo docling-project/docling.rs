@@ -25,3 +25,4 @@ Markdown should read like. Regenerate after an intentional change with
 | `sources/word_media_folder.odt` | `word-media.odt` attached to #1539 | Word's `media/` folder: the picture is loaded |
 | `sources/staroffice_doctype.sxw` | `doctype.sxw` attached to #1546 | OpenOffice.org 1.x's `<!DOCTYPE … "office.dtd">` is accepted |
 | `sources/list_and_heading_pictures.odt` | own (#1544; `scripts/dev/gen_odf_list_fixtures.py`) | a picture in a heading, in list items with and without text, in a nested item followed by another, and in a paragraph |
+| `sources/lists_and_forms.fodt` | own (#1553; the same script) | `text:continue-numbering` / `text:continue-list` over paragraphs, other lists and nested levels, `text:start-value` on items; tables with empty rows and columns, an empty table in a cell |

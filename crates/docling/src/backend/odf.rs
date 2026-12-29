@@ -2683,7 +2683,7 @@ fn cell_blocks_of(tc: XmlNode, styles: &Styles, styled_rich: bool) -> Vec<Node> 
 
 /// Whether a cell must render as rich block content — docling's
 /// `_odf_cell_has_rich_content`: it holds an image, a renderable list, a header,
-/// a nested table with content, a paragraph with an image, more than one
+/// a nested table, a paragraph with an image, more than one
 /// non-empty paragraph, or any non-empty paragraph in a cell without a typed
 /// value (`office:value-type`) — presentation tables never type their cells, so
 /// their text cells are all rich (docling's `cell.value is None` clause).
@@ -2700,7 +2700,8 @@ fn is_rich_cell_as(tc: XmlNode, styles: &Styles, styled_rich: bool) -> bool {
         match child.tag_name().name() {
             n if is_list_tag(n) && list_has_renderable(child, styles) => return true,
             "h" if !clean_lines(&para_plain_text(child)).is_empty() => return true,
-            "table" if table_has_content(child) => return true,
+            // An empty one too, a form to fill in (#1553); docling drops it.
+            "table" => return true,
             "p" => {
                 if !clean_lines(&para_plain_text(child)).is_empty() {
                     non_empty_paragraphs += 1;
@@ -2734,14 +2735,6 @@ fn has_styled_run(tc: XmlNode, styles: &Styles) -> bool {
 /// A cell/paragraph holding a bitmap image (`<draw:image>`).
 pub(super) fn cell_has_image(n: XmlNode) -> bool {
     n.descendants().any(|d| d.has_tag_name("image"))
-}
-
-/// Whether a nested table has any non-empty cell.
-pub(super) fn table_has_content(table: XmlNode) -> bool {
-    table
-        .descendants()
-        .filter(|n| n.has_tag_name("table-cell"))
-        .any(|c| !plain_cell_text(c).trim().is_empty() || cell_has_image(c) || cell_has_text_box(c))
 }
 
 /// A plain cell's text: its paragraphs' unformatted text, blank-line-joined
