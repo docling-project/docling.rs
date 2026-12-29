@@ -1014,6 +1014,20 @@ impl<'a> Walker<'a> {
                         }];
                     }
                 }
+                // #1583: a MathML `<math>` is one formula part holding its
+                // LaTeX (`html::mathml_tex`) — docling joins its tokens'
+                // text, which reads `(a+b)/2` as `a+b2`.
+                if e.name() == "math" {
+                    if let Some(tex) = super::html::mathml_tex(el) {
+                        return vec![Part {
+                            text: tex,
+                            hyperlink: self.hyperlink.clone(),
+                            formatting: self.formatting(),
+                            code: false,
+                            formula: true,
+                        }];
+                    }
+                }
                 let mut out = Vec::new();
                 // Where a block child starts or ends in `out`: a word boundary.
                 let mut block_edges: Vec<usize> = Vec::new();
@@ -2724,9 +2738,10 @@ mod tests {
             texts("<div><span>Price:</span>\n<span>5</span></div>"),
             ["Price: 5"]
         );
-        // MathML is inline content: one run, not a paragraph per token.
+        // MathML is inline content: one formula (#1583: its LaTeX), not a
+        // paragraph per token.
         let math = texts("<p>Then <math><mi>a</mi><mo>+</mo><mi>b</mi></math> holds.</p>");
-        assert_eq!(math, ["Then a+b holds."]);
+        assert_eq!(math, ["Then ", "a+b", " holds."]);
         // A table whose only row is a spanning header keeps its cell, and
         // an empty row is a row.
         for html in [

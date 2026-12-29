@@ -1069,6 +1069,29 @@ fn walk_linear(
                 add_equation(out, parent, child);
                 stop_walk = true;
             }
+            // #1588: a formula written in MathML alone — a display one
+            // is a formula item, as its `<tex-math>` would be; one in
+            // running text an inline formula run.
+            "math" if is_mathml(child) => {
+                if let Some(formula) = mathml_only_formula(child) {
+                    let display = child
+                        .ancestors()
+                        .skip(1)
+                        .find(|a| matches!(a.tag_name().name(), "inline-formula" | "disp-formula"))
+                        .is_some_and(|a| a.has_tag_name("disp-formula"));
+                    if display {
+                        out.text(parent, "formula", &formula, None, None, None, None);
+                    } else {
+                        segments.push(Seg {
+                            formula: true,
+                            text: formula,
+                            fmt: Fmt::default(),
+                            hyperlink: current_link.map(str::to_string),
+                        });
+                    }
+                }
+                stop_walk = true;
+            }
             "preformat" | "code" => {
                 add_code_block(out, parent, child);
                 stop_walk = true;
@@ -1139,9 +1162,17 @@ fn walk_inline_formula(
         append_run(&mut segments, t, current, hyperlink);
     }
     for child in node.children().filter(XmlNode::is_element) {
-        if child.tag_name().name() == "math" && child.tag_name().namespace().is_some() {
-            // MathML (`{…}math`): docling skips it — a `<tex-math>` sibling
-            // carries the formula.
+        if is_mathml(child) {
+            // MathML: docling skips it — a `<tex-math>` sibling carries the
+            // formula; one without is converted (#1588).
+            if let Some(formula) = mathml_only_formula(child) {
+                segments.push(Seg {
+                    formula: true,
+                    text: formula,
+                    fmt: Fmt::default(),
+                    hyperlink: hyperlink.map(str::to_string),
+                });
+            }
         } else if child.tag_name().name() == "tex-math" {
             if let Some(formula) = extract_tex_math(child) {
                 segments.push(Seg {
@@ -1225,6 +1256,30 @@ fn lowercase_http_host(url: &str) -> String {
         None => ("", authority),
     };
     format!("{scheme}://{user}{}{tail}", host.to_ascii_lowercase())
+}
+
+/// The LaTeX of a MathML `<math>` that is the formula's only form (#1588):
+/// `None` when the formula (the nearest `<inline-formula>` /
+/// `<disp-formula>`, else the `<math>`'s parent) also holds a `<tex-math>`,
+/// which is read instead. docling skips MathML (docling#5301 would read
+/// its tokens' text, `a+b2` for `(a+b)/2`); a sentence with a hole in it
+/// does not show that a formula is missing, so the OpenDocument reader's
+/// converter (#1386) writes it as LaTeX, its TeX annotation first.
+fn mathml_only_formula(math: XmlNode) -> Option<String> {
+    let scope = math
+        .ancestors()
+        .skip(1)
+        .find(|a| matches!(a.tag_name().name(), "inline-formula" | "disp-formula"))
+        .or_else(|| math.parent())?;
+    if scope.descendants().any(|d| d.has_tag_name("tex-math")) {
+        return None;
+    }
+    super::mathml::formula_latex(math)
+}
+
+/// Whether `n` is a MathML `<math>` (any prefix: JATS writes `mml:math`).
+fn is_mathml(n: XmlNode) -> bool {
+    n.is_element() && n.tag_name().name() == "math"
 }
 
 /// The formula body of a `<tex-math>` — the text between `$$…$$` or `$…$`
@@ -2072,8 +2127,17 @@ fn walk_table_cell(node: XmlNode, fmt: Fmt, hyperlink: Option<&str>) -> Vec<Seg>
                     hyperlink: hyperlink.map(str::to_string),
                 });
             }
-        } else if tag.ends_with("math") && node.children().any(|c| c.has_tag_name("tex-math")) {
-            // The MathML alternative of a formula already kept as tex-math.
+        } else if is_mathml(child) {
+            // The MathML alternative of a formula kept as tex-math is
+            // skipped; the only form of one is converted (#1588).
+            if let Some(formula) = mathml_only_formula(child) {
+                segments.push(Seg {
+                    formula: true,
+                    text: formula,
+                    fmt: Fmt::default(),
+                    hyperlink: hyperlink.map(str::to_string),
+                });
+            }
         } else {
             let own = (tag == "ext-link").then(|| ext_link_href(child)).flatten();
             let link = if tag == "ext-link" {
@@ -2838,6 +2902,37 @@ Sectioned.
             ),
             "{md}"
         );
+    }
+
+    /// #1588: a formula written in MathML alone is converted to LaTeX —
+    /// inline in a sentence, a formula item on its own, a run in a table
+    /// cell — while a MathML alternative of a `<tex-math>` stays skipped.
+    #[test]
+    fn mathml_only_formula_is_latex() {
+        let frac = "<mml:math><mml:mfrac><mml:mrow><mml:mi>a</mml:mi><mml:mo>+</mml:mo><mml:mi>b</mml:mi></mml:mrow><mml:mn>2</mml:mn></mml:mfrac></mml:math>";
+        let xml = format!(
+            r#"<article xmlns:mml="http://www.w3.org/1998/Math/MathML"><body><sec><title>S</title>
+            <p>The mean is <inline-formula>{frac}</inline-formula> here.</p>
+            <disp-formula>{frac}</disp-formula>
+            <p>Kept <inline-formula><alternatives><tex-math>x^2</tex-math><mml:math><mml:mi>y</mml:mi></mml:math></alternatives></inline-formula> once.</p>
+            <table-wrap><table><thead><tr><th>F</th></tr></thead>
+              <tbody><tr><td>Cell <inline-formula>{frac}</inline-formula></td></tr></tbody></table></table-wrap>
+            <p>After.</p>
+          </sec></body></article>"#
+        );
+        let src = SourceDocument::from_bytes("p", InputFormat::XmlJats, xml.into_bytes());
+        let md = JatsBackend::default()
+            .convert(&src)
+            .unwrap()
+            .export_to_markdown();
+        assert!(
+            md.contains(
+                "The mean is $\\frac{a+b}{2}$ here.\n\n$$\\frac{a+b}{2}$$\n\nKept $x^2$ once."
+            ),
+            "{md}"
+        );
+        assert!(md.contains("Cell $\\frac{a+b}{2}$"), "{md}");
+        assert!(md.contains("After."), "{md}");
     }
 
     #[test]
