@@ -7,8 +7,9 @@
 //! stroke is at least one device pixel wide and a `0 w` hairline is one
 //! pixel; a line width scales by `sqrt(|det CTM|)`; ExtGState alpha and
 //! blend modes apply; dash patterns are drawn (docling-parse drops them);
-//! only Widget annotations are rendered, from their `/AP /N` appearance; a
-//! glyph with no face at all leaves a thin blue box.
+//! annotations are rendered from their `/AP /N` appearance, all but popups,
+//! links and the hidden ones; a glyph with no face at all leaves a thin blue
+//! box.
 //!
 //! Transparency is where this renderer leaves docling-parse (#1440), which
 //! applies no soft mask and draws a transparency group straight onto the
@@ -533,8 +534,13 @@ impl<'a> Interp<'a> {
         self.run(content, resources, st, 0);
     }
 
-    /// Draw the page's Widget annotations (`/AP /N`, honouring `/AS` and the
-    /// Hidden / NoView flags) — what docling-parse renders of the annotations.
+    /// Draw the page's annotations from their normal appearance (`/AP /N`,
+    /// honouring `/AS`) — every one that is page content
+    /// ([`crate::textparse::annotation_is_painted`]: not a Popup or a Link,
+    /// not Hidden or NoView), as docling-parse does. Until docling-parse
+    /// 7.29 was the reference this drew the Widgets alone, and a stamp or a
+    /// free-text note the text layer now reads was missing from the picture
+    /// the layout model sees.
     pub fn run_widgets(&mut self, page: &Dictionary, base: Mat) {
         let doc = self.doc;
         let Some(Object::Array(annots)) = get(doc, page, b"Annots") else {
@@ -542,11 +548,7 @@ impl<'a> Interp<'a> {
         };
         for a in annots {
             let Some(ad) = as_dict(doc, a) else { continue };
-            if get_name(doc, ad, b"Subtype") != Some(b"Widget") {
-                continue;
-            }
-            let flags = get_int(doc, ad, b"F").unwrap_or(0);
-            if flags & 2 != 0 || flags & 32 != 0 {
+            if !crate::textparse::annotation_is_painted(doc, ad) {
                 continue;
             }
             let Some(rect) = get(doc, ad, b"Rect")

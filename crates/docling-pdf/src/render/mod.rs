@@ -1166,8 +1166,11 @@ mod synthetic {
         assert!(ink > 200, "{ink} inked pixels");
     }
 
+    /// Every annotation that is page content draws its appearance, as
+    /// docling-parse does: a widget and a markup annotation alike; a hidden
+    /// one, a popup and a link do not.
     #[test]
-    fn widgets_draw_their_appearance_unless_hidden() {
+    fn annotations_draw_their_appearance_unless_hidden() {
         let mut doc = Document::with_version("1.5");
         let ap = doc.add_object(Stream::new(
             dictionary! {
@@ -1191,6 +1194,7 @@ mod synthetic {
                     widget(10, 4, "Widget"),
                     widget(60, 2, "Widget"),
                     widget(110, 4, "Square"),
+                    widget(150, 4, "Popup"),
                 ],
             },
             Dictionary::new(),
@@ -1202,9 +1206,21 @@ mod synthetic {
         assert_eq!(px(&img, 12, 42), RED);
         assert_eq!(px(&img, 48, 78), RED);
         assert_eq!(px(&img, 30, 30), WHITE);
-        // Hidden, and a non-Widget annotation: not drawn.
+        // Hidden: not drawn. A markup annotation is; a popup is not.
         assert_eq!(px(&img, 80, 60), WHITE);
-        assert_eq!(px(&img, 130, 60), WHITE);
+        assert_eq!(px(&img, 130, 60), RED);
+        assert_eq!(px(&img, 170, 60), WHITE);
+        let link = synth(
+            &mut Document::with_version("1.5"),
+            [0.0, 0.0, 200.0, 100.0],
+            dictionary! { "Annots" => vec![widget(10, 4, "Link"), widget(60, 32, "Stamp")] },
+            Dictionary::new(),
+            "",
+        );
+        // A link's appearance is chrome; NoView says "do not paint".
+        let img = render(&link);
+        assert_eq!(px(&img, 30, 60), WHITE);
+        assert_eq!(px(&img, 80, 60), WHITE);
     }
 
     #[test]
