@@ -3704,7 +3704,7 @@ struct Field {
 /// `HYPERLINK "file" \l "bookmark"` (one of another file). The URL may
 /// be unquoted; `\o`, `\t`, `\m`, `\h` and other switches are skipped;
 /// anything else (another field, a malformed instruction) is `None`.
-fn hyperlink_instruction(code: &str) -> Option<(Option<String>, Option<String>)> {
+pub(super) fn hyperlink_instruction(code: &str) -> Option<(Option<String>, Option<String>)> {
     let mut tokens = Vec::new();
     let mut rest = code.trim();
     while !rest.is_empty() {

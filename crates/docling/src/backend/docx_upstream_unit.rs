@@ -332,6 +332,40 @@ fn one_numbering_still_nests_by_ilvl() {
     assert_eq!(md(&doc), "1. a\n    - 1.1. a1\n2. b");
 }
 
+/// #1580: a bookmark on a list item lands on the item, so a link to it
+/// resolves — the Pandoc export opens the item with the anchor span, as
+/// it does a plain paragraph's.
+#[test]
+fn a_bookmark_on_a_list_item_is_its_anchor() {
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let list_item = |inner: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr>{inner}</w:p>"#
+        )
+    };
+    let body = [
+        r#"<w:p><w:hyperlink w:anchor="oak"><w:r><w:t>To the oak</w:t></w:r></w:hyperlink></w:p>"#
+            .to_string(),
+        list_item("<w:r><w:t>Elm</w:t></w:r>"),
+        list_item(r#"<w:bookmarkStart w:id="0" w:name="oak"/><w:r><w:t>Oak</w:t></w:r><w:bookmarkEnd w:id="0"/>"#),
+    ]
+    .concat();
+    let doc = list_docx(&body, list_styles(""), numbering);
+    let t = tree(&doc);
+    assert_eq!(t.items[item(t, "Oak")].anchors, ["oak"]);
+    let pandoc = doc.export_to_pandoc_json();
+    assert!(
+        pandoc.contains(r##"["#oak",""]"##),
+        "{pandoc}"
+    );
+    assert!(
+        pandoc.contains(r#"{"t":"Span","c":[["oak",["anchor"],[]],[]]}"#),
+        "{pandoc}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Inline content: footnotes (docling#4735), links (#4576, #4563/#4613), code.
 
@@ -434,6 +468,120 @@ fn hyperlink_keeps_runs_nested_in_a_wrapper() {
             "{wrapper}"
         );
     }
+}
+
+/// `test_hyperlink_field_keeps_its_target` (docling#5816, #1595): Word
+/// may store a link as a `HYPERLINK` field — complex (`w:fldChar` begin,
+/// `w:instrText`, separate, the result runs, end) or a `w:fldSimple`. Its
+/// result runs form one link, as a `w:hyperlink`'s runs do, the `\l`
+/// bookmark its fragment; a `PAGE` field stays plain text, and a field
+/// nested in the link's result keeps the link.
+#[test]
+fn hyperlink_field_keeps_its_target() {
+    let instr = r#" HYPERLINK "https://example.com/guide" \l "setup" \o "Open" "#;
+    let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let complex = |instr: &str, result: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+    };
+    let result = format!("{}{}", run("the "), run("guide"));
+    let escaped = instr.replace('"', "&quot;");
+    for (form, link) in [
+        ("complex", complex(instr, &result)),
+        (
+            "simple",
+            format!(r#"<w:fldSimple w:instr="{escaped}">{result}</w:fldSimple>"#),
+        ),
+        (
+            "nested",
+            complex(
+                instr,
+                &format!("{}{}", run("the "), complex(" PAGE ", &run("guide"))),
+            ),
+        ),
+    ] {
+        let doc = body_docx(
+            &format!(
+                "<w:p>{}{link}{}</w:p><w:p>{}{}</w:p>",
+                run("Read "),
+                run(" first."),
+                run("Page "),
+                complex(" PAGE ", &run("7"))
+            ),
+            "",
+            &[],
+        );
+        let t = tree(&doc);
+        let links: Vec<(&str, &str)> = t
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                TreeKind::Text {
+                    text,
+                    hyperlink: Some(h),
+                    ..
+                } => Some((text.as_str(), h.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [("the guide", "https://example.com/guide#setup")],
+            "{form}"
+        );
+        assert_eq!(
+            md(&doc),
+            "Read [the guide](https://example.com/guide#setup) first.\n\nPage 7",
+            "{form}"
+        );
+    }
+}
+
+/// #1595's `field-link.docx`: the two field forms and the element, in one
+/// document; a field naming only a bookmark of the document links to it as
+/// a `w:hyperlink` with an anchor does (#849), an unknown one links nothing.
+#[test]
+fn hyperlink_fields_beside_the_element() {
+    let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let complex = |instr: &str, result: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+    };
+    let body = format!(
+        r#"<w:p>{}{}{}</w:p><w:p>{}<w:fldSimple w:instr=" HYPERLINK &quot;https://example.org/annex&quot; ">{}</w:fldSimple>{}</w:p><w:p>{}<w:hyperlink r:id="rId1">{}</w:hyperlink>{}</w:p><w:p><w:bookmarkStart w:id="0" w:name="oak"/>{}<w:bookmarkEnd w:id="0"/></w:p><w:p>{}{}</w:p>"#,
+        run("Read "),
+        complex(
+            r#" HYPERLINK "https://example.org/manual" "#,
+            &run("the manual")
+        ),
+        run(" first."),
+        run("See "),
+        run("the annex"),
+        run(" next."),
+        run("Ask "),
+        run("the office"),
+        run(" last."),
+        run("Oak tree"),
+        complex(r#" HYPERLINK \l "oak" "#, &run("To the oak")),
+        complex(r#" HYPERLINK \l "elm" "#, &run(", to the elm")),
+    );
+    let doc = body_docx(
+        &body,
+        &format!(
+            r#"<Relationship Id="rId1" Type="{HYPERLINK}" Target="https://example.org/office" TargetMode="External"/>"#
+        ),
+        &[],
+    );
+    assert_eq!(
+        md(&doc),
+        "Read [the manual](https://example.org/manual) first.\n\n\
+         See [the annex](https://example.org/annex) next.\n\n\
+         Ask [the office](https://example.org/office) last.\n\n\
+         Oak tree\n\n\
+         [To the oak](#oak), to the elm"
+    );
 }
 
 /// `test_fragment_only_rel_does_not_crash_backend` (docling#4563/#4613): a
