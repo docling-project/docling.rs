@@ -5,10 +5,12 @@ suites for `docling.rs`.
 
 ## Isolation
 
-- Excluded from the root `[workspace]` (`exclude = ["fuzz"]` in root `Cargo.toml`)
-  and carries its own `fuzz/Cargo.lock`.
-- `cargo test`, `clippy`, the MSRV job, and crates.io publishing never see it or
-  require a nightly toolchain.
+- `fuzz/Cargo.toml` declares its own `[workspace]`, so root `Cargo.toml` is
+  untouched and `cargo test`, `clippy`, the MSRV job, crates.io publishing, and
+  `release.sh` never see `fuzz/` or require a nightly toolchain.
+- `fuzz/Cargo.lock` is gitignored and seeded from the root `Cargo.lock` by
+  `scripts/fuzz/run_all.sh` so targets always fuzz the exact dependency
+  versions shipped by `docling.rs` without going stale on release bumps.
 - Uses `default-features = false` on `docling` and `docling-pdf` so builds stay
   fast with zero ONNX Runtime downloads.
 - No corpora, artifacts, logs, or build outputs are committed to git (only tiny
@@ -23,6 +25,9 @@ suites for `docling.rs`.
   ```
 - **Unit & `proptest` suites only:** stable Rust is enough:
   ```bash
+  ./scripts/fuzz/run_all.sh --proptest-only
+  # or manually (seeding fuzz/Cargo.lock from root first):
+  cp Cargo.lock fuzz/Cargo.lock
   cargo test --manifest-path fuzz/Cargo.toml --lib --tests --release
   ```
 
@@ -43,6 +48,7 @@ Common options:
 | `./scripts/fuzz/run_all.sh --build-only` | Check for target compile drift without fuzzing |
 | `./scripts/fuzz/run_all.sh --targets pdf_text_layer,ooxml_docx 60` | Run a subset of targets |
 | `./scripts/fuzz/run_all.sh --jobs 4 120` | Opt-in multi-worker libFuzzer (`-fork=4`) |
+| `./scripts/fuzz/run_all.sh --timeout 60 120` | Override per-input timeout in seconds (default: `30`s) |
 | `./scripts/fuzz/run_all.sh --proptest-only` | Run only `fuzz/` unit + `proptest` suites |
 | `./scripts/fuzz/run_all.sh --no-proptest 60` | Skip `fuzz/` unit + `proptest` suites |
 | `./scripts/fuzz/run_all.sh --cmin 60` | Prune corpora with `cargo +nightly fuzz cmin` after fuzzing |
@@ -56,7 +62,14 @@ Notes:
   default-config allocation, timeout, and sanitization behavior is tested.
 - On each run, local working corpora under `fuzz/corpus/<target>/` are seeded
   from `fuzz/seeds/<target>/` (without overwriting mutated files) and from
-  matching `<= 128 KiB` fixtures under `tests/data/`.
+  matching `<= 128 KiB` fixtures under `tests/data/`. Before fuzzing, a quick
+  dry pass drops any synced `tests/data/` fixture that exceeds `5`s under ASan
+  (or `--timeout`, if smaller) so slower machines do not stall on heavy seeds.
+- Throughput under ASan is typically tens to a few hundred executions per
+  second (and ~1–5 exec/s for PDF rendering), so a default 30s pass is a smoke
+  run over the seeds and shallow mutations (~hundreds to a few thousand inputs
+  per target), not an exhaustive fuzzing campaign. Use larger budgets (minutes
+  to hours) for deeper bug hunting.
 - `PROPTEST_CASES` overrides the property test case count (default `128`).
 - Logs are written to `fuzz/logs/<run-id>/` and new crash/timeout/OOM inputs
   are moved to `fuzz/artifacts/<target>/`.

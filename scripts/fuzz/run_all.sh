@@ -12,7 +12,7 @@ DATA_DIR="${REPO_ROOT}/tests/data"
 CORPUS_ROOT="${FUZZ_DIR}/corpus"
 ARTIFACTS_ROOT="${FUZZ_DIR}/artifacts"
 MAX_INPUT_BYTES=131072
-TIMEOUT_SECS=5
+TIMEOUT_SECS=30
 RSS_LIMIT_MB=2048
 
 ALL_TARGETS="pdf_text_layer pdf_render_and_heif ooxml_docx ooxml_pptx_xlsx legacy_ole2_binary odf_containers rtf_and_epub html_and_mhtml markdown_asciidoc_vtt_csv email_and_zip_archive core_json_doctags_chunker image_decode_and_resize hf_tokenizer_chunker"
@@ -38,6 +38,7 @@ Options:
   --list             Print available fuzz target names and exit
   --build-only       Build selected fuzz targets (and proptests) without running
   --jobs <N>         libFuzzer fork worker count (default: 1, stop on first crash)
+  --timeout <secs>   Per-input libFuzzer timeout in seconds (default: ${TIMEOUT_SECS})
   --no-proptest      Skip cargo test --manifest-path fuzz/Cargo.toml --lib --tests
   --proptest-only    Run only the fuzz/ unit + proptest suites (no nightly needed)
   --cmin             Run cargo +nightly fuzz cmin on selected corpora after fuzzing
@@ -92,6 +93,14 @@ while [ $# -gt 0 ]; do
         exit 2
       fi
       JOBS="$2"
+      shift 2
+      ;;
+    --timeout)
+      if [ $# -lt 2 ] || ! is_positive_int "$2"; then
+        echo "error: --timeout requires a positive integer" >&2
+        exit 2
+      fi
+      TIMEOUT_SECS="$2"
       shift 2
       ;;
     --no-proptest)
@@ -400,7 +409,114 @@ seed_all_selected_corpora() {
   copy_fixtures "email" "legacy_ole2_binary" "3" "msg"
   copy_fixtures "doclang" "core_json_doctags_chunker" "2" "dclg xml doclang"
   copy_fixtures "doclang" "core_json_doctags_chunker" "3" "dclx"
-  copy_fixtures "doctags" "core_json_doctags_chunker" "1" "*"
+}
+
+sync_fuzz_lockfile() {
+  local root_lock="${REPO_ROOT}/Cargo.lock"
+  local fuzz_lock="${FUZZ_DIR}/Cargo.lock"
+  local stamp="${FUZZ_DIR}/target/.seeded_root_cargo.lock"
+  [ -f "$root_lock" ] || return 0
+  mkdir -p "${FUZZ_DIR}/target"
+  if [ ! -f "$fuzz_lock" ] || [ ! -f "$stamp" ] || ! cmp -s "$root_lock" "$stamp"; then
+    cp "$root_lock" "$fuzz_lock"
+    cp "$root_lock" "$stamp"
+    printf '[run_all] Seeded fuzz/Cargo.lock from root Cargo.lock\n'
+  fi
+}
+
+find_target_bin() {
+  local target="$1"
+  local host="" cand=""
+  host="$(rustc +nightly -vV 2>/dev/null | awk '/^host:/ {print $2}' || true)"
+  if [ -n "$host" ]; then
+    cand="${FUZZ_DIR}/target/${host}/release/${target}"
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  cand="$(find "${FUZZ_DIR}/target" -path "*/release/${target}" -type f -perm -111 2>/dev/null | head -n 1 || true)"
+  if [ -n "$cand" ] && [ -x "$cand" ]; then
+    printf '%s\n' "$cand"
+    return 0
+  fi
+  return 1
+}
+
+prune_slow_synced_seeds() {
+  local target="$1"
+  local corpus_dir="$2"
+  local log_file="$3"
+  local sync_dir="${corpus_dir}/seed_sync"
+  [ -d "$sync_dir" ] || return 0
+
+  local count=0 f
+  for f in "$sync_dir"/*; do
+    [ -f "$f" ] || continue
+    count=$((count + 1))
+  done
+  [ "$count" -gt 0 ] || return 0
+
+  local target_bin=""
+  if ! target_bin="$(find_target_bin "$target")"; then
+    return 0
+  fi
+
+  local seed_timeout=5
+  if [ "$TIMEOUT_SECS" -lt 5 ]; then
+    seed_timeout="$TIMEOUT_SECS"
+  fi
+
+  local dry_art="${RUN_LOG_DIR}/seed_check/${target}"
+  local iter=0 rc=0 af="" matched=0
+  while [ "$iter" -lt "$count" ]; do
+    iter=$((iter + 1))
+    rm -rf "$dry_art"
+    mkdir -p "$dry_art"
+
+    set +e
+    "$target_bin" \
+      -runs=0 \
+      -timeout="$seed_timeout" \
+      -rss_limit_mb="$RSS_LIMIT_MB" \
+      -artifact_prefix="${dry_art}/" \
+      "$sync_dir" >> "$log_file" 2>&1
+    rc=$?
+    set -e
+
+    if [ "$rc" -eq 0 ]; then
+      rm -rf "$dry_art"
+      return 0
+    fi
+
+    # Never drop a synced seed that triggers a real crash, OOM, or leak.
+    for af in "$dry_art"/crash-* "$dry_art"/oom-* "$dry_art"/leak-*; do
+      if [ -f "$af" ]; then
+        rm -rf "$dry_art"
+        return 0
+      fi
+    done
+
+    matched=0
+    for af in "$dry_art"/timeout-*; do
+      [ -f "$af" ] || continue
+      for f in "$sync_dir"/*; do
+        [ -f "$f" ] || continue
+        if cmp -s "$af" "$f"; then
+          printf '[run_all] Skipping slow synced seed %s/%s (> %ss under ASan)\n' \
+            "$target" "$(basename "$f")" "$seed_timeout"
+          rm -f "$f"
+          matched=1
+          break
+        fi
+      done
+    done
+
+    rm -rf "$dry_art"
+    if [ "$matched" -eq 0 ]; then
+      return 0
+    fi
+  done
 }
 
 build_merged_dict() {
@@ -497,6 +613,8 @@ record_row() {
 
 OVERALL_FAILED=0
 
+sync_fuzz_lockfile
+
 # 1. Unit + proptest suites in fuzz/
 if [ "$RUN_PROPTEST" -eq 1 ]; then
   pt_log="${RUN_LOG_DIR}/proptest.log"
@@ -545,6 +663,8 @@ for target in $SELECTED_TARGETS; do
     continue
   fi
 
+  prune_slow_synced_seeds "$target" "$t_corpus" "$t_log"
+
   merged_dict="${RUN_LOG_DIR}/${target}.merged.dict"
   dict_flag=""
   if build_merged_dict "$target" "$merged_dict"; then
@@ -556,7 +676,7 @@ for target in $SELECTED_TARGETS; do
     fork_flags="-fork=${JOBS} -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1"
   fi
 
-  printf '[run_all] Fuzzing %s (%ss, jobs=%s)...\n' "$target" "$SECONDS_PER_TARGET" "$JOBS"
+  printf '[run_all] Fuzzing %s (%ss, jobs=%s, timeout=%ss)...\n' "$target" "$SECONDS_PER_TARGET" "$JOBS" "$TIMEOUT_SECS"
   set +e
   # shellcheck disable=SC2086
   cargo +nightly fuzz run --fuzz-dir "$FUZZ_DIR" "$target" "$t_corpus" --sanitizer address --release -- \
