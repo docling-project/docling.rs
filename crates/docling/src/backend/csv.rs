@@ -228,8 +228,9 @@ fn detect_delimiter(text: &str) -> u8 {
     // `Time (hh:mm:ss)` — is read by the occurrences outside brackets, where
     // a column name rarely splits; only a header with none there falls back
     // to every occurrence.
-    match count_best(&outside_brackets(first)) {
-        (best, n) if n > 0 => best,
+    let header = outside_brackets(first);
+    match count_best(&header) {
+        (best, n) if n > 0 => rows_confirm(text, &header, best),
         _ => match count_best(first.as_bytes()) {
             (best, n) if n > 0 => best,
             _ => {
@@ -238,6 +239,89 @@ fn detect_delimiter(text: &str) -> u8 {
             }
         },
     }
+}
+
+/// The header's most frequent candidate `best`, unless the rows below it
+/// disprove it (#1579): a typed header such as `Tool:Text,Place:Text` holds
+/// more colons than commas, but the colon is on none of the data rows while
+/// the comma is on every one. docling's sniffer sees the same thing — it
+/// re-sniffs a sample when the first line holds several candidates — and
+/// splits on the comma. The switch is deliberately narrow: only when `best`
+/// occurs (outside quotes) on no sampled data row and another candidate of
+/// the header occurs on all of them. A file whose rows are ragged or carry
+/// both keeps the first line's choice, which the other rules here were
+/// measured against (docling#4896). As in docling, the rows never switch a
+/// file *to* `:` — times and URLs put one on every row of a comma file.
+fn rows_confirm(text: &str, header: &[u8], best: u8) -> u8 {
+    let others: Vec<u8> = DELIMITERS
+        .iter()
+        .copied()
+        .filter(|&c| c != best && c != b':' && header.contains(&c))
+        .collect();
+    if others.is_empty() {
+        return best;
+    }
+    let rows = data_row_counts(text);
+    if rows.is_empty() || rows.iter().any(|counts| counts[slot(best)] > 0) {
+        return best;
+    }
+    others
+        .into_iter()
+        .filter(|&c| rows.iter().all(|counts| counts[slot(c)] > 0))
+        .max_by_key(|&c| header.iter().filter(|&&b| b == c).count())
+        .unwrap_or(best)
+}
+
+/// The index of candidate `c` in [`DELIMITERS`].
+fn slot(c: u8) -> usize {
+    DELIMITERS.iter().position(|&d| d == c).unwrap_or(0)
+}
+
+/// Per data record of the first 4 KiB (the header record skipped, a record
+/// the sample cuts off dropped, blank lines ignored): how often each
+/// candidate occurs outside double quotes. Records end at a line break
+/// outside quotes, so a quoted field spanning lines stays one record.
+fn data_row_counts(text: &str) -> Vec<[usize; 5]> {
+    let bytes = text.as_bytes();
+    let truncated = bytes.len() > 4096;
+    let sample = &bytes[..bytes.len().min(4096)];
+    let mut rows = Vec::new();
+    let mut counts = [0usize; 5];
+    let mut in_quotes = false;
+    let mut blank = true;
+    let mut header_done = false;
+    for &b in sample {
+        match b {
+            b'"' => {
+                in_quotes = !in_quotes;
+                blank = false;
+            }
+            b'\n' | b'\r' if !in_quotes => {
+                if !blank {
+                    if header_done {
+                        rows.push(counts);
+                    }
+                    header_done = true;
+                }
+                counts = [0; 5];
+                blank = true;
+            }
+            _ => {
+                if !in_quotes {
+                    if let Some(i) = DELIMITERS.iter().position(|&d| d == b) {
+                        counts[i] += 1;
+                    }
+                }
+                if !b.is_ascii_whitespace() {
+                    blank = false;
+                }
+            }
+        }
+    }
+    if !blank && header_done && !truncated && !in_quotes {
+        rows.push(counts);
+    }
+    rows
 }
 
 /// `line`'s bytes outside `()`, `[]` and `{}` — docling's
@@ -271,6 +355,27 @@ mod tests {
     /// semicolon file's column name, a `:` in `Time (hh:mm)` of a ragged
     /// comma file — still splits on the file's delimiter, and the quoting
     /// (`'n/a'`, an unclosed `'90s music`) stays literal.
+    /// #1579: a header typing its columns (`Tool:Text`) holds more colons
+    /// than commas; the rows hold only commas, so the file splits on them —
+    /// as docling 2.159 does. A title line `Table 1: …` over a comma table,
+    /// with no second candidate in it, is left to the first-line rule.
+    #[test]
+    fn typed_header_colons_yield_to_the_rows_delimiter() {
+        let text = "Tool:Text,Place:Text,Count:Integer\nNeedle,Workshop,12\nThread,Store,3\n";
+        assert_eq!(detect_delimiter(text), b',');
+        // CRLF, a quoted field spanning lines, a trailing record without a
+        // line break.
+        let crlf = "Tool:Text;Place:Text;Note:Text\r\nA;B;\"x\r\ny\"\r\nC;D;E";
+        assert_eq!(detect_delimiter(crlf), b';');
+        // A colon on the rows keeps the header's choice.
+        assert_eq!(detect_delimiter("a:b:c,d\n1:2:3,4\n"), b':');
+        // A colon file whose header carries a comma is not switched by rows
+        // without one.
+        assert_eq!(detect_delimiter("a:b:c,d\n1:2:3\n"), b':');
+        // The rows never switch a file to `:`.
+        assert_eq!(detect_delimiter("a,b,c:d\n10:30\n"), b',');
+    }
+
     #[test]
     fn header_with_a_second_delimiter_splits_on_the_files_one() {
         for (payload, expected) in [
@@ -443,6 +548,20 @@ mod tests {
                     "Pear",
                     "0,35",
                     "'tbd'",
+                ][..],
+            ),
+            (
+                "Tool:Text,Place:Text,Count:Integer\nNeedle,Workshop,12\nThread,Store,3\n",
+                &[
+                    "Tool:Text",
+                    "Place:Text",
+                    "Count:Integer",
+                    "Needle",
+                    "Workshop",
+                    "12",
+                    "Thread",
+                    "Store",
+                    "3",
                 ][..],
             ),
             (
