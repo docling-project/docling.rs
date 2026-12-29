@@ -166,10 +166,21 @@
     #out { width: 100%; min-height: 18rem; white-space: pre-wrap; overflow: auto; margin: .8rem 0 0; font-size: .82rem; }
     #preview { display: none; margin-top: .8rem; }
     #preview img { max-width: 100%; }
-    #preview h1, #preview h2 { text-transform: none; line-height: 1.15; margin: 1rem 0 .5rem; }
-    #preview h1 { font-size: 1.7rem; } #preview h2 { font-size: 1.35rem; }
-    #preview table { border-collapse: collapse; }
+    /* A document's own headings: its text, not the page's titles. */
+    #preview h1, #preview h2, #preview h3, #preview h4, #preview h5, #preview h6 {
+      font-weight: 700; text-transform: none; line-height: 1.2; margin: 1.1rem 0 .5rem;
+    }
+    #preview h1 { font-size: 1.7rem; } #preview h2 { font-size: 1.35rem; } #preview h3 { font-size: 1.15rem; }
+    #preview h4, #preview h5, #preview h6 { font-size: 1rem; }
+    #preview > :first-child { margin-top: 0; } #preview > :last-child { margin-bottom: 0; }
+    #preview table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
     #preview th, #preview td { border: 1px solid var(--line); padding: .25rem .5rem; text-align: left; }
+    #preview th { background: var(--shade); }
+    #preview pre { white-space: pre; margin: .8rem 0; }
+    #preview blockquote { margin: .8rem 0; padding: .1rem 0 .1rem 1rem; border-left: 6px solid var(--ochre); }
+    #preview hr { border: 0; border-top: 2px solid var(--ink); margin: 1.2rem 0; }
+    #preview ul, #preview ol { padding-left: 1.5rem; }
+    #preview li > p { margin: .2rem 0; }
     .hint { color: var(--muted); font-size: .9rem; }
     section.band .hint { color: inherit; font-size: 1rem; max-width: 52rem; }
     section.band p.hint { margin: 0 0 .9rem; }
@@ -842,50 +853,27 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
       return Number.isFinite(n) && n > 0 ? n : undefined;
     }
 
-    // Markdown preview: a deliberately tiny renderer (headings, lists, tables,
-    // images, code). It exists to show that `images=embedded` really carries the
-    // pixels — not to be a Markdown implementation.
+    // Markdown preview: preview.js — marked parses, DOMPurify sanitizes, both
+    // vendored and loaded the first time the box is ticked.
+    let previewTurn = 0;
     function show(text) {
       const md = to.value === "md" && render.checked;
       preview.style.display = md ? "block" : "none";
       out.style.display = md ? "none" : "block";
-      if (md) preview.innerHTML = miniMarkdown(text);
-      else out.textContent = text;
-    }
-    function miniMarkdown(src) {
-      const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-      const inline = (s) =>
-        esc(s)
-          .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img alt="$1" src="$2">')
-          .replace(/\[([^\]]*)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
-          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/`([^`]+)`/g, "<code>$1</code>");
-      const html = [];
-      for (const block of src.split(/\n{2,}/)) {
-        const b = block.trim();
-        if (!b) continue;
-        const h = b.match(/^(#{1,6})\s+(.*)$/s);
-        if (h) { html.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
-        if (/^\|/.test(b)) {
-          const rows = b.split("\n").filter((r) => !/^\|[\s|:-]+\|$/.test(r));
-          html.push("<table border=1 cellspacing=0 cellpadding=4>" +
-            rows.map((r, i) => {
-              const cells = r.replace(/^\||\|$/g, "").split("|");
-              const tag = i ? "td" : "th";
-              return "<tr>" + cells.map((c) => `<${tag}>${inline(c.trim())}</${tag}>`).join("") + "</tr>";
-            }).join("") + "</table>");
-          continue;
-        }
-        if (/^([-*]|\d+\.)\s/.test(b)) {
-          const ordered = /^\d/.test(b);
-          const items = b.split("\n").map((l) => `<li>${inline(l.replace(/^([-*]|\d+\.)\s+/, ""))}</li>`).join("");
-          html.push(ordered ? `<ol>${items}</ol>` : `<ul>${items}</ul>`);
-          continue;
-        }
-        if (b.startsWith("<!-- image -->")) { html.push("<p><em>[image]</em></p>"); continue; }
-        html.push(`<p>${inline(b)}</p>`);
-      }
-      return html.join("\n");
+      if (!md) { out.textContent = text; return; }
+      // A later call wins: the libraries load once, a re-render may overtake.
+      const turn = ++previewTurn;
+      import("./preview.js").then((m) => m.renderMarkdown(text)).then(
+        (html) => { if (turn === previewTurn) preview.innerHTML = html; },
+        (e) => {
+          if (turn !== previewTurn) return;
+          // No preview is no reason to hide the result: show the source.
+          preview.style.display = "none";
+          out.style.display = "block";
+          out.textContent = text;
+          status(`preview unavailable: ${(e && e.message) || e}`);
+        },
+      );
     }
 
     // ---- events ----------------------------------------------------------

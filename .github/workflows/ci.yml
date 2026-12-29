@@ -564,6 +564,21 @@ jobs:
             echo "::error::crates/docling-rag/web/dist is stale: run 'npm ci && npm run build' in crates/docling-rag/web and commit dist/index.html"
             exit 1
           }
+      # The browser demo has no build step, so its Markdown preview loads
+      # copies of the same two libraries (crates/docling-wasm/www/vendor). A
+      # version that moves here must move there, or the demo keeps a parser
+      # and a sanitizer nobody updates.
+      - name: The demo's vendored copies match
+        run: |
+          from=crates/docling-rag/web/node_modules
+          to=crates/docling-wasm/www/vendor
+          stale=0
+          cmp "$from/marked/lib/marked.esm.js" "$to/marked.esm.js" || stale=1
+          cmp "$from/dompurify/dist/purify.es.mjs" "$to/purify.es.js" || stale=1
+          if [ "$stale" = 1 ]; then
+            echo "::error::$to is stale: copy the files as $to/README.md says"
+            exit 1
+          fi
 
   # IBM Z (#504): cross-check the s390x target — the only big-endian Tier 2
   # target, so a byte-order assumption anywhere in the serializers or the PDF

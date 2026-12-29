@@ -15,9 +15,19 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+// HTML only, and of it nothing a document has no use for in a viewer: a
+// form would send the reader to another site at a click (the page's CSP has
+// no say over where a form posts), a style sheet or attribute could dress
+// the app up as something else.
+const POLICY = {
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: ["form", "input", "button", "select", "textarea", "style"],
+  FORBID_ATTR: ["style"],
+};
+
 export function renderMarkdown(md: string): string {
   const html = marked.parse(md, { async: false }) as string;
-  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+  return DOMPurify.sanitize(html, POLICY);
 }
 
 /** An answer's `[n]` citations as clickable chips (`data-cite="n"`). */
