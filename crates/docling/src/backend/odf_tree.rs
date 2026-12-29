@@ -30,14 +30,14 @@ use roxmltree::Node as XmlNode;
 use super::odf_drawing::OdfDrawings;
 
 use super::odf::{
-    attr, cell_has_image, collect_runs, comment_threads, dense_table_width, element_has_text,
-    fit_repeats, image_can_be_bitmap, in_text_box, inline_chart, is_list_tag, is_rich_cell,
-    is_slide_title_element, is_transparent_container, item_has_content, item_headings,
-    level_is_enumerated, level_start, list_has_direct_text, list_has_renderable, list_items,
-    list_level, list_starts_with_empty_nested, max_repeated_cells, odf_item_content, odf_marker,
-    ods_cell_text, para_plain_text, paragraph_list_style, paragraph_style_names, section_is_hidden,
-    slide_has_visible_title, slide_is_hidden, text_boxes, Annotation, Fmt, MasterPart, OdfLevel,
-    Repeats, Run, Styles,
+    attr, box_blocks, cell_has_image, collect_runs, comment_threads, dense_table_width,
+    element_has_text, fit_repeats, image_can_be_bitmap, in_text_box, inline_chart, is_list_tag,
+    is_rich_cell, is_slide_title_element, is_text_box, is_transparent_container, item_has_content,
+    item_headings, level_is_enumerated, level_start, list_has_direct_text, list_has_renderable,
+    list_items, list_level, list_starts_with_empty_nested, max_repeated_cells, odf_item_content,
+    odf_marker, ods_cell_text, para_plain_text, paragraph_list_style, paragraph_style_names,
+    section_is_hidden, slide_has_visible_title, slide_is_hidden, text_boxes, Annotation, Fmt,
+    MasterPart, OdfLevel, Repeats, Run, Styles,
 };
 
 /// The tree plus the spreadsheet pages docling adds (`page_no`, width,
@@ -518,7 +518,7 @@ fn cell_text(cell: XmlNode) -> String {
 /// signals (image, list, header, nested table, several paragraphs, or any
 /// paragraph in an untyped cell).
 fn rich_content(cell: XmlNode) -> bool {
-    if cell_has_image(cell) {
+    if cell_has_image(cell) || super::odf::cell_has_text_box(cell) {
         return true;
     }
     let mut paragraphs = 0;
@@ -554,7 +554,14 @@ fn element_text_lines(el: XmlNode) -> Vec<String> {
                 lines
             }
         }
-        "p" | "h" => clean_lines_vec(&para_plain_text(el)),
+        // The boxes it anchors come after it (#1515).
+        "p" | "h" => {
+            let mut lines = clean_lines_vec(&para_plain_text(el));
+            for tb in text_boxes(el) {
+                lines.extend(box_blocks(tb).flat_map(element_text_lines));
+            }
+            lines
+        }
         _ => {
             let lines: Vec<String> = el
                 .children()
@@ -1012,6 +1019,7 @@ impl<'s> Walker<'s> {
         let runs = runs_of(el, self.styles);
         let text = text_from_runs(&runs);
         if text.is_empty() {
+            self.add_text_boxes(el, parent, layer);
             return;
         }
         if run.as_ref().is_none_or(|r| r.style != style) {
@@ -1066,11 +1074,19 @@ impl<'s> Walker<'s> {
                     name: "textbox".into(),
                 },
             );
-            self.add_children(
-                tb.children().filter(XmlNode::is_element),
-                Some(group),
-                layer,
-            );
+            self.add_children(box_blocks(tb), Some(group), layer);
+        }
+    }
+
+    /// The text boxes a list item's own paragraphs anchor.
+    fn add_item_boxes(
+        &mut self,
+        item: XmlNode,
+        parent: Option<usize>,
+        layer: Option<ContentLayer>,
+    ) {
+        for p in item.children().filter(|c| c.has_tag_name("p")) {
+            self.add_text_boxes(p, parent, layer);
         }
     }
 
@@ -1157,8 +1173,13 @@ impl<'s> Walker<'s> {
                 let images: Vec<XmlNode> = el
                     .descendants()
                     .filter(|n| n.has_tag_name("image"))
+                    .filter(|n| !is_text_box(el) && !in_text_box(*n, el))
                     .collect();
                 self.add_images(&images, parent, layer, false);
+                // …and with text (#1515).
+                if super::odf_drawing::is_drawing(el) {
+                    self.add_text_boxes(el, parent, layer);
+                }
             }
         }
     }
@@ -1336,6 +1357,8 @@ impl<'s> Walker<'s> {
     ) -> Option<ListState> {
         let styles = self.styles;
         if !list_has_renderable(list, styles) {
+            // No item, but maybe boxes (#1515).
+            self.add_text_boxes(list, parent, layer);
             return None;
         }
         let style_enum = level_is_enumerated(styles, list, level, enumerated);
@@ -1345,6 +1368,7 @@ impl<'s> Walker<'s> {
             for item in list_items(list) {
                 let (_, nested) = odf_item_content(item, styles);
                 self.add_item_headings(item, parent, layer, None);
+                self.add_item_boxes(item, parent, layer);
                 for n in nested {
                     self.add_list(n, parent, layer, style_enum, level + 1, None);
                 }
@@ -1370,17 +1394,20 @@ impl<'s> Walker<'s> {
         for item in list_items(list) {
             let (text, nested) = odf_item_content(item, styles);
             let has_content = item_has_content(item, styles);
-            let nested: Vec<XmlNode> = nested
+            let (nested, bare): (Vec<XmlNode>, Vec<XmlNode>) = nested
                 .into_iter()
-                .filter(|n| list_has_renderable(*n, styles))
-                .collect();
+                .partition(|n| list_has_renderable(*n, styles));
             // The item's headings (#827) are `section_header`s of the list's
             // parent, created before the item.
             self.add_item_headings(item, parent, layer, Some(group));
-            if !has_content && nested.is_empty() {
-                continue;
-            }
             if !has_content {
+                // Boxes are blocks of the item before, or of the list's
+                // parent: the list has no item for them.
+                let holder = previous.or(parent);
+                self.add_item_boxes(item, holder, layer);
+                for n in bare {
+                    self.add_text_boxes(n, holder, layer);
+                }
                 let nested_parent = previous.or(Some(group));
                 for n in nested {
                     self.add_list(n, nested_parent, layer, style_enum, level + 1, None);
@@ -1409,8 +1436,9 @@ impl<'s> Walker<'s> {
                     .map(|c| c.id()),
                 Some(item_id),
             );
-            for p in item.children().filter(|c| c.has_tag_name("p")) {
-                self.add_text_boxes(p, Some(item_id), layer);
+            self.add_item_boxes(item, Some(item_id), layer);
+            for n in bare {
+                self.add_text_boxes(n, Some(item_id), layer);
             }
             previous = Some(item_id);
             for n in nested {
@@ -1785,6 +1813,13 @@ impl<'s> Walker<'s> {
                         Some(slide),
                         layer,
                     );
+                    // A shape in the paragraph (#1515); the slide's frame
+                    // walks the text boxes at any depth itself.
+                    for shape in text_boxes(el) {
+                        if !shape.has_tag_name("text-box") {
+                            self.walk_textbox_children(box_blocks(shape), slide, false, layer);
+                        }
+                    }
                 }
                 n if is_list_tag(n) => {
                     prev = self.add_list(el, Some(slide), layer, false, 1, prev);
@@ -2325,6 +2360,91 @@ mod tests {
                 ("text".to_string(), "After.".to_string(), None),
             ]
         );
+    }
+
+    /// #1515: the text of a box or shape in a table cell is in the cell, and
+    /// a drawing shape's text is a block after the paragraph anchoring it, as
+    /// a text box's is — wherever the shape stands.
+    #[test]
+    fn a_shapes_text_is_a_block_of_its_own() {
+        let shape = |tag: &str, t: &str| format!("<draw:{tag}><text:p>{t}</text:p></draw:{tag}>");
+        let boxed = |t: &str| {
+            format!("<draw:frame><draw:text-box><text:p>{t}</text:p></draw:text-box></draw:frame>")
+        };
+        let cell = |t: &str| {
+            format!(
+                r#"<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>"#
+            )
+        };
+        let table = |cells: &str| {
+            format!("<table:table><table:table-row>{cells}</table:table-row></table:table>")
+        };
+        let cases = [
+            (
+                format!(
+                    "<text:p>Anchor{}{}.</text:p>",
+                    shape("custom-shape", "One"),
+                    shape("rect", "Two")
+                ),
+                "Anchor.\n\nOne\n\nTwo",
+            ),
+            // The empty paragraph Writer gives every shape is no box; a
+            // group's shapes are each their own, one in a span too.
+            (
+                format!(
+                    "<text:p>A<draw:custom-shape><text:p/></draw:custom-shape>\
+                     <text:span><draw:g>{}{}</draw:g></text:span> b</text:p>",
+                    shape("ellipse", "One"),
+                    boxed("Two")
+                ),
+                "A b\n\nOne\n\nTwo",
+            ),
+            // Anchored to the page: among the blocks.
+            (
+                format!(
+                    "{}<draw:g>{}</draw:g><text:p>End.</text:p>",
+                    shape("custom-shape", "One"),
+                    shape("circle", "Two")
+                ),
+                "One\n\nTwo\n\nEnd.",
+            ),
+            (
+                table(&(cell("Label") + &cell(&format!("Cell.{}", boxed("Box."))))),
+                "| Label   | Cell.  Box.   |\n|---------|---------------|",
+            ),
+            (
+                table(&(cell("Label") + &cell(&shape("rect", "Only")))),
+                "| Label   | Only   |\n|---------|--------|",
+            ),
+            // A list item with nothing but a shape.
+            (
+                format!(
+                    "<text:list><text:list-item><text:p>{}</text:p></text:list-item></text:list>",
+                    shape("rect", "Listed")
+                ),
+                "Listed",
+            ),
+            (
+                format!(
+                    "<text:list><text:list-item><text:p>x</text:p></text:list-item>\
+                     <text:list-item><text:p>{}</text:p></text:list-item></text:list>",
+                    shape("rect", "Listed")
+                ),
+                "- x\n\nListed",
+            ),
+        ];
+        // A shape is one by its namespace.
+        let ns = NS.replace(
+            r#"draw="d""#,
+            r#"draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0""#,
+        );
+        for (body, want) in cases {
+            let xml = format!(
+                "<office:document {ns}><office:body><office:text>{body}</office:text></office:body></office:document>"
+            );
+            let doc = convert(&xml, InputFormat::Odt);
+            assert_eq!(doc.export_to_markdown().trim_end(), want, "{body}");
+        }
     }
 
     /// A presentation: a `chapter` group per slide named `slide-{0-based}`,

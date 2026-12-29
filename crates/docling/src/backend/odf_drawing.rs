@@ -91,7 +91,7 @@ impl OdfDrawings {
                     !n.ancestors()
                         .skip(1)
                         .take_while(|a| *a != container)
-                        .any(|a| a.has_tag_name("g") || a.has_tag_name("text-box"))
+                        .any(|a| a.has_tag_name("g") || super::odf::is_text_box(a))
                 })
                 .collect()
         } else {
@@ -297,6 +297,24 @@ fn is_group(n: XmlNode) -> bool {
 
 pub(super) fn is_shape(n: XmlNode) -> bool {
     n.is_element() && SHAPES.contains(&n.tag_name().name()) && is_drawing_ns(n)
+}
+
+/// An element of a drawing: a shape or a group of them.
+pub(super) fn is_drawing(n: XmlNode) -> bool {
+    is_group(n) || holds_text(n)
+}
+
+/// A shape that can hold paragraphs of its own (#1515) — ODF's
+/// `draw:shape` elements, the connector's label and the callout included.
+pub(super) fn holds_text(n: XmlNode) -> bool {
+    is_shape(n)
+        || is_connector(n)
+        || n.is_element()
+            && matches!(
+                n.tag_name().name(),
+                "polyline" | "polygon" | "regular-polygon" | "path" | "caption" | "measure"
+            )
+            && is_drawing_ns(n)
 }
 
 pub(super) fn is_connector(n: XmlNode) -> bool {
