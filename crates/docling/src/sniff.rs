@@ -566,7 +566,10 @@ fn cfb_kind(bytes: &[u8]) -> Option<InputFormat> {
         .filter(|&i| !cfb.is_storage(i))
         .map(|i| cfb.entry_name(i))
         .collect();
-    let has = |name: &str| root.contains(&name);
+    let has = |name: &str| {
+        root.iter()
+            .any(|entry| crate::backend::cfb::same_name(entry, name))
+    };
     if has("WordDocument") {
         Some(InputFormat::Doc)
     } else if has("Workbook") || has("Book") {

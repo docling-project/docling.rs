@@ -575,13 +575,17 @@ fn hwp5(bytes: &[u8], doc: &mut DoclingDocument) -> Result<(), ConversionError> 
     let body = cfb
         .children_of(None)
         .into_iter()
-        .find(|&i| cfb.is_storage(i) && cfb.entry_name(i) == "BodyText")
+        .find(|&i| {
+            cfb.is_storage(i) && crate::backend::cfb::same_name(cfb.entry_name(i), "BodyText")
+        })
         .ok_or_else(|| ConversionError::Parse("hwp: no BodyText storage".into()))?;
     let mut sections: Vec<(u32, usize)> = cfb
         .children_of(Some(body))
         .into_iter()
         .filter_map(|i| {
-            let n = cfb.entry_name(i).strip_prefix("Section")?.parse().ok()?;
+            let n = crate::backend::cfb::strip_name_prefix(cfb.entry_name(i), "Section")?
+                .parse()
+                .ok()?;
             Some((n, i))
         })
         .collect();
@@ -624,7 +628,7 @@ fn bin_image(info: &DocInfo, cfb: &CompoundFile, idx: usize) -> Option<PictureIm
     // Writers differ in the extension's case (`BIN0001.PNG`).
     let name = cfb
         .stream_names()
-        .find(|n| n.eq_ignore_ascii_case(&bin.stream))?
+        .find(|n| crate::backend::cfb::same_name(n, &bin.stream))?
         .to_string();
     let raw = cfb.stream(&name)?;
     // An image format that compresses itself (JPEG, PNG) is often stored

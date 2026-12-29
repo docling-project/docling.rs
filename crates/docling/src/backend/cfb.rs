@@ -17,6 +17,33 @@
 
 use crate::backend::ooxml;
 
+/// [MS-CFB] 2.6.4: directory entry names compare case-insensitively after
+/// converting each character to uppercase.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    fn upper(c: char) -> char {
+        let mut chars = c.to_uppercase();
+        let first = chars.next().unwrap_or(c);
+        if chars.next().is_none() {
+            first
+        } else {
+            c
+        }
+    }
+    if a == b {
+        true
+    } else if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.chars().map(upper).eq(b.chars().map(upper))
+    }
+}
+
+/// The remainder of a CFB name after an ASCII prefix, ignoring case.
+pub(crate) fn strip_name_prefix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = name.split_at_checked(prefix.len())?;
+    same_name(head, prefix).then_some(rest)
+}
+
 const HEADER_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
 const FREESECT: u32 = 0xFFFF_FFFF;
@@ -233,7 +260,7 @@ impl<'a> CompoundFile<'a> {
         let is_match = |i: &usize| {
             self.entries
                 .get(*i)
-                .is_some_and(|e| e.object_type == 2 && e.name == name)
+                .is_some_and(|e| e.object_type == 2 && same_name(&e.name, name))
         };
         self.children_of(None)
             .into_iter()
@@ -320,7 +347,7 @@ impl<'a> CompoundFile<'a> {
         self.children_of(None).into_iter().find(|&i| {
             self.entries
                 .get(i)
-                .is_some_and(|e| e.object_type == 2 && e.name == name)
+                .is_some_and(|e| e.object_type == 2 && same_name(&e.name, name))
         })
     }
 
@@ -570,6 +597,67 @@ mod tests {
         let word = cfb.stream("WordDocument").expect("WordDocument stream");
         assert_eq!(&word[..2], &[0xEC, 0xA5], "FIB wIdent magic");
         assert!(cfb.stream("NoSuchStream").is_none());
+    }
+
+    #[test]
+    fn compound_file_names_are_case_insensitive() {
+        use crate::backend::DeclarativeBackend;
+        use crate::format::InputFormat;
+        use crate::source::SourceDocument;
+
+        let original = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/doc/sources/docx_lists.doc"
+        ))
+        .unwrap();
+        let expected = CompoundFile::open(&original).unwrap();
+        let convert = |bytes: Vec<u8>| {
+            let src = SourceDocument::from_bytes("x.doc", InputFormat::Doc, bytes);
+            crate::backend::doc::DocBackend::default()
+                .convert(&src)
+                .unwrap()
+                .export_to_markdown()
+        };
+        let expected_md = convert(original.clone());
+        assert!(!expected_md.is_empty());
+
+        for upper in [false, true] {
+            let mut data = original.clone();
+            for name in ["WordDocument", "1Table", "0Table"] {
+                let encode = |s: &str| -> Vec<u8> {
+                    s.encode_utf16()
+                        .chain([0])
+                        .flat_map(u16::to_le_bytes)
+                        .collect()
+                };
+                let needle = encode(name);
+                let replacement = encode(&if upper {
+                    name.to_ascii_uppercase()
+                } else {
+                    name.to_ascii_lowercase()
+                });
+                let offsets: Vec<usize> = data
+                    .windows(needle.len())
+                    .enumerate()
+                    .filter_map(|(i, w)| (w == needle.as_slice()).then_some(i))
+                    .collect();
+                for off in offsets {
+                    data[off..off + replacement.len()].copy_from_slice(&replacement);
+                }
+            }
+            let cfb = CompoundFile::open(&data).unwrap();
+            assert_ne!(
+                cfb.stream_names().collect::<Vec<_>>(),
+                expected.stream_names().collect::<Vec<_>>()
+            );
+            assert!(cfb.has_stream("WordDocument"));
+            assert_eq!(cfb.stream("WordDocument"), expected.stream("WordDocument"));
+            let root = cfb.root_stream("worddocument").expect("root WordDocument");
+            assert_eq!(cfb.stream_by_index(root), expected.stream("WordDocument"));
+            assert_eq!(crate::sniff::detect(&data), Some(InputFormat::Doc));
+            assert_eq!(convert(data), expected_md);
+        }
+        assert!(expected.stream("NoSuchStream").is_none());
     }
 
     #[test]
