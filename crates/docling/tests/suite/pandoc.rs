@@ -62,6 +62,10 @@ const CASES: &[&str] = &[
     // #1516: comments on a paragraph in mixed formatting (bold, a link, an
     // equation, a table cell) and over two paragraphs.
     "docx/pandoc_comment_ranges.docx",
+    // Comments and bookmarks on list items: plain, formatted, with an
+    // equation, in a table cell.
+    "docx/docx_list_comments.docx",
+    "docx/docx_list_bookmarks.docx",
 ];
 
 fn root() -> PathBuf {

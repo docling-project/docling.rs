@@ -2062,9 +2062,11 @@ impl<'a> Serializer<'a> {
     /// nested under it (sub-lists, paragraphs).
     fn list_item_blocks(&mut self, item: &'a Value) -> Vec<Value> {
         let (inlines, rest, _) = self.own_inlines(item);
-        let inlines = self.with_comments(item, inlines);
+        let mut inlines = self.with_comments(item, inlines);
         let mut blocks = Vec::new();
         if !inlines.is_empty() {
+            // The link destinations on the item (#849) open its text.
+            inlines.splice(0..0, Self::anchors(item).iter().map(|id| ast::anchor(id)));
             blocks.push(ast::plain(inlines));
         }
         blocks.extend(rest);
@@ -3451,6 +3453,33 @@ mod tests {
         assert_eq!(
             b[2],
             ast::header(2, vec![ast::str_("3"), ast::space(), ast::str_("Odd")])
+        );
+    }
+
+    /// A bookmark on a list item is written in the item, whether the item
+    /// holds its text or a formatted run does.
+    #[test]
+    fn a_list_items_anchors_open_its_text() {
+        let j = doc(
+            &["#/groups/0"],
+            json!([text(
+                0,
+                "list_item",
+                "Item",
+                json!({"enumerated": false, "marker": "-", "_anchors": ["Mark"]})
+            )]),
+            json!([{
+                "self_ref": "#/groups/0", "label": "list", "name": "list",
+                "content_layer": "body", "children": [{"$ref": "#/texts/0"}]
+            }]),
+            json!([]),
+        );
+        assert_eq!(
+            blocks(&j),
+            vec![ast::bullet_list(vec![vec![ast::plain(vec![
+                ast::anchor("Mark"),
+                ast::str_("Item")
+            ])]])]
         );
     }
 
