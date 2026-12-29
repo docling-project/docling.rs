@@ -75,7 +75,10 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
     let mut to: Vec<String> = Vec::new();
     let mut cc: Vec<String> = Vec::new();
     for idx in root.iter().copied() {
-        if !cfb.is_storage(idx) || !cfb.entry_name(idx).starts_with("__recip_version1.0_#") {
+        if !cfb.is_storage(idx)
+            || crate::backend::cfb::strip_name_prefix(cfb.entry_name(idx), "__recip_version1.0_#")
+                .is_none()
+        {
             continue;
         }
         let kids = cfb.children_of(Some(idx));
@@ -184,7 +187,12 @@ fn attachment_storages(cfb: &CompoundFile, root: &[usize]) -> Vec<usize> {
     root.iter()
         .copied()
         .filter(|&idx| {
-            cfb.is_storage(idx) && cfb.entry_name(idx).starts_with("__attach_version1.0_#")
+            cfb.is_storage(idx)
+                && crate::backend::cfb::strip_name_prefix(
+                    cfb.entry_name(idx),
+                    "__attach_version1.0_#",
+                )
+                .is_some()
         })
         .collect()
 }
@@ -242,10 +250,10 @@ pub(crate) fn attachments(data: &[u8]) -> Option<Vec<MsgAttachment>> {
             // byte string: project it like the outer message, one level —
             // its own attachments stay inside its RFC 822 as labels only.
             5 => {
-                let storage = kids
-                    .iter()
-                    .copied()
-                    .find(|&k| cfb.is_storage(k) && cfb.entry_name(k) == "__substg1.0_3701000D");
+                let storage = kids.iter().copied().find(|&k| {
+                    cfb.is_storage(k)
+                        && crate::backend::cfb::same_name(cfb.entry_name(k), "__substg1.0_3701000D")
+                });
                 let projected = storage
                     .map(|s| project_entries(&cfb, &cfb.children_of(Some(s)), EMBEDDED_HEADER));
                 (
@@ -259,7 +267,9 @@ pub(crate) fn attachments(data: &[u8]) -> Option<Vec<MsgAttachment>> {
             1 => {
                 let data = kids
                     .iter()
-                    .find(|&&k| cfb.entry_name(k) == "__substg1.0_37010102")
+                    .find(|&&k| {
+                        crate::backend::cfb::same_name(cfb.entry_name(k), "__substg1.0_37010102")
+                    })
                     .and_then(|&k| cfb.stream_by_index(k));
                 (
                     data,
@@ -406,7 +416,7 @@ fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Opt
         let want = format!("__substg1.0_{id}{suffix}");
         entries
             .iter()
-            .find(|&&i| cfb.entry_name(i) == want)
+            .find(|&&i| crate::backend::cfb::same_name(cfb.entry_name(i), &want))
             .and_then(|&i| cfb.stream_by_index(i))
     };
     if let Some(b) = find("001F") {
@@ -433,7 +443,7 @@ fn read_binary(cfb: &CompoundFile, entries: &[usize], id: &str) -> Option<Vec<u8
     let want = format!("__substg1.0_{id}");
     entries
         .iter()
-        .find(|&&i| cfb.entry_name(i) == want)
+        .find(|&&i| crate::backend::cfb::same_name(cfb.entry_name(i), &want))
         .and_then(|&i| cfb.stream_by_index(i))
 }
 
@@ -444,7 +454,7 @@ fn read_binary(cfb: &CompoundFile, entries: &[usize], id: &str) -> Option<Vec<u8
 fn fixed_raw(cfb: &CompoundFile, entries: &[usize], header: usize, id: u16) -> Option<[u8; 8]> {
     let stream = entries
         .iter()
-        .find(|&&i| cfb.entry_name(i) == "__properties_version1.0")
+        .find(|&&i| crate::backend::cfb::same_name(cfb.entry_name(i), "__properties_version1.0"))
         .and_then(|&i| cfb.stream_by_index(i))?;
     find_fixed(&stream, header, id)
 }
@@ -742,5 +752,40 @@ mod tests {
             "Wed, 20 May 2026 10:30:00 +0000"
         );
         assert_eq!(super::rfc2822_utc(0), "Thu, 1 Jan 1970 00:00:00 +0000");
+    }
+
+    #[test]
+    fn message_stream_names_are_case_insensitive() {
+        let mut msg = build_msg(
+            &[
+                ("__substg1.0_0037001F", utf16("Subject text")),
+                ("__substg1.0_1000001F", utf16("Message body")),
+            ],
+            &[],
+        );
+        let expected = rfc822(&msg);
+        for name in [
+            "__properties_version1.0",
+            "__substg1.0_0037001F",
+            "__substg1.0_1000001F",
+        ] {
+            let from: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let changed = if name.contains("0037") {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_ascii_uppercase()
+            };
+            let to: Vec<u8> = changed.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let off = msg
+                .windows(from.len())
+                .position(|w| w == from.as_slice())
+                .expect("stream name");
+            msg[off..off + to.len()].copy_from_slice(&to);
+        }
+        assert_eq!(
+            crate::sniff::detect(&msg),
+            Some(crate::format::InputFormat::Email)
+        );
+        assert_eq!(rfc822(&msg), expected);
     }
 }

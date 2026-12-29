@@ -80,12 +80,15 @@ impl DeclarativeBackend for PptBackend {
         let root = cfb.children_of(None);
         let dual = root
             .into_iter()
-            .find(|&i| cfb.is_storage(i) && cfb.entry_name(i) == "PP97_DUALSTORAGE")
+            .find(|&i| {
+                cfb.is_storage(i)
+                    && crate::backend::cfb::same_name(cfb.entry_name(i), "PP97_DUALSTORAGE")
+            })
             .map(|storage| cfb.children_of(Some(storage)));
         let part = |name: &str| match &dual {
             Some(entries) => entries
                 .iter()
-                .find(|&&i| cfb.entry_name(i) == name)
+                .find(|&&i| crate::backend::cfb::same_name(cfb.entry_name(i), name))
                 .and_then(|&i| cfb.stream_by_index(i)),
             None => cfb.stream(name),
         };
