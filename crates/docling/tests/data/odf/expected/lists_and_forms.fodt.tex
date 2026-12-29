@@ -1,0 +1,92 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+
+\begin{document}
+
+\section{Continued numbering}
+
+\begin{enumerate}
+\item First
+\item Second
+  \begin{enumerate}
+\item Second a
+  \end{enumerate}
+\end{enumerate}
+
+Between.
+
+\begin{enumerate}
+\item Third
+\end{enumerate}
+
+Then inside an item.
+
+\begin{enumerate}
+\item Third a
+\end{enumerate}
+
+Between.
+
+\begin{enumerate}
+\item Third b
+\item Fourth
+\item A bullet
+\item Fifth
+\end{enumerate}
+
+A list of its own.
+
+\begin{enumerate}
+\item One
+\item Two
+\end{enumerate}
+
+Restarted.
+
+\begin{enumerate}
+\item One
+\item Seven
+\item Eight
+\end{enumerate}
+
+\section{Forms}
+
+\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Name: &  \\ \hline
+Phone: &  \\ \hline
+ &  \\ \hline
+\end{tabular}
+\end{table}
+
+Empty columns, repeated.
+
+\begin{table}[h]
+\begin{tabular}{|l|l|l|l|}
+\hline
+Total &  &  &  \\ \hline
+\end{tabular}
+\end{table}
+
+A nested form.
+
+\begin{table}[h]
+\begin{tabular}{|l|}
+\hline
+\begin{tabular}{|l|l|} \hline  &  \\ \hline  &  \\ \hline \end{tabular} \\ \hline
+\end{tabular}
+\end{table}
+
+\end{document}

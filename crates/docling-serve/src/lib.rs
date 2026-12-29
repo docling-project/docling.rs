@@ -16,6 +16,7 @@
 //! | GET    | `/metrics`    | Prometheus metrics (#297, see [`o11y`])            |
 //! | GET    | `/openapi.yaml` | OpenAPI 3.1 description of the API               |
 //! | GET    | `/logo.svg`   | the playground's logo                              |
+//! | GET    | `/fonts/jost.woff2`, `/fonts/OFL.txt` | the playground's typeface and its licence |
 //!
 //! `POST /v1/convert` accepts either `multipart/form-data` with a `file` part
 //! (the filename's extension selects the input format; **several file parts
@@ -758,9 +759,36 @@ pub fn router(cfg: ServeConfig) -> Router {
                     )
                 }),
             )
+            // The page's typeface (Jost, SIL OFL 1.1 — `fonts/OFL.txt`), the
+            // Latin subset: baked in for the same reason, and so the page
+            // asks no other host for it.
+            .route(
+                "/fonts/jost.woff2",
+                get(|| async {
+                    (
+                        [
+                            (header::CONTENT_TYPE, "font/woff2"),
+                            (header::CACHE_CONTROL, "public, max-age=86400"),
+                        ],
+                        &include_bytes!("fonts/jost-latin-wght-normal.woff2")[..],
+                    )
+                }),
+            )
+            // The licence the font is distributed under goes wherever the
+            // font does: the subset file keeps its copyright notice but not
+            // the licence text.
+            .route(
+                "/fonts/OFL.txt",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                        include_str!("fonts/OFL.txt"),
+                    )
+                }),
+            )
     } else {
         // #892: no page — `/` says where the API is instead of a bare 404,
-        // and the logo is gone with the page.
+        // and the logo and the typeface are gone with the page.
         eprintln!("docling-serve: web UI disabled; serving the API only");
         Router::new().route(
             "/",

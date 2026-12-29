@@ -19,11 +19,9 @@
 //!   formula parts (headings, captions and list items alike);
 //! - front matter in `metadata` / `authors` / `affiliations` groups,
 //!   `\and`-split, `\inst` markers as superscript formulas;
-//! - a `tabular` read cell by cell, a cell with math a rich cell, with
-//!   `\multicolumn` and `\multirow` looked up at absolute source offsets
-//!   (upstream slices the environment's own text with the node's document
-//!   position, so the lookup usually finds nothing and the macro's groups
-//!   become cell text);
+//! - a `tabular` read cell by cell, a cell with math a rich cell, the
+//!   spans of `\multicolumn` and `\multirow` read from their parsed
+//!   arguments (docling#5725);
 //! - whitespace runs holding a line break collapsed in every item but
 //!   formulas and code.
 //!
@@ -250,6 +248,20 @@ const MACROS_IGNORED: &[&str] = &[
     "hyphenation",
     "overfullrule",
     "protect",
+    // A table's rules and colours: their arguments are lengths, column
+    // ranges and colours, not text (docling#5725's context).
+    "cline",
+    "cmidrule",
+    "toprule",
+    "midrule",
+    "bottomrule",
+    "specialrule",
+    "rule",
+    "cellcolor",
+    "rowcolor",
+    "rowcolors",
+    "arrayrulecolor",
+    "doublerulesepcolor",
 ];
 /// Accent macros (docling#4517): converted with latex2text's combining marks.
 const MACROS_ACCENTS: &[&str] = &[
@@ -434,6 +446,12 @@ impl N {
         self.args().and_then(|a| a.last()).and_then(Option::as_ref)
     }
 
+    /// `_extract_arg_nodes`: what an argument holds — a group's nodes, or the
+    /// single node of an unbraced one (`\multicolumn2c{…}`).
+    fn arg_nodes(&self) -> &[N] {
+        self.group_list().unwrap_or(std::slice::from_ref(self))
+    }
+
     /// The node list of a group node.
     fn group_list(&self) -> Option<&[N]> {
         match &self.kind {
@@ -518,11 +536,15 @@ fn parse(text: &str) -> Vec<N> {
 }
 
 /// One piece of the text buffer: a string, or handlers/math.py's
-/// `InlineFormula`.
+/// `InlineFormula` — or a link, which docling writes into the string as
+/// `[text](url)` (docling#4600). That is Markdown, and every other export
+/// showed its brackets, so here it is a run with a `hyperlink`, as the DOCX
+/// reader's (#1532); the Markdown is the same.
 #[derive(Debug, Clone)]
 enum Part {
     Text(String),
     Formula(String),
+    Link { text: String, url: String },
 }
 
 /// Where a node list is processed: `_process_nodes`'s `parent`, `text_label`
@@ -1405,7 +1427,7 @@ impl Converter {
                 }
                 K::Formula(f) => buf.push(Part::Formula(f.clone())),
                 K::Macro { .. } => match self.inline_math_argument_nodes(node) {
-                    Some(inline) => self.append_inline_nodes(&inline, cx, &mut buf),
+                    Some(inline) => self.append_macro_argument(node, &inline, cx, &mut buf),
                     None => {
                         let (n, s) =
                             self.process_macro_node_inline(node, cx, &mut buf, &nodes[idx + 1..]);
@@ -1426,7 +1448,7 @@ impl Converter {
                 }
                 K::Math { .. } => self.process_math_node(node, cx, &mut buf),
                 K::Group(_) => self.process_group_node(node, cx, &mut buf),
-                K::Specials(s) => buf.push(Part::Text(specials_text(s).into())),
+                K::Specials(s) => buf.push(Part::Text(self.specials_here(s).into())),
                 K::Comment => {}
             }
             idx += 1 + consumed;
@@ -1434,20 +1456,21 @@ impl Converter {
         self.flush(&mut buf, cx);
     }
 
-    /// `flush_text_buffer`: a buffer without formulas is one stripped item
-    /// (a heading under `heading_level`); one with formulas is an empty item
-    /// holding an `inline` group of its text runs and formulas.
+    /// `flush_text_buffer`: a buffer of text alone is one stripped item
+    /// (a heading under `heading_level`); one with formulas or links is an
+    /// empty item holding an `inline` group of its text runs, formulas and
+    /// links.
     fn flush(&mut self, buf: &mut Vec<Part>, cx: Cx) {
         if buf.is_empty() {
             return;
         }
         let parts = std::mem::take(buf);
-        if !parts.iter().any(|p| matches!(p, Part::Formula(_))) {
+        if parts.iter().all(|p| matches!(p, Part::Text(_))) {
             let combined: String = parts
                 .iter()
                 .map(|p| match p {
                     Part::Text(t) => t.as_str(),
-                    Part::Formula(_) => "",
+                    Part::Formula(_) | Part::Link { .. } => "",
                 })
                 .collect();
             if !combined.trim().is_empty() {
@@ -1501,6 +1524,12 @@ impl Converter {
                         self.doc.add_text(Some(group), "text", &t);
                     }
                 }
+                Part::Link { text, url } => {
+                    let id = self.doc.add_text(Some(group), "text", &text);
+                    if let TreeKind::Text { hyperlink, .. } = &mut self.doc.tree.items[id].kind {
+                        *hyperlink = Some(url);
+                    }
+                }
             }
         }
     }
@@ -1535,7 +1564,7 @@ impl Converter {
             return;
         }
         if self.is_text_only_group(list) {
-            if self.contains_math(list) {
+            if self.contains_runs(list) {
                 self.append_inline_nodes(list, cx, buf);
             } else {
                 let text = self.nodes_to_text(list);
@@ -1549,7 +1578,8 @@ impl Converter {
         }
     }
 
-    fn contains_math(&self, nodes: &[N]) -> bool {
+    /// `_contains_math`, or a link (#1532): content that needs runs.
+    fn contains_runs(&self, nodes: &[N]) -> bool {
         nodes.iter().any(|node| {
             match &node.kind {
                 K::Math { .. } => return true,
@@ -1558,8 +1588,11 @@ impl Converter {
                     if name == "ensuremath" {
                         return true;
                     }
+                    if name == "href" {
+                        return matches!(self.href_link(node), Part::Link { .. });
+                    }
                     if let Some(exp) = self.custom_macro(name) {
-                        if exp.contains("\\ensuremath") || exp.contains('$') {
+                        if holds_runs(exp) {
                             return true;
                         }
                     }
@@ -1568,7 +1601,7 @@ impl Converter {
             }
             node.child_lists()
                 .into_iter()
-                .any(|c| self.contains_math(c))
+                .any(|c| self.contains_runs(c))
         })
     }
 
@@ -1587,7 +1620,7 @@ impl Converter {
                     self.process_chars_node(text, cx, buf);
                 }
                 K::Math { .. } => self.process_math_node(node, cx, buf),
-                K::Specials(s) => buf.push(Part::Text(specials_text(s).into())),
+                K::Specials(s) => buf.push(Part::Text(self.specials_here(s).into())),
                 K::Env { name, .. } if name == "math" => {
                     let math = self.clean_math(node.verbatim(), "math");
                     if !math.is_empty() {
@@ -1596,7 +1629,7 @@ impl Converter {
                 }
                 K::Group(list) => self.append_inline_nodes(list, cx, buf),
                 K::Macro { .. } => match self.inline_math_argument_nodes(node) {
-                    Some(inline) => self.append_inline_nodes(&inline, cx, buf),
+                    Some(inline) => self.append_macro_argument(node, &inline, cx, buf),
                     None => {
                         let (n, s) =
                             self.process_macro_node_inline(node, cx, buf, &nodes[idx + 1..]);
@@ -1610,8 +1643,16 @@ impl Converter {
         }
     }
 
+    /// `nodes`, the text argument of the macro `node`, read inline with its
+    /// specials as the macro has them (`\texttt{--opt \href{…}{…}}`).
+    fn append_macro_argument(&mut self, node: &N, nodes: &[N], cx: Cx, buf: &mut Vec<Part>) {
+        let outer = self.enter_specials(node);
+        self.append_inline_nodes(nodes, cx, buf);
+        self.specials.set(outer);
+    }
+
     /// A formatting / style / inline-colour macro whose text argument holds
-    /// math: that argument's nodes, read inline.
+    /// math or a link: that argument's nodes, read inline.
     fn inline_math_argument_nodes(&self, node: &N) -> Option<Vec<N>> {
         let name = node.macro_name()?;
         if !(MACROS_TEXT_FORMATTING.contains(&name)
@@ -1621,7 +1662,7 @@ impl Converter {
             return None;
         }
         let list = node.last_arg()?.group_list()?;
-        (!list.is_empty() && self.contains_math(list)).then(|| list.to_vec())
+        (!list.is_empty() && self.contains_runs(list)).then(|| list.to_vec())
     }
 
     fn process_math_node(&mut self, node: &N, cx: Cx, buf: &mut Vec<Part>) {
@@ -1703,15 +1744,15 @@ impl Converter {
                 buf.push(Part::Text(format!("[{arg}]")));
             }
         } else if name == "url" || name == "href" {
-            // docling#4600: an `\href` stays inline as `[text](url)`, in the
-            // paragraph, heading or list item it sits in.
+            // docling#4600: an `\href` stays inline, in the paragraph,
+            // heading or list item it sits in.
             let link = if name == "href" {
-                self.href_link_text(node)
+                self.href_link(node)
             } else {
-                self.extract_macro_arg(node)
+                Part::Text(self.extract_macro_arg(node))
             };
-            if !link.is_empty() {
-                buf.push(Part::Text(link));
+            if !matches!(&link, Part::Text(t) if t.is_empty()) {
+                buf.push(link);
             }
         } else if MACROS_COLOR.contains(&name) {
         } else if MACROS_TEXT_STYLE.contains(&name) {
@@ -1733,6 +1774,12 @@ impl Converter {
             self.flush(buf, cx);
             let term = self.item_term(node);
             if !term.is_empty() {
+                // A linked term keeps its link (#1532).
+                if let Some(link) = self.item_term_link(node) {
+                    buf.push(link);
+                    buf.push(Part::Text(": ".into()));
+                    return (0, true);
+                }
                 buf.push(Part::Text(format!("{term}: ")));
                 return (0, true);
             }
@@ -1760,11 +1807,11 @@ impl Converter {
         cx: Cx,
         buf: &mut Vec<Part>,
     ) -> bool {
-        if !expansion.contains("\\ensuremath") && !expansion.contains('$') {
+        if !holds_runs(expansion) {
             return false;
         }
         let nodes = parse(expansion);
-        if !self.contains_math(&nodes) {
+        if !self.contains_runs(&nodes) {
             return false;
         }
         self.append_inline_nodes(&nodes, cx, buf);
@@ -2389,13 +2436,33 @@ impl Converter {
         }
     }
 
-    /// docling's `_href_link_text` (docling#4600): `[text](url)` for
-    /// `\href[options]{url}{text}`, or whichever part is set. The URL is
+    /// The link an `\item[…]` term consists of.
+    fn item_term_link(&self, node: &N) -> Option<Part> {
+        let term = node.args()?.first()?.as_ref()?.group_list()?;
+        let mut links = term
+            .iter()
+            .filter(|n| !matches!(&n.kind, K::Chars(c) if c.trim().is_empty()));
+        let link = links.next().filter(|n| n.macro_name() == Some("href"))?;
+        let link = self.href_link(link);
+        (links.next().is_none() && matches!(link, Part::Link { .. })).then_some(link)
+    }
+
+    /// [`Self::href_link`] where only a string will do: `[text](url)`, as
+    /// docling's `_href_link_text` writes it (docling#4600).
+    fn href_link_text(&self, node: &N) -> String {
+        match self.href_link(node) {
+            Part::Link { text, url } => format!("[{text}]({url})"),
+            Part::Text(t) | Part::Formula(t) => t,
+        }
+    }
+
+    /// The link of `\href[options]{url}{text}`, or, as text, whichever part
+    /// is set. The URL is
     /// the second-to-last argument taken verbatim — `_` and `#` are not
     /// markup there — and the text the last, read as text.
-    fn href_link_text(&self, node: &N) -> String {
+    fn href_link(&self, node: &N) -> Part {
         let Some(args) = node.args().filter(|a| a.len() >= 2) else {
-            return String::new();
+            return Part::Text(String::new());
         };
         let url = args[args.len() - 2]
             .as_ref()
@@ -2403,9 +2470,9 @@ impl Converter {
             .unwrap_or_default();
         let text = self.extract_macro_arg(node);
         match (url.is_empty(), text.is_empty()) {
-            (false, false) => format!("[{text}]({url})"),
-            (false, true) => url,
-            _ => text,
+            (false, false) => Part::Link { text, url },
+            (false, true) => Part::Text(url),
+            _ => Part::Text(text),
         }
     }
 
@@ -2423,6 +2490,15 @@ impl Converter {
         };
         self.specials.set(outer);
         text
+    }
+
+    /// [`specials_text`] as the macro around it has it.
+    fn specials_here<'s>(&self, s: &'s str) -> &'s str {
+        match (self.specials.get(), s) {
+            (Specials::Literal, s) => s,
+            (Specials::Unligated, "--" | "---" | "``" | "''") => s,
+            (_, s) => specials_text(s),
+        }
     }
 
     /// Set how the specials in `node`'s argument read; returns the setting
@@ -2492,14 +2568,7 @@ impl Converter {
                         parts.push(self.nodes_to_text(nodelist));
                     }
                 }
-                K::Specials(s) => parts.push(
-                    match (self.specials.get(), s.as_str()) {
-                        (Specials::Literal, s) => s,
-                        (Specials::Unligated, "--" | "---" | "``" | "''") => s,
-                        (_, s) => specials_text(s),
-                    }
-                    .to_string(),
-                ),
+                K::Specials(s) => parts.push(self.specials_here(s).to_string()),
                 K::Comment | K::Formula(_) => {}
             }
             idx += 1 + consumed;
@@ -2576,27 +2645,62 @@ impl Converter {
 
     // -- tables (`utils/table.py`) ---------------------------------------------------
 
-    /// `_parse_table`: cells split at `&`, rows at `\\`, `\multicolumn` /
-    /// `\multirow` arguments read from the source at the node's (document)
-    /// offset — into the environment's own text, as upstream does, so the
-    /// lookup usually misses and, when it lands somewhere, reads whatever
-    /// braces follow. A cell holding math is a rich cell: its nodes are
+    /// `_parse_span_macro`: a `\multicolumn`'s or `\multirow`'s column span,
+    /// row span and content; one nested in the other gives its span too
+    /// (docling#5725). `None` when an argument is missing.
+    fn parse_span_macro(&self, node: &N) -> Option<(usize, usize, Vec<N>)> {
+        let is_col_span = match node.macro_name()? {
+            "multicolumn" => true,
+            "multirow" => false,
+            _ => return None,
+        };
+        let args = node.args()?;
+        // `{n}{spec}{content}`, `[vpos]{n}[bigstruts]{width}[vmove]{content}`.
+        let (count, content, limit) = if is_col_span {
+            (0, 2, MAX_COLSPAN)
+        } else {
+            (1, 5, MAX_ROWSPAN)
+        };
+        let count = clamp_span(
+            &self.nodes_to_text(args.get(count)?.as_ref()?.arg_nodes()),
+            limit,
+        );
+        let (mut col_span, mut row_span) = if is_col_span { (count, 1) } else { (1, count) };
+        let mut nodes = Vec::new();
+        for child in args.get(content)?.as_ref()?.arg_nodes() {
+            match self.parse_span_macro(child) {
+                Some((cols, rows, inner)) => {
+                    col_span = col_span.max(cols);
+                    row_span = row_span.max(rows);
+                    nodes.extend(inner);
+                }
+                None => nodes.push(child.clone()),
+            }
+        }
+        Some((col_span, row_span, nodes))
+    }
+
+    /// `_parse_table`: cells split at `&`, rows at `\\`. A cell takes the
+    /// spans of the `\multicolumn` / `\multirow` in it and is finished at its
+    /// `&` like any other; the empty cells LaTeX wants under a `\multirow`
+    /// are left to it. A cell holding math is a rich cell: its nodes are
     /// processed into a group under the table (docling#4817).
     fn parse_table(&self, node: &N) -> Option<ParsedTable> {
         let K::Env { nodelist, .. } = &node.kind else {
             return None;
         };
-        let source_latex = node.verbatim();
         let mut rows: Vec<Vec<Option<PendingCell>>> = Vec::new();
         let mut current_row: Vec<Option<PendingCell>> = Vec::new();
         let mut current_cell: Vec<N> = Vec::new();
+        // The spans of the cell being read, once a span macro gave them.
+        let mut span: Option<(usize, usize)> = None;
 
         let finish_cell = |current_cell: &mut Vec<N>,
                            current_row: &mut Vec<Option<PendingCell>>,
-                           col_span: usize,
-                           row_span: usize| {
+                           span: &mut Option<(usize, usize)>| {
+            let (col_span, row_span) = span.take().unwrap_or((1, 1));
             let rich = self
-                .contains_math(current_cell)
+                .contains_runs(current_cell)
                 .then(|| current_cell.clone());
             let text = if rich.is_some() {
                 String::new()
@@ -2620,13 +2724,15 @@ impl Converter {
         // trailing cell is kept when the row has cells or it has content.
         let finish_row = |current_cell: &mut Vec<N>,
                           current_row: &mut Vec<Option<PendingCell>>,
+                          span: &mut Option<(usize, usize)>,
                           rows: &mut Vec<Vec<Option<PendingCell>>>| {
-            if !current_cell.is_empty()
-                && (!current_row.is_empty()
-                    || self.contains_math(current_cell)
-                    || !self.nodes_to_text(current_cell).trim().is_empty())
+            if span.is_some()
+                || (!current_cell.is_empty()
+                    && (!current_row.is_empty()
+                        || self.contains_runs(current_cell)
+                        || !self.nodes_to_text(current_cell).trim().is_empty()))
             {
-                finish_cell(current_cell, current_row, 1, 1);
+                finish_cell(current_cell, current_row, span);
             }
             current_cell.clear();
             if !current_row.is_empty() {
@@ -2639,37 +2745,20 @@ impl Converter {
                 K::Macro { name, .. } => match name.as_str() {
                     // `\tabularnewline` ends a row like `\\` (docling#5560).
                     "\\" | "tabularnewline" => {
-                        finish_row(&mut current_cell, &mut current_row, &mut rows);
+                        finish_row(&mut current_cell, &mut current_row, &mut span, &mut rows);
                     }
-                    "multicolumn" | "multirow" => {
-                        // Upstream slices the environment's text with the
-                        // node's *document* offset, a character index.
-                        let char_pos = n.src[..n.pos].chars().count();
-                        let remaining: String = source_latex.chars().skip(char_pos).collect();
-                        let args = parse_brace_args(&remaining);
-                        if args.len() >= 3 {
-                            let limit = if name == "multicolumn" {
-                                MAX_COLSPAN
-                            } else {
-                                MAX_ROWSPAN
-                            };
-                            let count = clamp_span(&args[0], limit);
-                            if !args[2].is_empty() {
-                                current_cell.extend(parse(&args[2]));
-                            }
-                            if name == "multicolumn" {
-                                finish_cell(&mut current_cell, &mut current_row, count, 1);
-                            } else {
-                                finish_cell(&mut current_cell, &mut current_row, 1, count);
-                            }
-                        } else {
-                            current_cell.push(n.clone());
+                    "multicolumn" | "multirow" => match self.parse_span_macro(n) {
+                        Some((cols, rows, nodes)) => {
+                            let (c, r) = span.unwrap_or((1, 1));
+                            span = Some((c.max(cols), r.max(rows)));
+                            current_cell.extend(nodes);
                         }
-                    }
+                        None => current_cell.push(n.clone()),
+                    },
                     m if TABLE_MACROS_RULE.contains(&m)
                         || TABLE_MACROS_IGNORE.contains(&m)
                         || m == "caption" => {}
-                    "&" => finish_cell(&mut current_cell, &mut current_row, 1, 1),
+                    // `\&` too is the cell's own character (docling#5809).
                     _ => current_cell.push(n.clone()),
                 },
                 K::Chars(text) => {
@@ -2680,7 +2769,7 @@ impl Converter {
                                 current_cell.push(N::chars(part));
                             }
                             if i < parts.len() - 1 {
-                                finish_cell(&mut current_cell, &mut current_row, 1, 1);
+                                finish_cell(&mut current_cell, &mut current_row, &mut span);
                             }
                         }
                     } else {
@@ -2688,12 +2777,12 @@ impl Converter {
                     }
                 }
                 K::Specials(c) if c == "&" => {
-                    finish_cell(&mut current_cell, &mut current_row, 1, 1);
+                    finish_cell(&mut current_cell, &mut current_row, &mut span);
                 }
                 _ => current_cell.push(n.clone()),
             }
         }
-        finish_row(&mut current_cell, &mut current_row, &mut rows);
+        finish_row(&mut current_cell, &mut current_row, &mut span, &mut rows);
         if rows.is_empty() {
             return None;
         }
@@ -2717,6 +2806,8 @@ impl Converter {
             .min(table_width(&spans));
         let mut cells: Vec<TableCell> = Vec::new();
         let mut rich: Vec<(usize, Vec<N>)> = Vec::new();
+        // The slots a span cell reaches beyond its own.
+        let mut covered: HashSet<(usize, usize)> = HashSet::new();
         for (i, row) in rows.into_iter().enumerate() {
             let len = row.len();
             let mut row = row.into_iter();
@@ -2729,11 +2820,21 @@ impl Converter {
                 } else {
                     (String::new(), 1, 1, None)
                 };
-                // Upstream writes the span into the cell's end offsets (and
-                // so into the grid) but leaves its `row_span` / `col_span`
-                // fields at 1; here the two agree.
                 let end_row = (i + row_span).min(num_rows);
                 let end_col = (j + col_span).min(num_cols);
+                // An empty cell under a span is the span's.
+                if text.is_empty()
+                    && nodes.is_none()
+                    && row_span == 1
+                    && (j..end_col).all(|c| covered.contains(&(i, c)))
+                {
+                    continue;
+                }
+                if end_row - i > 1 || end_col - j > 1 {
+                    for r in i..end_row {
+                        covered.extend((j..end_col).map(|c| (r, c)));
+                    }
+                }
                 if let Some(nodes) = nodes {
                     rich.push((cells.len(), nodes));
                 }
@@ -2893,6 +2994,11 @@ fn render_pdf_figure(_data: &[u8]) -> (Option<PictureImage>, Option<u32>) {
     (None, None)
 }
 
+/// Whether a macro's expansion may hold inline math or a link.
+fn holds_runs(expansion: &str) -> bool {
+    expansion.contains("\\ensuremath") || expansion.contains('$') || expansion.contains("\\href")
+}
+
 struct PendingCell {
     text: String,
     col_span: usize,
@@ -2964,33 +3070,6 @@ fn table_width(rows: &[Vec<(usize, usize)>]) -> usize {
         }
     }
     declared.max((last_start + 1).max(0) as usize)
-}
-
-/// Upstream's `parse_brace_args`: every top-level `{…}` in `text`.
-fn parse_brace_args(text: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '{' {
-            let mut depth = 1;
-            let start = i + 1;
-            i += 1;
-            while i < chars.len() && depth > 0 {
-                match chars[i] {
-                    '{' => depth += 1,
-                    '}' => depth -= 1,
-                    _ => {}
-                }
-                i += 1;
-            }
-            let end = if depth == 0 { i - 1 } else { i };
-            args.push(chars[start..end.max(start)].iter().collect());
-        } else {
-            i += 1;
-        }
-    }
-    args
 }
 
 // ---------------------------------------------------------------------------
