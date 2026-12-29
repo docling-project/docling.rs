@@ -1054,7 +1054,7 @@ const MAX_SMART_ART_LEVEL: usize = 64;
 /// parent were listed since. One listed later, as Office appends a point
 /// added afterwards, keeps its place at level 0. The level never rises by
 /// more than one from an item to the next.
-fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
+pub(super) fn smart_art_outline(data: &str) -> Vec<(usize, String)> {
     let data = super::mc::resolve_alternate_content(data);
     let Ok(dom) = Document::parse(&data) else {
         return Vec::new();
@@ -1990,7 +1990,7 @@ fn list_kind(
 /// Concatenate a paragraph's run text; line breaks (`<a:br>`) become spaces
 /// and each equation (`<a14:m>`, see [`paragraph_math`]) an inline `$…$`,
 /// set off from the surrounding words by a space.
-fn paragraph_text(para: XmlNode) -> String {
+pub(super) fn paragraph_text(para: XmlNode) -> String {
     let mut out = String::new();
     // Just after an equation: the next text gets a separating space unless
     // it brings its own.
