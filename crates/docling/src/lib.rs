@@ -57,6 +57,8 @@ pub use backend::images::{ImageLimits, ImagePolicy, ImageSources, DEFAULT_MAX_IM
 pub use backend::ipynb::{IpynbBackend, IpynbOutputs};
 pub use backend::mediawiki::{MediaWikiOptions, MediaWikiReferenceMode};
 #[cfg(feature = "pdf")]
+pub use converter::PipelineSwitches;
+#[cfg(feature = "pdf")]
 pub use converter::WarmPipeline;
 pub use converter::{
     parse_page_range, parse_page_ranges, DocumentConverter, ALL_VIDEO_FRAMES, DEFAULT_VIDEO_FRAMES,

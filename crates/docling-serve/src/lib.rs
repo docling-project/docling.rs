@@ -3885,29 +3885,7 @@ fn convert_document_inner(
 /// enrichment is a rebuild, not a setter. Steady traffic with one enrichment
 /// mix keeps its warm instance; only a *change* of mix reloads (the enrichment
 /// models themselves load lazily on the first matching region anyway).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct PipelineFlags {
-    text_layer_only: bool,
-    no_ocr: bool,
-    no_table_former: bool,
-    no_text_panels: bool,
-    enrich: docling::EnrichmentOptions,
-}
-
-impl PipelineFlags {
-    fn of(options: &ConvertOptions) -> Self {
-        let o = &options.convert;
-        Self {
-            // `auto` is a per-request switch on the full model set (set with
-            // the other per-request settings below), never a rebuild.
-            text_layer_only: o.text_layer_only == Some(docling::TextLayerOnly::On),
-            no_ocr: o.ocr_disabled(),
-            no_table_former: o.no_table_former.unwrap_or(false),
-            no_text_panels: o.no_text_panels.unwrap_or(false),
-            enrich: o.enrichments(),
-        }
-    }
-}
+type PipelineFlags = docling::PipelineSwitches;
 
 /// The lazily-loaded warm pipeline. Pipeline switches (`text_layer_only`, `no_ocr`,
 /// `no_table_former`, `no_text_panels`) are per-instance, so the pipeline is
@@ -3920,17 +3898,16 @@ fn warm_pipeline<'a>(
     slot: &'a mut Option<(PipelineFlags, Pipeline)>,
     options: &ConvertOptions,
 ) -> Result<&'a mut Pipeline, ApiError> {
-    let flags = PipelineFlags::of(options);
+    // The library's own reading of the options (#1565): this function listed
+    // the switches itself and had neither `geometric_tables` nor
+    // `keep_table_regions` — both accepted, validated and applied to the
+    // per-request converter, and never to the pipeline a PDF or an image
+    // actually runs on.
+    let flags = options.convert.pipeline_switches();
     if slot.as_ref().map(|(built, _)| *built) != Some(flags) {
-        let p = Pipeline::new()
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-            // docling-pdf's pre-2.0 names: its `no_ocr` is the text-layer
-            // fast path, its `skip_ocr` docling's do_ocr=False (#611).
-            .no_ocr(flags.text_layer_only)
-            .skip_ocr(flags.no_ocr)
-            .no_table_former(flags.no_table_former)
-            .no_text_panels(flags.no_text_panels)
-            .enrichments(flags.enrich);
+        let p = flags
+            .build()
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         *slot = Some((flags, p));
     }
     Ok(&mut slot.as_mut().expect("just filled").1)
@@ -4349,6 +4326,40 @@ mod pipeline_flag_tests {
     /// `text_layer_only=true` request permanently degraded the shared instance for
     /// every later default request. (`Pipeline::new()` loads no models —
     /// they're lazy — so this runs in plain CI.)
+    /// #1565: the table switches are pipeline switches. `geometric_tables`
+    /// and `keep_table_regions` were accepted and never reached the warm
+    /// pipeline: its flags did not have them, so a request naming one ran on
+    /// whatever instance was cached. Each is a rebuild, and a rebuild back.
+    #[test]
+    fn the_table_switches_rebuild_the_warm_pipeline() {
+        let mut slot = None;
+        let with = |f: fn(&mut docling::ConvertOptions)| ConvertOptions {
+            convert: docling::ConvertOptions::with(f),
+            ..ConvertOptions::default()
+        };
+        let default_opts = ConvertOptions::default();
+        let geometric = with(|o| {
+            o.no_table_former = Some(true);
+            o.geometric_tables = Some(true);
+        });
+        let kept = with(|o| {
+            o.no_table_former = Some(true);
+            o.keep_table_regions = Some(true);
+        });
+        let plain = with(|o| o.no_table_former = Some(true));
+        let mut seen = Vec::new();
+        for options in [&plain, &geometric, &kept, &default_opts] {
+            assert!(warm_pipeline(&mut slot, options).is_ok());
+            seen.push(slot.as_ref().unwrap().0);
+        }
+        assert!(seen[1].geometric_tables && !seen[1].keep_table_regions);
+        assert!(seen[2].keep_table_regions && !seen[2].geometric_tables);
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[0], seen[2]);
+        assert_ne!(seen[1], seen[2]);
+        assert_eq!(seen[3], PipelineFlags::default());
+    }
+
     #[test]
     fn warm_pipeline_rebuilds_in_both_directions() {
         let mut slot = None;
@@ -4362,7 +4373,7 @@ mod pipeline_flag_tests {
         assert!(warm_pipeline(&mut slot, &text_layer_opts).is_ok());
         assert_eq!(
             slot.as_ref().unwrap().0,
-            PipelineFlags::of(&text_layer_opts)
+            text_layer_opts.convert.pipeline_switches()
         );
         // Back to default: the degraded instance must not be reused.
         assert!(warm_pipeline(&mut slot, &default_opts).is_ok());
@@ -4400,7 +4411,7 @@ mod pipeline_flag_tests {
             }),
             ..ConvertOptions::default()
         };
-        assert_eq!(PipelineFlags::of(&off), PipelineFlags::default());
+        assert_eq!(off.convert.pipeline_switches(), PipelineFlags::default());
         assert!(warm_pipeline(&mut slot, &off).is_ok());
         assert_eq!(slot.as_ref().unwrap().0, PipelineFlags::default());
     }

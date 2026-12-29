@@ -1824,6 +1824,27 @@ impl ConvertOptions {
         }
     }
 
+    /// What these options fix on a PDF pipeline when it is built
+    /// ([`PipelineSwitches`](crate::PipelineSwitches)) — the value a surface
+    /// that builds and keeps its own pipeline builds it from, and compares
+    /// to know when to rebuild. The same reading
+    /// [`DocumentConverter::from_options`](crate::DocumentConverter::from_options)
+    /// makes for the converter's pipeline.
+    #[cfg(feature = "pdf")]
+    pub fn pipeline_switches(&self) -> crate::PipelineSwitches {
+        // No `..`: a switch added to the type is a compile error here until
+        // it is read.
+        crate::PipelineSwitches {
+            text_layer_only: self.text_layer_only == Some(crate::TextLayerOnly::On),
+            no_ocr: self.ocr_disabled(),
+            no_table_former: self.no_table_former.unwrap_or(false),
+            geometric_tables: self.geometric_tables.unwrap_or(false),
+            keep_table_regions: self.keep_table_regions.unwrap_or(false),
+            no_text_panels: self.no_text_panels.unwrap_or(false),
+            enrich: self.enrichments(),
+        }
+    }
+
     /// Whether OCR is off: `no_ocr` or its pre-2.0 name `skip_ocr` (#611).
     /// What a surface that builds the PDF pipeline itself reads.
     pub fn ocr_disabled(&self) -> bool {
