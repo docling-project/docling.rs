@@ -54,3 +54,12 @@ tests/data/**/*_artifacts/
 tests/data/**/groundtruth_dclx/tests/
 # docling-parse renderer plugin (#478, scripts/install/build_docling_parse_render.sh)
 .docling-parse
+
+# Standalone cargo-fuzz harness (local lockfile, corpora, artifacts, logs, target)
+fuzz/Cargo.lock
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/
+fuzz/logs/
+*.profraw

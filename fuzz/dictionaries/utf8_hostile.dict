@@ -1,0 +1,44 @@
+# Multi-byte UTF-8 case-folding, Unicode digits, zero-width, combining, and delimiter edge cases
+# İ (lowercases to i + combining dot above, 2 -> 3 bytes)
+"\xc4\xb0"
+# ß (uppercases to SS)
+"\xc3\x9f"
+# ﬁ (uppercases to FI, 3 -> 2 bytes)
+"\xef\xac\x81"
+# ٠ (Arabic-Indic digit 0)
+"\xd9\xa0"
+# ٣ (Arabic-Indic digit 3)
+"\xd9\xa3"
+# combining acute accent
+"\xcc\x81"
+# zero-width space
+"\xe2\x80\x8b"
+# NBSP
+"\xc2\xa0"
+# UTF-8 BOM
+"\xef\xbb\xbf"
+# RLO bidi override
+"\xe2\x80\xae"
+# 🦀 (4-byte emoji)
+"\xf0\x9f\xa6\x80"
+# é
+"\xc3\xa9"
+# 日
+"\xe6\x97\xa5"
+":/"
+# é:/
+"\xc3\xa9:/"
+# %日a
+"%\xe6\x97\xa5a"
+"cid:"
+"file:///%"
+"javascript:"
+"javascript\x09:"
+"JavaScript\x0a:"
+"vbscript:"
+"data:text/html,"
+"data:image/svg+xml,"
+"../"
+"..\\"
+"%2e%2e%2f"
+"\x00"
