@@ -722,9 +722,26 @@ pub struct ItemTree {
     /// number.
     #[doc(hidden)]
     pub exact_integer_page_image_sizes: Vec<(usize, [bool; 2])>,
+    /// The page each item (indexed like the items themselves) was read on in
+    /// a multi-page DocLang document with elements without locations
+    /// (#1647). Keeps the position of page breaks without inventing
+    /// provenance: those items still have an empty `prov`. Empty for every
+    /// other tree; no JSON field.
+    #[doc(hidden)]
+    pub doclang_pages: Vec<usize>,
 }
 
 impl ItemTree {
+    /// The page that places this item between page breaks: its provenance's
+    /// page, else the DocLang page recorded for an item without a location.
+    pub(crate) fn break_page(&self, id: usize) -> Option<usize> {
+        self.items[id]
+            .prov
+            .as_ref()
+            .map(|p| p.page_no)
+            .or_else(|| self.doclang_pages.get(id).copied().filter(|&p| p > 0))
+    }
+
     /// The body's tables in document order: body-layer `Table` items
     /// reached from the body without passing through another table (a rich
     /// cell's nested table) or a picture. What a flat node stream lists as
@@ -1435,6 +1452,10 @@ impl ItemTree {
                 };
                 let id = self.items.len();
                 self.items.push(copy);
+                if let Some(&page) = self.doclang_pages.get(li) {
+                    self.doclang_pages.resize(id, 0);
+                    self.doclang_pages.push(page);
+                }
                 for c in children {
                     self.items[c].parent = Some(id);
                 }

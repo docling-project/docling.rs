@@ -765,7 +765,36 @@ pub(super) fn build(root: XmlNode, pkg: Option<&mut Package>) -> (ItemTree, usiz
     for el in root.children().filter(|n| n.is_element()) {
         b.dispatch(el, None);
     }
+    if b.pages > 1 {
+        b.tree.doclang_pages.resize(b.tree.items.len(), b.page_no);
+        // Fully located documents keep their existing page handling.
+        if !(0..b.tree.items.len())
+            .any(|i| !b.tree.items[i].deleted && needs_implicit_page(&b.tree, i))
+        {
+            b.tree.doclang_pages.clear();
+        }
+    }
     (b.tree, b.pages)
+}
+
+/// Whether an item is content whose page cannot be read from provenance.
+fn needs_implicit_page(tree: &ItemTree, id: usize) -> bool {
+    let item = &tree.items[id];
+    if item.prov.is_some() || matches!(item.kind, TreeKind::Group { .. }) {
+        return false;
+    }
+    // Runs and rich-cell content inherit the page of their host.
+    let mut parent = item.parent;
+    while let Some(p) = parent {
+        let host = &tree.items[p];
+        if host.prov.is_some()
+            || matches!(host.kind, TreeKind::Table { .. } | TreeKind::Picture { .. })
+        {
+            return false;
+        }
+        parent = host.parent;
+    }
+    true
 }
 
 impl Builder<'_> {
@@ -901,6 +930,11 @@ impl Builder<'_> {
                 self.text_like(el, parent)
             }
             "page_break" => {
+                // Remember the page of every item read so far, located or not
+                // (#1647).
+                self.tree
+                    .doclang_pages
+                    .resize(self.tree.items.len(), self.page_no);
                 self.page_no += 1;
                 self.pages = self.pages.max(self.page_no);
             }

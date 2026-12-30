@@ -974,6 +974,7 @@ impl<'a, 's> Lowering<'a, 's> {
         // A subtree another backend made is read as that backend's — in a
         // walk for the document's nodes, not in the reader's own flavor.
         let outer = self.flavor;
+        self.implicit_page(id, self.label(id) == "list_item");
         if outer == Flavor::Markdown {
             self.flavor = self.tree.items[id].flavor.unwrap_or(outer);
         }
@@ -1361,6 +1362,34 @@ impl<'a, 's> Lowering<'a, 's> {
             (t, b)
         };
         Some([q(l, w), q(top, h), q(r, w), q(bottom, h)])
+    }
+
+    /// A DocLang item without a location still sits on the page between the
+    /// source's page breaks (#1647). Emit that page's markers without giving
+    /// the item a provenance box.
+    fn implicit_page(&mut self, id: usize, list_item: bool) {
+        let tree = self.tree;
+        if tree.doclang_pages.is_empty() || self.in_table_cell {
+            return;
+        }
+        let item = &tree.items[id];
+        if item.deleted
+            || item.prov.is_some()
+            || self.claimed[id]
+            || self.claimed_notes[id]
+            || item.layer.is_some()
+        {
+            return;
+        }
+        let inline = self.is_inline_group(id);
+        if matches!(item.kind, TreeKind::Group { .. }) && !inline {
+            return;
+        }
+        if let Some(&page) = tree.doclang_pages.get(id) {
+            if page > self.cur_page {
+                self.enter_page(page, list_item);
+            }
+        }
     }
 
     /// Ahead of the node(s) an item pushes: the item's provenance, the page
@@ -2076,6 +2105,10 @@ impl<'a, 's> Lowering<'a, 's> {
             }
             let raw_marker = list_meta(c).map_or("", |l| l.marker.as_str());
             if self.flavor == Flavor::Html {
+                // DocLang is lowered in this flavor (#1647). The first item
+                // of a list opens the page; a continuing list stays whole.
+                let continues = !first || self.ends_on_list_item().is_some_and(|l| l < level);
+                self.implicit_page(c, continues);
                 // The HTML backend hands the item's marker to the
                 // serializers as it is — an explicit `start`'s `5.`, a CSS
                 // `list-style-type` string (docling#4669) — and they apply
@@ -2206,7 +2239,12 @@ impl<'a, 's> Lowering<'a, 's> {
             let continues = !first || self.ends_on_list_item().is_some_and(|l| l < level);
             let location = match self.prov_of(c) {
                 Some(p) if self.enter_page(p.page_no, continues) => self.grid_location(&p),
-                _ => None,
+                _ => {
+                    // A list runs across pages as one list; its first item,
+                    // like a located one, opens the page the list starts on.
+                    self.implicit_page(c, continues);
+                    None
+                }
             };
             self.nodes.push(Node::ListItem {
                 ordered,
