@@ -1736,6 +1736,41 @@ impl Walker {
         false
     }
 
+    /// A plain cell's automatic number ahead of its text (#1611): a table
+    /// whose first column is numbered by a Word list holds a numbered
+    /// paragraph with no text in each cell, and Word and LibreOffice show
+    /// `1.`, `2.` there. docling reads a plain cell with python-docx's
+    /// `cell.text`, which has no number, so the column comes out empty and
+    /// the text that refers to the rows (`see row 2`) points at nothing —
+    /// a deliberate divergence. The list's counter goes on across the cells
+    /// and with the list items outside the table, as the counter of a rich
+    /// cell's list item already does; a bullet, a hidden number and a
+    /// heading-styled paragraph add nothing.
+    fn with_cell_number(&mut self, tc: XmlNode, text: String, ctx: &Ctx) -> String {
+        let mut paras = tc.children().filter(|n| n.has_tag_name("p"));
+        let (Some(p), None) = (paras.next(), paras.next()) else {
+            return text;
+        };
+        let (Some(numid), Some(ilvl)) = self.num_id_and_ilvl(p, ctx) else {
+            return text;
+        };
+        let (label, _) = self.label_and_level(p, ctx);
+        if matches!(label.as_str(), "Title" | "Heading" | "Code")
+            || !Self::has_visible_numbering(&numid, ilvl, ctx)
+        {
+            return text;
+        }
+        self.start_numid(&numid);
+        let marker = self.list_marker(&numid, ilvl, true, ctx);
+        if marker.is_empty() {
+            text
+        } else if text.trim().is_empty() {
+            marker
+        } else {
+            format!("{marker} {text}")
+        }
+    }
+
     /// The content of a `w:altChunk` (#1520), where it stands: Word reads
     /// the part — an HTML page, mostly — into the document when it opens it.
     /// docling leaves it out without a word, so a document that is nothing
@@ -1892,6 +1927,11 @@ impl Walker {
                     with_eq.replace("<eq>", "$").replace("</eq>", "$")
                 };
                 let rich_cell = self.is_rich_table_cell(tc, ctx);
+                let text = if rich_cell {
+                    text
+                } else {
+                    self.with_cell_number(tc, text, ctx)
+                };
                 let mut provs: Vec<usize> = Vec::new();
                 if rich_cell {
                     let saved = self.save_list_ctx();
