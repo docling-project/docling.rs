@@ -454,7 +454,9 @@ fn append_parsed(
     // document still yields content without descending the pathological tree.
     if within_depth_limit(root, MAX_DOM_DEPTH) {
         prefetch_images(parsed, images);
-        walk_block(root, out, 0, Fmt::default(), images);
+        with_walk_stack(root, || {
+            walk_block(root, out, 0, Fmt::default(), images);
+        });
     } else {
         let text = normalize_ws(&root.text().collect::<String>());
         if !text.is_empty() {
@@ -850,6 +852,38 @@ fn within_depth_limit(root: ElementRef, _default: usize) -> bool {
         }
     }
     true
+}
+
+/// Stack one DOM level may take in the walks: under 2 KB measured for the
+/// costliest nesting in a release build, some 32 KB in a debug one, whose
+/// frames are not optimized; twice that and more.
+const STACK_PER_LEVEL: usize = if cfg!(debug_assertions) {
+    64 << 10
+} else {
+    8 << 10
+};
+
+/// Run a recursive walk over `root` with the stack its nesting asks for
+/// ([`super::deep_stack`]).
+pub(super) fn with_walk_stack<T>(root: ElementRef, walk: impl FnOnce() -> T) -> T {
+    super::deep_stack::run(nesting_depth(root), STACK_PER_LEVEL, walk)
+}
+
+/// How many levels the nodes under `root` nest, `root` the first. Iterative,
+/// as [`within_depth_limit`], and without a stack of its own.
+fn nesting_depth(root: ElementRef) -> usize {
+    let mut deepest = 0usize;
+    let mut open = 0usize;
+    for edge in root.traverse() {
+        match edge {
+            ego_tree::iter::Edge::Open(_) => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            ego_tree::iter::Edge::Close(_) => open -= 1,
+        }
+    }
+    deepest
 }
 
 fn walk_block(

@@ -196,7 +196,54 @@ pub(super) fn stream(
 /// Where a streamed lowering sends its pieces, and how many nodes make one.
 type Sink<'s> = (usize, &'s mut dyn FnMut(Vec<Node>));
 
+/// Stack one item level may take in the lowering: some 4 KB measured in a
+/// release build (a table in a table's cell), with a wide margin; a debug
+/// build's frames are not optimized.
+const STACK_PER_LEVEL: usize = if cfg!(debug_assertions) {
+    160 << 10
+} else {
+    20 << 10
+};
+
+/// How many levels of `tree`'s items the lowering descends: the walk stops
+/// at [`MAX_DEPTH`] and hands a table there to `subtree_text`, which goes as
+/// far again. Counted iteratively, each item once.
+fn levels(tree: &ItemTree) -> usize {
+    let mut seen = vec![false; tree.items.len()];
+    let mut open: Vec<(usize, usize)> = tree.body.iter().map(|&id| (id, 1)).collect();
+    let mut deepest = 0;
+    while let Some((id, level)) = open.pop() {
+        let Some(item) = tree.items.get(id) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[id], true) {
+            continue;
+        }
+        deepest = deepest.max(level);
+        if deepest >= 2 * MAX_DEPTH {
+            return 2 * MAX_DEPTH;
+        }
+        open.extend(item.children.iter().map(|&c| (c, level + 1)));
+        if let TreeKind::Table { rich_cells, .. } = &item.kind {
+            open.extend(rich_cells.iter().map(|&(_, _, group)| (group, level + 1)));
+        }
+    }
+    deepest
+}
+
 fn lower(
+    tree: &ItemTree,
+    flavor: Flavor,
+    pages: &[(usize, f32, f32)],
+    sink: Option<Sink<'_>>,
+) -> Option<Vec<Node>> {
+    super::deep_stack::run(levels(tree), STACK_PER_LEVEL, || {
+        lower_here(tree, flavor, pages, sink)
+    })
+}
+
+/// [`lower`], on a stack that holds the tree's nesting.
+fn lower_here(
     tree: &ItemTree,
     flavor: Flavor,
     pages: &[(usize, f32, f32)],

@@ -54,6 +54,7 @@ mod feed;
 mod formatting_fallback;
 mod geometric_tables;
 mod heif;
+mod html_deep_nesting;
 mod html_depth_cap;
 mod html_export;
 mod html_source_blocks;

@@ -250,6 +250,12 @@ path = "tests/regression.rs"
 # JSON field order (`preserve-order`).
 required-features = ["pdf", "preserve-order"]
 
+# A larger stack for the recursive walks of a document that nests deep
+# (`backend/deep_stack.rs`), on the same thread; what rustc uses for its own.
+# wasm32 has one stack and takes none.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker = "0.1.25"
+
 [dev-dependencies]
 criterion = "0.5"
 tar = "0.4"
