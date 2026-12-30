@@ -152,20 +152,64 @@ pub(super) fn build_text(
     // `_add_footnotes` (docling#4375): each note body a furniture `footnote`
     // text on the body, after the whole walk.
     let mut bodies = std::collections::HashMap::new();
-    for (note, text) in super::odf::note_bodies(body) {
-        let id = w.tree.add(
-            None,
-            Some(ContentLayer::Furniture),
-            TreeKind::Text {
-                label: "footnote".into(),
-                text: text.clone(),
-                orig: None,
-                formatting: None,
-                hyperlink: None,
-                level: None,
-                list: None,
-            },
-        );
+    // #1600: the note's paragraphs are read as the body's are (their links,
+    // spaces, tabs and line breaks), one line each — docling's footnote
+    // text (odfdo's `text_content`) has the same lines. A note with a link
+    // is an inline group of `footnote` runs, the link on its run, as the
+    // DOCX backend has a linked note (docling#5322); docling writes the
+    // link's Markdown into the footnote's text instead.
+    for (note, paragraphs) in super::odf::note_bodies(body) {
+        let doc = body.document();
+        let paras: Vec<Vec<Run>> = paragraphs
+            .iter()
+            .filter_map(|&p| doc.get_node(p))
+            .map(|p| runs_of(p, styles))
+            .filter(|runs| !text_from_runs(runs).is_empty())
+            .collect();
+        let text = paras
+            .iter()
+            .map(|runs| text_from_runs(runs))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            continue;
+        }
+        let linked = paras.iter().flatten().any(|r| r.href.is_some());
+        let id = if linked {
+            // The paragraphs' runs with a plain line break between two
+            // paragraphs, merged into the plain runs beside it.
+            let mut runs = Vec::new();
+            for (ix, para) in paras.into_iter().enumerate() {
+                if ix > 0 {
+                    runs.push(Run {
+                        text: "\n".into(),
+                        fmt: Fmt::default(),
+                        href: None,
+                        formula: false,
+                    });
+                }
+                runs.extend(para);
+            }
+            let runs = normalize_runs(runs);
+            w.add_text_runs(&runs, "footnote", None, Some(ContentLayer::Furniture))
+                .expect("a note with text has runs")
+        } else {
+            w.tree.add(
+                None,
+                Some(ContentLayer::Furniture),
+                TreeKind::Text {
+                    label: "footnote".into(),
+                    text: text.clone(),
+                    orig: None,
+                    formatting: None,
+                    hyperlink: None,
+                    level: None,
+                    list: None,
+                },
+            )
+        };
+        // The footnote's items: the item, or the group and its runs.
+        let items = id..w.tree.items.len();
         // A comment in the note's body hangs on the footnote item.
         let note_el = body.document().get_node(note).expect("note node");
         w.attach_comments(
@@ -175,17 +219,19 @@ pub(super) fn build_text(
                 .map(|n| n.id()),
             Some(id),
         );
-        bodies.insert(note, (id, text));
+        bodies.insert(note, (items, text));
     }
     // #538: each note on the text item that calls it, for the Pandoc AST.
     for (item, offset, note) in std::mem::take(&mut w.note_calls) {
-        if let Some((body_id, text)) = bodies.get(&note) {
+        if let Some((body_items, text)) = bodies.get(&note) {
             w.tree.items[item].notes.push(TreeNote {
                 offset,
                 text: text.clone(),
                 marker: 0,
             });
-            w.tree.items[*body_id].note_body = true;
+            for body_item in body_items.clone() {
+                w.tree.items[body_item].note_body = true;
+            }
         }
     }
     w.attach_rest();
@@ -2841,6 +2887,60 @@ mod tests {
         let (md, _) = all_layers(&doc);
         assert!(md.contains("Check this figure"), "{md}");
         assert!(md.contains("Opening remark"), "{md}");
+    }
+
+    /// #1600: a note's body is read as the body's paragraphs are — a link
+    /// keeps its address (an inline group of `footnote` runs, the DOCX
+    /// shape), `<text:s>` and `<text:line-break>` their space and break,
+    /// and two paragraphs a line each; a plain note stays one `footnote`.
+    #[test]
+    fn a_footnote_keeps_its_links_spaces_and_paragraphs() {
+        let xml = format!(
+            r#"<office:document {NS} xmlns:xlink="xl"><office:body><office:text>
+              <text:p>Cited.<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>See also <text:a xlink:href="https://example.org/annex">the annex</text:a> of the manual.</text:p></text:note-body></text:note></text:p>
+              <text:p>Again.<text:note text:note-class="footnote"><text:note-citation>2</text:note-citation><text:note-body><text:p>First paragraph.</text:p><text:p>Second paragraph,<text:line-break/>second<text:s/>line.</text:p></text:note-body></text:note></text:p>
+            </office:text></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Odt);
+        let t: &ItemTree = doc.tree.as_ref().expect("tree");
+        let notes: Vec<(String, String, Option<usize>)> = t
+            .items
+            .iter()
+            .filter(|it| it.layer == Some(docling_core::ContentLayer::Furniture))
+            .map(|it| (label(it), text(it).to_string(), it.parent))
+            .collect();
+        let s = |v: &str| v.to_string();
+        assert_eq!(
+            notes,
+            [
+                (s("inline:group"), s(""), None),
+                (s("footnote"), s("See also "), Some(2)),
+                (s("footnote"), s("the annex"), Some(2)),
+                (s("footnote"), s(" of the manual."), Some(2)),
+                (
+                    s("footnote"),
+                    s("First paragraph.\nSecond paragraph,\nsecond line."),
+                    None
+                ),
+            ]
+        );
+        assert!(matches!(
+            &t.items[4].kind,
+            TreeKind::Text { hyperlink: Some(h), .. } if h == "https://example.org/annex"
+        ));
+        let opts = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::BODY.with(docling_core::ContentLayer::Furniture),
+            ..Default::default()
+        };
+        let (md, _) = doc.export_to_markdown_with_options(&opts);
+        assert!(
+            md.contains("See also [the annex](https://example.org/annex) of the manual."),
+            "{md}"
+        );
+        assert!(
+            md.contains("First paragraph.  \nSecond paragraph,  \nsecond line."),
+            "{md}"
+        );
     }
 
     /// #830: a furniture-layer `page header` / `page footer` section per

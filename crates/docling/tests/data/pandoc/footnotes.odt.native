@@ -25,7 +25,9 @@
             , Space
             , Str "endnote"
             , Space
-            , Str "body,two"
+            , Str "body,"
+            , LineBreak
+            , Str "two"
             , Space
             , Str "paragraphs."
             ]
