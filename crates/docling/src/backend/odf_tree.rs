@@ -3295,6 +3295,45 @@ mod tests {
         );
     }
 
+    /// A field on the master page holds a stand-in (`<number>`), not what a
+    /// slide shows, and is no text; the words beside it and a fixed date
+    /// are, and so is a slide's own field.
+    #[test]
+    fn a_master_page_field_is_no_slide_text() {
+        let frame = |p: &str| {
+            format!("<draw:frame><draw:text-box><text:p>{p}</text:p></draw:text-box></draw:frame>")
+        };
+        let master = [
+            "<text:page-number>&lt;number&gt;</text:page-number>",
+            "Page <text:span><text:page-number>&lt;number&gt;</text:page-number></text:span>",
+            "<text:date>&lt;date&gt;</text:date>",
+            "<presentation:footer>&lt;footer&gt;</presentation:footer>",
+            r#"<text:date text:fixed="true">12 May</text:date>"#,
+        ]
+        .map(frame)
+        .concat();
+        let own = frame("<text:page-number>1</text:page-number>");
+        let xml = format!(
+            r#"<office:document {NS}><office:master-styles><style:master-page style:name="M">{master}</style:master-page></office:master-styles>
+            <office:body><office:presentation><draw:page draw:name="p1" draw:master-page-name="M">{own}</draw:page></office:presentation></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Odp);
+        let t = doc.tree.as_ref().expect("tree");
+        let items: Vec<(&str, Option<docling_core::ContentLayer>)> =
+            t.items.iter().map(|it| (text(it), it.layer)).collect();
+        let f = Some(docling_core::ContentLayer::Furniture);
+        assert_eq!(
+            items,
+            [
+                ("", None),
+                ("p1", None),
+                ("1", None),
+                ("Page", f),
+                ("12 May", f)
+            ]
+        );
+    }
+
     /// A presentation: a `chapter` group per slide named `slide-{0-based}`,
     /// the title element's paragraph a `title`, a slide without a visible
     /// title getting its name as one.
