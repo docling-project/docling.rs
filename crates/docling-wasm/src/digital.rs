@@ -23,18 +23,20 @@
 //! ```
 
 use docling_pdf::assemble::{
-    add_orphan_regions, geometric_rows_share_lines, geometric_table_is_reliable, reconstruct_table,
+    geometric_rows_share_lines, geometric_table_is_reliable, reconstruct_table,
 };
-use docling_pdf::layout::{decode_layout, layout_input, Region};
-use docling_pdf::ocr_prep::{dict_chars, prep_region_lines};
-use docling_pdf::pdfium_backend::{PdfPage, TextCell};
+use docling_pdf::ocr_prep::dict_chars;
+use docling_pdf::page_plan::{PageInput, PagePlan, PlanOptions};
+use docling_pdf::pdfium_backend::PdfPage;
 use docling_pdf::scanned::{
-    assemble_page_with_tables, drop_duplicate_text_claims, finish_document, refine_regions,
+    assemble_page_with_tables, drop_duplicate_text_claims, finish_document,
 };
 use wasm_bindgen::prelude::*;
 
-use crate::ocr::{tensor_parts, RecSession};
-use crate::scanned::{ocr_lines, render, rgba_image, scan_page, DetSession, LayoutSession};
+use crate::ocr::RecSession;
+use crate::scanned::{
+    detect_layout, render, rgba_image, run_plan, scan_page, DetSession, LayoutSession,
+};
 use crate::tableformer::TfSession;
 
 /// A digital PDF being converted page by page. Construct it from the file's
@@ -47,7 +49,7 @@ pub struct DigitalConverter {
     /// Recognition dictionary, when the host wants embedded pictures OCR'd.
     chars: Vec<String>,
     out: Vec<docling_pdf::scanned::AssembledPage>,
-    /// The text detector a page without a text layer is OCR'd with.
+    /// The text detector for what has to be OCR'd.
     det: Option<DetSession>,
 }
 
@@ -89,9 +91,10 @@ impl DigitalConverter {
         self.chars = dict_chars(dict);
     }
 
-    /// Attach the text-detection session (#429) a page without a text layer
-    /// is OCR'd with, as the scanned converter's `setDetector`. Optional:
-    /// without it such a page reads through the projection strips alone.
+    /// Attach the text-detection session (#429), as the scanned converter's
+    /// `setDetector`: a page without a text layer is OCR'd with it, and the
+    /// regions of the other pages the text layer does not account for.
+    /// Optional: without it they read through the projection strips alone.
     #[wasm_bindgen(js_name = setDetector)]
     pub fn set_detector(&mut self, det: DetSession) {
         self.det = Some(det);
@@ -194,83 +197,29 @@ impl DigitalConverter {
             }
         }
 
-        // Layout: Rust preprocessing → JS inference → Rust decoding. The page
-        // geometry comes from the text parser, not the bitmap, so a raster at
-        // any scale lines up with the cells (which are in PDF points).
+        // The page geometry comes from the text parser, not the bitmap, so a
+        // raster at any scale lines up with the cells (which are in PDF
+        // points).
         let (page_w, page_h) = (page.width, page.height);
-        let input = layout_input(&img);
-        let out = layout
-            .run(js_sys::Float32Array::from(input.as_slice()))
-            .await
-            .map_err(|e| JsError::new(&format!("layout session.run: {e:?}")))?;
-        let get = |k: &str| {
-            js_sys::Reflect::get(&out, &JsValue::from_str(k))
-                .map_err(|_| JsError::new(&format!("layout result has no `{k}`")))
+        let raw = detect_layout(layout, &img, &page.cells, page_w, page_h).await?;
+        // The native worker's plan (#1624), refined against the *real* text
+        // cells: with a recognizer it also reads what the text layer cannot
+        // see — text drawn as outlines, a scan under a typed-in value, the
+        // words of an embedded picture or of a screenshotted table.
+        let input = PageInput::new(page_w, page_h, std::mem::take(&mut page.cells))
+            .word_cells(std::mem::take(&mut page.word_cells))
+            .bitmaps(std::mem::take(&mut page.bitmaps));
+        let plan = PagePlan::new(raw, input, PlanOptions::default());
+        let planned = match rec.filter(|_| !self.chars.is_empty()) {
+            Some(rec) => run_plan(plan, &img, scale, &self.chars, rec, self.det.as_ref()).await?,
+            None => plan.finish(),
         };
-        let (logits, q, c) = tensor_parts(&get("logits")?)?;
-        let (boxes, bq, four) = tensor_parts(&get("boxes")?)?;
-        if bq != q || four != 4 {
-            return Err(JsError::new("layout boxes dims must be [1, q, 4]"));
-        }
-        let regions = decode_layout(&logits, &boxes, q, c, page_w, page_h);
-        // Refine against the *real* text cells: unlike the OCR path, orphan-text
-        // recovery and the false-picture drop have something to work with here.
-        let regions = refine_regions(regions, &page.cells, page_w, page_h);
+        page.cells = planned.cells;
+        page.word_cells = planned.word_cells;
         // The pdf.js raster can tease overlapping text detections out of the
         // model (a block plus its own parts), and every overlap reads the same
         // cells twice — drop the re-readers.
-        let mut regions = drop_duplicate_text_claims(regions, &page.cells);
-
-        // Python docling OCRs the bitmap-covered areas of *every* page — even a
-        // digital one — once they exceed `bitmap_area_threshold` (5 % of the
-        // page). A picture region without a single text cell is exactly that: an
-        // embedded raster whose text the text layer cannot see (e.g. terms-and-
-        // conditions boxes exported as images). Recognize those crops and merge
-        // the lines in as text regions, the way docling's orphan-cell recovery
-        // turns unclaimed OCR cells into text clusters next to the picture.
-        if let Some(rec) = rec.filter(|_| !self.chars.is_empty()) {
-            let page_area = (page_w * page_h).max(1.0);
-            let has_text = |r: &Region| {
-                page.cells.iter().any(|c| {
-                    let ca = ((c.r - c.l) * (c.b - c.t)).max(1.0);
-                    let ix = (r.r.min(c.r) - r.l.max(c.l)).max(0.0);
-                    let iy = (r.b.min(c.b) - r.t.max(c.t)).max(0.0);
-                    !c.text.trim().is_empty() && ix * iy / ca > 0.5
-                })
-            };
-            let bare: Vec<Region> = regions
-                .iter()
-                .filter(|r| {
-                    r.label == "picture"
-                        && (r.r - r.l) * (r.b - r.t) / page_area >= 0.05
-                        && !has_text(r)
-                })
-                .map(|r| Region {
-                    label: "text",
-                    ..r.clone()
-                })
-                .collect();
-            if !bare.is_empty() {
-                let (bboxes, lines) = prep_region_lines(&img, &bare, scale);
-                let texts = ocr_lines(&self.chars, rec, &lines).await?;
-                let mut ocr_cells = Vec::new();
-                for ((l, t, r, b), text) in bboxes.into_iter().zip(texts) {
-                    let text = text.trim().to_string();
-                    if !text.is_empty() {
-                        ocr_cells.push(TextCell { text, l, t, r, b });
-                    }
-                }
-                if !ocr_cells.is_empty() {
-                    page.cells.extend(ocr_cells.iter().cloned());
-                    // Dense wide OCR text demotes the crop to paragraphs;
-                    // sparse text keeps the picture and reads out beside it.
-                    docling_pdf::assemble::recover_text_panels(&mut regions, &page.cells);
-                    // Pictures no longer count as claimers (#165), so the
-                    // plain orphan pass places the recognized lines directly.
-                    add_orphan_regions(&mut regions, &ocr_cells);
-                }
-            }
-        }
+        let regions = drop_duplicate_text_claims(planned.regions, &page.cells);
 
         // Attach the raster so picture regions crop out of it, and record what
         // it is scaled by (cells stay in points).

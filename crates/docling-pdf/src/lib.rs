@@ -70,6 +70,9 @@ pub mod outline;
 pub mod pdfium_backend;
 #[cfg(feature = "ml")]
 pub mod picture;
+// The broken-text-layer test of `quality`, without its `regex` (#1624).
+#[cfg(feature = "ocr-prep")]
+mod broken_layer;
 #[cfg(feature = "ml")]
 pub mod quality;
 mod reading_order;
@@ -81,12 +84,14 @@ mod redact_ocr;
 pub mod resample;
 #[cfg(feature = "ocr-prep")]
 pub mod scanned;
-// The page plan's pure decisions between the models (#1624): what a page
-// with a text layer OCRs, and around which rectangles — shared with
-// programs that run the models themselves.
+// The page plan (#1624): which OCR passes read what on a page and what their
+// lines do to its regions — run by the worker, and shared with programs that
+// run the models themselves.
 #[cfg(feature = "ocr-prep")]
 #[doc(hidden)]
 pub mod page_plan;
+#[cfg(feature = "ml")]
+use page_plan::{ocr_input, page_ocr_scale, RAPIDOCR_MAX_SIDE};
 // Built-in standard-14 font metrics for the pure-Rust text parser (#187) —
 // no feature gate: the wasm/pdf-text path needs them like the native one.
 pub mod info;
@@ -1111,66 +1116,6 @@ pub fn layout_src(page: &PdfPage) -> layout::LayoutSrc<'_> {
 }
 
 #[cfg(feature = "ml")]
-/// RapidOCR's longest side (`Global.max_side_len`, 2000): docling renders the
-/// OCR input at `OcrOptions.scale` = 3 and RapidOCR then shrinks what exceeds
-/// this before detecting and recognizing, so that is the resolution its
-/// models actually see.
-pub(crate) const RAPIDOCR_MAX_SIDE: f32 = 2000.0;
-
-#[cfg(feature = "ml")]
-/// The px/pt the OCR reads a page at: the caller's `ocr_scale` when set; else,
-/// for a standalone bitmap input — its own scale-1.0 page, a resolution the
-/// pipeline did not choose — docling's rule (#570): three pixels per point
-/// (`OcrOptions.scale`), shrunk so the longer side stays within RapidOCR's
-/// 2000 px (a 754 × 1000 scanned form reads at 2.0; a 3000 px photo at 0.67,
-/// as RapidOCR would downsample it). `None` for a rendered page (PDF, hOCR),
-/// which keeps its own render — the 2.0 px/pt the conformance baselines are
-/// pinned to. Measured on FUNSD at 1.0 / 2.0 / 3.0 px/pt: 0.825 / 0.856 /
-/// 0.836 word recall — the recognizer likes its crops at the resolution
-/// RapidOCR hands it, no more.
-fn page_ocr_scale(ocr_scale: Option<f32>, width: f32, height: f32, scale: f32) -> Option<f32> {
-    if ocr_scale.is_some() || scale != 1.0 {
-        return ocr_scale;
-    }
-    let longest = width.max(height);
-    if longest <= 0.0 {
-        return None;
-    }
-    let s = 3.0f32.min(RAPIDOCR_MAX_SIDE / longest);
-    ((s - 1.0).abs() > 1e-3).then_some(s)
-}
-
-#[cfg(feature = "ml")]
-/// The bitmap + px/pt scale the OCR reads (#254, docling#3877's
-/// `OcrOptions.scale`): the page's own render unless `ocr_scale` asks for a
-/// different resolution, where a PIL-bicubic resample of that render is built
-/// once per page (cached in `cache`) and shared by every OCR pass. Resampling
-/// — rather than a second native pdfium render — keeps one code path across
-/// PDF, image, and hOCR inputs and leaves the layout/TableFormer pixels (and
-/// with them the conformance baseline) untouched; the 144-dpi base render is
-/// itself supersampled down from 216 dpi, so an upscaled OCR view loses
-/// little against a native render.
-fn ocr_input<'a>(
-    cache: &'a mut Option<image::RgbImage>,
-    image: &'a image::RgbImage,
-    scale: f32,
-    ocr_scale: Option<f32>,
-) -> (&'a image::RgbImage, f32) {
-    match ocr_scale {
-        Some(s) if (s - scale).abs() > 1e-3 && image.width() > 1 => {
-            let f = s / scale;
-            let img = cache.get_or_insert_with(|| {
-                let dw = ((image.width() as f32 * f).round() as u32).max(1);
-                let dh = ((image.height() as f32 * f).round() as u32).max(1);
-                resample::pil_resize(image, dw, dh, resample::PilFilter::Bicubic)
-            });
-            (img, s)
-        }
-        _ => (image, scale),
-    }
-}
-
-#[cfg(feature = "ml")]
 /// A self-contained set of the per-page models (layout, OCR). Each parallel
 /// page-worker owns its own `Worker` so inference runs concurrently without
 /// sharing an ONNX session (`ort`'s `Session::run` is `&mut self`); only the
@@ -1262,18 +1207,8 @@ pub(crate) enum Recognizer {
 
 #[cfg(feature = "ml")]
 impl Recognizer {
-    /// See [`ocr::OcrModel::ocr_page_with`].
-    fn ocr_page(
-        &mut self,
-        img: &image::RgbImage,
-        regions: &[layout::Region],
-        scale: f32,
-    ) -> Result<Vec<(TextCell, f32)>, String> {
-        self.ocr_page_with(img, regions, scale, None)
-    }
-
-    /// [`Self::ocr_page`] with the detector's boxes (#570). Tesseract segments its
-    /// own lines and ignores the detector's boxes.
+    /// See [`ocr::OcrModel::ocr_page_with`]. Tesseract segments its own lines
+    /// and ignores the detector's boxes (#570).
     fn ocr_page_with(
         &mut self,
         img: &image::RgbImage,
@@ -1492,20 +1427,6 @@ impl Worker {
             }
         }
         Ok(())
-    }
-
-    /// [`Self::ocr_model`] when `wanted`, else `None` without touching the
-    /// slot: the call sites that only *may* need OCR (a region left without
-    /// text, a picture-table) ask through here, so a page with nothing to
-    /// read neither loads the model nor counts as an OCR request on the
-    /// result's status (#1210) — a born-digital page needs no OCR, whatever
-    /// the engine's state.
-    fn ocr_model_if(&mut self, wanted: bool) -> Result<Option<&mut Recognizer>, PdfError> {
-        if wanted {
-            self.ocr_model()
-        } else {
-            Ok(None)
-        }
     }
 
     /// Run `f` on the shared text detector (#429/#945), loading it on first
@@ -2167,9 +2088,63 @@ impl Worker {
         }
     }
 
-    /// The stages before TableFormer: fp32 escalation, per-label confidence
-    /// thresholds, overlap resolution, orphan-text recovery, OCR for cell-less
-    /// pages, in-picture text and table-word recognition.
+    /// Run the text detector over what the page plan asks for: a scan's whole
+    /// page — usually done already, alongside layout (`detect_alongside`); a
+    /// page that reached OCR another way detects here — or the crops around a
+    /// digital page's unread regions (#945). Degradation over failure: a
+    /// detector that loaded but cannot run (a damaged file, an allocation
+    /// failure) costs the page its detected lines, not its conversion — the
+    /// projection segmentation is complete on its own.
+    fn detect_planned(
+        &mut self,
+        n: usize,
+        what: &page_plan::Detect,
+        img: &image::RgbImage,
+        scale: f32,
+        budget: bool,
+    ) -> Vec<ocr_det::DetBox> {
+        let rects = what.rects(scale);
+        let page = matches!(what, page_plan::Detect::Page);
+        let result = match self.pending_det.remove(&n).filter(|_| page) {
+            Some(result) => result,
+            None => self
+                .with_det(|det| {
+                    timing::timed("ocr.det", || match page {
+                        true => det.detect_scan(img, budget),
+                        false => det.detect_regions(img, &rects),
+                    })
+                })
+                .unwrap_or(Ok(Vec::new())),
+        };
+        let detected = result.unwrap_or_else(|e| {
+            debug_log!(
+                "docling-pdf: page {}: text detection failed ({e}); keeping the region-scoped \
+                 OCR only",
+                n + 1
+            );
+            Vec::new()
+        });
+        debug_log!(
+            "docling-pdf: page {}: text detector found {} line(s): {:?}",
+            n + 1,
+            detected.len(),
+            detected
+                .iter()
+                .map(|d| (
+                    d.l.round(),
+                    d.t.round(),
+                    d.r.round(),
+                    d.b.round(),
+                    (d.score * 100.0).round() / 100.0
+                ))
+                .collect::<Vec<_>>()
+        );
+        detected
+    }
+
+    /// The stages before TableFormer: fp32 escalation, then the page plan
+    /// ([`page_plan::PagePlan`]) — region refinement and the OCR passes — run
+    /// with this worker's models.
     fn prepare_page(
         &mut self,
         n: usize,
@@ -2217,9 +2192,6 @@ impl Worker {
             );
             parse = Some(0.0);
         }
-        // Recognition confidences of every OCR'd cell on this page → ocr_score.
-        let mut ocr_confs: Vec<f32> = Vec::new();
-        let mut ocr_cells: Vec<docling_core::OcrCellConfidence> = Vec::new();
         // The bitmap the OCR reads (#254): with `ocr_scale` set, a resample of
         // the page render at the requested px/pt, built lazily on the first
         // OCR use so non-OCR pages never pay for it. Copied out of `self` up
@@ -2236,93 +2208,27 @@ impl Worker {
             // page declines it, #897); the OCR reads it now.
             self.ensure_bitmap(page, &regions)?;
         }
-        // Quant-robustness guard: the default int8 layout graph keeps its
-        // confidences near the 0.5 label thresholds, and a different CPU's
-        // quantized kernels can flip a whole page's detections under them —
-        // tables and paragraphs then dissolve into orphan one-liners while the
-        // same build converts the page perfectly elsewhere. When a dense
-        // digital page ends up with detections covering almost none of its
-        // text cells, re-run that one page on the fp32 graph (lazy-loaded,
-        // auto-int8 selection only) and keep whichever detections cover more.
+        // Quant-robustness guard: a page the int8 layout graph did badly on
+        // is detected again with the fp32 one (lazy-loaded, auto-int8
+        // selection only), keeping the better of the two (`LayoutRetry`).
         let mut regions = regions;
-        if !page.cells.is_empty() {
-            let thresholded = |rs: &[layout::Region]| -> Vec<layout::Region> {
-                rs.iter()
-                    .filter(|r| r.score >= layout::label_threshold(r.label))
-                    .cloned()
-                    .collect()
-            };
-            let text_cells = page
-                .cells
-                .iter()
-                .filter(|c| !c.text.trim().is_empty())
-                .count();
-            let first = thresholded(&regions);
-            let cov = assemble::layout_cell_coverage(&first, &page.cells);
-            // The second signature (#1370): pictures burying the page's
-            // figures. A page whose numeric cells are mostly picture children
-            // (a spreadsheet printed to PDF the int8 graph reads as pictures,
-            // its tables tipped under the threshold) re-runs on fp32 too.
-            // Only a picture the model also proposed as a table counts (see
-            // `picture_silenced_cells`), so a chart's tick labels don't.
-            let (silenced, silenced_num, numeric) = assemble::picture_silenced_cells(
-                &first,
-                &regions,
-                &page.cells,
-                page.width,
-                page.height,
-            );
-            let buried = silenced_num >= 8 && silenced_num * 10 >= numeric * 3;
-            let sparse = text_cells >= 15 && cov < 0.5;
-            if sparse || buried {
-                let retry = self
-                    .layout
-                    .as_mut()
-                    .expect("layout model loaded unless no_ocr")
-                    .predict_fp32_fallback(layout_src(page), page.width, page.height)
-                    .map_err(|e| PdfError::Layout(format!("page {}: {e}", n + 1)))?;
-                if let Some(retry) = retry {
-                    let second = thresholded(&retry);
-                    let cov2 = assemble::layout_cell_coverage(&second, &page.cells);
-                    let (silenced2, _, _) = assemble::picture_silenced_cells(
-                        &second,
-                        &retry,
-                        &page.cells,
-                        page.width,
-                        page.height,
-                    );
-                    // Each trigger judges the retry by its own measure: a
-                    // `buried` page whose fp32 pass covers more cells but
-                    // buries more of them (pictures over every block) keeps
-                    // the int8 detections.
-                    let better = if buried {
-                        silenced2 < silenced && cov2 >= cov
-                    } else {
-                        cov2 > cov
-                    };
-                    if better {
-                        debug_log!(
-                            "docling-pdf: page {}: int8 layout covered {:.0}% of the text \
-                             cells ({} in pictures); the fp32 retry covers {:.0}% ({} in \
-                             pictures) — using it",
-                            n + 1,
-                            cov * 100.0,
-                            silenced,
-                            cov2 * 100.0,
-                            silenced2
-                        );
-                        regions = retry;
-                        // New detections may read the bitmap the first ones
-                        // did not (#897).
-                        self.ensure_bitmap(page, &regions)?;
-                    }
+        let (page_w, page_h) = (page.width, page.height);
+        if let Some(first) = page_plan::LayoutRetry::wanted(&regions, &page.cells, page_w, page_h) {
+            let retry = self
+                .layout
+                .as_mut()
+                .expect("layout model loaded unless no_ocr")
+                .predict_fp32_fallback(layout_src(page), page_w, page_h)
+                .map_err(|e| PdfError::Layout(format!("page {}: {e}", n + 1)))?;
+            if let Some(retry) = retry {
+                if first.is_better(&retry, &page.cells, page_w, page_h) {
+                    regions = retry;
+                    // New detections may read the bitmap the first ones did
+                    // not (#897).
+                    self.ensure_bitmap(page, &regions)?;
                 }
             }
         }
-        // docling's LayoutPostprocessor drops each detection below its label's
-        // confidence threshold (stricter than the 0.3 base the predictor keeps),
-        // before any overlap resolution. This removes the low-confidence tables /
-        // pictures / list-items that otherwise double-emit or mis-classify.
         if env::flag("DOCLING_RS_DEBUG_REGIONS") {
             for r in &regions {
                 eprintln!(
@@ -2331,339 +2237,64 @@ impl Worker {
                 );
             }
         }
-        regions.retain(|r| r.score >= layout::label_threshold(r.label));
-        // docling's full-page picture filter and same-label picture dedup run
-        // on the thresholded detections, before overlap resolution: a picture
-        // that is the whole page goes (its text reads out as text), and a
-        // figure proposed both whole and as sub-panels collapses to one box
-        // (see `dedup_pictures`).
-        assemble::drop_full_page_pictures(&mut regions, page.width, page.height);
-        assemble::dedup_pictures(&mut regions);
-        // Resolve overlapping detections once, before OCR.
-        let mut regions = assemble::resolve(regions);
-        // Emit text the detector missed as orphan text regions (docling parity).
-        assemble::add_orphan_regions(&mut regions, &page.cells);
-        // Drop phantom empty low-confidence picture boxes (docling parity).
-        assemble::drop_false_pictures(&mut regions, &page.cells, page.width, page.height);
-        // A regular region fully inside a surviving table/index/picture is that
-        // special's child (a cell / in-figure label), not a separate block —
-        // remove it so it isn't emitted twice (docling parity).
-        assemble::drop_contained_regulars(&mut regions);
-        // A one-line paragraph in the bottom margin under a body-less heading
-        // is that heading's text, not furniture (deliberate deviation).
-        assemble::reclaim_heading_body_footers(&mut regions, page.width);
-        // No text layer → recognise text from the page image via OCR.
-        let ocred = page.cells.is_empty();
-        // Lines the text detector found outside every layout region (#429).
-        let mut det_cells: Vec<pdfium_backend::TextCell> = Vec::new();
-        if ocred {
-            // Region-scoped OCR recognizes each region's crop, so two regular
-            // regions over the same ink would read it twice — a low-score
-            // paragraph box over the high-score line boxes `greedy` keeps.
-            // Collapse such groups to one region first; a digital
-            // page resolves the same overlap through cell ownership in
-            // `fit_regions_to_cells` and needs nothing here.
-            assemble::merge_overlapping_regulars(&mut regions);
-            // The text detector's lines (#429), fetched before the region
-            // pass: with `det` line mode (#570, the default) they are the
-            // recognizer's crops inside the regions too — RapidOCR's own line
-            // source — not only the supplement outside them. Usually computed
-            // already, alongside layout (see `detect_alongside`); a page that
-            // reached OCR another way detects here. Degradation over failure:
-            // a detector that loaded but cannot run (a damaged file, an
-            // allocation failure) costs the page its detected lines, not its
-            // conversion — the projection segmentation is complete on its own.
-            let detected: Vec<ocr_det::DetBox> = if self.ocr_model()?.is_some() {
-                let (img, _) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                match self.pending_det.remove(&n) {
-                    Some(result) => result,
-                    None => self
-                        .with_det(|det| {
-                            timing::timed("ocr.det", || {
-                                det.detect_scan(img, ocr_scale.is_none() && page.scale != 1.0)
-                            })
-                        })
-                        .unwrap_or(Ok(Vec::new())),
-                }
-                .unwrap_or_else(|e| {
-                    docling_core::debug_log!(
-                        "docling-pdf: page {}: text detection failed ({e}); keeping the \
-                         region-scoped OCR only",
-                        n + 1
-                    );
-                    Vec::new()
-                })
-            } else {
-                Vec::new()
-            };
-            docling_core::debug_log!(
-                "docling-pdf: page {}: text detector found {} line(s): {:?}",
-                n + 1,
-                detected.len(),
-                detected
-                    .iter()
-                    .map(|d| (
-                        d.l.round(),
-                        d.t.round(),
-                        d.r.round(),
-                        d.b.round(),
-                        (d.score * 100.0).round() / 100.0
-                    ))
-                    .collect::<Vec<_>>()
-            );
-            let det_lines =
-                (ocr::det_lines() && !detected.is_empty()).then_some(detected.as_slice());
-            // `None` = `skip_ocr` or a missing model (#244): the page keeps
-            // its layout regions (and TableFormer structure below) with no
-            // recognized text, instead of failing the conversion.
-            if let Some(ocr) = self.ocr_model()? {
-                let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                let cells = timing::timed("ocr.page", || {
-                    ocr.ocr_page_with(img, &regions, scl, det_lines)
-                })
-                .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                ocr_confs.extend(cells.iter().map(|(_, conf)| conf));
-                ocr_cells.extend(cell_confs(&cells));
-                page.cells = cells.into_iter().map(|(cell, _)| cell).collect();
-                // Table interiors carry no words yet: region-scoped OCR skips
-                // table labels, and a scanned page has no pdfium text layer — so
-                // TableFormer's cell matcher got an empty word list and the table
-                // dissolved (#173). Recognize the table regions' word crops
-                // (mirroring the browser scanned path): `word_cells` feeds the
-                // matcher, and the same cells join `cells` so the geometric
-                // fallback and the table's region text see them too.
-                if regions.iter().any(|r| assemble::is_table_like(r.label)) {
-                    let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                    let words = timing::timed("ocr.table_words", || {
-                        ocr.ocr_table_words(img, &regions, scl, det_lines)
-                    })
-                    .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                    ocr_confs.extend(words.iter().map(|(_, conf)| conf));
-                    ocr_cells.extend(cell_confs(&words));
-                    let words: Vec<_> = words.into_iter().map(|(cell, _)| cell).collect();
-                    page.cells.extend(words.iter().cloned());
-                    page.word_cells = words;
-                }
-            }
-            // docling's OCR engines detect text lines over the whole bitmap
-            // and every line becomes a cell, so text the layout model gave no
-            // region — a diagram's labels, a stamp, a margin note — still
-            // reads out as orphan text. Region-scoped recognition above stays
-            // the source inside layout regions; the detector (#429) adds only
-            // the lines no recognized cell already covers, and the orphan pass
-            // below places them (those inside a kept picture or table become
-            // that special's silent children, as upstream).
+        // Everything between the models — which pass reads what, in which
+        // order, and what its lines do to the regions — is the page plan
+        // (#1624), shared with the hosts that run the models themselves.
+        let input = page_plan::PageInput::new(page_w, page_h, std::mem::take(&mut page.cells))
+            .word_cells(std::mem::take(&mut page.word_cells))
+            .bitmaps(page.bitmaps.clone());
+        // `self.tables` is `None` only with table structure off on this path
+        // (`no_ocr` returns before layout); a missing TableFormer model keeps
+        // it `Some` and still reconstructs.
+        let opts = page_plan::PlanOptions::default()
+            .text_panels(!self.no_text_panels)
+            .table_structure(self.tables.is_some());
+        let mut plan = page_plan::PagePlan::new(regions, input, opts);
+        // The detected lines are the recognizer's crops inside the regions
+        // (#570, RapidOCR's own line source), and on a scan its supplement
+        // outside them (#429).
+        let mut detected: Vec<ocr_det::DetBox> = Vec::new();
+        if let Some(what) = plan.detect() {
             if self.ocr_model()?.is_some() {
-                let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                let uncovered = ocr_det::uncovered_lines(&detected, scl, &regions, &page.cells);
-                docling_core::debug_log!(
-                    "docling-pdf: page {}: {} of {} detected line(s) not covered by the region pass",
-                    n + 1,
-                    uncovered.len(),
-                    detected.len()
-                );
-                if let Some(ocr) = self.ocr_model_if(!uncovered.is_empty())? {
-                    let scored =
-                        timing::timed("ocr.det_lines", || ocr.ocr_page(img, &uncovered, scl))
-                            .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                    ocr_confs.extend(scored.iter().map(|(_, conf)| conf));
-                    ocr_cells.extend(cell_confs(&scored));
-                    det_cells = scored.into_iter().map(|(cell, _)| cell).collect();
-                    page.cells.extend(det_cells.iter().cloned());
-                }
-            }
-        } else {
-            // A page with a text layer can still draw part of its text as
-            // vector outlines (`gs -dNoOutputFonts`, flattened print PDFs):
-            // the layout model finds the paragraph, the text layer holds
-            // nothing there, and the region dropped empty — one native `Page
-            // 1` footer was enough to switch the page's OCR off (#931).
-            // docling's default `pdf_aware_layout_regions` OCRs every layout
-            // cluster without any programmatic text in it
-            // (`_find_pdf_aware_layout_ocr_rects`); do the same for the text,
-            // furniture and table regions (pictures go through the bare-
-            // picture pass below). Its other trigger, a cluster over a
-            // bitmap, takes the regions a scan's image covers past a thin
-            // text layer (#999, `bitmap_regions`).
-            let mut empty = page_plan::text_less_regions(&regions, &page.cells);
-            empty.extend(page_plan::bitmap_regions(
-                &regions,
-                &page.cells,
-                &page.bitmaps,
-            ));
-            if !empty.is_empty() && self.ocr_model()?.is_some() {
                 // A page with a text layer and no picture or table had its
-                // bitmap declined (#897); render it now — rare, and only
-                // for the page that needs it.
+                // bitmap declined (#897); render it now — rare, and only for
+                // the page that needs it.
                 page.resolve_image()?;
                 let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                // Detected on the empty regions' crops, not the page (#945):
-                // the page at the 2000 px budget cost ~2.3 s and ~250 MB per
-                // such page for a caption's worth of lines; a crop reads at
-                // full render resolution for a fraction of it. A margin of
-                // half a line keeps the DB net's context at the edges.
-                let rects: Vec<(u32, u32, u32, u32)> = empty
-                    .iter()
-                    .map(|r| page_plan::detector_rect(r, scl))
-                    .collect();
-                let detected = self
-                    .with_det(|det| timing::timed("ocr.det", || det.detect_regions(img, &rects)))
-                    .unwrap_or(Ok(Vec::new()))
-                    .unwrap_or_else(|e| {
-                        docling_core::debug_log!(
-                            "docling-pdf: page {}: text detection failed ({e}); keeping the \
-                             region-scoped OCR only",
-                            n + 1
-                        );
-                        Vec::new()
-                    });
-                let det_lines =
-                    (ocr::det_lines() && !detected.is_empty()).then_some(detected.as_slice());
-                let ocr = self.ocr_model()?.expect("checked above");
-                // docling's merge for this mode (`PDF_FIRST`): every native
-                // cell is kept, and an OCR cell only where it touches none —
-                // a typed-in value over its own scanned pixels is read once.
-                let native = page.cells.clone();
-                let pdf_first = |cells: &mut Vec<(TextCell, f32)>| {
-                    cells.retain(|(c, _)| page_plan::uncovered([c], &native).len() == 1)
-                };
-                let mut scored = timing::timed("ocr.page", || {
-                    ocr.ocr_page_with(img, &empty, scl, det_lines)
-                })
-                .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                pdf_first(&mut scored);
-                docling_core::debug_log!(
-                    "docling-pdf: page {}: {} text-less layout region(s) OCR'd, {} line(s)",
-                    n + 1,
-                    empty.len(),
-                    scored.len()
-                );
-                ocr_confs.extend(scored.iter().map(|(_, conf)| conf));
-                ocr_cells.extend(cell_confs(&scored));
-                page.cells.extend(scored.into_iter().map(|(cell, _)| cell));
-                if empty.iter().any(|r| assemble::is_table_like(r.label)) {
-                    let mut words = timing::timed("ocr.table_words", || {
-                        ocr.ocr_table_words(img, &empty, scl, det_lines)
-                    })
-                    .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                    pdf_first(&mut words);
-                    ocr_confs.extend(words.iter().map(|(_, conf)| conf));
-                    ocr_cells.extend(cell_confs(&words));
-                    let words: Vec<_> = words.into_iter().map(|(cell, _)| cell).collect();
-                    page.cells.extend(words.iter().cloned());
-                    // TableFormer's tokens (#999, docling's
-                    // `_words_and_ocr_cells`): the native words beside the
-                    // surviving OCR lines — the matcher saw the natives
-                    // alone, and one typed-in value made the whole table.
-                    page.word_cells = page_plan::words_and_ocr_cells(&page.word_cells, &[], &words);
-                }
+                let budget = ocr_scale.is_none() && page.scale != 1.0;
+                detected = self.detect_planned(n, &what, img, scl, budget);
+                plan.detected(&detected, scl);
             }
         }
-        // Region-scoped OCR skips `picture` interiors, and a digital page's
-        // text layer cannot see into an embedded raster either — so a figure
-        // that is really a text box (terms-and-conditions exported as an
-        // image) lost its words on every page kind. Python docling OCRs the
-        // bitmap-covered areas of *every* page — even digital ones — once they
-        // exceed `bitmap_area_threshold` (5 % of the page); the browser paths
-        // already do. Recognize the big text-less crops here too; the panel
-        // demotion / orphan recovery below place the lines.
-        let mut pic_cells: Vec<pdfium_backend::TextCell> = Vec::new();
-        {
-            let page_area = (page.width * page.height).max(1.0);
-            let has_text = |r: &layout::Region| {
-                page.cells.iter().any(|c| {
-                    let ca = ((c.r - c.l) * (c.b - c.t)).max(1.0);
-                    let ix = (r.r.min(c.r) - r.l.max(c.l)).max(0.0);
-                    let iy = (r.b.min(c.b) - r.t.max(c.t)).max(0.0);
-                    !c.text.trim().is_empty() && ix * iy / ca > 0.5
-                })
+        while let Some(read) = plan.next_read() {
+            // `None` = `skip_ocr` or a missing model (#244): the page keeps
+            // its regions (and TableFormer structure) with no recognized
+            // text, instead of failing the conversion.
+            let Some(ocr) = self.ocr_model()? else {
+                continue;
             };
-            // A captioned picture can never demote to a text panel (see
-            // recover_text_panels), and on digital pages its speculative OCR
-            // would be discarded anyway — don't pay for it.
-            let captioned = |r: &layout::Region| {
-                regions.iter().any(|c| {
-                    c.label == "caption"
-                        && c.r.min(r.r) - c.l.max(r.l) > 0.0
-                        && ((c.t >= r.b && c.t - r.b <= 25.0) || (r.t >= c.b && r.t - c.b <= 25.0))
-                })
+            let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
+            let boxes = (read.pass.uses_detected() && ocr::det_lines() && !detected.is_empty())
+                .then_some(detected.as_slice());
+            let stage = match read.pass {
+                page_plan::Pass::Regions => "ocr.page",
+                page_plan::Pass::DetectedLines => "ocr.det_lines",
+                page_plan::Pass::Pictures => "ocr.pictures",
+                page_plan::Pass::TableWords | page_plan::Pass::PictureTables => "ocr.table_words",
             };
-            let bare: Vec<layout::Region> = regions
-                .iter()
-                .filter(|r| {
-                    r.label == "picture"
-                        && (r.r - r.l) * (r.b - r.t) / page_area >= 0.05
-                        && !has_text(r)
-                        && (ocred || !captioned(r))
-                })
-                .map(|r| layout::Region {
-                    label: "text",
-                    ..r.clone()
-                })
-                .collect();
-            // Speculative OCR (#244): with `skip_ocr` or no model, big bare
-            // pictures simply stay pictures.
-            if let Some(ocr) = self.ocr_model_if(!bare.is_empty())? {
-                let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                let scored = timing::timed("ocr.pictures", || ocr.ocr_page(img, &bare, scl))
-                    .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                // Speculative in-picture OCR counts toward ocr_score only on
-                // OCR'd pages, where the recognized lines actually join the
-                // output; on a digital page they may be discarded below.
-                if ocred {
-                    ocr_confs.extend(scored.iter().map(|(_, conf)| conf));
-                    ocr_cells.extend(cell_confs(&scored));
-                }
-                pic_cells = scored.into_iter().map(|(cell, _)| cell).collect();
-                page.cells.extend(pic_cells.iter().cloned());
-            }
-        }
-        let cells_before_pic_ocr = page.cells.len() - pic_cells.len();
-        // A "picture" that is really a colored text panel — dense, wide,
-        // multi-line — reads out as paragraphs instead of shipping as pixels;
-        // sparse in-picture text (a chart's labels) keeps the crop and stays
-        // inside it as the picture's silent children (docling parity, #200).
-        // `no_text_panels` (#173) opts out entirely for image-extraction
-        // workflows.
-        if !self.no_text_panels {
-            assemble::recover_text_panels(&mut regions, &page.cells);
-        }
-        // On an OCR'd page, in-picture text that did NOT demote its picture
-        // mostly stays silent, exactly as in docling: its postprocess step
-        // "Remove regular clusters that are included in wrappers" walks
-        // SPECIAL_TYPES — which includes PICTURE — so an orphan text cluster
-        // >80 % contained in a kept picture becomes that picture's child and
-        // never reaches the serializer. Only border-straddlers (≤80 %
-        // containment) survive as text. Emitting *everything* here used to
-        // splice a chart's OCR'd axis ticks into the body text right next to
-        // the image chunk (#200) — so the orphan pass places the recognized
-        // lines, the containment drop re-runs for the in-table ones, and
-        // `assemble_page` nests the in-picture ones under their picture
-        // (JSON-only children, `assemble::picture_parents`).
-        if ocred && (!pic_cells.is_empty() || !det_cells.is_empty()) {
-            // Pictures (and wrappers) no longer count as claimers (#165), so
-            // the plain orphan pass places the recognized lines directly —
-            // the detector's lines (#429) the same way.
-            assemble::add_orphan_regions(&mut regions, &pic_cells);
-            assemble::add_orphan_regions(&mut regions, &det_cells);
-            assemble::drop_contained_regulars(&mut regions);
-        } else if !ocred && !pic_cells.is_empty() {
-            // Digital page, picture kept: its speculative OCR cells must not
-            // linger in the text-cell set (they were appended at the tail).
-            let kept: Vec<layout::Region> = regions
-                .iter()
-                .filter(|r| r.label == "picture")
-                .cloned()
-                .collect();
-            let tail = page.cells.split_off(cells_before_pic_ocr);
-            page.cells.extend(tail.into_iter().filter(|c| {
-                !kept.iter().any(|r| {
-                    let ca = ((c.r - c.l) * (c.b - c.t)).max(1.0);
-                    let ix = (r.r.min(c.r) - r.l.max(c.l)).max(0.0);
-                    let iy = (r.b.min(c.b) - r.t.max(c.t)).max(0.0);
-                    ix * iy / ca > 0.5
-                })
-            }));
+            let lines = timing::timed(stage, || match read.pass.is_words() {
+                true => ocr.ocr_table_words(img, &read.regions, scl, boxes),
+                false => ocr.ocr_page_with(img, &read.regions, scl, boxes),
+            })
+            .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
+            debug_log!(
+                "docling-pdf: page {}: OCR pass {:?} over {} region(s) read {} line(s)",
+                n + 1,
+                read.pass,
+                read.regions.len(),
+                lines.len()
+            );
+            plan.lines_read(lines);
         }
         // `picture_ocr` (#1219): on a text-layer page, every picture that
         // stayed a picture is read — the small ones the 5 % threshold skips
@@ -2677,13 +2308,8 @@ impl Worker {
         // layout stay exactly as without the option, only the pictures gain
         // an annotation.
         let mut picture_text: Vec<pdfium_backend::TextCell> = Vec::new();
-        if self.picture_ocr && !ocred {
-            let todo: Vec<layout::Region> = regions
-                .iter()
-                .filter(|r| r.label == "picture")
-                .cloned()
-                .collect();
-            for r in &todo {
+        if self.picture_ocr && !plan.scanned() {
+            for r in plan.regions().iter().filter(|r| r.label == "picture") {
                 let cells = timing::timed("ocr.picture_text", || {
                     self.read_picture_region(page, r, ocr_scale)
                 })
@@ -2691,76 +2317,20 @@ impl Worker {
                 picture_text.extend(cells);
             }
         }
-        // A text-less *table* detected inside a picture on a digital page — a
-        // screenshot of a table (2203's Figure 10) — has no text layer and no
-        // scanned-path OCR to feed it, so its grid used to serialize empty and
-        // the whole element vanished. docling OCRs bitmap-covered areas on
-        // every page kind and its table cluster collects those cells; mirror
-        // the scanned path for exactly these tables: recognize word crops and
-        // feed them to the TableFormer matcher and the cell set.
-        if !ocred {
-            let has_text = |t: &layout::Region| {
-                page.cells.iter().any(|c| {
-                    let ca = ((c.r - c.l) * (c.b - c.t)).max(1.0);
-                    let ix = (t.r.min(c.r) - t.l.max(c.l)).max(0.0);
-                    let iy = (t.b.min(c.b) - t.t.max(c.t)).max(0.0);
-                    !c.text.trim().is_empty() && ix * iy / ca > 0.5
-                })
-            };
-            let in_picture = |t: &layout::Region| {
-                regions.iter().any(|r| {
-                    r.label == "picture" && {
-                        let ta = ((t.r - t.l) * (t.b - t.t)).max(1.0);
-                        let ix = (r.r.min(t.r) - r.l.max(t.l)).max(0.0);
-                        let iy = (r.b.min(t.b) - r.t.max(t.t)).max(0.0);
-                        ix * iy / ta > 0.5
-                    }
-                })
-            };
-            let pic_tables: Vec<layout::Region> = regions
-                .iter()
-                .filter(|t| assemble::is_table_like(t.label) && !has_text(t) && in_picture(t))
-                .cloned()
-                .collect();
-            // Same degradation as above: without OCR the in-picture table
-            // keeps its structure (TableFormer is geometry-driven) minus text.
-            if let Some(ocr) = self.ocr_model_if(!pic_tables.is_empty())? {
-                let (img, scl) = ocr_input(&mut ocr_view, &page.image, page.scale, ocr_scale);
-                let words = timing::timed("ocr.table_words", || {
-                    ocr.ocr_table_words(img, &pic_tables, scl, None)
-                })
-                .map_err(|e| PdfError::Ocr(format!("page {}: {e}", n + 1)))?;
-                ocr_confs.extend(words.iter().map(|(_, conf)| conf));
-                ocr_cells.extend(cell_confs(&words));
-                let words: Vec<_> = words.into_iter().map(|(cell, _)| cell).collect();
-                page.cells.extend(words.iter().cloned());
-                page.word_cells.extend(words);
-            }
-        }
-        // `do_table_structure=False`: OCR has already read any table crops.
-        // `tables` is `None` only then on this path (`no_ocr` returns before
-        // layout). A scan has no text layer, so dropping the region earlier
-        // loses those words when the text detector is absent. docling emits
-        // an empty table here; the words stay text. A missing TableFormer
-        // model keeps `tables` as `Some` and still reconstructs.
-        let mut kept_tables = Vec::new();
-        if self.tables.is_none() {
-            // `keep_table_regions` (#1371): the words are released exactly
-            // as without it; the regions ride beside the page to be added
-            // as empty tables once it is assembled (`complete_page`).
-            if self.keep_table_regions {
-                kept_tables = regions
-                    .iter()
-                    .filter(|r| assemble::is_table_like(r.label))
-                    .cloned()
-                    .collect();
-            }
-            assemble::release_unstructured_tables_after_ocr(&mut regions, &page.cells);
-        }
-        // The cells are final: fit every regular region to the cells it
-        // claims and fold the orphans it now surrounds (#419), before
-        // TableFormer and the reading order see the boxes.
-        assemble::fit_regions_to_cells(&mut regions, &page.cells);
+        let planned = plan.finish();
+        page.cells = planned.cells;
+        page.word_cells = planned.word_cells;
+        // `keep_table_regions` (#1371): the words are released exactly as
+        // without it; the regions ride beside the page to be added as empty
+        // tables once it is assembled (`complete_page`).
+        let kept_tables = match self.keep_table_regions {
+            true => planned.released_tables,
+            false => Vec::new(),
+        };
+        // Recognition confidences of the page's OCR'd cells → ocr_score.
+        let ocr_cells = cell_confs(&planned.ocr_lines);
+        let ocr_confs = planned.ocr_lines.iter().map(|(_, conf)| *conf).collect();
+        let regions = planned.regions;
         Ok(Prepared {
             regions,
             ocr_confs,
@@ -5363,7 +4933,7 @@ mod unreadable_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ml"))]
 mod send_check {
     /// The Node bindings (`docling-node`) run a shared [`super::Pipeline`] on
     /// libuv worker threads (`Arc<Mutex<Pipeline>>`), which is only sound while
@@ -5374,37 +4944,6 @@ mod send_check {
     #[test]
     fn pipeline_is_send() {
         assert_send::<super::Pipeline>();
-    }
-}
-
-#[cfg(all(test, feature = "ml"))]
-mod ocr_input_tests {
-    /// #254: without an `ocr_scale` (or with one equal to the render scale)
-    /// the OCR reads the page render untouched and the cache stays cold; a
-    /// different scale builds one resampled view, reuses it across calls, and
-    /// reports the requested px/pt so cell geometry divides back to points.
-    #[test]
-    fn ocr_input_resamples_only_on_a_real_scale_change() {
-        let img = image::RgbImage::new(200, 100);
-        let mut cache = None;
-        let (v, s) = super::ocr_input(&mut cache, &img, 2.0, None);
-        assert!(std::ptr::eq(v, &img) && s == 2.0 && cache.is_none());
-        let (v, s) = super::ocr_input(&mut cache, &img, 2.0, Some(2.0));
-        assert!(std::ptr::eq(v, &img) && s == 2.0 && cache.is_none());
-
-        let (v, s) = super::ocr_input(&mut cache, &img, 2.0, Some(3.0));
-        assert_eq!((v.width(), v.height(), s), (300, 150, 3.0));
-        let first = cache.as_ref().map(|c| c as *const image::RgbImage);
-        let (v, _) = super::ocr_input(&mut cache, &img, 2.0, Some(3.0));
-        assert_eq!(
-            Some(v as *const image::RgbImage),
-            first,
-            "cached, not rebuilt"
-        );
-
-        let mut down = None;
-        let (v, s) = super::ocr_input(&mut down, &img, 2.0, Some(1.0));
-        assert_eq!((v.width(), v.height(), s), (100, 50, 1.0));
     }
 }
 
@@ -5503,14 +5042,15 @@ mod tables_off_gate {
     }
 
     /// #1210: a failed OCR load is reported for every request, and only for
-    /// a request — a page that may need OCR but has nothing to read does not
+    /// a request — a born-digital page, which has nothing to read, does not
     /// count, nor touch the slot.
     #[test]
     fn a_missing_ocr_model_is_recorded_per_request() {
         let mut w = worker(None);
         w.skip_ocr = false;
         w.ocr = OcrSlot::Missing("no model".into());
-        assert!(w.ocr_model_if(false).unwrap().is_none());
+        let (mut page, regions) = axle_page();
+        w.prepare_page(0, &mut page, regions).unwrap();
         assert_eq!(w.ocr_status, None, "nothing asked for OCR");
         assert!(w.ocr_model().unwrap().is_none(), "degrades, not fails");
         let unavailable = docling_core::OcrStatus::Unavailable {
