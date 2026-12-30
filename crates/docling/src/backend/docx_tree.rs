@@ -1496,6 +1496,38 @@ impl Walker {
             if !processed.insert(el.id()) {
                 continue;
             }
+            // A box holding a table (#1609, docling#6356) is read in
+            // document order: its tables (through `handle_tables`, below)
+            // and its own paragraphs, a cell's paragraphs left to the table,
+            // each at its running index so the sort keeps that order. The
+            // position among the parent's paragraphs put a cell's paragraphs
+            // (position 0) ahead of the box's second paragraph, and the table
+            // came out as loose paragraphs. A box without a table keeps
+            // docling's order exactly.
+            if !el.has_tag_name("p") && el.descendants().any(|n| n.has_tag_name("tbl")) {
+                let in_table = |n: XmlNode| {
+                    n.ancestors()
+                        .skip(1)
+                        .take_while(|a| a.id() != el.id())
+                        .any(|a| a.has_tag_name("tbl"))
+                };
+                let items: Vec<XmlNode> = el
+                    .descendants()
+                    .skip(1)
+                    .filter(|n| n.has_tag_name("tbl") || (n.has_tag_name("p") && !is_math(*n)))
+                    .filter(|n| !in_table(*n))
+                    .collect();
+                for (i, n) in items.into_iter().enumerate() {
+                    if processed.insert(n.id()) {
+                        collected.push((Some(el.id()), n, i));
+                    }
+                }
+                // A cell's paragraphs are the table's: never collected again.
+                for p in el.descendants().filter(|n| n.has_tag_name("p")) {
+                    processed.insert(p.id());
+                }
+                continue;
+            }
             if el.has_tag_name("p") {
                 let container = el.ancestors().skip(1).find(|a| {
                     let n = a.tag_name().name();
@@ -1538,6 +1570,10 @@ impl Walker {
         // which is settled before parsing (`mc.rs`, #572), and it dropped a
         // paragraph legitimately repeated in a box along with it.
         for (p, _pos) in all {
+            if p.has_tag_name("tbl") {
+                refs.extend(self.handle_tables(p, ctx));
+                continue;
+            }
             refs.extend(self.handle_text_elements(p, ctx, false));
             let blips: Vec<XmlNode> = p.descendants().filter(|n| n.has_tag_name("blip")).collect();
             let vml: Vec<XmlNode> = p

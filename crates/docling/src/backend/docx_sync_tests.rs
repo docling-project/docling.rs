@@ -798,3 +798,61 @@ fn equation_next_to_symbol_font_text_is_kept() {
         .collect();
     assert_eq!(cells, ["α$x=1$", "b"]);
 }
+
+/// #1609 (docling#6356): a table inside a text box is a table, in its
+/// place among the box's paragraphs — DrawingML (`wps:txbx`) and VML
+/// (`v:textbox`) alike. Its cells' paragraphs used to come out as loose
+/// paragraphs, sorted ahead of the box's second paragraph.
+#[test]
+fn a_table_in_a_text_box_is_a_table_in_its_place() {
+    let grid = "<w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>";
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", tc(a), tc(b));
+    let content = format!(
+        "<w:txbxContent>{}{}<w:tbl>{grid}{}{}{}</w:tbl>{}</w:txbxContent>",
+        p("Prices"),
+        p("Valid this week"),
+        row("Fruit", "Price"),
+        row("Apple", "12"),
+        row("Pear", "15"),
+        p("Taxes included"),
+    );
+    const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let dml = format!(
+        r#"<w:p xmlns:wp="{WP}" xmlns:a="{A}" xmlns:wps="{WPS}"><w:r><w:drawing><wp:anchor><wp:extent cx="1828800" cy="1828800"/><a:graphic><a:graphicData uri="{WPS}"><wps:wsp><wps:txbx>{content}</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+    );
+    let vml = format!(
+        r#"<w:p xmlns:v="urn:schemas-microsoft-com:vml"><w:r><w:pict><v:shape style="width:144pt;height:144pt"><v:textbox>{content}</v:textbox></v:shape></w:pict></w:r></w:p>"#
+    );
+    for body in [dml, vml] {
+        let doc = convert(docx(&body, "", &[]));
+        let md = doc.export_to_markdown();
+        // (The bare DrawingML shape of this synthetic box is a picture of
+        // its own after the box, as without a table.)
+        assert!(
+            md.starts_with("Prices\n\nValid this week\n\n| Fruit   |   Price |\n|---------|---------|\n| Apple   |      12 |\n| Pear    |      15 |\n\nTaxes included\n"),
+            "{md}"
+        );
+        let v = json(&doc);
+        assert_eq!(v["tables"].as_array().unwrap().len(), 1);
+        // The table sits in the text box's group, between its paragraphs.
+        let group = v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "textbox")
+            .expect("a textbox group");
+        let kids: Vec<&str> = group["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["$ref"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kids,
+            ["#/texts/0", "#/texts/1", "#/tables/0", "#/texts/2"],
+            "{body}"
+        );
+    }
+}
