@@ -189,6 +189,16 @@ pub(super) struct Styles {
     pub(super) drawings: Option<OdfDrawings>,
 }
 
+impl Styles {
+    /// Whether the package holds the part an embedded image reference names
+    /// (never for flat ODF, which has no parts).
+    pub(super) fn has_part(&self, href: &str) -> bool {
+        self.parts
+            .as_ref()
+            .is_some_and(|parts| parts.contains(image_part_name(href)))
+    }
+}
+
 impl DeclarativeBackend for OdfBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         convert_odf(source, &ImagePolicy::default(), None, None)
@@ -212,10 +222,15 @@ fn parse_part(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
 /// The package parts the document's images name (`xlink:href`), in any
 /// folder: LibreOffice stores them in `Pictures/`, Microsoft Word in
 /// `media/` (#1539).
+///
+/// Only the parts an image can be a picture of (#1601): a part neither walk
+/// will show — an SVM preview, a metafile beside the frame's bitmap or
+/// object — is not decoded (rendering three WMF previews cost a 141 KB file
+/// ten seconds, for no picture).
 fn image_parts(dom: &Document) -> HashSet<String> {
     dom.descendants()
         .filter(|n| n.has_tag_name("image"))
-        .filter_map(|n| attr(n, "href"))
+        .filter_map(|n| attr(n, "href").filter(|href| image_can_be_bitmap(n, href)))
         .map(|href| image_part_name(href).to_string())
         .collect()
 }
@@ -3238,7 +3253,9 @@ fn ods_cell_display_text(cell: XmlNode) -> String {
 
 /// docling's `_odf_image_can_be_bitmap`: an explicit `draw:mime-type` decides
 /// (raster `image/*` only); otherwise the href's suffix — vector/preview
-/// formats (`.svm`, `.svg`, `.emf`, `.wmf`, `.pdf`) never yield a picture.
+/// formats (`.svm`, `.svg`, `.pdf`) never yield a picture, and a `.emf` /
+/// `.wmf` only when nothing else in its frame is the picture (#1601,
+/// [`metafile_stands_alone`]).
 /// A flat-ODF image with no href at all (#215) carries its payload inline as
 /// `<office:binary-data>`, so the decoded magic bytes decide instead — that is
 /// how the SVM previews flat files keep alongside their real bitmaps stay out.
@@ -3263,17 +3280,66 @@ pub(super) fn image_can_be_bitmap(img: XmlNode, href: &str) -> bool {
         }
         return false;
     }
+    let suffix = href_suffix(href);
+    if is_metafile_suffix(&suffix) {
+        return metafile_stands_alone(img);
+    }
+    is_raster_suffix(&suffix)
+}
+
+/// An image reference's lowercased extension, empty without one.
+fn href_suffix(href: &str) -> String {
     let name = href.rsplit('/').next().unwrap_or(href);
-    let suffix = match name.rsplit_once('.') {
+    match name.rsplit_once('.') {
         Some((_, ext)) => ext.to_ascii_lowercase(),
         None => String::new(),
-    };
-    // No empty suffix (docling#4015): an extension-less path is what system
-    // files look like (`/etc/passwd`), never a valid ODF image reference.
+    }
+}
+
+/// The raster extensions docling's `_odf_image_can_be_bitmap` accepts. No
+/// empty suffix (docling#4015): an extension-less path is what system files
+/// look like (`/etc/passwd`), never a valid ODF image reference.
+fn is_raster_suffix(suffix: &str) -> bool {
     matches!(
-        suffix.as_str(),
+        suffix,
         "bmp" | "gif" | "jpeg" | "jpg" | "png" | "tif" | "tiff" | "webp"
     )
+}
+
+/// A Windows metafile reference — `.wmf` / `.emf`.
+pub(super) fn is_metafile_suffix(suffix: &str) -> bool {
+    matches!(suffix, "wmf" | "emf")
+}
+
+/// Whether a picture stored only as a WMF / EMF, without `draw:mime-type`,
+/// is the frame's picture (#1601), a deliberate divergence: docling takes
+/// no picture from an undeclared metafile, so the picture vanished without
+/// a placeholder while the same picture declared `image/x-wmf`, or in a
+/// DOCX, was rendered (`metafile.rs`). LibreOffice writes a metafile as
+/// the *preview* of an embedded object, or beside the bitmap it shows, too:
+/// such a frame keeps its object or bitmap alone.
+fn metafile_stands_alone(img: XmlNode) -> bool {
+    let Some(frame) = img.parent_element().filter(|p| p.has_tag_name("frame")) else {
+        return true;
+    };
+    !frame.children().any(|c| {
+        c.has_tag_name("object")
+            || c.has_tag_name("object-ole")
+            || (c.has_tag_name("image") && c != img && {
+                let href = attr(c, "href").unwrap_or("");
+                match attr(c, "mime-type") {
+                    Some(mime) => mime.starts_with("image/") && mime != "image/svg+xml",
+                    None => is_raster_suffix(&href_suffix(href)),
+                }
+            })
+    })
+}
+
+/// Whether the part `href` names is a metafile picture the tree keeps
+/// without pixels when it does not render (#1601): its place in the text
+/// stays, as a DOCX metafile's does.
+pub(super) fn is_metafile_href(href: &str) -> bool {
+    is_metafile_suffix(&href_suffix(href))
 }
 
 /// The magic bytes of the raster formats a picture placeholder is worth:
@@ -3773,6 +3839,66 @@ mod tests {
         );
         let md = OdfBackend.convert(&source).unwrap().export_to_markdown();
         assert_eq!(md.trim(), "<!-- image -->");
+    }
+
+    /// #1601: a picture stored only as a WMF or EMF, without
+    /// `draw:mime-type`, is a picture with its rendered image (the DOCX
+    /// reading), not nothing; a metafile beside the frame's bitmap or as an
+    /// embedded object's preview stays out, and is not even decoded.
+    #[test]
+    fn an_undeclared_metafile_picture_is_kept() {
+        let wmf = crate::backend::metafile::tests::wmf(
+            Some(([0, 0, 1000, 500], 1000)),
+            &crate::backend::metafile::tests::wmf_body(),
+        );
+        let png = tiny_png();
+        let convert = |body: &str, parts: &[(&str, &[u8])]| {
+            let source = crate::SourceDocument::from_bytes(
+                "t.odt",
+                crate::InputFormat::Odt,
+                odt_bytes(body, parts),
+            );
+            OdfBackend.convert(&source).unwrap()
+        };
+        let alone = r#"<text:p>Before.</text:p><text:p><draw:frame><draw:image xlink:href="Pictures/1.wmf"/></draw:frame></text:p><text:p>After.</text:p>"#;
+        let doc = convert(alone, &[("Pictures/1.wmf", &wmf)]);
+        assert_eq!(
+            doc.export_to_markdown(),
+            "Before.\n\n<!-- image -->\n\nAfter.\n"
+        );
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let pictures = json["pictures"].as_array().expect("pictures");
+        assert_eq!(pictures.len(), 1);
+        #[cfg(feature = "metafile")]
+        assert_eq!(pictures[0]["image"]["mimetype"], "image/png");
+        // The same file as an EMF.
+        let emf = convert(
+            &alone.replace("1.wmf", "1.EMF"),
+            &[("Pictures/1.EMF", &wmf)],
+        );
+        assert!(emf.export_to_markdown().contains("<!-- image -->"));
+        // Beside a bitmap, the metafile is a preview: one picture, the PNG.
+        let beside = r#"<text:p><draw:frame><draw:image xlink:href="Pictures/1.png"/><draw:image xlink:href="Pictures/1.wmf"/></draw:frame></text:p>"#;
+        let doc = convert(
+            beside,
+            &[("Pictures/1.png", &png), ("Pictures/1.wmf", &wmf)],
+        );
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let pictures = json["pictures"].as_array().expect("pictures");
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0]["image"]["mimetype"], "image/png");
+        // An object's replacement metafile is no picture of its own.
+        let object = r#"<text:p>Text.<draw:frame><draw:object xlink:href="./Object 1"/><draw:image xlink:href="./ObjectReplacements/Object 1.wmf"/></draw:frame></text:p>"#;
+        let doc = convert(object, &[("ObjectReplacements/Object 1.wmf", &wmf)]);
+        assert_eq!(doc.export_to_markdown(), "Text.\n");
+        // Neither preview was decoded.
+        let xml =
+            format!(r#"<r xmlns:text="x" xmlns:draw="d" xmlns:xlink="l">{beside}{object}</r>"#);
+        let dom = roxmltree::Document::parse(&xml).unwrap();
+        assert_eq!(
+            image_parts(&dom),
+            HashSet::from(["Pictures/1.png".to_string()])
+        );
     }
 
     /// #1546: OpenOffice.org 1.x's DOCTYPE is accepted, an entity is not.
