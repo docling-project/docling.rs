@@ -45,7 +45,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.130.7"
+version = "2.130.8"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/docling-project/docling.rs"
