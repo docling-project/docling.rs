@@ -43,7 +43,7 @@
 //!   `crate::mhchem`), else the LaTeX as a `latex` raw block / inline
 //!   raw — never a guess that might not compile.
 
-use crate::document::{DoclingDocument, FieldItem, Node, Table};
+use crate::document::{DoclingDocument, FieldItem, Node, Table, TableCell};
 use crate::markdown::ImageMode;
 
 /// Options for [`DoclingDocument::export_to_typst_with`].
@@ -789,7 +789,25 @@ fn render_table(ctx: &mut Ctx, t: &Table) -> String {
     let num_cols = t.rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut rows: Vec<Vec<String>> = vec![Vec::new(); num_rows];
     let mut header_rows = 0usize;
-    match t.cells.as_ref().filter(|c| !c.is_empty()) {
+    // A table with spans but no first-class cells — a spreadsheet's merged
+    // range, which `rows` repeats over every position it covers — places
+    // the cells its structure overlay derives (#1578): a merged block
+    // written once per covered position was 280 cells for one paragraph,
+    // and a PDF laid out from it thousands of pages.
+    let derived: Vec<TableCell>;
+    let cells = match t.cells.as_ref().filter(|c| !c.is_empty()) {
+        Some(cells) => Some(cells),
+        None if t.structure.as_ref().is_some_and(|s| {
+            s.col_continuation.iter().flatten().any(|&b| b)
+                || s.row_continuation.iter().flatten().any(|&b| b)
+        }) =>
+        {
+            derived = t.derive_cells();
+            Some(&derived)
+        }
+        None => None,
+    };
+    match cells {
         Some(cells) => {
             // Each cell placed at its anchor with its span clamped to the
             // grid; a cell overlapping one placed before it keeps only its
@@ -2804,6 +2822,44 @@ mod tests {
             "#figure(\n  table(\n    columns: 2,\n    table.header(\n      \
              table.cell(colspan: 2)[H],\n    ),\n    table.cell(rowspan: 2)[a], [b],\n    \
              [c\\_d],\n  ),\n  caption: [Cap],\n)\n\nNote.\n"
+        );
+    }
+
+    /// #1578: a spreadsheet's merged range — `rows` repeating the text over
+    /// every covered position, the spans in the structure overlay only — is
+    /// one cell with its spans, not one per position.
+    #[test]
+    fn structure_spans_without_cells_are_spans() {
+        use crate::document::TableStructure;
+        let t = Table {
+            rows: vec![
+                vec!["Zone".into(), "Price".into(), "Price".into()],
+                vec!["North".into(), "12".into(), "15".into()],
+                vec!["Note".into(), "Note".into(), "x".into()],
+                vec!["Note".into(), "Note".into(), "y".into()],
+            ],
+            structure: Some(TableStructure {
+                header_row: vec![true, false, false, false],
+                col_continuation: vec![
+                    vec![false, false, true],
+                    vec![false; 3],
+                    vec![false, true, false],
+                    vec![false, true, false],
+                ],
+                row_continuation: vec![
+                    vec![false; 3],
+                    vec![false; 3],
+                    vec![false; 3],
+                    vec![true, true, false],
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            typ(vec![Node::Table(t)]),
+            "#table(\n  columns: 3,\n  table.header(\n    [Zone], table.cell(colspan: 2)[Price],\n  ),\n  \
+             [North], [12], [15],\n  table.cell(colspan: 2, rowspan: 2)[Note], [x],\n  [y],\n)\n"
         );
     }
 

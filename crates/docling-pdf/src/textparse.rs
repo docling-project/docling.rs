@@ -434,6 +434,18 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
     } else {
         simple_widths(doc, fdict)
     };
+    // A Type 3 font's widths are in its own glyph space, which its
+    // `/FontMatrix` maps to text space (ISO 32000-1 9.6.5); every other
+    // font's are thousandths of text space, what the parser reads (#1585).
+    let type3 = (subtype == b"Type3".as_slice())
+        .then(|| type3_scale(doc, fdict))
+        .flatten();
+    if let Some(((sx, _), _)) = type3 {
+        for w in widths.values_mut() {
+            *w *= sx;
+        }
+        default_width *= sx;
+    }
 
     let simple_encoding = if two_byte {
         None
@@ -501,7 +513,15 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         type1_program_encoding(doc, fdict)
     };
 
-    let (ascent, descent, ink_boxes) = font_ascent_descent(doc, fdict, two_byte);
+    let (ascent, descent, ink_boxes) = match type3 {
+        // Its own `/FontBBox`, in its glyph space; a typical text box when
+        // the box is empty (allowed: all zeros, 9.6.5).
+        Some((_, bbox)) => {
+            let (asc, desc) = bbox.unwrap_or((750.0, -250.0));
+            (asc, desc, false)
+        }
+        None => font_ascent_descent(doc, fdict, two_byte),
+    };
     let mut font = Font {
         two_byte,
         to_unicode,
@@ -1000,7 +1020,19 @@ fn differences_array(doc: &Document, fdict: &Dictionary) -> Option<Vec<Object>> 
 /// its TeX glyphs to code 33 with `/Differences [33 /minus]` and a CMap
 /// `<21> <0000>` — the glyph's old code written as its Unicode — so
 /// `Q = −1/2` read `Q = � 12` and `√Δ²` read `p�2`.
+///
+/// A name the array gives to more than one code does not override an
+/// identity entry (#1589): it cannot tell the codes' letters apart. Some OCR
+/// programs write their invisible text layer with one name for every code
+/// (`/asciitilde`) and a correct identity CMap; the name made every letter
+/// `~`, where docling reads the text.
 fn reconcile_stale_tounicode(to_unicode: &mut HashMap<u32, String>, diffs: &[Object]) {
+    let mut uses: HashMap<&[u8], usize> = HashMap::new();
+    for el in diffs {
+        if let Object::Name(name) = el {
+            *uses.entry(name.as_slice()).or_default() += 1;
+        }
+    }
     let says_nothing = |value: &str| {
         let mut chars = value.chars();
         match (chars.next(), chars.next()) {
@@ -1020,7 +1052,8 @@ fn reconcile_stale_tounicode(to_unicode: &mut HashMap<u32, String>, diffs: &[Obj
                 if let Some(ch) = glyph_name_to_char(name) {
                     let identity = (code as char).to_string();
                     let current = to_unicode.get(&u32::from(code));
-                    if (ch.to_string() != identity && current == Some(&identity))
+                    let distinct = uses.get(name.as_slice()).is_none_or(|&n| n == 1);
+                    if (distinct && ch.to_string() != identity && current == Some(&identity))
                         || current.is_some_and(|v| says_nothing(v))
                     {
                         to_unicode.insert(u32::from(code), ch.to_string());
@@ -1265,6 +1298,45 @@ fn font_ascent_descent(doc: &Document, fdict: &Dictionary, two_byte: bool) -> (f
     }
     let (asc, desc) = cap_scaled(asc, desc);
     (asc, desc, invalid)
+}
+
+/// A Type 3 font whose `/FontMatrix` is not the usual thousandth of text
+/// space (#1585): the factors that turn its glyph-space widths (x) and
+/// heights (y) into the thousandths the parser reads, and its `/FontBBox`'s
+/// ascent and descent so scaled, `None` for an empty box. A glyph grid of one
+/// unit a pixel (`[1 0 0 1 0 0]`, bitmap fonts of old TeX output) advanced a
+/// thousandth of a glyph, every letter of a line on one point, and the page
+/// lost its text; docling-parse reads it. `None` for the usual matrix (and a
+/// degenerate one), which leaves the font as it was read.
+#[allow(clippy::type_complexity)]
+fn type3_scale(doc: &Document, fdict: &Dictionary) -> Option<((f64, f64), Option<(f64, f64)>)> {
+    let numbers = |key: &[u8]| -> Option<Vec<f64>> {
+        match deref(doc, fdict.get(key).ok()?)? {
+            Object::Array(a) => Some(
+                a.iter()
+                    .filter_map(|o| deref(doc, o).and_then(num))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    };
+    let m = numbers(b"FontMatrix").filter(|m| m.len() == 6)?;
+    let (sx, sy) = (m[0] * 1000.0, m[3] * 1000.0);
+    let usable = |v: f64| v.is_finite() && v.abs() > 1e-6 && v.abs() < 1e6;
+    if !usable(sx) || !usable(sy) || ((sx - 1.0).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9) {
+        return None;
+    }
+    let bbox = numbers(b"FontBBox")
+        .filter(|b| b.len() == 4 && b.iter().all(|v| v.is_finite()))
+        .map(|b| {
+            // A flipped matrix (negative `d`) turns the box upside down, and
+            // such a font often writes its box flipped too (`[166 357 2554
+            // -1795]` under `[1/2048 0 0 -1/2048 0 0]`): the scaled edges decide.
+            let (y0, y1) = (b[1] * sy, b[3] * sy);
+            (y0.max(y1).max(0.0), y0.min(y1).min(0.0))
+        })
+        .filter(|(asc, desc)| asc - desc > 1.0);
+    Some(((sx.abs(), sy.abs()), bbox))
 }
 
 /// The `/BaseFont` name with any `ABCDEF+` subset prefix stripped (#187).
@@ -6186,6 +6258,115 @@ mod base14_fonts {
                 String::from_utf8_lossy(fontdict)
             );
         }
+    }
+
+    /// #1585: a Type 3 font's widths are in its own glyph space, which its
+    /// `/FontMatrix` maps to text space. A pixel grid (`[1 0 0 1 0 0]`,
+    /// widths of 8 units) advanced a thousandth of a glyph and the line fell
+    /// on one point; it now boxes like the same glyphs on a 1000-unit grid.
+    #[test]
+    fn type3_widths_follow_the_font_matrix() {
+        const TEXT: &str = "The lazy fox";
+        let mut chars: Vec<char> = TEXT.chars().collect();
+        chars.sort_unstable();
+        chars.dedup();
+        let diffs: String = chars
+            .iter()
+            .map(|&c| match c {
+                ' ' => " 32/space".to_string(),
+                c => format!(" {}/{c}", c as u32),
+            })
+            .collect();
+        let font = |matrix: &str, width: u32, bbox: &str| {
+            let widths = vec![width.to_string(); 95].join(" ");
+            format!(
+                "<</Type/Font/Subtype/Type3/FontMatrix[{matrix}]/FontBBox[{bbox}]/CharProcs<<>>\
+                 /Encoding<</Type/Encoding/Differences[{diffs}]>>/FirstChar 32/LastChar 126\
+                 /Widths[{widths}]/Resources<<>>>>"
+            )
+            .into_bytes()
+        };
+        let content = format!("BT /F1 1 Tf 72 700 Td ({TEXT}) Tj ET\n").into_bytes();
+        let pixel = cells(&pdf_with_content(
+            &font("1 0 0 1 0 0", 8, "0 -2 8 10"),
+            &content,
+        ));
+        let control = cells(&pdf_with_content(
+            &font("0.001 0 0 0.001 0 0", 8000, "0 -2000 8000 10000"),
+            &content,
+        ));
+        let text = |cs: &[crate::pdfium_backend::TextCell]| {
+            cs.iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(text(&pixel), TEXT, "{pixel:?}");
+        assert_eq!(text(&control), TEXT, "{control:?}");
+        let extent = |cs: &[crate::pdfium_backend::TextCell]| {
+            let l = cs.iter().map(|c| c.l).fold(f32::MAX, f32::min);
+            let r = cs.iter().map(|c| c.r).fold(f32::MIN, f32::max);
+            (l, r)
+        };
+        let (pl, pr) = extent(&pixel);
+        let (cl, cr) = extent(&control);
+        // 12 glyphs of 8 pt.
+        assert!((pr - pl - 96.0).abs() < 1.0, "{pixel:?}");
+        assert!(
+            (pl - cl).abs() < 0.01 && (pr - cr).abs() < 0.01,
+            "{pixel:?} vs {control:?}"
+        );
+        // Its height is its own `/FontBBox`, 10 above the baseline and 2
+        // below (the usual matrix keeps the reading it had, the descriptor's
+        // or a typical box).
+        for p in &pixel {
+            assert!((p.b - p.t - 12.0).abs() < 0.01, "{p:?}");
+        }
+        // A flipped matrix with its box written flipped too (the emoji
+        // fonts of dotnet-csharp-language-reference: 1/2048 units, `-d`).
+        let flipped = cells(&pdf_with_content(
+            &font("0.0005 0 0 -0.0005 0 0", 16000, "0 4000 16000 -20000"),
+            &content,
+        ));
+        assert_eq!(text(&flipped), TEXT, "{flipped:?}");
+        assert_eq!(extent(&flipped), extent(&pixel), "{flipped:?}");
+        for p in &flipped {
+            assert!((p.b - p.t - 12.0).abs() < 0.01, "{p:?}");
+        }
+    }
+
+    /// #1589: a `/Differences` array giving one name to every code (some OCR
+    /// programs' invisible text layer) does not override a correct identity
+    /// ToUnicode — every letter read `~`.
+    #[test]
+    fn one_name_for_every_code_keeps_the_tounicode() {
+        let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+            1 begincodespacerange <00> <FF> endcodespacerange\n\
+            1 beginbfrange <20> <7E> <0020> endbfrange\n\
+            endcmap CMapName currentdict /CMap defineresource pop end end";
+        let names = vec!["/asciitilde"; 95].join(" ");
+        let font = format!(
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica\
+             /Encoding<</Type/Encoding/BaseEncoding/WinAnsiEncoding/Differences[32 {names}]>>\
+             /ToUnicode 6 0 R>>"
+        )
+        .into_bytes();
+        let stream = [
+            format!("<</Length {}>>stream\n", cmap.len()).as_bytes(),
+            cmap.as_slice(),
+            b"\nendstream",
+        ]
+        .concat();
+        let pdf = pdf_with_fonts(
+            &[&font, &stream],
+            b"BT /F1 10 Tf 72 700 Td (The lazy fox) Tj ET\n",
+        );
+        let text: String = cells(&pdf)
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(text, "The lazy fox");
     }
 
     /// MacRomanEncoding without a ToUnicode CMap (#744) — Word for Mac's

@@ -26,3 +26,4 @@ Markdown should read like. Regenerate after an intentional change with
 | `sources/staroffice_doctype.sxw` | `doctype.sxw` attached to #1546 | OpenOffice.org 1.x's `<!DOCTYPE … "office.dtd">` is accepted |
 | `sources/list_and_heading_pictures.odt` | own (#1544; `scripts/dev/gen_odf_list_fixtures.py`) | a picture in a heading, in list items with and without text, in a nested item followed by another, and in a paragraph |
 | `sources/lists_and_forms.fodt` | own (#1553; the same script) | `text:continue-numbering` / `text:continue-list` over paragraphs, other lists and nested levels, `text:start-value` on items; tables with empty rows and columns, an empty table in a cell |
+| `sources/odt_wmf_picture.odt` | own (#1601; `scripts/dev/gen_odt_metafile_fixture.py`) | a picture stored only as a WMF, without `draw:mime-type`, is a picture with its rendered image between the two paragraphs, as the DOCX backend has a metafile |

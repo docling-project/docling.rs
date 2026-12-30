@@ -37,8 +37,9 @@ fn sheet_max_cells() -> u64 {
 /// is allocated: the non-empty cells stream through calamine's cell reader
 /// (the same reader and value decoding `worksheet_range` uses), their
 /// bounding box is compared against [`sheet_max_cells`], and only then does
-/// `Range::from_sparse` lay them out. An oversized sheet is skipped with a
-/// warning (`None`).
+/// `Range::from_sparse` lay them out. An oversized sheet is skipped (`None`),
+/// and [`SheetRange::skipped`] says why — the caller's `page_skipped` notice
+/// (#1591: it was a line on standard error, and the result a success).
 ///
 /// What cannot be read costs itself and nothing else (#1505, it used to cost
 /// the sheet without a word): a cell calamine refuses is left out, a sheet
@@ -50,7 +51,7 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     wb: &mut Xlsx<RS>,
     name: &str,
     clean: impl FnOnce() -> Option<Xlsx<Cursor<Vec<u8>>>>,
-) -> Result<(Option<Range<Data>>, Option<String>), calamine::XlsxError> {
+) -> Result<SheetRange, calamine::XlsxError> {
     let mut read = read_cells(wb, name);
     if read.as_ref().map_or(true, |c| c.refused_node) {
         if let Some(again) = clean().and_then(|mut wb| read_cells(&mut wb, name).ok()) {
@@ -71,7 +72,11 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     problems.extend(broken.map(|e| format!("the sheet breaks off ({e})")));
     let problem = (!problems.is_empty()).then(|| problems.join("; "));
     if cells.is_empty() {
-        return Ok((Some(Range::empty()), problem));
+        return Ok(SheetRange {
+            range: Some(Range::empty()),
+            problem,
+            skipped: None,
+        });
     }
     let (mut r0, mut r1, mut c0, mut c1) = (u32::MAX, 0u32, u32::MAX, 0u32);
     for (r, c) in cells.iter().map(calamine::Cell::get_position) {
@@ -82,28 +87,114 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     }
     let area = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
     if area > sheet_max_cells() {
-        eprintln!(
-            "docling: sheet {name:?}: used area {}×{} cells ({area}) exceeds \
-             DOCLING_RS_SHEET_MAX_CELLS ({}); sheet skipped",
+        let skipped = format!(
+            "used area {}×{} cells ({area}) exceeds DOCLING_RS_SHEET_MAX_CELLS ({}); \
+             sheet skipped",
             r1 - r0 + 1,
             c1 - c0 + 1,
             sheet_max_cells()
         );
-        return Ok((None, problem));
+        return Ok(SheetRange {
+            range: None,
+            problem,
+            skipped: Some(skipped),
+        });
     }
     // `from_sparse` wants row order; a sheet's XML may list rows out of order.
     cells.sort_by_key(|c| c.get_position());
     // calamine ≥ 0.39 (#1271) caps the dense range itself at its `MAX_CELLS`
     // (100M) — only reachable when `DOCLING_RS_SHEET_MAX_CELLS` is raised
     // past it; that sheet is skipped like an oversized one.
-    let range = match Range::from_sparse(cells) {
-        Ok(range) => Some(range),
-        Err(e) => {
-            eprintln!("docling: sheet {name:?}: {e}; sheet skipped");
-            None
-        }
+    let (range, skipped) = match Range::from_sparse(cells) {
+        Ok(range) => (Some(range), None),
+        Err(e) => (None, Some(format!("{e}; sheet skipped"))),
     };
-    Ok((range, problem))
+    Ok(SheetRange {
+        range,
+        problem,
+        skipped,
+    })
+}
+
+/// What [`bounded_worksheet_range`] read of a sheet.
+struct SheetRange {
+    /// The dense grid; `None` for a sheet skipped as too large.
+    range: Option<Range<Data>>,
+    /// What could not be read of a sheet that was otherwise converted.
+    problem: Option<String>,
+    /// Why the sheet was skipped, when it was.
+    skipped: Option<String>,
+}
+
+/// How many cells of a worksheet part hold a formula without a stored value
+/// (#1593): a workbook written by a program and never opened in a
+/// spreadsheet application. calamine reads values only, so such a cell is
+/// indistinguishable from an empty one; the count becomes a notice, the
+/// cell stays empty — calculating it is not docling's (nor openpyxl's) job.
+/// A string formula whose result is the empty string (`t="str"`, empty
+/// `<v>`) has its value, and is not counted.
+fn formulas_without_value(xml: &str) -> usize {
+    use quick_xml::events::Event;
+    // Most sheets have no formula at all: skip the walk.
+    if !xml.contains("f>") && !xml.contains("<f ") && !xml.contains(":f ") {
+        return 0;
+    }
+    let mut reader = XmlReader::from_str(xml);
+    // Inside a cell: (string-typed, has a formula, has a non-empty value or
+    // an inline string).
+    let mut cell: Option<(bool, bool, bool)> = None;
+    let mut in_v = false;
+    let mut count = 0;
+    while let Ok(event) = reader.read_event() {
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let opens = matches!(event, Event::Start(_));
+                match e.local_name().as_ref() {
+                    b"c" => {
+                        let str_typed = e.attributes().flatten().any(|a| {
+                            a.key.local_name().as_ref() == b"t" && a.value.as_ref() == b"str"
+                        });
+                        cell = opens.then_some((str_typed, false, false));
+                    }
+                    b"f" => {
+                        if let Some(c) = &mut cell {
+                            c.1 = true;
+                        }
+                    }
+                    b"v" => {
+                        in_v = opens;
+                        if let Some(c) = &mut cell {
+                            // An empty `<v/>` is a value only for a string.
+                            c.2 |= c.0;
+                        }
+                    }
+                    b"is" => {
+                        if let Some(c) = &mut cell {
+                            c.2 = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(t) if in_v => {
+                if let Some(c) = &mut cell {
+                    c.2 |= !t.is_empty();
+                }
+            }
+            Event::End(e) => match e.local_name().as_ref() {
+                b"v" => in_v = false,
+                b"c" => {
+                    if let Some((_, true, false)) = cell.take() {
+                        count += 1;
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    count
 }
 
 /// A sheet's non-empty cells as calamine's reader gives them, and what it
@@ -527,6 +618,7 @@ impl DeclarativeBackend for XlsxBackend {
         // (read once for both).
         let sheet_formats = |pkg: &mut Package, name: &str, range: &Range<Data>| {
             let xml = sheet_parts.get(name).and_then(|part| pkg.read(part));
+            let uncalculated = xml.as_deref().map_or(0, formulas_without_value);
             let cells = xml
                 .as_deref()
                 .map(numfmt::xlsx_cell_styles)
@@ -547,11 +639,12 @@ impl DeclarativeBackend for XlsxBackend {
                 }
                 _ => HashMap::new(),
             };
-            SheetFormats {
+            let formats = SheetFormats {
                 xfs: xfs.clone(),
                 cells,
                 images,
-            }
+            };
+            (formats, uncalculated)
         };
 
         // Threaded-comment persons (Excel 365).
@@ -571,26 +664,52 @@ impl DeclarativeBackend for XlsxBackend {
                     pkg: &mut Package,
                     page_no: usize,
                     name: &str|
-         -> (Option<Loaded>, Option<docling_core::Notice>) {
+         -> (Option<Loaded>, Vec<docling_core::Notice>) {
             let read = bounded_worksheet_range(wb, name, || {
                 let part = sheet_parts.get(name)?;
                 let xml = clean_sheet_xml(&pkg.read(part)?)?;
                 reopen_with_sheet(&shared, part, &xml)
             });
             match read {
-                Ok((range, problem)) => {
+                Ok(SheetRange {
+                    range,
+                    problem,
+                    skipped,
+                }) => {
+                    let mut notices = Vec::new();
                     let loaded = range.map(|range| {
-                        let formats = sheet_formats(pkg, name, &range);
+                        let (formats, uncalculated) = sheet_formats(pkg, name, &range);
+                        if uncalculated > 0 {
+                            let (s, have) = if uncalculated == 1 {
+                                ("", "has")
+                            } else {
+                                ("s", "have")
+                            };
+                            notices.push(docling_core::Notice::page_incomplete(
+                                page_no,
+                                format!(
+                                    "sheet {name:?}: {uncalculated} formula{s} {have} no stored \
+                                     value; open and save the file in a spreadsheet \
+                                     application to get it"
+                                ),
+                            ));
+                        }
                         let merges = sheet_merges(wb, name);
                         (range, merges, formats)
                     });
-                    let notice = problem.map(|p| {
+                    notices.extend(problem.map(|p| {
                         let message = format!("sheet {name:?}: {p}; the rest was converted");
                         docling_core::Notice::page_incomplete(page_no, message)
-                    });
-                    (loaded, notice)
+                    }));
+                    notices.extend(skipped.map(|why| {
+                        docling_core::Notice::page_skipped(
+                            page_no,
+                            format!("sheet {name:?}: {why}"),
+                        )
+                    }));
+                    (loaded, notices)
                 }
-                Err(e) => (None, Some(unreadable_sheet(page_no, name, &e))),
+                Err(e) => (None, vec![unreadable_sheet(page_no, name, &e)]),
             }
         };
         let sheets: Vec<(usize, &String)> = metas
@@ -2564,6 +2683,13 @@ mod tests {
 
     /// A minimal workbook with one sheet whose cells sit at `A1` and at `far`.
     fn tiny_xlsx(far: &str) -> Vec<u8> {
+        tiny_xlsx_with(&format!(
+            r#"<c r="{far}" t="inlineStr"><is><t>b</t></is></c>"#
+        ))
+    }
+
+    /// [`tiny_xlsx`] with `cell`, an `<c>` element, in its second row.
+    fn tiny_xlsx_with(cell: &str) -> Vec<u8> {
         use std::io::Write;
         let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default()
@@ -2573,7 +2699,7 @@ mod tests {
             ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into()),
             ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet" sheetId="1" r:id="rId1"/></sheets></workbook>"#.into()),
             ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.into()),
-            ("xl/worksheets/sheet1.xml", format!(r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row><c r="{far}" t="inlineStr"><is><t>b</t></is></c></row></sheetData></worksheet>"#)),
+            ("xl/worksheets/sheet1.xml", format!(r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row>{cell}</row></sheetData></worksheet>"#)),
         ];
         for (name, body) in parts {
             zw.start_file(name, opts).unwrap();
@@ -2698,6 +2824,42 @@ mod tests {
         assert_eq!(notices[0].kind, NoticeKind::PageSkipped { page_no: 1 });
     }
 
+    /// #1593: a formula without a stored value is counted; a string
+    /// formula whose value is the empty string, a computed formula and a
+    /// plain value are not.
+    #[test]
+    fn formulas_without_value_are_counted() {
+        let xml = r#"<worksheet><sheetData><row r="1">
+            <c r="A1"><f>SUM(B1:B2)</f></c>
+            <c r="A2"><f>SUM(B1:B2)</f><v></v></c>
+            <c r="A3" t="str"><f>"" &amp; ""</f><v></v></c>
+            <c r="A4"><f>1+1</f><v>2</v></c>
+            <c r="A5"><v>7</v></c>
+            <c r="A6"><f t="shared" si="0"/></c>
+            <c r="A7"/>
+        </row></sheetData></worksheet>"#;
+        assert_eq!(formulas_without_value(xml), 3);
+        assert_eq!(
+            formulas_without_value("<worksheet><c><v>1</v></c></worksheet>"),
+            0
+        );
+
+        // `A2` a formula with no value.
+        let bytes = tiny_xlsx_with(r#"<c r="A2"><f>A1</f></c>"#);
+        let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, bytes);
+        let doc = XlsxBackend::default().convert(&src).expect("converts");
+        assert_eq!(doc.notices.len(), 1, "{:?}", doc.notices);
+        assert_eq!(
+            doc.notices[0].kind,
+            docling_core::NoticeKind::PageIncomplete { page_no: 1 }
+        );
+        assert_eq!(
+            doc.notices[0].message,
+            "sheet \"Sheet\": 1 formula has no stored value; open and save the file \
+             in a spreadsheet application to get it"
+        );
+    }
+
     #[test]
     fn columns_are_named_as_excel_does() {
         let names = [0, 25, 26, 701, 702, 16383].map(column_name);
@@ -2719,6 +2881,19 @@ mod tests {
                 .any(|n| matches!(n, Node::Table(_))),
             "{:?}",
             doc.nodes()
+        );
+        // #1591: the result says so — it was a line on standard error.
+        assert_eq!(doc.notices.len(), 1, "{:?}", doc.notices);
+        assert_eq!(
+            doc.notices[0].kind,
+            docling_core::NoticeKind::PageSkipped { page_no: 1 }
+        );
+        assert!(
+            doc.notices[0]
+                .message
+                .contains("sheet \"Sheet\": used area 1048576×16384 cells"),
+            "{}",
+            doc.notices[0].message
         );
         // (`A2`, not `B2`: diagonal cells are two regions under docling's
         // 4-neighbour flood fill.)
