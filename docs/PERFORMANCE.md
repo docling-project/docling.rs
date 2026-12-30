@@ -985,6 +985,28 @@ the memory for about a tenth more time, and still faster than rebuilding
 the pipeline per call. `DOCLING_RS_NO_ARENA=0` keeps the arena; the CLI's
 default is unchanged — a batch run prefers the speed and ends anyway.
 
+#### Pandoc output: written as it is walked (#1622)
+
+`--to pandoc` built the whole Pandoc AST as one `serde_json::Value`, then
+its text, before writing a byte — a word or a cell is several maps
+(`{"t":"Str","c":…}`), so a table cost far more than its output. The writer
+now writes each top-level item's blocks and drops them before the next is
+serialized, and a table whose cells are all plain text writes its rows one
+at a time (`pandoc.rs`, `Serializer::render`); the bytes are unchanged (0 of
+678 corpus files differ). A document with reviewer comments keeps the whole
+block list, since the comment spans are paired across items. Peak RSS,
+release CLI, 4 vCPU:
+
+| input | before | after | `--to json`, for scale |
+|---|---:|---:|---:|
+| 20 000 × 10 sheet | 701 MB, 1.5 s | **172 MB**, 0.8 s | 114 MB |
+| 40 000 × 10 sheet | 1 324 MB, 3.1 s | **297 MB**, 1.5 s | 183 MB |
+| 1.9 MB Markdown text | 597 MB, 1.3 s | **329 MB**, 0.9 s | — (`--to html`: 329 MB) |
+
+What is left is the docling JSON `Value` the walk reads (the HTML export's
+cost too) and the output text; walking the item tree instead of its JSON
+would remove the first.
+
 ### Determinism note (pre-existing, worth knowing)
 
 Multi-threaded ONNX Runtime float reductions are **not deterministic

@@ -267,12 +267,8 @@ fn render_json(
         let mut ser = Serializer::new(json, options);
         ser.tables = tables;
         ser.citations = citations;
-        let blocks = ser.body();
-        let doc = ast::document_with_meta(meta_of(json), blocks);
-        (
-            serde_json::to_string(&doc).expect("Pandoc JSON is always serializable"),
-            ser.artifacts,
-        )
+        let text = ser.render();
+        (text, ser.artifacts)
     };
     // Its stack is sized from the tree depth (#1342), see `serializer_stack`.
     Ok(crate::serializer_stack::run(
@@ -286,9 +282,21 @@ fn render_json(
 /// stack-budget test.
 #[cfg(test)]
 pub(crate) fn render_inline(json: &Value) -> String {
-    let mut ser = Serializer::new(json, &PandocExportOptions::default());
-    let blocks = ser.body();
-    serde_json::to_string(&ast::document_with_meta(meta_of(json), blocks)).unwrap()
+    Serializer::new(json, &PandocExportOptions::default()).render()
+}
+
+/// Where the document's blocks go in the `Pandoc` value [`Serializer::render`]
+/// writes: they are written there as they are serialized (#1622).
+const BODY_SLOT: &str = "\u{0}docling-pandoc:body";
+/// Where the rows of a deferred table go, followed by the slot's index in
+/// [`Serializer::deferred`] (#1622).
+const ROWS_SLOT: &str = "\u{0}docling-pandoc:rows:";
+
+/// The rows of a table whose cells are all plain text, written only when
+/// the writer reaches them (#1622).
+struct DeferredRows<'a> {
+    data: &'a Value,
+    rows: std::ops::Range<usize>,
 }
 
 /// Pandoc's auto-identifier of a heading (`Text.Pandoc.Shared.
@@ -482,6 +490,11 @@ pub mod ast {
     }
     /// `Table Attr Caption [ColSpec] TableHead [TableBody] TableFoot`.
     pub fn table(caption: Value, num_cols: usize, head: Vec<Value>, body: Vec<Value>) -> Value {
+        table_with_rows(caption, num_cols, Value::Array(head), Value::Array(body))
+    }
+    /// [`table`] with the head's and the body's row arrays given as values
+    /// (a writer's slots, #1622).
+    pub fn table_with_rows(caption: Value, num_cols: usize, head: Value, body: Value) -> Value {
         let colspecs: Vec<Value> = (0..num_cols)
             .map(|_| json!([{ "t": "AlignDefault" }, { "t": "ColWidthDefault" }]))
             .collect();
@@ -491,8 +504,8 @@ pub mod ast {
                 attr(&[]),
                 caption,
                 Value::Array(colspecs),
-                arr([attr(&[]), Value::Array(head)]),
-                arr([arr([attr(&[]), 0.into(), json!([]), Value::Array(body)])]),
+                arr([attr(&[]), head]),
+                arr([arr([attr(&[]), 0.into(), json!([]), body])]),
                 arr([attr(&[]), json!([])]),
             ]),
         )
@@ -1344,6 +1357,13 @@ struct Serializer<'a> {
     comment_ids: HashMap<String, u64>,
     next_comment_id: u64,
     taken_comment_ids: HashSet<u64>,
+    /// The tables whose rows are written by [`Self::write_value`] rather
+    /// than built as `Value`s ([`DeferredRows`]); a slot's index is the
+    /// number after [`ROWS_SLOT`].
+    deferred: Vec<DeferredRows<'a>>,
+    /// Whether tables of plain cells defer their rows; off only for the
+    /// test that holds the writer to the AST it no longer builds.
+    defer_tables: bool,
 }
 
 impl<'a> Serializer<'a> {
@@ -1392,7 +1412,159 @@ impl<'a> Serializer<'a> {
                 .max()
                 .map_or(0, |n| n + 1),
             taken_comment_ids: HashSet::new(),
+            deferred: Vec::new(),
+            defer_tables: true,
         }
+    }
+
+    /// The Pandoc JSON (compact, like `serde_json::to_string` of the AST),
+    /// written as the walk goes (#1622): the AST of the whole document was
+    /// built as one `Value` before its text — a cell or a word is several
+    /// maps (`{"t":"Str","c":…}`), so a 40 000-row sheet took 1.3 GB for
+    /// 42 MB of output. Each top-level item's blocks are now written and
+    /// dropped before the next is serialized, and a table of plain cells
+    /// writes its rows one at a time ([`DeferredRows`]). The bytes are the
+    /// ones `serde_json::to_string` gives for the AST, map order included.
+    /// A document with comments keeps the whole block list: pairing the
+    /// comment spans ([`pair_comment_spans`]) looks across items.
+    fn render(&mut self) -> String {
+        let stream =
+            !Self::array(self.json.get("groups")).any(|g| Self::label(g) == "comment_section");
+        let blocks = if stream {
+            Value::String(BODY_SLOT.to_string())
+        } else {
+            Value::Array(self.body())
+        };
+        let doc = ast::document_with_meta(meta_of(self.json), Vec::new());
+        let mut out = Vec::new();
+        self.write_document(&doc, blocks, &mut out);
+        String::from_utf8(out).expect("serde_json writes UTF-8")
+    }
+
+    /// `doc` with `blocks` in its (empty) `blocks` array.
+    fn write_document(&mut self, doc: &Value, blocks: Value, out: &mut Vec<u8>) {
+        let Value::Object(m) = doc else {
+            unreachable!("a Pandoc document is an object")
+        };
+        out.push(b'{');
+        for (i, (k, v)) in m.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            serde_json::to_writer(&mut *out, k).expect("writing to a Vec");
+            out.push(b':');
+            if k == "blocks" {
+                self.write_value(&blocks, out);
+            } else {
+                self.write_value(v, out);
+            }
+        }
+        out.push(b'}');
+    }
+
+    /// `serde_json::to_writer` of `v`, with the slots filled: the document's
+    /// blocks ([`BODY_SLOT`]) and a deferred table's rows ([`ROWS_SLOT`]).
+    fn write_value(&mut self, v: &Value, out: &mut Vec<u8>) {
+        match v {
+            Value::Array(items) => {
+                out.push(b'[');
+                for (i, x) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    self.write_value(x, out);
+                }
+                out.push(b']');
+            }
+            Value::Object(m) => {
+                out.push(b'{');
+                for (i, (k, x)) in m.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    serde_json::to_writer(&mut *out, k).expect("writing to a Vec");
+                    out.push(b':');
+                    self.write_value(x, out);
+                }
+                out.push(b'}');
+            }
+            Value::String(s) if s == BODY_SLOT => self.write_body(out),
+            Value::String(s) if s.starts_with(ROWS_SLOT) => {
+                match s.strip_prefix(ROWS_SLOT).map(str::parse::<usize>) {
+                    Some(Ok(i)) if i < self.deferred.len() => self.write_rows(i, out),
+                    _ => serde_json::to_writer(&mut *out, v).expect("writing to a Vec"),
+                }
+            }
+            _ => serde_json::to_writer(&mut *out, v).expect("writing to a Vec"),
+        }
+    }
+
+    /// [`Self::body`] as an array's text, each item's blocks written as
+    /// soon as they are serialized.
+    fn write_body(&mut self, out: &mut Vec<u8>) {
+        out.push(b'[');
+        let mut first = true;
+        let mut write = |ser: &mut Self, blocks: Vec<Value>, out: &mut Vec<u8>| {
+            for b in blocks {
+                if !std::mem::take(&mut first) {
+                    out.push(b',');
+                }
+                ser.write_value(&b, out);
+            }
+        };
+        if let Some(body) = self.json.get("body") {
+            self.visited.insert("#/body".to_string());
+            let mut nodes = Vec::new();
+            self.descendants(body, &mut nodes);
+            for node in nodes {
+                if self.visited.insert(Self::self_ref(node).to_string()) {
+                    let blocks = self.serialize(node);
+                    write(self, blocks, out);
+                }
+            }
+            let notes = self.unplaced_notes();
+            write(self, notes, out);
+        }
+        out.push(b']');
+    }
+
+    /// The rows of deferred table `i`, as the array [`Self::table_from_data`]
+    /// would have built.
+    fn write_rows(&mut self, i: usize, out: &mut Vec<u8>) {
+        let (data, rows) = (self.deferred[i].data, self.deferred[i].rows.clone());
+        let table = crate::json::table_view(data, self.tables);
+        let (_, grid) = Self::grid(&table);
+        out.push(b'[');
+        for (n, r) in rows.enumerate() {
+            if n > 0 {
+                out.push(b',');
+            }
+            let row = Self::plain_row(&table, &grid, r);
+            serde_json::to_writer(&mut *out, &row).expect("writing to a Vec");
+        }
+        out.push(b']');
+    }
+
+    /// Row `i` of a table whose cells are all plain text.
+    fn plain_row(table: &TableView<'_>, grid: &[Vec<Option<GridCell>>], i: usize) -> Value {
+        let mut cells = Vec::new();
+        for (j, slot) in grid[i].iter().enumerate() {
+            let Some(g) = slot else {
+                cells.push(ast::cell(1, 1, Vec::new()));
+                continue;
+            };
+            if g.start_row != i || g.start_col != j {
+                continue;
+            }
+            let inl = text_inlines(table.cells[g.cell].text);
+            let blocks = if inl.is_empty() {
+                Vec::new()
+            } else {
+                vec![ast::plain(inl)]
+            };
+            cells.push(ast::cell(g.row_span, g.col_span, blocks));
+        }
+        ast::row(cells)
     }
 
     fn array(v: Option<&'a Value>) -> impl Iterator<Item = &'a Value> {
@@ -2234,6 +2406,19 @@ impl<'a> Serializer<'a> {
         if grid.is_empty() || num_cols == 0 {
             return None;
         }
+        // A table of plain cells renders them without touching the walk's
+        // state, so its rows can wait for the writer (#1622).
+        if self.defer_tables && table.cells.iter().all(|c| c.cell_ref.is_none()) {
+            let (header, reach) = Self::row_header_flags(&table, &grid);
+            let head_len = Self::head_len(&header, &reach);
+            let mut slot = |rows: std::ops::Range<usize>| {
+                self.deferred.push(DeferredRows { data, rows });
+                Value::String(format!("{ROWS_SLOT}{}", self.deferred.len() - 1))
+            };
+            let head = slot(0..head_len);
+            let body = slot(head_len..grid.len());
+            return Some(ast::table_with_rows(caption, num_cols, head, body));
+        }
         let mut rows: Vec<(bool, Value)> = Vec::new();
         // The row each row's cells reach down to (its own, unmerged).
         let mut reach: Vec<usize> = Vec::new();
@@ -2286,17 +2471,8 @@ impl<'a> Serializer<'a> {
             rows.push((all_header && anchored > 0, ast::row(cells)));
             reach.push(end);
         }
-        // Leading all-header rows form the head; the rest is the body.
-        let mut head_len = rows.iter().take_while(|(h, _)| *h).count();
-        // Pandoc cuts a row span at the end of the head, and the cells below
-        // then move a column to the left (#1528): the head goes on to the
-        // last row its cells cover.
-        let mut i = 0;
-        while i < head_len {
-            head_len = head_len.max(reach[i]);
-            i += 1;
-        }
-        let head_len = if head_len == rows.len() { 0 } else { head_len };
+        let header: Vec<bool> = rows.iter().map(|(h, _)| *h).collect();
+        let head_len = Self::head_len(&header, &reach);
         let mut head = Vec::new();
         let mut body = Vec::new();
         for (i, (_, row)) in rows.into_iter().enumerate() {
@@ -2307,6 +2483,52 @@ impl<'a> Serializer<'a> {
             }
         }
         Some(ast::table(caption, num_cols, head, body))
+    }
+
+    /// Per row: whether all its anchored cells are column headers (and it
+    /// has one), and the row its cells reach down to — what
+    /// [`Self::table_from_data`] reads the head off.
+    fn row_header_flags(
+        table: &TableView<'_>,
+        grid: &[Vec<Option<GridCell>>],
+    ) -> (Vec<bool>, Vec<usize>) {
+        let mut header = Vec::with_capacity(grid.len());
+        let mut reach = Vec::with_capacity(grid.len());
+        for (i, row) in grid.iter().enumerate() {
+            let (mut all_header, mut anchored, mut end) = (true, 0, i + 1);
+            for (j, g) in row.iter().enumerate() {
+                let Some(g) = g else { continue };
+                if g.start_row != i || g.start_col != j {
+                    continue;
+                }
+                anchored += 1;
+                end = end.max(i + g.row_span);
+                all_header &= table.cells[g.cell].column_header;
+            }
+            header.push(all_header && anchored > 0);
+            reach.push(end);
+        }
+        (header, reach)
+    }
+
+    /// The number of head rows: the leading all-header rows, and the rows
+    /// their cells reach into; none when that is every row.
+    fn head_len(header: &[bool], reach: &[usize]) -> usize {
+        // Leading all-header rows form the head; the rest is the body.
+        let mut head_len = header.iter().take_while(|h| **h).count();
+        // Pandoc cuts a row span at the end of the head, and the cells below
+        // then move a column to the left (#1528): the head goes on to the
+        // last row its cells cover.
+        let mut i = 0;
+        while i < head_len {
+            head_len = head_len.max(reach[i]);
+            i += 1;
+        }
+        if head_len == header.len() {
+            0
+        } else {
+            head_len
+        }
     }
 
     fn table(&mut self, item: &'a Value) -> Vec<Value> {
@@ -2807,6 +3029,88 @@ mod tests {
         assert_eq!(table(4, 2, 2), (2, 2));
         assert_eq!(table(5, 2, 3), (3, 2), "a covered row's cell reaches on");
         assert_eq!(table(3, 3, 2), (0, 3), "no row left: all of it the body");
+    }
+
+    /// #1622: the streamed text is `serde_json::to_string` of the AST the
+    /// walk used to build whole — headings, a list, a note, a captioned
+    /// table of plain cells with a merged head and one with a rich cell.
+    #[test]
+    fn the_streamed_text_is_the_whole_ast_serialized() {
+        let cell = |t: &str, r: usize, c: usize, end: usize, header: bool, rich: Option<&str>| {
+            let mut v = json!({"text": t, "start_row_offset_idx": r, "end_row_offset_idx": end,
+                   "start_col_offset_idx": c, "end_col_offset_idx": c + 1,
+                   "row_span": end - r, "col_span": 1, "column_header": header,
+                   "row_header": false, "row_section": false});
+            if let Some(r) = rich {
+                v["ref"] = json!({"$ref": r});
+            }
+            v
+        };
+        let plain = vec![
+            cell("H *x*", 0, 0, 2, true, None),
+            cell("K", 0, 1, 1, true, None),
+            cell("a b", 1, 1, 2, false, None),
+            cell("x", 2, 0, 3, false, None),
+            cell("[l](https://e.org)", 2, 1, 3, false, None),
+        ];
+        let rich = vec![
+            cell("A", 0, 0, 1, true, None),
+            cell("bold", 1, 0, 2, false, Some("#/texts/5")),
+        ];
+        let mut j = doc(
+            &[
+                "#/texts/0",
+                "#/groups/0",
+                "#/tables/0",
+                "#/texts/3",
+                "#/tables/1",
+            ],
+            json!([
+                text(0, "title", "Title", json!({})),
+                text(
+                    1,
+                    "list_item",
+                    "one",
+                    json!({"parent": {"$ref": "#/groups/0"}, "marker": "-"})
+                ),
+                text(2, "caption", "Table 1: plain", json!({})),
+                text(3, "text", "After the table.", json!({})),
+                text(
+                    4,
+                    "list_item",
+                    "two",
+                    json!({"parent": {"$ref": "#/groups/0"}, "marker": "-"})
+                ),
+                text(
+                    5,
+                    "text",
+                    "bold",
+                    json!({"formatting": {"bold": true, "italic": false,
+                    "underline": false, "strikethrough": false, "script": "baseline"}})
+                ),
+            ]),
+            json!([{"self_ref": "#/groups/0", "children": [{"$ref": "#/texts/1"}, {"$ref": "#/texts/4"}],
+                    "label": "list", "name": "list", "content_layer": "body"}]),
+            json!([]),
+        );
+        let table = |i: usize, cells: Vec<Value>, rows: usize, caps: Value| {
+            json!({"self_ref": format!("#/tables/{i}"), "children": [], "label": "table",
+                "content_layer": "body", "captions": caps, "footnotes": [],
+                "data": {"table_cells": cells, "num_rows": rows, "num_cols": 2}})
+        };
+        j["tables"] = json!([
+            table(0, plain, 3, json!([{"$ref": "#/texts/2"}])),
+            table(1, rich, 2, json!([])),
+        ]);
+        let options = PandocExportOptions::default();
+        let streamed = Serializer::new(&j, &options).render();
+        let mut eager = Serializer::new(&j, &options);
+        eager.defer_tables = false;
+        let blocks = eager.body();
+        let whole = serde_json::to_string(&ast::document_with_meta(meta_of(&j), blocks)).unwrap();
+        assert_eq!(streamed, whole);
+        assert!(streamed.contains(r#""t":"Table""#), "{streamed}");
+        assert!(!streamed.contains("docling-pandoc:"), "{streamed}");
     }
 
     /// #1527: an image inside a sentence is an inline of its paragraph, not
