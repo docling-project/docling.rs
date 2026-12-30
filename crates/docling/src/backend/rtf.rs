@@ -31,7 +31,9 @@
 //!   double-byte pages included (#1517); `\uN` unicode with the `\uc` skip
 //!   protocol
 //!
-//! Header/footer/info/font/color destinations are skipped, as are unknown
+//! Page headers and footers (`\header`, `\footerf`, …) are read onto the
+//! furniture layer after the body (#1608). Info/font/color destinations are
+//! skipped, as are unknown
 //! `{\*\…}` destinations (per spec, a reader that does not understand a
 //! starred destination must ignore it). Fields keep their `\fldrslt` (the
 //! last rendered result) and drop the instruction.
@@ -67,6 +69,21 @@ impl DeclarativeBackend for RtfBackend {
         let mut doc = DoclingDocument::new(&source.name);
         let mut parser = Parser::new(&source.bytes);
         parser.run(&mut doc);
+        // The headers and footers (#1608), after the body and ahead of the
+        // notes, shaped as the `.doc` and DOCX readers shape theirs: a
+        // furniture `section` group named `page header` / `page footer`
+        // per story. Markdown leaves them out unless asked for furniture.
+        for (footer, texts) in parser.furniture {
+            doc.push(Node::Group {
+                label: "section".into(),
+                name: Some(if footer { "page footer" } else { "page header" }.into()),
+                layer: Some(docling_core::ContentLayer::Furniture),
+                children: texts
+                    .into_iter()
+                    .map(|text| Node::Paragraph { text })
+                    .collect(),
+            });
+        }
         // After the body, as the `.doc` reader's (#1521).
         for text in parser.notes {
             doc.push(Node::FurnitureText {
@@ -164,6 +181,11 @@ struct Parser<'a> {
     list_marker: Option<ListMarker>,
     /// The text of each footnote and endnote, in document order.
     notes: Vec<String>,
+    /// The page headers and footers (#1608): `(footer, paragraphs)` per
+    /// story, each paragraph once per kind — a header is repeated at every
+    /// section, and the first-page / left / right variants mostly agree.
+    furniture: Vec<(bool, Vec<String>)>,
+    furniture_seen: std::collections::HashSet<(bool, String)>,
     /// The text of each comment (`{\*\annotation …}`, #1554), in document
     /// order: docling's `[author: {name} ({initials}), time: {date}]: {text}`.
     comments: Vec<String>,
@@ -177,6 +199,11 @@ struct Parser<'a> {
     atn_author: String,
     /// Reading a note, whose node holds plain text: no Markdown markers.
     plain: bool,
+    /// Reading a page header or footer (#1608): a page-number field
+    /// (`PAGE`, `NUMPAGES`, `SECTIONPAGES`) holds whatever page Word drew
+    /// last, not content, and is left out — docling keeps nothing of
+    /// `word_sample.docx`'s page-number footer either.
+    page_furniture: bool,
     prev_was_list: bool,
     /// The previous list item's `(\ls, ordered, level)`, for the list-boundary
     /// flag (#385): a different `\ls` is a different list; without `\ls` on
@@ -233,11 +260,14 @@ impl<'a> Parser<'a> {
             runs: Vec::new(),
             list_marker: None,
             notes: Vec::new(),
+            furniture: Vec::new(),
+            furniture_seen: Default::default(),
             comments: Vec::new(),
             anchored: Vec::new(),
             atn_id: String::new(),
             atn_author: String::new(),
             plain: false,
+            page_furniture: false,
             prev_was_list: false,
             prev_list_key: None,
             list_base: 0,
@@ -466,11 +496,11 @@ impl<'a> Parser<'a> {
             // `{\mmath …}`: an equation (RTF's spelling of OMML, #578).
             "mmath" => self.read_math(),
             "fonttbl" => self.read_font_table(),
-            "colortbl" | "info" | "listtable" | "listoverridetable" | "header" | "headerl"
-            | "headerr" | "headerf" | "footer" | "footerl" | "footerr" | "footerf" | "ftnsep"
-            | "ftnsepc" => {
+            "colortbl" | "info" | "listtable" | "listoverridetable" | "ftnsep" | "ftnsepc" => {
                 self.state.skip = true;
             }
+            "header" | "headerl" | "headerr" | "headerf" => self.read_header_footer(false),
+            "footer" | "footerl" | "footerr" | "footerf" => self.read_header_footer(true),
             "footnote" => self.read_note(),
             // A comment (#1554): who wrote it comes first, the text in the
             // `{\*\annotation}` destination after the reference mark.
@@ -857,6 +887,9 @@ impl<'a> Parser<'a> {
             return;
         }
         let raw = &self.bytes[start..self.pos];
+        if self.page_furniture && is_page_number_field(raw) {
+            return;
+        }
         let Some(inner) = extract_group(raw, b"fldrslt") else {
             return;
         };
@@ -928,6 +961,7 @@ impl<'a> Parser<'a> {
         let mut doc = DoclingDocument::new("nested");
         let mut nested = Parser::new(rtf);
         nested.plain = plain;
+        nested.page_furniture = self.page_furniture;
         nested.codepage = self.codepage;
         nested.font_pages = self.font_pages.clone();
         nested.default_font = self.default_font;
@@ -964,6 +998,39 @@ impl<'a> Parser<'a> {
         parts.retain(|p| !p.trim().is_empty());
         if !parts.is_empty() {
             self.notes.push(parts.join(" "));
+        }
+    }
+
+    /// A `{\header …}` / `{\footer …}` group and its first-page, left and
+    /// right variants (#1608): its paragraphs (a table's cells one by one)
+    /// join the furniture, each distinct text once per kind. Consumes the
+    /// group up to its `}`. A note inside a header is not a note of the
+    /// document: what the nested read gathered is dropped.
+    fn read_header_footer(&mut self, footer: bool) {
+        let start = self.pos;
+        self.pos = group_end(self.bytes, start);
+        if self.state.skip || self.field_depth >= MAX_FIELD_DEPTH {
+            return;
+        }
+        let bytes = self.bytes;
+        let notes = self.notes.len();
+        let outer = std::mem::replace(&mut self.page_furniture, true);
+        let part = self.read_nested(bytes.get(start..self.pos).unwrap_or_default(), true);
+        self.page_furniture = outer;
+        self.notes.truncate(notes);
+        let mut texts: Vec<String> = Vec::new();
+        for node in part.nodes() {
+            match node {
+                Node::Paragraph { text }
+                | Node::Heading { text, .. }
+                | Node::ListItem { text, .. } => texts.push(text.clone()),
+                Node::Table(table) => texts.extend(table.rows.iter().flatten().cloned()),
+                _ => {}
+            }
+        }
+        texts.retain(|t| !t.trim().is_empty() && self.furniture_seen.insert((footer, t.clone())));
+        if !texts.is_empty() {
+            self.furniture.push((footer, texts));
         }
     }
 
@@ -1819,10 +1886,28 @@ fn field_instruction_url(raw: &[u8]) -> Option<String> {
     })
 }
 
+/// A `PAGE` / `NUMPAGES` / `SECTIONPAGES` field (#1608), by the first word
+/// of its instruction.
+fn is_page_number_field(raw: &[u8]) -> bool {
+    extract_group(raw, b"fldinst").is_some_and(|inst| {
+        let text = group_text(inst);
+        let word = text.split_whitespace().next().unwrap_or_default();
+        ["PAGE", "NUMPAGES", "SECTIONPAGES"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w))
+    })
+}
+
 /// Type a `\listtext` marker: `1.` / `12)` → ordered with that number;
 /// a multilevel number (`1.1.`) → bullet with the number kept as a text
-/// prefix (the DOCX backend's docling convention); anything else (`·`, `-`,
-/// `o`, Symbol-font bullets) → plain bullet.
+/// prefix (the DOCX backend's docling convention); a letter or roman
+/// numeral closed by `.` or `)` (`a)`, `B.`, `iv.`, `(c)`) → bullet with
+/// the marker kept, as written, as a text prefix (#1612) — docling, which
+/// reads RTF through LibreOffice, writes `- a) Apples`, and a sentence that
+/// refers to "item b" needs it; anything else (`·`, `-`, `o`, Symbol-font
+/// bullets) → plain bullet. The closing punctuation is what tells the
+/// letter `o` of Word's Courier "o" bullet from an item `o)`, without the
+/// `\levelnfc` of a list table a `\listtext`-only writer does not have.
 fn classify_marker(marker: &str) -> ListMarker {
     let trimmed = marker.trim();
     let m = trimmed.trim_end_matches(['.', ')']);
@@ -1833,7 +1918,29 @@ fn classify_marker(marker: &str) -> ListMarker {
         // "1.1" / "2.3.4" (with or without the trailing dot).
         return (false, 0, String::new(), Some(format!("{m}.")));
     }
+    if is_letter_marker(trimmed) {
+        return (false, 0, String::new(), Some(trimmed.to_string()));
+    }
     (false, 0, String::new(), None)
+}
+
+/// `a)`, `B.`, `iv.`, `(c)`, `XII)`: one or two letters, or a roman
+/// numeral, closed by a `.` or a `)` (#1612).
+fn is_letter_marker(marker: &str) -> bool {
+    let core = match marker.strip_prefix('(') {
+        Some(rest) => match rest.strip_suffix(')') {
+            Some(core) => core,
+            None => return false,
+        },
+        None => match marker.strip_suffix(['.', ')']) {
+            Some(core) => core,
+            None => return false,
+        },
+    };
+    let roman = |c: char| "ivxlcdmIVXLCDM".contains(c);
+    !core.is_empty()
+        && core.chars().all(|c| c.is_ascii_alphabetic())
+        && (core.len() <= 2 || (core.len() <= 8 && core.chars().all(roman)))
 }
 
 /// The character of one `\uN`: past U+FFFF — an emoji, a math italic — RTF
@@ -2065,6 +2172,80 @@ mod tests {
         ));
     }
 
+    /// #1612: a list numbered with letters or roman numerals keeps its
+    /// markers as written, as docling's `- a) Apples`; a bullet sign that
+    /// is a letter (Word's Courier `o`) is still a bullet.
+    #[test]
+    fn letter_and_roman_markers_are_kept() {
+        let md = |rtf: &str| convert(rtf).export_to_markdown();
+        assert_eq!(
+            md(concat!(
+                r"{\rtf1\ansi\pard{\listtext a)\tab}Apples\par{\listtext b)\tab}Pears\par",
+                r"{\listtext c)\tab}Plums\par\pard See item b above.\par}"
+            )),
+            "- a) Apples\n- b) Pears\n- c) Plums\n\nSee item b above.\n"
+        );
+        assert_eq!(
+            md(concat!(
+                r"{\rtf1\ansi\pard{\listtext I.\tab}One\par{\listtext II.\tab}Two\par",
+                r"{\listtext III.\tab}Three\par}"
+            )),
+            "- I. One\n- II. Two\n- III. Three\n"
+        );
+        assert_eq!(
+            md(r"{\rtf1\ansi\pard{\listtext 1.\tab}One\par{\listtext 2.\tab}Two\par}"),
+            "1. One\n2. Two\n"
+        );
+        assert_eq!(
+            md(r"{\rtf1\ansi\pard{\listtext\f2 o\tab}One\par{\listtext (iv)\tab}Two\par}"),
+            "- One\n- (iv) Two\n"
+        );
+        for (marker, kept) in [
+            ("a)", true),
+            ("B.", true),
+            ("(c)", true),
+            ("xviii.", true),
+            ("o", false),
+            ("-", false),
+            ("abc.", false),
+            ("(a", false),
+        ] {
+            assert_eq!(super::is_letter_marker(marker), kept, "{marker}");
+        }
+    }
+
+    /// #1608: page headers and footers are kept on the furniture layer,
+    /// after the body and ahead of the notes, each text once per kind.
+    #[test]
+    fn headers_and_footers_are_furniture() {
+        let doc = convert(concat!(
+            r"{\rtf1\ansi{\header\pard Report of the north office\par}",
+            r"{\footer\pard Internal use only{\footnote gone}\par",
+            r"\pard{\field{\*\fldinst { PAGE }}{\fldrslt 2}}\par}",
+            r"{\headerf\pard Report of the north office\par}",
+            r"\pard Body text{\footnote Note.}.\par\sect",
+            r"{\header\pard Report of the north office\par}\pard More.\par}"
+        ));
+        assert_eq!(doc.export_to_markdown(), "Body text.\n\nMore.\n");
+        let all = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            ..Default::default()
+        };
+        assert_eq!(
+            doc.export_to_markdown_with_options(&all).0,
+            "Body text.\n\nMore.\n\nReport of the north office\n\nInternal use only\n\nNote.\n"
+        );
+        let json: serde_json::Value = serde_json::from_str(&doc.export_to_json()).unwrap();
+        let names: Vec<&str> = json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["content_layer"] == "furniture")
+            .filter_map(|g| g["name"].as_str())
+            .collect();
+        assert_eq!(names, ["page header", "page footer"]);
+    }
+
     /// A list that opens at `\ilvl1` is a top-level list (docling's Word
     /// rule nests relative to the level a list opens at), not an orphan
     /// sub-list the Markdown would hang on an empty item (#1288,
@@ -2162,7 +2343,7 @@ mod tests {
     #[test]
     fn a_backslash_at_the_end_of_a_line_is_a_paragraph_mark() {
         assert_eq!(
-            paragraphs("{\\rtf1\\ansi one\\\ntwo\\\r\nthree\\\rfo{\\header a\\\nb\\par}ur\\par}"),
+            paragraphs("{\\rtf1\\ansi one\\\ntwo\\\r\nthree\\\rfo{\\ftnsep a\\\nb\\par}ur\\par}"),
             ["one", "two", "three", "four"]
         );
         let doc = convert(
@@ -2350,7 +2531,7 @@ mod tests {
         let doc = convert(
             "{\\rtf1\\ansi{\\fonttbl{\\f0 A;}{\\f1\\fcharset204 B;}}\\pard Body{\\super\\chftn{\\footnote\\pard\\plain \
              {\\super\\chftn} The {\\b note}.\\par Second \\f1\\'cf.}}, on\
-             {\\field{\\fldinst X}{\\fldrslt e{\\footnote\\ftnalt End \\{1\\}.}}}{\\header h{\\footnote no}}.\\par Next\\par}",
+             {\\field{\\fldinst X}{\\fldrslt e{\\footnote\\ftnalt End \\{1\\}.}}}{\\ftnsep h{\\footnote no}}.\\par Next\\par}",
         );
         let note = |text: &str| Node::FurnitureText {
             label: "footnote".into(),
@@ -2681,7 +2862,7 @@ mod tests {
     fn field_inside_skipped_destination_is_ignored() {
         let doc = convert(concat!(
             r"{\rtf1\ansi",
-            r"{\header {\field{\*\fldinst PAGE}{\fldrslt 99}}}",
+            r"{\ftnsep {\field{\*\fldinst PAGE}{\fldrslt 99}}}",
             r#"{\field{\*\fldinst HYPERLINK "https://x"}{\fldrslt {\field{\fldrslt nested}}}}"#,
             r"\par}"
         ));
