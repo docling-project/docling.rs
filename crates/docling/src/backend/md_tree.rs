@@ -401,7 +401,7 @@ fn html_format_tag(html: &str) -> Option<(HtmlFmt, bool)> {
     if closing && !rest.trim().is_empty() {
         return None;
     }
-    if !closing && !(rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())) {
+    if !(closing || rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())) {
         return None;
     }
     let fmt = match name.to_ascii_lowercase().as_str() {
