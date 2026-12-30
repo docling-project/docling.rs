@@ -1499,6 +1499,10 @@ impl<'a> Walker<'a> {
                     tail.text = tail.text.trim_end().to_string();
                 }
                 let hint = code_language_hint(tag);
+                // The language as the page's class names it, for the nodes
+                // (`rust`, where the item holds `Rust`). Read once, not per
+                // run: without a `<code>` inside it searches the whole block.
+                let class_language = super::html::pre_class_language(tag);
                 let group = self.open_inline_group(&parts, false);
                 let n = parts.len();
                 for (i, part) in parts.iter().enumerate() {
@@ -1530,9 +1534,7 @@ impl<'a> Walker<'a> {
                         part.formatting,
                         part.hyperlink.clone(),
                     );
-                    // The language as the page's class names it, for the
-                    // nodes (`rust`, where the item holds `Rust`).
-                    self.tree.items[r].language_hint = super::html::pre_class_language(tag);
+                    self.tree.items[r].language_hint = class_language.clone();
                     if group.is_none() {
                         added.push(r);
                     }
@@ -3481,6 +3483,25 @@ mod tests {
             TreeKind::Picture { captions, .. } => assert_eq!(captions, &vec![3]),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// #1621: the language of a `<pre>` without a `<code>` is looked up once,
+    /// not once per link, and every run still carries it.
+    #[test]
+    fn a_pre_with_many_links_is_read_in_linear_time() {
+        let links = "<a href=\"https://e.org/\">x</a>\n".repeat(20_000);
+        let html = format!(r#"<body><pre class="language-rust">{links}</pre></body>"#);
+        let start = std::time::Instant::now();
+        let t = tree(&html);
+        let read = start.elapsed();
+        let code = t
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, TreeKind::Code { .. }));
+        let hints: Vec<_> = code.map(|it| it.language_hint.as_deref()).collect();
+        assert!(hints.len() >= 20_000, "{}", hints.len());
+        assert!(hints.iter().all(|h| *h == Some("rust")));
+        assert!(read.as_secs_f64() < 5.0, "{read:?}");
     }
 
     /// docling#5536: a `<dl>` nested in a `<dt>` is processed under that
