@@ -34,6 +34,7 @@ pub(crate) mod cgm;
 mod chandra;
 mod code_language;
 mod csv;
+mod deep_stack;
 mod deepseek;
 pub(crate) mod doc;
 pub(crate) mod doclang;

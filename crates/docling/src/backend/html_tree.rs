@@ -481,6 +481,18 @@ pub(super) fn build_tree(
     infer_furniture: bool,
     add_title: bool,
 ) -> ItemTree {
+    super::html::with_walk_stack(parsed.root_element(), || {
+        walk_page(parsed, images, infer_furniture, add_title)
+    })
+}
+
+/// [`build_tree`], on a stack that holds the page's nesting.
+fn walk_page(
+    parsed: &Html,
+    images: &dyn ImageResolver,
+    infer_furniture: bool,
+    add_title: bool,
+) -> ItemTree {
     let root = parsed.root_element();
     let mut w = Walker {
         tree: ItemTree {
@@ -769,11 +781,15 @@ impl Collector<'_, '_> {
         } else {
             ctx.cell_table
         };
-        let (text, inlines) = own_text(el, &path, self.all);
-        let is_block = !items.is_empty()
-            || (!inline_tag(tag) && (!text.is_empty() || LEAF_TAGS.contains(&tag)));
+        // An inline element that made no item is no block, whatever its text:
+        // that is the enclosing block's. Reading it here all the same, and
+        // holding it over the descent, took memory cubic in the nesting —
+        // 3 GB for a thousand nested `<b>`.
+        let own = (!items.is_empty() || !inline_tag(tag))
+            .then(|| own_text(el, &path, self.all))
+            .filter(|(text, _)| !items.is_empty() || !text.is_empty() || LEAF_TAGS.contains(&tag));
         let mut block = ctx.block;
-        if is_block {
+        if let Some((text, inlines)) = own {
             let omitted = if !items.is_empty() {
                 None
             } else if hidden {
