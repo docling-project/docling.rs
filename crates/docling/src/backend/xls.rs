@@ -33,7 +33,27 @@ pub struct XlsBackend {
 impl DeclarativeBackend for XlsBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
         let cursor = Cursor::new(source.bytes.clone());
-        let mut workbook: Xls<_> = Xls::new(cursor).map_err(|e| match e {
+        let opened = match Xls::new(cursor) {
+            // calamine opens the container with the `cfb` crate, which
+            // checks the whole directory and stops at its first
+            // inconsistency — sibling names out of order, a FAT or DIFAT
+            // naming a missing sector, a short last sector (#1587). The
+            // Workbook stream itself is often intact: `cfb.rs`, the DOC/PPT
+            // readers' tolerant reader, takes it out and it is handed to
+            // calamine again alone in a container of its own. A sound file
+            // never comes here; when the stream cannot be read either, the
+            // first error stands.
+            Err(e @ (calamine::XlsError::Cfb(_) | calamine::XlsError::Io(_))) => {
+                match rewrapped_workbook(&source.bytes)
+                    .and_then(|bytes| Xls::new(Cursor::new(bytes)).ok())
+                {
+                    Some(workbook) => Ok(workbook),
+                    None => Err(e),
+                }
+            }
+            r => r,
+        };
+        let mut workbook: Xls<_> = opened.map_err(|e| match e {
             // A FILEPASS record (#624): the same error every format gives.
             calamine::XlsError::Password => crate::backend::offcrypto::encrypted("xls"),
             e => ConversionError::with_source("xls", e),
@@ -416,6 +436,23 @@ fn text_boxes(stream: &[u8]) -> Vec<SheetShapes> {
 }
 
 /// A column's letters (`0` → `A`, `26` → `AA`), for a comment's name.
+/// The `Workbook` (or BIFF5 `Book`) stream of a container the `cfb` crate
+/// refuses, read by `cfb.rs` and written alone into a new compound file
+/// (#1587) — what calamine needs to open the workbook. `None` when the
+/// tolerant reader cannot find or read the stream either.
+fn rewrapped_workbook(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let stream = crate::backend::cfb::CompoundFile::open(data)
+        .and_then(|cfb| cfb.stream("Workbook").or_else(|| cfb.stream("Book")))?;
+    let mut comp = cfb::CompoundFile::create(Cursor::new(Vec::new())).ok()?;
+    comp.create_stream("/Workbook")
+        .ok()?
+        .write_all(&stream)
+        .ok()?;
+    comp.flush().ok()?;
+    Some(comp.into_inner().into_inner())
+}
+
 fn column_name(mut col: usize) -> String {
     let mut out = Vec::new();
     loop {
@@ -497,6 +534,56 @@ mod tests {
             let r = std::panic::catch_unwind(|| XlsBackend::default().convert(&src).is_err());
             assert_eq!(r.ok(), Some(true), "crafted OLE2 must be a plain error");
         }
+    }
+
+    /// #1587: a container whose directory names are out of order — what
+    /// the `cfb` crate refuses and calamine with it — reads like the sound
+    /// file: its Workbook stream is taken out by `cfb.rs` and re-wrapped.
+    #[test]
+    fn misordered_directory_reads_like_the_sound_file() {
+        use std::io::Write;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sound = std::fs::read(root.join("tests/data/xls/sources/xlsx_05_table_with_title.xls"))
+            .unwrap();
+        let workbook = crate::backend::cfb::CompoundFile::open(&sound)
+            .and_then(|c| c.stream("Workbook"))
+            .unwrap();
+        let mut comp = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        comp.create_stream("/Workbook")
+            .unwrap()
+            .write_all(&workbook)
+            .unwrap();
+        comp.create_stream("/Zzzzzzzz")
+            .unwrap()
+            .write_all(b"other")
+            .unwrap();
+        comp.flush().unwrap();
+        let mut bytes = comp.into_inner().into_inner();
+        // Rename the second stream in its directory entry to one that sorts
+        // before `Workbook`: the red-black tree now lists them out of order.
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let (from, to) = (utf16("Zzzzzzzz"), utf16("Aaaaaaaa"));
+        let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+        bytes[at..at + to.len()].copy_from_slice(&to);
+        let err = Xls::new(Cursor::new(bytes.clone())).err().unwrap();
+        assert!(err.to_string().contains("name ordering"), "{err}");
+
+        let md = |bytes: Vec<u8>| {
+            let src = SourceDocument::from_bytes("x.xls", InputFormat::Xls, bytes);
+            let doc = XlsBackend::default().convert(&src).unwrap();
+            doc.export_to_markdown()
+        };
+        let expected = md(sound);
+        assert!(expected.contains('|'), "{expected}");
+        assert_eq!(md(bytes), expected);
+        // Bytes no reader can open stay an error.
+        let src =
+            SourceDocument::from_bytes("x.xls", InputFormat::Xls, b"\xD0\xCF\x11\xE0".repeat(200));
+        assert!(XlsBackend::default().convert(&src).is_err());
     }
 
     /// One BIFF record: type, length, payload.

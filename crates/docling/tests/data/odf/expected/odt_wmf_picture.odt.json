@@ -1,0 +1,90 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "odt_wmf_picture",
+  "origin": {
+    "mimetype": "text/plain",
+    "binary_hash": 3196346150121096962,
+    "filename": "odt_wmf_picture"
+  },
+  "furniture": {
+    "self_ref": "#/furniture",
+    "children": [],
+    "content_layer": "furniture",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "body": {
+    "self_ref": "#/body",
+    "children": [
+      {
+        "$ref": "#/texts/0"
+      },
+      {
+        "$ref": "#/pictures/0"
+      },
+      {
+        "$ref": "#/texts/1"
+      }
+    ],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [
+    {
+      "self_ref": "#/texts/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Before the picture.",
+      "text": "Before the picture."
+    },
+    {
+      "self_ref": "#/texts/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "After the picture.",
+      "text": "After the picture."
+    }
+  ],
+  "pictures": [
+    {
+      "self_ref": "#/pictures/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "picture",
+      "prov": [],
+      "captions": [],
+      "references": [],
+      "footnotes": [],
+      "image": {
+        "mimetype": "image/png",
+        "dpi": 72,
+        "size": {
+          "width": 96.0,
+          "height": 48.0
+        },
+        "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAAwCAYAAADuFn/PAAAA1UlEQVR4nO3RSQHAAAyEwDzqc63VaSuDHCBheOqrr4aWSr311uSeGloW4I8dkCX4IwdkEf64AVmGP2pAFuKPGZCl+CMGZDF++wFZjt96QA7gtx2QI/gtB+QQfrsBOYbfakAO4rcZkKP4LQbkMD4+IMfx0QHigwPEBweIDw4QHxwgPjhAfHCA+OAA8cEB4oMDxAcHiA8OEB8cID44QHxwgPjgAPHBAeKDA8QHB4gPDhAfHCA+OEB8cID44ADxwQHigwPEBweIDw4QHxwgPjhAfK5H/EL7AR1rYl/fBRKKAAAAAElFTkSuQmCC"
+      },
+      "annotations": []
+    }
+  ],
+  "tables": [],
+  "key_value_items": [],
+  "form_items": [],
+  "pages": {}
+}

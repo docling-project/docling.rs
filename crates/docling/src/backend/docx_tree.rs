@@ -843,11 +843,43 @@ impl Walker {
         Some(docling_href(&address))
     }
 
+    /// A `HYPERLINK` field instruction's link (#1595): the address, with
+    /// the `\l` bookmark as its fragment, as docling serializes it — the
+    /// port of docling#5816, which reads the address alone. Past it, as a
+    /// `w:hyperlink` with only an anchor resolves here (#849) and the DOC
+    /// reader's fields do (#852), a field naming only a bookmark of this
+    /// document links to its `#id`; an unknown bookmark, any other field
+    /// and a malformed instruction link nothing.
+    fn field_target(&self, instruction: &str, ctx: &Ctx) -> Option<String> {
+        let (url, bookmark) = super::doc::hyperlink_instruction(instruction)?;
+        match (url, bookmark) {
+            (Some(url), Some(bm)) => Some(docling_href(&format!("{url}#{bm}"))),
+            (Some(url), None) => Some(docling_href(&url)),
+            (None, Some(bm)) => match ctx.bookmarks.get(&bm) {
+                Some(id) => Some(format!("#{id}")),
+                None => {
+                    docling_core::debug_log!("docx: HYPERLINK \\l names no bookmark {bm:?}");
+                    None
+                }
+            },
+            (None, None) => None,
+        }
+    }
+
     /// `_iter_paragraph_content`: one part per run, hyperlink or content
     /// control, recursing through `smartTag` / `customXml` / `ins` /
     /// `fldSimple` wrappers only — and `moveTo`, a tracked move's destination,
     /// which docling skips (its text vanished, #545; the source `moveFrom`
     /// stays out, like a deletion).
+    ///
+    /// A link may also be a `HYPERLINK` field (#1595, docling#5816): a
+    /// `w:fldSimple` whose `w:instr` names it, or a complex field — the
+    /// `w:fldChar` begin, the `w:instrText` runs, separate, the result
+    /// runs, end. The result's runs make one link part, as a
+    /// `w:hyperlink`'s runs do; a field nested in a link's result (a
+    /// `PAGE` in it) keeps the link, and a field's instruction runs are
+    /// never text. A field is followed within its paragraph: one whose
+    /// result goes on in the next paragraph links only the first part.
     fn iter_paragraph_content(&self, p: XmlNode, ctx: &Ctx) -> Vec<Part> {
         // Each child with the tracked change it sits in (#851): under
         // `accept` an insertion's runs read as plain and a deletion's are
@@ -893,13 +925,86 @@ impl Walker {
                 }
             }
         }
+        /// A complex field (`w:fldChar` begin to end) not yet ended.
+        struct OpenField {
+            /// The innermost link the field's result is in: its own, or an
+            /// enclosing field's — `(field number, address)`.
+            link: Option<(usize, String)>,
+            instruction: String,
+            in_result: bool,
+        }
         let mut children = Vec::new();
         children_recursive(p, ctx.policy(), None, &mut children);
         let mut parts = Vec::new();
+        let mut open: Vec<OpenField> = Vec::new();
+        let mut fields_seen = 0usize;
+        // The link the last part shows, so the next run of the same field
+        // joins it. Simple fields are keyed past the complex ones' numbers.
+        let mut last_link: Option<usize> = None;
         for (child, revision) in children {
             if is_math(child) {
                 continue;
             }
+            if child.has_tag_name("r") {
+                if let Some(fld) = child.children().find(|c| c.has_tag_name("fldChar")) {
+                    match attr(fld, "fldCharType") {
+                        Some("begin") => open.push(OpenField {
+                            link: open.last().and_then(|f| f.link.clone()),
+                            instruction: String::new(),
+                            in_result: false,
+                        }),
+                        Some("separate") => {
+                            if let Some(field) = open.last_mut() {
+                                field.in_result = true;
+                                if let Some(address) = self.field_target(&field.instruction, ctx) {
+                                    fields_seen += 1;
+                                    field.link = Some((fields_seen, address));
+                                }
+                            }
+                        }
+                        Some("end") => {
+                            open.pop();
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if let Some(field) = open.last_mut().filter(|f| !f.in_result) {
+                    for t in child.children().filter(|c| c.has_tag_name("instrText")) {
+                        field.instruction.push_str(t.text().unwrap_or(""));
+                    }
+                    continue;
+                }
+                let simple = || {
+                    child
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|a| a.id() != p.id())
+                        .filter(|a| a.has_tag_name("fldSimple"))
+                        .find_map(|f| {
+                            let address = self.field_target(attr(f, "instr")?, ctx)?;
+                            Some((usize::MAX - f.id().get_usize(), address))
+                        })
+                };
+                let link = open.last().and_then(|f| f.link.clone()).or_else(simple);
+                if let Some((key, address)) = link {
+                    let text = run_text(child);
+                    match parts.last_mut() {
+                        Some(Part { text: last, .. }) if last_link == Some(key) => {
+                            last.push_str(&text);
+                        }
+                        _ => parts.push(Part {
+                            text,
+                            fmt: Some(self.format_from_run(child, Some(p), Some(p), ctx)),
+                            link: Some(address),
+                            revision,
+                        }),
+                    }
+                    last_link = Some(key);
+                    continue;
+                }
+            }
+            last_link = None;
             match child.tag_name().name() {
                 "sdt" => {
                     let in_content = |n: XmlNode| {
@@ -1496,6 +1601,38 @@ impl Walker {
             if !processed.insert(el.id()) {
                 continue;
             }
+            // A box holding a table (#1609, docling#6356) is read in
+            // document order: its tables (through `handle_tables`, below)
+            // and its own paragraphs, a cell's paragraphs left to the table,
+            // each at its running index so the sort keeps that order. The
+            // position among the parent's paragraphs put a cell's paragraphs
+            // (position 0) ahead of the box's second paragraph, and the table
+            // came out as loose paragraphs. A box without a table keeps
+            // docling's order exactly.
+            if !el.has_tag_name("p") && el.descendants().any(|n| n.has_tag_name("tbl")) {
+                let in_table = |n: XmlNode| {
+                    n.ancestors()
+                        .skip(1)
+                        .take_while(|a| a.id() != el.id())
+                        .any(|a| a.has_tag_name("tbl"))
+                };
+                let items: Vec<XmlNode> = el
+                    .descendants()
+                    .skip(1)
+                    .filter(|n| n.has_tag_name("tbl") || (n.has_tag_name("p") && !is_math(*n)))
+                    .filter(|n| !in_table(*n))
+                    .collect();
+                for (i, n) in items.into_iter().enumerate() {
+                    if processed.insert(n.id()) {
+                        collected.push((Some(el.id()), n, i));
+                    }
+                }
+                // A cell's paragraphs are the table's: never collected again.
+                for p in el.descendants().filter(|n| n.has_tag_name("p")) {
+                    processed.insert(p.id());
+                }
+                continue;
+            }
             if el.has_tag_name("p") {
                 let container = el.ancestors().skip(1).find(|a| {
                     let n = a.tag_name().name();
@@ -1538,6 +1675,10 @@ impl Walker {
         // which is settled before parsing (`mc.rs`, #572), and it dropped a
         // paragraph legitimately repeated in a box along with it.
         for (p, _pos) in all {
+            if p.has_tag_name("tbl") {
+                refs.extend(self.handle_tables(p, ctx));
+                continue;
+            }
             refs.extend(self.handle_text_elements(p, ctx, false));
             let blips: Vec<XmlNode> = p.descendants().filter(|n| n.has_tag_name("blip")).collect();
             let vml: Vec<XmlNode> = p
@@ -1736,6 +1877,41 @@ impl Walker {
         false
     }
 
+    /// A plain cell's automatic number ahead of its text (#1611): a table
+    /// whose first column is numbered by a Word list holds a numbered
+    /// paragraph with no text in each cell, and Word and LibreOffice show
+    /// `1.`, `2.` there. docling reads a plain cell with python-docx's
+    /// `cell.text`, which has no number, so the column comes out empty and
+    /// the text that refers to the rows (`see row 2`) points at nothing —
+    /// a deliberate divergence. The list's counter goes on across the cells
+    /// and with the list items outside the table, as the counter of a rich
+    /// cell's list item already does; a bullet, a hidden number and a
+    /// heading-styled paragraph add nothing.
+    fn with_cell_number(&mut self, tc: XmlNode, text: String, ctx: &Ctx) -> String {
+        let mut paras = tc.children().filter(|n| n.has_tag_name("p"));
+        let (Some(p), None) = (paras.next(), paras.next()) else {
+            return text;
+        };
+        let (Some(numid), Some(ilvl)) = self.num_id_and_ilvl(p, ctx) else {
+            return text;
+        };
+        let (label, _) = self.label_and_level(p, ctx);
+        if matches!(label.as_str(), "Title" | "Heading" | "Code")
+            || !Self::has_visible_numbering(&numid, ilvl, ctx)
+        {
+            return text;
+        }
+        self.start_numid(&numid);
+        let marker = self.list_marker(&numid, ilvl, true, ctx);
+        if marker.is_empty() {
+            text
+        } else if text.trim().is_empty() {
+            marker
+        } else {
+            format!("{marker} {text}")
+        }
+    }
+
     /// The content of a `w:altChunk` (#1520), where it stands: Word reads
     /// the part — an HTML page, mostly — into the document when it opens it.
     /// docling leaves it out without a word, so a document that is nothing
@@ -1892,6 +2068,11 @@ impl Walker {
                     with_eq.replace("<eq>", "$").replace("</eq>", "$")
                 };
                 let rich_cell = self.is_rich_table_cell(tc, ctx);
+                let text = if rich_cell {
+                    text
+                } else {
+                    self.with_cell_number(tc, text, ctx)
+                };
                 let mut provs: Vec<usize> = Vec::new();
                 if rich_cell {
                     let saved = self.save_list_ctx();

@@ -43,6 +43,7 @@ mod doclang_upstream;
 mod docling_json_prov;
 mod document_metadata;
 mod document_timeout;
+mod docx_numbered_cells;
 mod docx_upstream;
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 mod empty_pages;
@@ -102,6 +103,7 @@ mod sideways_outlines;
 mod slide_media;
 mod svg;
 mod table_as_picture;
+mod table_cell_pictures;
 mod table_edits;
 mod tesseract;
 #[cfg(feature = "pdf")]

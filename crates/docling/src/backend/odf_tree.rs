@@ -1016,8 +1016,18 @@ impl<'s> Walker<'s> {
             {
                 continue;
             }
-            let Some(image) = self.image_payload(*img, href) else {
-                continue;
+            let image = match self.image_payload(*img, href) {
+                Some(image) => Some(image),
+                // A metafile that did not render (no `metafile` feature, a
+                // record the renderer lacks) keeps its place (#1601), as the
+                // flat walk's picture does.
+                None if super::odf::is_metafile_href(href)
+                    && image_can_be_bitmap(*img, href)
+                    && self.styles.has_part(href) =>
+                {
+                    None
+                }
+                None => continue,
             };
             // The frame's alt text and displayed size (#834).
             self.tree.add(
@@ -1025,7 +1035,7 @@ impl<'s> Walker<'s> {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: super::odf::with_frame_display(Some(image), *img),
+                    image: super::odf::with_frame_display(image, *img),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: super::odf::frame_alt(*img).map(PictureDescription::alt_text),

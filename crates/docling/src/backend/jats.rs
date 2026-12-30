@@ -543,6 +543,25 @@ fn raw_text(node: XmlNode, out: &mut String) {
     }
 }
 
+/// [`raw_text`] with a space after each table cell: the text of a cell that
+/// holds an inner table, its cells kept apart (#1586).
+fn cells_spaced_text(node: XmlNode, out: &mut String) {
+    if let Some(t) = node.text() {
+        out.push_str(&t.replace('\n', " "));
+    }
+    for child in node.children().filter(XmlNode::is_element) {
+        if !SKIP_TEXT.contains(&child.tag_name().name()) {
+            cells_spaced_text(child, out);
+        }
+        if child.has_tag_name("td") || child.has_tag_name("th") {
+            out.push(' ');
+        }
+        if let Some(tail) = child.tail() {
+            out.push_str(&tail.replace('\n', " "));
+        }
+    }
+}
+
 /// Generic XML text reconstruction — docling's fallback for an XML document
 /// saved with a `.txt` extension (it is *not* parsed with the semantic JATS
 /// backend). Every leaf/mixed element with text becomes a `<text>` item in
@@ -1983,17 +2002,18 @@ struct RichCell {
 }
 
 fn parse_jats_table(table: XmlNode) -> Option<(Table, Vec<RichCell>)> {
-    // A nested table is unsupported (docling bails on `element.find("table")`).
+    // A deliberate divergence (#1586): docling bails on a nested table
+    // (`element.find("table")`), so one inner table in one cell cost the
+    // whole outer table — its caption left announcing a table that is not
+    // there. Only the table's own rows (their nearest `table` is this one)
+    // are its rows, and an inner table is flattened into its cell's text,
+    // as the HTML reader's `flatten_nested_table` and Pandoc do.
     let rows_nodes: Vec<XmlNode> = table
         .descendants()
-        .filter(|n| n.has_tag_name("tr"))
+        .filter(|n| {
+            n.has_tag_name("tr") && n.ancestors().find(|a| a.has_tag_name("table")) == Some(table)
+        })
         .collect();
-    if rows_nodes.iter().any(|r| {
-        r.descendants()
-            .any(|d| d.has_tag_name("table") && d != table)
-    }) {
-        return None;
-    }
 
     // Number of columns = the widest row (accounting for colspans).
     let num_cols = rows_nodes
@@ -2036,11 +2056,21 @@ fn parse_jats_table(table: XmlNode) -> Option<(Table, Vec<RichCell>)> {
             }
             let cs = col_span(cell);
             let rs = row_span(cell);
-            let text = normalize(&get_text(cell));
+            let nested = cell.descendants().any(|d| d.has_tag_name("table"));
+            let text = if nested {
+                let mut s = String::new();
+                cells_spaced_text(cell, &mut s);
+                normalize(&s)
+            } else {
+                normalize(&get_text(cell))
+            };
             // A cell is a column header when it is a `<th>` or sits in a
-            // `<thead>` (docling's `column_header` flag).
-            let header =
-                cell.has_tag_name("th") || cell.ancestors().any(|a| a.has_tag_name("thead"));
+            // `<thead>` of this table (docling's `column_header` flag).
+            let header = cell.has_tag_name("th")
+                || cell
+                    .ancestors()
+                    .take_while(|a| *a != table)
+                    .any(|a| a.has_tag_name("thead"));
             for r in ri..(ri + rs).min(nrows) {
                 for c in ci..(ci + cs).min(num_cols) {
                     grid[r][c] = text.clone();
@@ -2058,10 +2088,13 @@ fn parse_jats_table(table: XmlNode) -> Option<(Table, Vec<RichCell>)> {
             col_header[ri][ci] = header;
             // docling#4809: a cell whose runs are more than plain text — a
             // styled, script, linked or formula run — is a rich cell.
+            // A cell holding an inner table stays plain: its runs would join
+            // the inner cells without a space.
             let segs = trim_segment_edges(walk_table_cell(cell, Fmt::default(), None));
-            if segs
-                .iter()
-                .any(|s| s.formula || s.fmt != Fmt::default() || s.hyperlink.is_some())
+            if !nested
+                && segs
+                    .iter()
+                    .any(|s| s.formula || s.fmt != Fmt::default() || s.hyperlink.is_some())
             {
                 rich.push(RichCell {
                     row: ri,
@@ -3356,6 +3389,27 @@ Sectioned.
         ))
     }
 
+    /// #1586: a table with a small table in one cell keeps its own rows,
+    /// the inner table's text flattened into that cell (docling drops the
+    /// whole outer table and keeps its caption).
+    #[test]
+    fn nested_table_is_flattened_into_its_cell() {
+        let md = body_md(
+            r#"<p>Before.</p>
+            <table-wrap id="t1"><label>Table 1</label><caption><p>Prices</p></caption>
+            <table><thead><tr><th>Fruit</th><th>Price</th></tr></thead><tbody>
+            <tr><td>Apple</td><td>12</td></tr>
+            <tr><td>Pear</td><td><table><tr><td>Small</td><td>14</td></tr><tr><td>Large</td><td>16</td></tr></table></td></tr>
+            </tbody></table></table-wrap>
+            <p>After.</p>"#,
+        );
+        assert!(md.contains("| Apple   | 12                |"), "{md}");
+        assert!(md.contains("| Pear    | Small 14 Large 16 |"), "{md}");
+        assert!(md.contains("Table 1"), "{md}");
+        // The inner table's rows are not rows of the outer one.
+        assert!(!md.lines().any(|l| l.starts_with("| Small")), "{md}");
+    }
+
     /// The item a `{"$ref": "#/texts/3"}` points at.
     fn resolve<'a>(json: &'a serde_json::Value, r: &serde_json::Value) -> &'a serde_json::Value {
         let path = r["$ref"].as_str().unwrap().trim_start_matches("#/");
@@ -3843,9 +3897,11 @@ Sectioned.
     }
 
     /// docling's `test_jats_table_cell_with_only_a_blank_script_stays_plain`
-    /// and `test_jats_nested_table_is_skipped_and_keeps_no_table_item`.
+    /// and `test_jats_nested_table_is_skipped_and_keeps_no_table_item` — the
+    /// latter a deliberate divergence since #1586: the outer table is kept,
+    /// the inner one flattened into its cell's plain text (no rich group).
     #[test]
-    fn blank_scripts_stay_plain_and_nested_tables_are_skipped() {
+    fn blank_scripts_stay_plain_and_nested_tables_are_flattened() {
         let json = table_json(
             r#"<table-wrap id="t1"><table><tbody>
             <tr><td><sub> </sub></td><td> <sup> </sup>x</td></tr>
@@ -3859,7 +3915,15 @@ Sectioned.
             <table><tbody><tr><td>x<sub>1</sub></td></tr></tbody></table>
             </td></tr></tbody></table></table-wrap></sec>"#,
         );
-        assert!(json["tables"].as_array().unwrap().is_empty());
+        let tables = json["tables"].as_array().unwrap();
+        assert_eq!(tables.len(), 1);
+        let cells: Vec<&str> = tables[0]["data"]["table_cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(cells, ["x1"]);
         assert!(json["groups"].as_array().unwrap().is_empty());
     }
 
