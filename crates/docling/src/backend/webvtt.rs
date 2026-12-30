@@ -169,7 +169,7 @@ pub(crate) fn append_cues(tree: &mut ItemTree, body: &str) {
                     None,
                     text_kind("text", &run.text, run.meta.formatting),
                 );
-                tree.items[id].source = Some(track(run));
+                tree.items[id].source = Some(Box::new(track(run)));
             } else {
                 let group = tree.add(
                     Some(track_item),
@@ -185,7 +185,7 @@ pub(crate) fn append_cues(tree: &mut ItemTree, body: &str) {
                         None,
                         text_kind("text", &run.text, run.meta.formatting),
                     );
-                    tree.items[id].source = Some(track(run));
+                    tree.items[id].source = Some(Box::new(track(run)));
                 }
             }
         }

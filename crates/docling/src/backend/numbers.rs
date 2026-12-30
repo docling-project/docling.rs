@@ -258,7 +258,7 @@ impl SheetOut<'_> {
             Some(self.group),
             None,
             TreeKind::Table {
-                table,
+                table: Box::new(table),
                 rich_cells: Vec::new(),
                 captions,
                 footnotes: Vec::new(),
@@ -348,12 +348,12 @@ fn picture_kind(
 ) -> TreeKind {
     TreeKind::Picture {
         captions,
-        image,
+        image: image.map(Box::new),
         classification,
         extra_classes: Vec::new(),
         description: None,
         confidence: None,
-        chart,
+        chart: chart.map(Box::new),
         dpi: None,
     }
 }

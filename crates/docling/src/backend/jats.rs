@@ -606,7 +606,7 @@ fn walk_generic(node: XmlNode, out: &mut Out) {
                     None,
                     TreeKind::Table {
                         footnotes: Vec::new(),
-                        table,
+                        table: Box::new(table),
                         rich_cells: Vec::new(),
                         captions: Vec::new(),
                     },
@@ -1593,7 +1593,7 @@ fn add_figure(out: &mut Out, parent: Option<usize>, node: XmlNode, fig_base: Opt
         None,
         TreeKind::Picture {
             captions,
-            image,
+            image: image.map(Box::new),
             extra_classes: Vec::new(),
             classification: None,
             description: None,
@@ -1923,7 +1923,7 @@ fn add_table_grid(out: &mut Out, parent: Option<usize>, node: XmlNode) -> bool {
         None,
         TreeKind::Table {
             footnotes: Vec::new(),
-            table: table.clone(),
+            table: Box::new(table.clone()),
             rich_cells: Vec::new(),
             captions,
         },

@@ -813,7 +813,7 @@ impl Builder {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table,
+                table: Box::new(table),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },
@@ -834,7 +834,7 @@ impl Builder {
             None,
             TreeKind::Picture {
                 captions: caption.into_iter().collect(),
-                image,
+                image: image.map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,
@@ -2137,7 +2137,7 @@ impl Converter {
         }
         let picture = self.doc.add_picture(cx.parent, None, None, None);
         self.doc.tree.items[picture].code_meta =
-            Some((node.verbatim().to_string(), "Tikz".to_string()));
+            Some(Box::new((node.verbatim().to_string(), "Tikz".to_string())));
     }
 
     /// `_process_list` (docling#4518, #1182): every `\item` adds exactly one

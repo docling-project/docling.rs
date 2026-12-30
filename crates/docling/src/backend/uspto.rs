@@ -246,7 +246,7 @@ impl PatentTree {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table,
+                table: Box::new(table),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },

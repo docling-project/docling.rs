@@ -4726,10 +4726,10 @@ mod tests {
                         None,
                         TreeKind::Table {
                             // The caption is the tree's item above.
-                            table: Table {
+                            table: Box::new(Table {
                                 caption: None,
                                 ..table.clone()
-                            },
+                            }),
                             rich_cells: Vec::new(),
                             captions: vec![cap],
                             footnotes: Vec::new(),

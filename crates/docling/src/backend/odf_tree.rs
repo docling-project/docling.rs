@@ -1072,7 +1072,7 @@ impl<'s> Walker<'s> {
                     classification: Some(info.kind),
                     description: None,
                     confidence: None,
-                    chart: Some(info.table),
+                    chart: Some(Box::new(info.table)),
                     dpi: None,
                 },
             );
@@ -1120,7 +1120,7 @@ impl<'s> Walker<'s> {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: super::odf::with_frame_display(image, *img),
+                    image: super::odf::with_frame_display(image, *img).map(Box::new),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: super::odf::frame_alt(*img).map(PictureDescription::alt_text),
@@ -1459,7 +1459,7 @@ impl<'s> Walker<'s> {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: Some(drawn.image),
+                    image: Some(Box::new(drawn.image)),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: None,
@@ -1843,11 +1843,11 @@ impl<'s> Walker<'s> {
         self.tables += 1;
         let kind = TreeKind::Table {
             footnotes: Vec::new(),
-            table: Table {
+            table: Box::new(Table {
                 rows: vec![vec![String::new(); width]; height],
                 cells: Some(Vec::new()),
                 ..Table::default()
-            },
+            }),
             rich_cells: Vec::new(),
             captions: Vec::new(),
         };
@@ -2409,7 +2409,7 @@ impl<'s> Walker<'s> {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: Some(image),
+                    image: Some(Box::new(image)),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: None,

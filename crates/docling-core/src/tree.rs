@@ -132,7 +132,9 @@ pub enum TreeKind {
     /// items in the tree; `footnotes` its `footnote` text items (children of
     /// the table, docling's `TableItem.footnotes`, docling-core#675).
     Table {
-        table: Table,
+        /// Boxed (#1619): a `Table` is 288 bytes, and an enum is the size of
+        /// its largest variant — every run of text paid for it.
+        table: Box<Table>,
         rich_cells: Vec<(usize, usize, usize)>,
         captions: Vec<usize>,
         footnotes: Vec<usize>,
@@ -142,7 +144,8 @@ pub enum TreeKind {
     /// the picture's `meta.classification` (an HTML `<stamp>` / `<signature>`).
     Picture {
         captions: Vec<usize>,
-        image: Option<PictureImage>,
+        /// Boxed, as `chart` and [`TreeKind::Table`]'s `table` (#1619).
+        image: Option<Box<PictureImage>>,
         classification: Option<String>,
         /// Further predictions after `classification`, in order: the other
         /// plot types of a PPTX combination chart (docling#4773).
@@ -156,7 +159,7 @@ pub enum TreeKind {
         confidence: Option<f64>,
         /// A native chart's data grid (docling's `meta.tabular_chart.chart_data`,
         /// the series reconstructed as a `TableData`), for a DOCX chart drawing.
-        chart: Option<Table>,
+        chart: Option<Box<Table>>,
         /// The `ImageRef.dpi` docling writes for `image` when the backend
         /// read one from the file (python-pptx's `Image.dpi`: PIL's `dpi`
         /// info, rounded, 72 when absent or out of 1–2048); `None` → 72,
@@ -171,7 +174,7 @@ pub enum TreeKind {
     /// recording (docling#4752's slide media); WebVTT gives none of them.
     Track {
         captions: Vec<usize>,
-        image: Option<PictureImage>,
+        image: Option<Box<PictureImage>>,
         dpi: Option<u32>,
         audio: Option<crate::MediaRef>,
         video: Option<crate::MediaRef>,
@@ -248,6 +251,33 @@ pub enum TextEscape {
 /// ("Reading local image files … is not enabled").
 pub(crate) const IMAGE_SOURCE_META: &str = "docling_rs__image_source";
 
+/// A running count of an [`ItemTree`]'s tables (#1620): docling's
+/// `len(doc.tables)`, which a backend names a rich cell's group with, at
+/// the cost of the items added since the last call. [`ItemTree::table_count`]
+/// walks every item; asked once per table, the Markdown reader's time grew
+/// with the square of the number of tables (48,000 one-row tables: 2.9 s).
+/// The tally assumes what a backend's walk does: a table, once counted, is
+/// not deleted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TableTally {
+    scanned: usize,
+    tables: usize,
+}
+
+impl TableTally {
+    /// The live tables of `tree`, reading only the items added since the
+    /// last call.
+    pub fn count(&mut self, tree: &ItemTree) -> usize {
+        let new = tree.items.get(self.scanned..).unwrap_or_default();
+        self.tables += new
+            .iter()
+            .filter(|it| !it.deleted && matches!(it.kind, TreeKind::Table { .. }))
+            .count();
+        self.scanned = tree.items.len();
+        self.tables
+    }
+}
+
 /// One item of an [`ItemTree`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeItem {
@@ -272,7 +302,7 @@ pub struct TreeItem {
     pub comments: Vec<usize>,
     /// docling's `DocItem.source`: the track segment a text item was taken
     /// from (WebVTT cues) — written after `prov` when set.
-    pub source: Option<TreeTrack>,
+    pub source: Option<Box<TreeTrack>>,
     /// Removed by [`ItemTree::delete`] (docling's `delete_items`): the slot
     /// stays so every other index keeps its meaning, but the item is not
     /// numbered or written.
@@ -310,11 +340,11 @@ pub struct TreeItem {
     /// [`TrackChanges::All`](crate::TrackChanges::All) (#851): the Pandoc
     /// AST wraps the run in `Span .insertion` / `.deletion` (`_revision`
     /// on that path); docling's JSON has no field for it.
-    pub revision: Option<crate::Revision>,
+    pub revision: Option<Box<crate::Revision>>,
     /// A picture's `meta.code` — docling's `CodeMetaField` (`text`,
     /// `language`): the LaTeX backend keeps a `tikzpicture`'s source there
     /// when no engine renders it (`("…", "Tikz")`).
-    pub code_meta: Option<(String, String)>,
+    pub code_meta: Option<Box<(String, String)>>,
     /// The address a picture without an image was written with (#1524): a
     /// Markdown `![…](img/diagram.png)` whose file the image policy did not
     /// read. The JSON writes it as the picture's
@@ -963,7 +993,7 @@ impl ItemTree {
             parent,
             None,
             TreeKind::Table {
-                table,
+                table: Box::new(table),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
                 footnotes: Vec::new(),
@@ -1489,11 +1519,10 @@ impl ItemTree {
     }
 
     /// The number of tables created so far (docling's `len(doc.tables)`).
+    /// A walk over every item: a backend that asks once per table goes
+    /// quadratic (#1620) — it keeps a [`TableTally`] instead.
     pub fn table_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|it| !it.deleted && matches!(it.kind, TreeKind::Table { .. }))
-            .count()
+        TableTally::default().count(self)
     }
 }
 
@@ -1527,7 +1556,7 @@ mod tests {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },
@@ -1668,7 +1697,7 @@ mod tests {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },
@@ -1833,5 +1862,49 @@ mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(t.break_page(copies[0]), Some(3));
         assert!(!ItemTree::default().has_doclang_pages());
+    }
+}
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+
+    /// #1619: an item is not the size of a table. `TreeKind` was 504 bytes
+    /// (its `Picture` held a 288-byte `Table` for a chart, and an image)
+    /// and `TreeItem` 1056, so each run of text of a DOCX paid for both;
+    /// the large and rare payloads are boxed.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn an_item_is_not_the_size_of_a_table() {
+        use std::mem::size_of;
+        assert!(size_of::<TreeKind>() <= 160, "{}", size_of::<TreeKind>());
+        assert!(size_of::<TreeItem>() <= 568, "{}", size_of::<TreeItem>());
+    }
+
+    /// #1620: the tally counts what `table_count` counts, reading each item
+    /// once.
+    #[test]
+    fn the_table_tally_follows_the_tree() {
+        let mut tree = ItemTree::default();
+        let mut tally = TableTally::default();
+        assert_eq!(tally.count(&tree), 0);
+        let table = || TreeKind::Table {
+            table: Box::default(),
+            rich_cells: Vec::new(),
+            captions: Vec::new(),
+            footnotes: Vec::new(),
+        };
+        let group = || TreeKind::Group {
+            label: "unspecified".into(),
+            name: "group".into(),
+        };
+        let t = tree.add(None, None, table());
+        tree.add(Some(t), None, group());
+        assert_eq!(tally.count(&tree), 1);
+        assert_eq!(tally.count(&tree), 1);
+        let g = tree.add(None, None, group());
+        tree.add(Some(g), None, table());
+        tree.add(None, None, table());
+        assert_eq!(tally.count(&tree), 3);
+        assert_eq!(tree.table_count(), 3);
     }
 }

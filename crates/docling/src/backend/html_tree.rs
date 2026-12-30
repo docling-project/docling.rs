@@ -496,6 +496,7 @@ pub(super) fn build_tree(
         images,
         el_of: HashMap::new(),
         captioned_figures: Default::default(),
+        tables: Default::default(),
     };
     // The `<title>` is a furniture-layer title item, created first (unless
     // `add_title` is off, as for the Markdown backend's HTML detour).
@@ -809,6 +810,8 @@ struct Walker<'a> {
     /// `<figcaption>` a picture has claimed, so a figure of several images
     /// keeps one caption.
     captioned_figures: std::collections::HashSet<NodeId>,
+    /// The tables so far, for a rich cell's group name (#1620).
+    tables: docling_core::tree::TableTally,
 }
 
 impl<'a> Walker<'a> {
@@ -2109,7 +2112,7 @@ impl<'a> Walker<'a> {
             self.layer,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: caption.into_iter().collect(),
             },
@@ -2204,7 +2207,7 @@ impl<'a> Walker<'a> {
                         // (0 for the first cell), not this cell's anchor.
                         let name = format!(
                             "rich_cell_group_{}_{}_{}",
-                            self.tree.table_count(),
+                            self.tables.count(&self.tree),
                             col_idx,
                             anchor_row
                         );
@@ -2289,7 +2292,7 @@ impl<'a> Walker<'a> {
             ..
         } = &mut self.tree.items[table_id].kind
         {
-            *t = table;
+            **t = table;
             *rich_cells = rich;
         }
         self.record(*tag, first);
@@ -2360,7 +2363,7 @@ impl<'a> Walker<'a> {
             self.layer,
             TreeKind::Picture {
                 captions: Vec::new(),
-                image,
+                image: image.map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,

@@ -666,6 +666,8 @@ struct Walker<'a> {
     list_last_item: HashMap<usize, usize>,
     anchors: HeadingAnchors,
     notes: Vec<Note>,
+    /// The tables so far, for a rich cell's group name (#1620).
+    tables: docling_core::tree::TableTally,
 }
 
 /// docling's `_START_MARKER` / `_STOP_MARKER` around a raw HTML block.
@@ -768,7 +770,10 @@ fn reparse_as_html(
         let mut n = 0usize;
         for item in &tree.items {
             if let TreeKind::Picture { image, .. } = &item.kind {
-                out.insert(format!("{PICTURE_KEY}#/pictures/{n}"), image.clone());
+                out.insert(
+                    format!("{PICTURE_KEY}#/pictures/{n}"),
+                    image.as_deref().cloned(),
+                );
                 n += 1;
             }
         }
@@ -911,6 +916,7 @@ impl<'a> Walker<'a> {
             list_last_item: HashMap::new(),
             anchors: HeadingAnchors::default(),
             notes: Vec::new(),
+            tables: Default::default(),
         }
     }
 
@@ -1016,12 +1022,13 @@ impl<'a> Walker<'a> {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },
         );
-        let index = self.tree.table_count() - 1;
+        // A running count, not a walk over the tree per table (#1620).
+        let index = self.tables.count(&self.tree) - 1;
         let mut grid: Vec<Vec<String>> = Vec::with_capacity(rows.len());
         let mut cells = Vec::new();
         let mut rich = Vec::new();
@@ -1082,7 +1089,7 @@ impl<'a> Walker<'a> {
             table, rich_cells, ..
         } = &mut self.tree.items[table_id].kind
         {
-            *table = Table {
+            **table = Table {
                 rows: grid,
                 cells: Some(cells),
                 ..Table::default()
@@ -1101,7 +1108,7 @@ impl<'a> Walker<'a> {
             None,
             TreeKind::Picture {
                 captions: Vec::new(),
-                image,
+                image: image.map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,

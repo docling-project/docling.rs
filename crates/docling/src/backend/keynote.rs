@@ -244,7 +244,7 @@ impl SlideOut<'_> {
                     None,
                     TreeKind::Picture {
                         captions: Vec::new(),
-                        image: image.clone(),
+                        image: image.clone().map(Box::new),
                         extra_classes: Vec::new(),
                         classification: None,
                         description: None,
@@ -263,7 +263,7 @@ impl SlideOut<'_> {
                     None,
                     TreeKind::Table {
                         footnotes: Vec::new(),
-                        table: table.clone(),
+                        table: Box::new(table.clone()),
                         rich_cells: Vec::new(),
                         captions: Vec::new(),
                     },
@@ -298,7 +298,7 @@ impl SlideOut<'_> {
                         classification: Some(chart.label.clone()),
                         description: None,
                         confidence: None,
-                        chart: table.clone(),
+                        chart: table.clone().map(Box::new),
                         dpi: None,
                     },
                     prov,

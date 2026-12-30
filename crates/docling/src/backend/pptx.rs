@@ -892,11 +892,11 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                             None,
                             TreeKind::Table {
                                 footnotes: Vec::new(),
-                                table: Table {
+                                table: Box::new(Table {
                                     rows: table.rows.clone(),
                                     cells: Some(cells),
                                     ..Table::default()
-                                },
+                                }),
                                 rich_cells: Vec::new(),
                                 captions: Vec::new(),
                             },
@@ -956,12 +956,12 @@ fn handle_shape_content(shape: XmlNode, ctx: &SlideCtx, out: &mut SlideOut) {
                     None,
                     TreeKind::Picture {
                         captions: caption.into_iter().collect(),
-                        image: image.cloned(),
+                        image: image.cloned().map(Box::new),
                         classification: Some(kind.clone()),
                         extra_classes: labels[1..].iter().map(|l| l.to_string()).collect(),
                         description: None,
                         confidence: None,
-                        chart: chart_table.clone(),
+                        chart: chart_table.clone().map(Box::new),
                         dpi: image.map(|img| pptx_dpi(&img.data)),
                     },
                     shape_prov(shape, ctx, 0),
@@ -1129,7 +1129,7 @@ fn push_drawing(
         None,
         TreeKind::Picture {
             captions: Vec::new(),
-            image: Some(image.clone()),
+            image: Some(Box::new(image.clone())),
             extra_classes: Vec::new(),
             classification: None,
             description: alt.clone().map(PictureDescription::alt_text),
@@ -1313,7 +1313,7 @@ fn push_picture(shape: XmlNode, rid: &str, ctx: &SlideCtx, out: &mut SlideOut) {
             None,
             TreeKind::Track {
                 captions: Vec::new(),
-                image: Some(img.clone()),
+                image: Some(Box::new(img.clone())),
                 dpi: Some(pptx_dpi(&img.data)),
                 audio,
                 video,
@@ -1331,7 +1331,7 @@ fn push_picture(shape: XmlNode, rid: &str, ctx: &SlideCtx, out: &mut SlideOut) {
             None,
             TreeKind::Picture {
                 captions: Vec::new(),
-                image: image.cloned(),
+                image: image.cloned().map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: alt.clone(),

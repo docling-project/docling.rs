@@ -528,7 +528,7 @@ fn add_cues_to_tree(tree: &mut docling_core::tree::ItemTree, track: usize, cues:
                     track,
                     TreeKind::Picture {
                         captions: Vec::new(),
-                        image: image.clone(),
+                        image: image.clone().map(Box::new),
                         classification: None,
                         extra_classes: Vec::new(),
                         description: None,
@@ -538,7 +538,7 @@ fn add_cues_to_tree(tree: &mut docling_core::tree::ItemTree, track: usize, cues:
                     },
                     0,
                 );
-                tree.items[pic].source = Some(t.clone());
+                tree.items[pic].source = Some(Box::new(t.clone()));
                 if let Some(c) = caption.as_deref().filter(|c| !c.is_empty()) {
                     let cap = with_prov(tree, pic, text_kind("caption", c), c.chars().count());
                     if let TreeKind::Picture { captions, .. } = &mut tree.items[pic].kind {
@@ -548,7 +548,7 @@ fn add_cues_to_tree(tree: &mut docling_core::tree::ItemTree, track: usize, cues:
             }
             _ => {
                 let id = with_prov(tree, track, text_kind("text", cue), cue.chars().count());
-                tree.items[id].source = Some(t.clone());
+                tree.items[id].source = Some(Box::new(t.clone()));
             }
         }
     }
