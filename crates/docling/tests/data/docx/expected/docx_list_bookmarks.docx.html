@@ -182,24 +182,24 @@
 <span class='inline-group'>See <a href="#incell">incell</a></span>
 <span class='inline-group'>See <a href="#body">body</a></span>
 <ol>
-<li style="list-style-type: '1. ';">first item</li>
-<li style="list-style-type: '2. ';">second item</li>
+<li style="list-style-type: '1. ';"><span id="first"></span>first item</li>
+<li style="list-style-type: '2. ';"><span id="plain"></span>second item</li>
 <li style="list-style-type: '3. ';">
-<span class='inline-group'>third, <strong>bold</strong> text</span>
+<span class='inline-group'><span id="mixed"></span>third, <strong>bold</strong> text</span>
 </li>
 <li style="list-style-type: '4. ';">
-<span class='inline-group'>mass is <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><semantics><mrow><mi>m</mi></mrow><annotation encoding="application/x-tex">m</annotation></semantics></math></span>
+<span class='inline-group'><span id="equation"></span>mass is <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><semantics><mrow><mi>m</mi></mrow><annotation encoding="application/x-tex">m</annotation></semantics></math></span>
 </li>
 <li style="list-style-type: '5. ';">
-<span class='inline-group'><math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><semantics><mrow><mi>m</mi></mrow><annotation encoding="application/x-tex">m</annotation></semantics></math> is mass</span>
+<span class='inline-group'><span id="eqfirst"></span><math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><semantics><mrow><mi>m</mi></mrow><annotation encoding="application/x-tex">m</annotation></semantics></math> is mass</span>
 </li>
 </ol>
-<p>Body text.</p>
+<p><span id="body"></span>Body text.</p>
 <ol>
-<li style="list-style-type: '6. ';">list goes on</li>
+<li style="list-style-type: '6. ';"><span id="resumed"></span>list goes on</li>
 </ol>
 <table><tbody><tr><th>Cell</th><th><ol>
-<li style="list-style-type: '7. ';">item in a cell</li>
+<li style="list-style-type: '7. ';"><span id="incell"></span>item in a cell</li>
 <li style="list-style-type: '8. ';">another</li>
 </ol></th></tr></tbody></table>
 <p>End.</p>

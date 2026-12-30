@@ -252,8 +252,9 @@ fn render_html(
     reparse: Option<(&str, &str)>,
 ) -> (String, Vec<(String, Vec<u8>)>) {
     // The tables stay typed (#875): a `Value` per cell was most of an HTML
-    // export's peak on a large sheet.
-    let (json, tables) = crate::json::to_json_typed_tables(doc, false);
+    // export's peak on a large sheet. With the Pandoc writer's keys, for
+    // the link destinations (`_anchors`, #1629); the rest it ignores.
+    let (json, tables) = crate::json::to_json_typed_tables(doc, true);
     let alt_text_meta = doc.picture_alt_text;
     // The walk recurses per nesting level (an item renders its children
     // inside itself), and an XBRL instance nests thousands deep — more than
@@ -289,7 +290,7 @@ fn render_html(
 /// The HTML export rendered on the calling thread, for the stack-budget test.
 #[cfg(test)]
 pub(crate) fn render_html_inline(doc: &DoclingDocument) -> String {
-    let (json, tables) = crate::json::to_json_typed_tables(doc, false);
+    let (json, tables) = crate::json::to_json_typed_tables(doc, true);
     let mut ser = Serializer::new(&json, &HtmlExportOptions::default());
     ser.tables = &tables;
     ser.serialize_body()
@@ -462,6 +463,11 @@ struct Serializer<'a> {
     /// under such a caption — a mixed caption's inline group and runs —
     /// which the caption renders inside itself, so the outer walk skips it.
     satellite_descendants: std::collections::HashSet<String>,
+    /// The fragments the document's own links lead to (`#oak` → `oak`,
+    /// #1629): the only link destinations written, so an identifier shows
+    /// up where a link needs it and nowhere else — a Markdown heading's
+    /// automatic id, an unused DOCX bookmark stay out.
+    link_targets: std::collections::HashSet<&'a str>,
 }
 
 impl<'a> Serializer<'a> {
@@ -496,6 +502,13 @@ impl<'a> Serializer<'a> {
                 }
             }
         }
+        let link_targets = ["texts", "pictures"]
+            .iter()
+            .filter_map(|b| json.get(*b).and_then(Value::as_array))
+            .flatten()
+            .filter_map(|item| item.get("hyperlink")?.as_str()?.strip_prefix('#'))
+            .filter(|f| !f.is_empty())
+            .collect();
         let mut satellite_descendants = std::collections::HashSet::new();
         let resolve = |cref: &str| -> Option<&'a Value> {
             let (bucket, idx) = cref.strip_prefix("#/")?.split_once('/')?;
@@ -526,6 +539,7 @@ impl<'a> Serializer<'a> {
             captions_of_some_item: captions,
             footnotes_of_some_item: footnotes,
             satellite_descendants,
+            link_targets,
         }
     }
 
@@ -553,6 +567,21 @@ impl<'a> Serializer<'a> {
 
     fn self_ref(item: &Value) -> &str {
         item.get("self_ref").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// An item's link destinations (`_anchors`, #849 / #1629) that some
+    /// link of the document leads to.
+    fn anchors(&self, item: &Value) -> Vec<String> {
+        item.get("_anchors")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| self.link_targets.contains(id))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn label(item: &Value) -> &str {
@@ -824,14 +853,40 @@ impl<'a> Serializer<'a> {
             post_processed = true;
         }
 
+        // #1629: the item's link destinations (`_anchors` — a DOCX bookmark,
+        // an HTML `id` an internal link leads to). A heading takes the first
+        // as its `id`; the others, and any other item's, are empty
+        // `<span id>`s ahead of the text — Pandoc's HTML writer's shape.
+        // docling writes none (it keeps no destinations): a deliberate
+        // divergence, so the document's own links lead somewhere.
+        let mut anchors = self.anchors(item);
+        let heading_id = if heading && !anchors.is_empty() {
+            Some(anchors.remove(0))
+        } else {
+            None
+        };
+        let spans: String = anchors
+            .iter()
+            .map(|id| format!("<span id=\"{}\"></span>", escape_attr(id)))
+            .collect();
+        // A formula's or code's text is not markup yet: their spans go
+        // ahead of the element instead, below.
+        if !is_code && !is_formula {
+            text = format!("{spans}{text}");
+        }
+        let id_attr = heading_id
+            .map(|id| format!(" id=\"{}\"", escape_attr(&id)))
+            .unwrap_or_default();
+
         if label == "title" {
-            text = format!("<h1>{text}</h1>");
+            text = format!("<h1{id_attr}>{text}</h1>");
         } else if label == "section_header" {
             let level = item.get("level").and_then(Value::as_u64).unwrap_or(1) as usize;
             let level = (level + 1).min(6);
-            text = format!("<h{level}>{text}</h{level}>");
+            text = format!("<h{level}{id_attr}>{text}</h{level}>");
         } else if is_formula {
             text = Self::formula(&text, inline, has_inline_repr);
+            text = format!("{spans}{text}");
         } else if is_code {
             // docling-core#1039 (2.109): a code block names its language
             // label lowercased in `class="language-…"`, none for `unknown`.
@@ -848,6 +903,7 @@ impl<'a> Serializer<'a> {
                 ),
                 None => format!("<pre><code>{text}</code></pre>"),
             };
+            text = format!("{spans}{text}");
         } else if label == "list_item" {
             let mut text_parts: Vec<String> = Vec::new();
             if !text.is_empty() {
@@ -1644,6 +1700,38 @@ mod tests {
         let json: Value = serde_json::from_str(json).unwrap();
         let options = HtmlExportOptions::default();
         Serializer::new(&json, &options).serialize_body()
+    }
+
+    /// #1629: link destinations (`_anchors`) are written — a heading's
+    /// first as its `id`, the rest and any other item's as empty
+    /// `<span id>`s ahead of the text; an item without one is unchanged.
+    #[test]
+    fn anchors_are_written_as_ids() {
+        let mut t = crate::tree::ItemTree::default();
+        let h = t.add_heading(None, 1, "Notes");
+        t.items[h].anchors = vec!["notes".into(), "alias\"x".into()];
+        let p = t.add_paragraph(None, "Oak");
+        t.items[p].anchors = vec!["oak".into()];
+        t.add_paragraph(None, "Plain");
+        // Only the destinations a link asks for: `unused` is not written.
+        let u = t.add_paragraph(None, "Unused");
+        t.items[u].anchors = vec!["unused".into()];
+        for target in ["#notes", "#alias\"x", "#oak"] {
+            let l = t.add_paragraph(None, "link");
+            if let crate::tree::TreeKind::Text { hyperlink, .. } = &mut t.items[l].kind {
+                *hyperlink = Some(target.into());
+            }
+        }
+        let mut doc = crate::DoclingDocument::new("anchors");
+        doc.tree = Some(t);
+        let html = doc.export_to_html();
+        assert!(
+            html.contains(
+                "<h2 id=\"notes\"><span id=\"alias&quot;x\"></span>Notes</h2>\n\
+                 <p><span id=\"oak\"></span>Oak</p>\n<p>Plain</p>\n<p>Unused</p>"
+            ),
+            "{html}"
+        );
     }
 
     /// #1289 K10 (docling-core#1063, 2.109): a multi-line plain table cell
