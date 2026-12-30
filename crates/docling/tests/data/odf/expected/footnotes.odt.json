@@ -97,8 +97,8 @@
       "content_layer": "furniture",
       "label": "footnote",
       "prov": [],
-      "orig": "The endnote body,two paragraphs.",
-      "text": "The endnote body,two paragraphs."
+      "orig": "The endnote body,\ntwo paragraphs.",
+      "text": "The endnote body,\ntwo paragraphs."
     }
   ],
   "pictures": [],

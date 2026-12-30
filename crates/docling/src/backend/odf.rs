@@ -1177,21 +1177,31 @@ fn collect_runs_linked(
     }
 }
 
-/// [`note_texts`] with each note's `<text:note>` element — the call site a
-/// citing paragraph's Pandoc `Note` goes to (#538).
-pub(super) fn note_bodies(body: XmlNode) -> Vec<(roxmltree::NodeId, String)> {
+/// Each `<text:note>` with the paragraphs of its body (#1600): the `p` /
+/// `h` blocks below `<text:note-body>` that no other block holds — a list's
+/// items' paragraphs included — in document order. The note's footnote is
+/// read from them with the body's paragraph reader, so a link, `<text:s>`,
+/// `<text:tab>` and `<text:line-break>` keep what they stand for and two
+/// paragraphs do not run together, as the note body's bare text nodes did.
+/// The call site is where a citing paragraph's Pandoc `Note` goes (#538).
+pub(super) fn note_bodies(body: XmlNode) -> Vec<(roxmltree::NodeId, Vec<roxmltree::NodeId>)> {
     body.descendants()
         .filter(|n| n.has_tag_name("note"))
         .filter_map(|note| {
             let note_body = note.children().find(|c| c.has_tag_name("note-body"))?;
-            let text: String = note_body
+            let is_block = |n: &XmlNode| n.has_tag_name("p") || n.has_tag_name("h");
+            let paragraphs: Vec<roxmltree::NodeId> = note_body
                 .descendants()
-                .filter(|n| n.is_text())
-                .filter_map(|n| n.text())
-                .collect::<String>()
-                .trim()
-                .to_string();
-            (!text.is_empty()).then_some((note.id(), text))
+                .filter(is_block)
+                .filter(|p| {
+                    !p.ancestors()
+                        .skip(1)
+                        .take_while(|a| a.id() != note_body.id())
+                        .any(|a| is_block(&a))
+                })
+                .map(|p| p.id())
+                .collect();
+            Some((note.id(), paragraphs))
         })
         .collect()
 }
