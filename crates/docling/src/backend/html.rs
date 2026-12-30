@@ -1040,6 +1040,13 @@ fn handle_block(
             }
         }
         "p" => {
+            // In HTML quirks mode (no modern DOCTYPE), `<table>` does not close
+            // an open `<p>`, so html5ever nests the table under `<p>` (#1590).
+            // Walk its children block-wise so the table is not flattened to text.
+            if has_descendant(elem, "table") {
+                walk_block(elem, nodes, list_level, base, images);
+                return;
+            }
             // A paragraph whose only content is inline code becomes a code block.
             if let Some(code) = lone_code(elem) {
                 nodes.push(Node::Code {
