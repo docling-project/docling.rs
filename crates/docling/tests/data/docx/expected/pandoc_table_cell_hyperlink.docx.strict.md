@@ -1,3 +1,3 @@
-| Reference                 | Status   |
-|---------------------------|----------|
-| Portal Specification Link | Active   |
+| Reference                                                       | Status   |
+|-----------------------------------------------------------------|----------|
+| [Portal Specification Link](https://example.org/table-cell-doc) | Active   |

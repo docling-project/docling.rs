@@ -45,6 +45,7 @@ mod docling_json_prov;
 mod document_metadata;
 mod document_timeout;
 mod docx_numbered_cells;
+mod docx_table_cells;
 mod docx_upstream;
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 mod empty_pages;
