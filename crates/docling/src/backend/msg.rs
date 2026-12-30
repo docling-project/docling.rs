@@ -105,9 +105,12 @@ pub(crate) fn project_entries(cfb: &CompoundFile, root: &[usize], header: usize)
     // headers still convert. (LZFu decompression can come on demand.)
     // An 8-bit body is in the internet code page (PR_INTERNET_CPID, 3FDE)
     // when the writer recorded one, else the message's (docling#5439).
+    // Bytes that are not text in that page (a body announced as UTF-8 and
+    // written in cp1252, #1633) are read in the message's page instead,
+    // when they are text there.
     let internet_enc = fixed_u32(cfb, root, header, 0x3FDE).and_then(code_page_encoding);
     let body_enc = internet_enc.unwrap_or(enc);
-    let body = read_string(cfb, root, "1000", body_enc).unwrap_or_default();
+    let body = read_string_in(cfb, root, "1000", &[body_enc, enc]).unwrap_or_default();
     // PidTagHtml is binary (10130102); a string-typed spelling (1013001F /
     // 1013001E) is what a few writers produce.
     // Such a string is text already: the charset its `<meta>` names is the
@@ -355,13 +358,69 @@ fn sender_header(
 }
 
 /// The encoding of the storage's 8-bit (`001E`) string properties:
-/// PR_MESSAGE_CODEPAGE (3FFD) when it names one we know (docling#5439),
-/// else Windows-1252 — what a writer that omits it means, and what every
-/// version before read.
+/// PR_MESSAGE_CODEPAGE (3FFD) when it names one we know (docling#5439);
+/// without it the ANSI code page of the message locale (PR_MESSAGE_LOCALE_ID,
+/// 3FF1), then the internet code page (PR_INTERNET_CPID, 3FDE), then
+/// Windows-1252 (#1633). Most writers that omit 3FFD still record the
+/// locale: a Russian Outlook's subject is cp1251, a Taiwanese one's Big5,
+/// and read as cp1252 they were unreadable. The locale goes before the
+/// internet code page, which names the body's charset and can differ from
+/// the strings' (a German message with a Cyrillic body). Docling
+/// (python-oxmsg) reads such strings as cp1252 — a documented divergence.
 fn string8_encoding(cfb: &CompoundFile, root: &[usize], header: usize) -> Enc {
-    fixed_u32(cfb, root, header, 0x3FFD)
-        .and_then(code_page_encoding)
+    let page = |id| fixed_u32(cfb, root, header, id).and_then(code_page_encoding);
+    page(0x3FFD)
+        .or_else(|| {
+            fixed_u32(cfb, root, header, 0x3FF1)
+                .and_then(lcid_code_page)
+                .and_then(code_page_encoding)
+        })
+        .or_else(|| page(0x3FDE))
         .unwrap_or(encoding_rs::WINDOWS_1252)
+}
+
+/// The Windows ANSI code page of a locale id (LCID), from its primary
+/// language — and its sublanguage where the script differs (Serbian, Bosnian,
+/// Azeri and Uzbek in Cyrillic, Chinese in Taiwan / Hong Kong / Macao).
+/// `None` for a locale without an ANSI page (Hindi, Armenian, …) or one
+/// not listed, which then leaves the choice to the next property.
+fn lcid_code_page(lcid: u32) -> Option<u32> {
+    let lang = lcid & 0x3FF;
+    let sub = (lcid >> 10) & 0x3F;
+    Some(match lang {
+        // Chinese: Traditional in Taiwan (1), Hong Kong (3), Macao (5).
+        0x04 => match sub {
+            1 | 3 | 5 => 950,
+            _ => 936,
+        },
+        0x11 => 932,
+        0x12 => 949,
+        0x1E => 874,
+        0x2A => 1258,
+        0x08 => 1253,
+        0x0D => 1255,
+        0x01 | 0x20 | 0x29 | 0x8C => 1256,
+        0x25..=0x27 => 1257,
+        0x1F => 1254,
+        // Azeri, Uzbek: Latin (1) is Turkish-page, Cyrillic (2) is 1251.
+        0x2C | 0x43 => match sub {
+            2 => 1251,
+            _ => 1254,
+        },
+        // Croatian / Serbian / Bosnian share 0x1A: the Cyrillic sublanguages
+        // (Serbian 3, 7, 10, 12; Bosnian 8) are 1251, the Latin ones 1250.
+        0x1A => match sub {
+            3 | 7 | 8 | 10 | 12 => 1251,
+            _ => 1250,
+        },
+        0x05 | 0x0E | 0x15 | 0x18 | 0x1B | 0x1C | 0x24 => 1250,
+        0x02 | 0x19 | 0x22 | 0x23 | 0x28 | 0x2F | 0x3F | 0x40 | 0x44 | 0x50 | 0x6D | 0x85 => 1251,
+        // Western European and the other Latin-script languages Windows
+        // gives cp1252.
+        0x03 | 0x06 | 0x07 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0F | 0x10 | 0x13 | 0x14 | 0x16
+        | 0x17 | 0x1D | 0x21 | 0x2D | 0x36 | 0x38 | 0x3E | 0x41 | 0x56 | 0x62 | 0x6E => 1252,
+        _ => return None,
+    })
 }
 
 /// A Windows code page id → its encoding (python-oxmsg's
@@ -412,6 +471,13 @@ type Enc = &'static encoding_rs::Encoding;
 /// message's code page ([`string8_encoding`]), a Shift-JIS / GB2312 / Big5
 /// subject or body no longer mojibake (docling#5439).
 fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Option<String> {
+    read_string_in(cfb, entries, id, &[enc])
+}
+
+/// [`read_string`] with candidate encodings for the 8-bit variant: the
+/// first that decodes the bytes without error, else the first, lossily.
+fn read_string_in(cfb: &CompoundFile, entries: &[usize], id: &str, encs: &[Enc]) -> Option<String> {
+    let enc = encs[0];
     let find = |suffix: &str| -> Option<Vec<u8>> {
         let want = format!("__substg1.0_{id}{suffix}");
         entries
@@ -431,7 +497,12 @@ fn read_string(cfb: &CompoundFile, entries: &[usize], id: &str, enc: Enc) -> Opt
         // Trailing NULs off: writers pad 8-bit strings with them
         // (docling#5552's `msg_8bit_nul_terminated.msg`).
         let end = b.iter().rposition(|&x| x != 0).map_or(0, |p| p + 1);
-        let s = enc.decode_without_bom_handling(&b[..end]).0;
+        let bytes = b.get(..end).unwrap_or_default();
+        let clean = encs.iter().find_map(|e| {
+            let (s, had_errors) = e.decode_without_bom_handling(bytes);
+            (!had_errors).then_some(s)
+        });
+        let s = clean.unwrap_or_else(|| enc.decode_without_bom_handling(bytes).0);
         return Some(s.into_owned());
     }
     None
@@ -625,6 +696,75 @@ mod tests {
         assert!(rfc822(&msg).contains("Subject: Café €\r\n"));
         // An unknown code page reads as the default.
         assert!(super::code_page_encoding(12345).is_none());
+    }
+
+    /// #1633: without PR_MESSAGE_CODEPAGE the strings follow the locale
+    /// (3FF1) — ahead of the internet code page, which names the body's —
+    /// then the internet code page; a body that is not text in its
+    /// announced page is read in the message's.
+    #[test]
+    fn eight_bit_strings_without_a_code_page_follow_the_locale() {
+        let cp1251 = |s: &str| encoding_rs::WINDOWS_1251.encode(s).0.into_owned();
+        let latin1 = |s: &str| encoding_rs::WINDOWS_1252.encode(s).0.into_owned();
+        // POI's ASCII_CP1251_LCID1049.msg: Russian locale, no 3FFD.
+        let msg = build_msg(
+            &[
+                (
+                    "__substg1.0_0037001E",
+                    cp1251("Subject автоматически Subject"),
+                ),
+                ("__substg1.0_1000001E", cp1251("Body автоматически Body")),
+            ],
+            &[(0x0003, 0x3FF1, 1049), (0x0003, 0x3FDE, 1251)],
+        );
+        let out = rfc822(&msg);
+        assert!(
+            out.contains("Subject: Subject автоматически Subject\r\n"),
+            "{out}"
+        );
+        assert!(out.ends_with("Body автоматически Body"), "{out}");
+        // Taiwan: Big5.
+        let (big5, ..) = encoding_rs::BIG5.encode("MSG 格式測試");
+        let msg = build_msg(
+            &[("__substg1.0_0037001E", big5.into_owned())],
+            &[(0x0003, 0x3FF1, 1028)],
+        );
+        assert!(rfc822(&msg).contains("Subject: MSG 格式測試\r\n"));
+        // German locale, Cyrillic internet code page: the subject is German.
+        let msg = build_msg(
+            &[("__substg1.0_0037001E", latin1("Subject öäü Subject"))],
+            &[(0x0003, 0x3FF1, 1031), (0x0003, 0x3FDE, 1251)],
+        );
+        assert!(rfc822(&msg).contains("Subject: Subject öäü Subject\r\n"));
+        // No locale: the internet code page.
+        let msg = build_msg(
+            &[("__substg1.0_0037001E", cp1251("Тема"))],
+            &[(0x0003, 0x3FDE, 1251)],
+        );
+        assert!(rfc822(&msg).contains("Subject: Тема\r\n"));
+        // 3FFD still wins over the locale.
+        let msg = build_msg(
+            &[("__substg1.0_0037001E", latin1("Café"))],
+            &[(0x0003, 0x3FFD, 1252), (0x0003, 0x3FF1, 1049)],
+        );
+        assert!(rfc822(&msg).contains("Subject: Café\r\n"));
+        // POI's ASCII_UTF-8_CP1252_LCID1031.msg: UTF-8 announced, cp1252 written.
+        let msg = build_msg(
+            &[("__substg1.0_1000001E", latin1("Body öäü Body"))],
+            &[(0x0003, 0x3FF1, 1031), (0x0003, 0x3FDE, 65001)],
+        );
+        assert!(rfc822(&msg).ends_with("Body öäü Body"));
+        // Valid UTF-8 stays UTF-8.
+        let msg = build_msg(
+            &[("__substg1.0_1000001E", "Body öäü Body".as_bytes().to_vec())],
+            &[(0x0003, 0x3FF1, 1031), (0x0003, 0x3FDE, 65001)],
+        );
+        assert!(rfc822(&msg).ends_with("Body öäü Body"));
+        assert_eq!(super::lcid_code_page(0x0C04), Some(950));
+        assert_eq!(super::lcid_code_page(0x0804), Some(936));
+        assert_eq!(super::lcid_code_page(0x0C1A), Some(1251));
+        assert_eq!(super::lcid_code_page(0x041A), Some(1250));
+        assert_eq!(super::lcid_code_page(0x0439), None);
     }
 
     /// #1507: a character outside the BMP is a surrogate pair, one character;
