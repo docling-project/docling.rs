@@ -807,11 +807,13 @@ impl PageBreaks {
     }
 
     /// The group closes: the breaks its scope's parent owes follow it.
+    /// DocLang keeps these after the group; Markdown already took the break
+    /// from the `PageInfo` where the page changed, so it skips them.
     pub(crate) fn close(&mut self, nodes: &mut Vec<Node>) {
         self.scopes.pop();
         if let Some(parent) = self.scopes.last_mut() {
             for _ in 0..std::mem::take(&mut parent.2) {
-                nodes.push(Node::PageBreak);
+                nodes.push(Node::DoclangOnly(Box::new(Node::PageBreak)));
             }
         }
     }

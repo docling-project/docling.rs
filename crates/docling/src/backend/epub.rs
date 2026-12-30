@@ -252,8 +252,7 @@ pub(crate) fn read_package_document<B: AsRef<[u8]>>(
     pkg: &mut Package<B>,
     container: &str,
 ) -> Result<(String, String), ConversionError> {
-    let raw = rootfile_raw(container)
-        .ok_or_else(|| ConversionError::Parse("epub: no rootfile".into()))?;
+    let raw = rootfile_raw(container).map_err(|e| ConversionError::Parse(format!("epub: {e}")))?;
     if let Some(opf) = pkg.read(&raw) {
         return Ok((raw, opf));
     }
@@ -264,13 +263,32 @@ pub(crate) fn read_package_document<B: AsRef<[u8]>>(
     }
 }
 
-/// The `full-path` of the first `rootfile`, as written.
-fn rootfile_raw(container: &str) -> Option<String> {
-    let dom = Document::parse(container).ok()?;
+/// Parse one of the package's own XML files (`container.xml`, the package
+/// document). Some books declare a DOCTYPE there — OEB 1.2 packages always
+/// do (`oebpkg12.dtd`), and a few EPUB 2 tools write one into
+/// `container.xml` (#1607) — which roxmltree refuses by default; docling's
+/// lxml and Pandoc read them. The DTD is external and never fetched, so
+/// allowing it only lets the declaration through. No tool writes entity
+/// declarations there, and an entity's content escapes the nesting cap the
+/// part was checked against on `Package::read`: a file with one is still
+/// refused, as the ODF reader does (#1546).
+fn parse_package_xml(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: !xml.contains("<!ENTITY"),
+        ..Default::default()
+    };
+    Document::parse_with_options(xml, opts)
+}
+
+/// The `full-path` of the first `rootfile`, as written. A `container.xml`
+/// that does not parse says so instead of "no rootfile" (#1607).
+fn rootfile_raw(container: &str) -> Result<String, String> {
+    let dom = parse_package_xml(container).map_err(|e| format!("container.xml: {e}"))?;
     dom.descendants()
         .find(|n| n.has_tag_name("rootfile"))
         .and_then(|n| n.attribute("full-path"))
         .map(str::to_string)
+        .ok_or_else(|| "no rootfile".to_string())
 }
 
 /// `full-path` of the OPF package from `META-INF/container.xml`. It is a
@@ -280,12 +298,12 @@ fn rootfile_raw(container: &str) -> Option<String> {
 /// `OEBPS/my book.opf`.
 #[cfg(test)]
 fn rootfile_path(container: &str) -> Option<String> {
-    rootfile_raw(container).as_deref().map(percent_decode)
+    rootfile_raw(container).ok().as_deref().map(percent_decode)
 }
 
 /// Spine reading order resolved to archive paths (`opf_dir/href`).
 fn spine_files(opf: &str, opf_dir: &str) -> Result<Vec<String>, String> {
-    let dom = Document::parse(opf).map_err(|e| e.to_string())?;
+    let dom = parse_package_xml(opf).map_err(|e| e.to_string())?;
     let mut id_to_href = std::collections::HashMap::new();
     for item in dom.descendants().filter(|n| n.has_tag_name("item")) {
         if let (Some(id), Some(href)) = (item.attribute("id"), item.attribute("href")) {
@@ -884,5 +902,103 @@ mod tests {
         );
         let md = convert_epub(bytes).unwrap().export_to_markdown();
         assert!(md.contains("Literal body."), "{md}");
+    }
+
+    /// An EPUB whose `container.xml` and package document are given as is,
+    /// with one chapter `OEBPS/c.xhtml`.
+    fn build_epub_raw(container: &str, opf: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut w = zip::ZipWriter::new(&mut out);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            (
+                "OEBPS/c.xhtml",
+                r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Apples</h1><p>They are red.</p></body></html>"#,
+            ),
+        ] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+        out.into_inner()
+    }
+
+    const CONTAINER: &str = r#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    const OPF: &str = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata/><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+
+    /// #1607: a DOCTYPE in `container.xml` or in the package document (OEB
+    /// 1.2 packages always have one) no longer refuses the book.
+    #[test]
+    fn a_doctype_in_the_package_files_is_read() {
+        let expected = "# Apples\n\nThey are red.";
+        let container_dt = format!(
+            r#"<?xml version="1.0"?><!DOCTYPE container PUBLIC "-//OASIS//DTD Container//EN" "container.dtd">{CONTAINER}"#
+        );
+        let opf_dt = format!(
+            r#"<?xml version="1.0"?><!DOCTYPE package PUBLIC "+//ISBN 0-9673008-1-9//DTD OEB 1.2 Package//EN" "http://openebook.org/dtds/oeb-1.2/oebpkg12.dtd">{OPF}"#
+        );
+        for (container, opf) in [
+            (CONTAINER.to_string(), OPF.to_string()),
+            (container_dt, OPF.to_string()),
+            (CONTAINER.to_string(), opf_dt),
+        ] {
+            let doc = convert_epub(build_epub_raw(&container, &opf)).unwrap();
+            assert_eq!(doc.export_to_markdown().trim(), expected);
+        }
+    }
+
+    /// #1607: an unparsable `container.xml` says why instead of "no
+    /// rootfile"; an internal entity declaration is still refused.
+    #[test]
+    fn a_container_that_does_not_parse_says_so() {
+        let container =
+            format!(r#"<?xml version="1.0"?><!DOCTYPE container [<!ENTITY a "x">]>{CONTAINER}"#);
+        let err = convert_epub(build_epub_raw(&container, OPF))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("container.xml"), "{err}");
+        assert!(!err.contains("no rootfile"), "{err}");
+        let err = convert_epub(build_epub_raw(
+            r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"/>"#,
+            OPF,
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no rootfile"), "{err}");
+    }
+
+    /// #1606: EPUB chapters keep description lists grouped by <div>.
+    #[test]
+    fn dl_div_groups_are_kept_in_epub() {
+        let convert = |body: &str| {
+            let bytes = build_epub(
+                "OEBPS/content.opf",
+                "OEBPS/content.opf",
+                &[("ch1.xhtml", body)],
+            );
+            EpubBackend::default()
+                .convert(&SourceDocument::from_bytes(
+                    "book",
+                    crate::format::InputFormat::Epub,
+                    bytes,
+                ))
+                .unwrap()
+                .export_to_markdown()
+        };
+        let grouped = convert(
+            "<h1>Terms</h1><dl><div><dt>Apple</dt><dd>A red fruit.</dd></div><div><dt>Pear</dt><dd>A green fruit.</dd></div></dl>",
+        );
+        let plain = convert(
+            "<h1>Terms</h1><dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Pear</dt><dd>A green fruit.</dd></dl>",
+        );
+        assert!(
+            grouped.contains("- **Apple**\n    - A red fruit."),
+            "{grouped}"
+        );
+        assert_eq!(grouped, plain);
     }
 }

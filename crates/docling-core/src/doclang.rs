@@ -103,6 +103,16 @@ struct Paging {
     last: Option<usize>,
 }
 
+/// A page break written by a node stream, including one a group defers for
+/// DocLang alone (Markdown takes that break from the page's marker).
+fn is_page_break(n: &Node) -> bool {
+    match n {
+        Node::PageBreak => true,
+        Node::DoclangOnly(inner) => matches!(**inner, Node::PageBreak),
+        _ => false,
+    }
+}
+
 impl Paging {
     /// The pages of `nodes`' top-level markers when the stream is page-tied,
     /// numbered as described on [`Paging`].
@@ -133,8 +143,7 @@ impl Paging {
         }
         let tied = numbered
             && nodes.iter().enumerate().all(|(k, n)| {
-                !matches!(n, Node::PageBreak)
-                    || matches!(nodes.get(k + 1), Some(Node::PageInfo { .. }))
+                !is_page_break(n) || matches!(nodes.get(k + 1), Some(Node::PageInfo { .. }))
             });
         Self {
             declared: if tied { sorted } else { Vec::new() },
@@ -1283,7 +1292,7 @@ pub(crate) fn render(nodes: &[Node], pictures: Pictures) -> (String, Vec<(String
         crate::pixel_digest::Assets::empty()
     };
     let markers_only = nodes.iter().any(|n| matches!(n, Node::PageInfo { .. }))
-        && !nodes.iter().any(|n| matches!(n, Node::PageBreak));
+        && !nodes.iter().any(is_page_break);
     let mut out = Out {
         lines: Vec::new(),
         pic_index: 0,
@@ -1352,6 +1361,27 @@ fn emit_nodes(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u
                     let number = out.paging.number(page);
                     out.paging.content_on(number);
                 }
+            }
+        }
+    }
+}
+
+/// Write a page break of a node stream; the next node may name its page.
+fn emit_page_break(out: &mut Out, depth: i32, nodes: &[Node], i: usize) {
+    // Onto a page a threaded item's fragments already broke onto:
+    // that break was written between them.
+    let onto = match nodes.get(i + 1) {
+        Some(Node::PageInfo { page_no, .. }) => Some(*page_no),
+        _ => None,
+    };
+    match onto.and_then(|p| out.broken_onto.iter().position(|&b| b == p)) {
+        Some(k) => {
+            out.broken_onto.remove(k);
+        }
+        None => {
+            let prev = out.paging.current;
+            for _ in 0..out.paging.breaks(prev, onto) {
+                out.push(depth, "<page_break/>".to_string());
             }
         }
     }
@@ -1518,6 +1548,11 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 *i += 1;
             }
             Node::DoclangOnly(inner) => {
+                if matches!(**inner, Node::PageBreak) {
+                    emit_page_break(out, depth, nodes, *i);
+                    *i += 1;
+                    return true;
+                }
                 let mut j = 0;
                 emit_nodes(out, depth, std::slice::from_ref(inner), &mut j, level);
                 *i += 1;
@@ -1602,23 +1637,7 @@ fn emit_node(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 *i += 1;
             }
             Node::PageBreak => {
-                // Onto a page a threaded item's fragments already broke onto:
-                // that break was written between them.
-                let onto = match nodes.get(*i + 1) {
-                    Some(Node::PageInfo { page_no, .. }) => Some(*page_no),
-                    _ => None,
-                };
-                match onto.and_then(|p| out.broken_onto.iter().position(|&b| b == p)) {
-                    Some(k) => {
-                        out.broken_onto.remove(k);
-                    }
-                    None => {
-                        let prev = out.paging.current;
-                        for _ in 0..out.paging.breaks(prev, onto) {
-                            out.push(depth, "<page_break/>".to_string());
-                        }
-                    }
-                }
+                emit_page_break(out, depth, nodes, *i);
                 *i += 1;
             }
             // Page markers feed the JSON export only — DocLang stays unchanged

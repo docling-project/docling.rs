@@ -230,6 +230,7 @@ pub(super) fn build_presentation(
         }
         w.walk_slide(page, slide);
         w.add_slide_furniture(page, slide, masters, &decls);
+        w.add_slide_comments(page, idx);
         // `_hide_slide` (#753, docling#4767): the slide group and its body
         // items move to the invisible layer, its furniture with them.
         if slide_is_hidden(page, styles) {
@@ -800,19 +801,64 @@ impl<'s> Walker<'s> {
 
     /// `_OdfComments._add_group`: a notes-layer `comment_section` group named
     /// `comment-{thread}` under `holder` (the root without one), one `text`
-    /// per comment of the thread, and — when the holder is a document item,
-    /// not an `inline` group — the group's ref in the holder's `comments`.
+    /// per comment of the thread, and — when the holder is a document item —
+    /// the group's ref in the holder's `comments`.
+    ///
+    /// A deliberate divergence (#1602): a paragraph with mixed formatting is
+    /// an `inline` group, and upstream hangs the thread under it, where the
+    /// Markdown and text writers, which read only an inline group's runs,
+    /// lose it, and the HTML writer runs it into the sentence
+    /// (`euros.[author: …]: Check this figure`). Here the group goes beside
+    /// the inline group, under its parent, and each run refers to it — the
+    /// DOCX backend's shape for a comment on a mixed paragraph.
     fn attach_thread(&mut self, t: usize, holder: Option<usize>) {
         self.threads[t].attached = true;
+        let inline = holder.filter(|&h| {
+            matches!(&self.tree.items[h].kind, TreeKind::Group { label, .. } if label == "inline")
+        });
+        let parent = match inline {
+            Some(h) => self.tree.items[h].parent,
+            None => holder,
+        };
+        let comments = self.threads[t].comments.clone();
+        let group = self.add_comment_group(parent, &format!("comment-{}", t + 1), &comments);
+        if let Some(h) = inline {
+            let runs: Vec<usize> = (h + 1..group)
+                .filter(|&i| {
+                    let item = &self.tree.items[i];
+                    item.parent == Some(h)
+                        && !item.deleted
+                        && !matches!(item.kind, TreeKind::Group { .. })
+                })
+                .collect();
+            for r in runs {
+                self.tree.items[r].comments.push(group);
+            }
+        } else if let Some(h) = holder {
+            if !matches!(self.tree.items[h].kind, TreeKind::Group { .. }) {
+                self.tree.items[h].comments.push(group);
+            }
+        }
+    }
+
+    /// A notes-layer `comment_section` group `name` under `parent`, one
+    /// `text` per comment of a thread (`comments`, indices of
+    /// [`Walker::annotations`]).
+    fn add_comment_group(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        comments: &[usize],
+    ) -> usize {
         let group = self.tree.add(
-            holder,
+            parent,
             Some(ContentLayer::Notes),
             TreeKind::Group {
                 label: "comment_section".into(),
-                name: format!("comment-{}", t + 1),
+                name: name.into(),
             },
         );
-        for c in self.threads[t].comments.clone() {
+        for &c in comments {
             let text = self.annotations[c].text.clone();
             self.tree.add(
                 Some(group),
@@ -828,11 +874,7 @@ impl<'s> Walker<'s> {
                 },
             );
         }
-        if let Some(h) = holder {
-            if !matches!(self.tree.items[h].kind, TreeKind::Group { .. }) {
-                self.tree.items[h].comments.push(group);
-            }
-        }
+        group
     }
 
     /// The item a paragraph-like block made at `parent`'s level since
@@ -1013,8 +1055,18 @@ impl<'s> Walker<'s> {
             {
                 continue;
             }
-            let Some(image) = self.image_payload(*img, href) else {
-                continue;
+            let image = match self.image_payload(*img, href) {
+                Some(image) => Some(image),
+                // A metafile that did not render (no `metafile` feature, a
+                // record the renderer lacks) keeps its place (#1601), as the
+                // flat walk's picture does.
+                None if super::odf::is_metafile_href(href)
+                    && image_can_be_bitmap(*img, href)
+                    && self.styles.has_part(href) =>
+                {
+                    None
+                }
+                None => continue,
             };
             // The frame's alt text and displayed size (#834).
             self.tree.add(
@@ -1022,7 +1074,7 @@ impl<'s> Walker<'s> {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: super::odf::with_frame_display(Some(image), *img),
+                    image: super::odf::with_frame_display(image, *img),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: super::odf::frame_alt(*img).map(PictureDescription::alt_text),
@@ -1800,30 +1852,12 @@ impl<'s> Walker<'s> {
                     let thread = &self.threads[t];
                     if !thread.attached && thread.anchor.is_some_and(|a| anchors.contains(&a)) {
                         self.threads[t].attached = true;
-                        let group = self.tree.add(
+                        let comments = self.threads[t].comments.clone();
+                        self.add_comment_group(
                             Some(table_id),
-                            Some(ContentLayer::Notes),
-                            TreeKind::Group {
-                                label: "comment_section".into(),
-                                name: format!("comment-{}", t + 1),
-                            },
+                            &format!("comment-{}", t + 1),
+                            &comments,
                         );
-                        for c in self.threads[t].comments.clone() {
-                            let text = self.annotations[c].text.clone();
-                            self.tree.add(
-                                Some(group),
-                                Some(ContentLayer::Notes),
-                                TreeKind::Text {
-                                    label: "text".into(),
-                                    text,
-                                    orig: None,
-                                    formatting: None,
-                                    hyperlink: None,
-                                    level: None,
-                                    list: None,
-                                },
-                            );
-                        }
                     }
                 }
             }
@@ -1962,7 +1996,9 @@ impl<'s> Walker<'s> {
                 self.walk_slide_notes(el, slide);
                 continue;
             }
-            if tag == "par" {
+            // A comment on the slide (#1598): its thread goes to the notes
+            // layer after the slide ([`Walker::add_slide_comments`]).
+            if tag == "par" || tag == "annotation" {
                 continue;
             }
             let has_text = element_has_text(el);
@@ -1978,6 +2014,27 @@ impl<'s> Walker<'s> {
             );
             self.walk_slide_element(el, slide, is_title);
         }
+    }
+
+    /// A slide's comments (#1598), a deliberate divergence: docling's ODP
+    /// reader walks an `<officeooo:annotation>` child of the page as a
+    /// shape, so the remark reads as text of the slide (docling#4648) and
+    /// its author and date are lost. Here, as the PPTX backend has a slide's
+    /// review comments, each thread is a notes-layer `comment_section`
+    /// group under the body after the slide, named
+    /// `comment-slide{page}-{n}` (`n` from 0 on the slide), holding one
+    /// `[author: …, time: …]: text` per comment of the thread.
+    fn add_slide_comments(&mut self, page: XmlNode, slide_ix: usize) {
+        let comments = super::odf::slide_annotations(page);
+        if comments.is_empty() {
+            return;
+        }
+        let threads = comment_threads(&comments);
+        self.annotations = comments;
+        for (n, thread) in threads.iter().enumerate() {
+            self.add_comment_group(None, &format!("comment-slide{}-{n}", slide_ix + 1), thread);
+        }
+        self.annotations.clear();
     }
 
     /// `_walk_slide_element` (docling#4747, #1170): a `draw:g` group's
@@ -2796,6 +2853,128 @@ mod tests {
         assert!(json.contains("\"comment_section\""), "{json}");
     }
 
+    /// The Markdown with every layer, and the plain text likewise.
+    fn all_layers(doc: &docling_core::DoclingDocument) -> (String, String) {
+        let opts = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            ..Default::default()
+        };
+        let text = docling_core::MarkdownExportOptions {
+            layers: docling_core::ContentLayers::ALL,
+            ..docling_core::MarkdownExportOptions::plain_text()
+        };
+        (
+            doc.export_to_markdown_with_options(&opts).0,
+            doc.export_to_markdown_with_options(&text).0,
+        )
+    }
+
+    /// #1602: a comment on a paragraph with mixed formatting — an `inline`
+    /// group — goes beside the group, under its parent, each run referring
+    /// to it, so the Markdown and text writers print it after the paragraph
+    /// and the HTML writer does not run it into the sentence; a comment on
+    /// a plain paragraph keeps its place under the item.
+    #[test]
+    fn a_comment_on_a_mixed_paragraph_goes_beside_its_inline_group() {
+        let xml = format!(
+            r#"<office:document {NS} xmlns:dc="dc"><office:automatic-styles>
+              <style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+            </office:automatic-styles><office:body><office:text>
+              <text:p>The total is <text:span text:style-name="T1">500</text:span> euros.<office:annotation><dc:creator>Reviewer</dc:creator><dc:date>2026-01-02T03:04:05</dc:date><text:p>Check this figure</text:p></office:annotation></text:p>
+              <text:p>Next.</text:p>
+            </office:text></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Odt);
+        let t: &ItemTree = doc.tree.as_ref().expect("tree");
+        let items: Vec<(String, Option<usize>)> =
+            t.items.iter().map(|it| (label(it), it.parent)).collect();
+        assert_eq!(
+            items,
+            [
+                ("inline:group".to_string(), None),
+                ("text".to_string(), Some(0)),
+                ("text".to_string(), Some(0)),
+                ("text".to_string(), Some(0)),
+                ("comment_section:comment-1".to_string(), None),
+                ("text".to_string(), Some(4)),
+                ("text".to_string(), None),
+            ]
+        );
+        for (ix, run) in t.items[1..=3].iter().enumerate() {
+            assert_eq!(run.comments, [4], "run {ix}");
+        }
+        assert!(t.items[0].comments.is_empty());
+        let note = "[author: Reviewer, time: 2026-01-02T03:04:05]: Check this figure";
+        let (md, text) = all_layers(&doc);
+        assert_eq!(
+            md,
+            format!("The total is **500** euros.\n\n{note}\n\nNext.\n")
+        );
+        assert!(text.contains(note), "{text}");
+        let html = doc.export_to_html_with_layers(docling_core::ContentLayers::ALL);
+        assert!(!html.contains(&format!("euros.{note}")), "{html}");
+        assert!(html.contains(note), "{html}");
+        // The default Markdown leaves the comment out.
+        assert_eq!(
+            doc.export_to_markdown(),
+            "The total is **500** euros.\n\nNext.\n"
+        );
+    }
+
+    /// #1598: a comment on a slide (`<officeooo:annotation>`, a child of the
+    /// `<draw:page>`) is no text of the slide: a notes-layer
+    /// `comment_section` after the slide, with its author and date, as the
+    /// PPTX backend has a slide's comments; nor does it stand in for the
+    /// slide's title.
+    #[test]
+    fn a_slide_comment_is_a_notes_comment_section() {
+        let xml = format!(
+            r#"<office:document {NS} xmlns:dc="dc" xmlns:officeooo="ooo"><office:body><office:presentation>
+              <draw:page draw:name="page1"><draw:frame presentation:class="title"><draw:text-box><text:p>First title</text:p></draw:text-box></draw:frame>
+                <draw:frame presentation:class="outline"><draw:text-box><text:p>First text</text:p></draw:text-box></draw:frame>
+                <officeooo:annotation><dc:creator>Reviewer</dc:creator><dc:date>2026-01-02T03:04:05</dc:date><text:p>Check this figure</text:p></officeooo:annotation></draw:page>
+              <draw:page draw:name="Second"><officeooo:annotation><text:p>Opening remark</text:p></officeooo:annotation>
+                <draw:frame><draw:text-box><text:p>Body</text:p></draw:text-box></draw:frame></draw:page>
+            </office:presentation></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Odp);
+        let t = doc.tree.as_ref().expect("tree");
+        let items: Vec<(String, String, Option<usize>)> = t
+            .items
+            .iter()
+            .map(|it| (label(it), text(it).to_string(), it.parent))
+            .collect();
+        let s = |v: &str| v.to_string();
+        assert_eq!(
+            items,
+            [
+                (s("chapter:slide-0"), s(""), None),
+                (s("title"), s("First title"), Some(0)),
+                (s("text"), s("First text"), Some(0)),
+                (s("comment_section:comment-slide1-0"), s(""), None),
+                (
+                    s("text"),
+                    s("[author: Reviewer, time: 2026-01-02T03:04:05]: Check this figure"),
+                    Some(3)
+                ),
+                (s("chapter:slide-1"), s(""), None),
+                (s("title"), s("Second"), Some(5)),
+                (s("text"), s("Body"), Some(5)),
+                (s("comment_section:comment-slide2-0"), s(""), None),
+                (s("text"), s("Opening remark"), Some(8)),
+            ]
+        );
+        assert_eq!(t.items[3].layer, Some(docling_core::ContentLayer::Notes));
+        assert_eq!(t.items[4].layer, Some(docling_core::ContentLayer::Notes));
+        assert_eq!(
+            doc.export_to_markdown(),
+            "# First title\n\nFirst text\n\n# Second\n\nBody\n"
+        );
+        let (md, _) = all_layers(&doc);
+        assert!(md.contains("Check this figure"), "{md}");
+        assert!(md.contains("Opening remark"), "{md}");
+    }
+
     /// #830: a furniture-layer `page header` / `page footer` section per
     /// master page part after the body, its paragraphs and tables inside —
     /// the DOCX backend's tree shape.
@@ -2953,15 +3132,12 @@ mod tests {
         }
     }
 
-    /// A presentation: a `chapter` group per slide named `slide-{0-based}`,
-    /// the title element's paragraph a `title`, a slide without a visible
-    /// title getting its name as one.
-    #[test]
     /// #1616, #1627: a slide's master-page text box, its master's footer
     /// frame words, and the footer and date it names from the presentation's
     /// declarations are furniture under the slide, after its content; the
     /// master's placeholders, slide number and a current date stay out, and
     /// the slide's `drawing-page` style hides each part.
+    #[test]
     fn slide_master_text_and_declared_footer_are_furniture() {
         let xml = format!(
             r#"<office:document {NS}>
@@ -3019,6 +3195,9 @@ mod tests {
         );
     }
 
+    /// A presentation: a `chapter` group per slide named `slide-{0-based}`,
+    /// the title element's paragraph a `title`, a slide without a visible
+    /// title getting its name as one.
     #[test]
     fn presentation_tree_groups_slides() {
         let xml = format!(

@@ -5,6 +5,8 @@
 //! whole file with RFC-4180 quote handling, and emit one table whose width is
 //! the widest row (ragged rows are padded). Row 0 is the header.
 
+use std::borrow::Cow;
+
 use csv::ReaderBuilder;
 use docling_core::{DoclingDocument, Node, Table, TableCell};
 
@@ -16,7 +18,7 @@ pub struct CsvBackend;
 
 impl DeclarativeBackend for CsvBackend {
     fn convert(&self, source: &SourceDocument) -> Result<DoclingDocument, ConversionError> {
-        let text = source.text()?;
+        let text = universal_newlines(source.text()?);
         let text: &str = &text;
         // A `sep=` hint is not limited to the sniffed candidates
         // (docling#5285). The `csv` crate splits on a byte, so a non-ASCII
@@ -102,6 +104,20 @@ impl DeclarativeBackend for CsvBackend {
             }));
         }
         Ok(doc)
+    }
+}
+
+/// CR LF and a lone CR read as LF, as docling's `decode_text` hands the file to
+/// `csv.reader` (Python's universal newlines). A line break inside a quoted
+/// field is then the same character whichever system wrote the file (#1613) —
+/// the `csv` crate returns the field's own bytes, so a Windows break left a CR
+/// in the cell of every export — and the first line, which the `sep=` hint and
+/// the delimiter sniffing read, ends where a lone CR ends it.
+fn universal_newlines(text: Cow<'_, str>) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        text
     }
 }
 
@@ -709,6 +725,66 @@ mod tests {
         assert_eq!(rows("sep=x\na,b\n")[0][0], "sep=x");
         assert_eq!(rows("sep=1\na,b\n")[1], ["a", "b"]);
         assert_eq!(rows("sep=\"\na,b\n").len(), 2);
+    }
+
+    /// #1613: a line break inside a quoted field is LF whichever way the file
+    /// writes it, so no export of the cell holds a CR; record ends are
+    /// unaffected.
+    #[test]
+    fn a_line_break_in_a_field_is_lf() {
+        for eol in ["\r\n", "\r", "\n"] {
+            let csv = format!(
+                "Name,\"Street{eol}address\"{eol}Anna,\"12 Long Street{eol}{eol}Second floor\"{eol}"
+            );
+            let doc = convert(csv.as_bytes());
+            let json: serde_json::Value = doc.export_to_json_value();
+            let cells: Vec<&str> = json["tables"][0]["data"]["table_cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                cells,
+                [
+                    "Name",
+                    "Street\naddress",
+                    "Anna",
+                    "12 Long Street\n\nSecond floor"
+                ],
+                "{eol:?}"
+            );
+            for out in [
+                doc.export_to_markdown(),
+                doc.export_to_html(),
+                doc.export_to_latex(),
+                doc.export_to_doclang(),
+            ] {
+                assert!(!out.contains('\r'), "{eol:?}: {out:?}");
+            }
+        }
+    }
+
+    /// A file whose lines end in a lone CR (classic Mac OS): its first line is
+    /// the header, not the whole file, so the `sep=` hint is seen and the
+    /// delimiter is the header's.
+    #[test]
+    fn a_lone_cr_ends_the_first_line() {
+        let rows = |csv: &str| -> Vec<Vec<String>> {
+            let doc = convert(csv.as_bytes());
+            let Node::Table(t) = &doc.nodes()[0] else {
+                panic!("{csv:?}")
+            };
+            t.rows.clone()
+        };
+        assert_eq!(
+            rows("sep=;\rName;Price\rApple;1,50\r"),
+            [["Name", "Price"], ["Apple", "1,50"]]
+        );
+        assert_eq!(
+            rows("Name;Tags\rApple;a,b,c,d\rPear;e,f,g\r"),
+            [["Name", "Tags"], ["Apple", "a,b,c,d"], ["Pear", "e,f,g"]]
+        );
     }
 
     #[test]

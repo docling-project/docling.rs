@@ -1866,6 +1866,31 @@ fn append_li_blocks<'a>(
     }
 }
 
+/// The `<dt>` and `<dd>` entries of a `<dl>`, in document order, through any
+/// `<div>` between them and the list (#1606). HTML allows one `<div>` around
+/// each group; accordion markup nests several, and docling's
+/// `_description_list_children` follows them all, so one level alone left
+/// such a list empty. A hidden wrapper hides its entries.
+pub(super) fn description_list_entries(dl: ElementRef<'_>) -> Vec<ElementRef<'_>> {
+    fn collect<'a>(parent: ElementRef<'a>, depth: usize, entries: &mut Vec<ElementRef<'a>>) {
+        for child in parent.children().filter_map(ElementRef::wrap) {
+            match child.value().name() {
+                "dt" | "dd" => entries.push(child),
+                // The depth bound is the parser's own (`MAX_HTML_DEPTH`
+                // refuses a deeper page before it gets here); this one keeps
+                // the recursion honest on its own.
+                "div" if depth < 64 && !is_hidden(child.value()) => {
+                    collect(child, depth + 1, entries)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    collect(dl, 0, &mut entries);
+    entries
+}
+
 /// A description list: each `<dt>` is a bold list item, each `<dd>` an item one
 /// level deeper, recursing into nested `<dl>`/`<ul>`/`<ol>` (docling's rendering).
 fn walk_dl(
@@ -1880,10 +1905,7 @@ fn walk_dl(
     // first term opens a new list, so the Markdown blank-separates it from
     // a list right before it.
     let mut first = level == 0;
-    for child in dl.children() {
-        let Some(c) = ElementRef::wrap(child) else {
-            continue;
-        };
+    for c in description_list_entries(dl) {
         match c.value().name() {
             "dt" => {
                 // docling#5536: a `<dl>` nested in the term is processed under
@@ -5302,5 +5324,33 @@ mod tests {
             let doc = convert(html);
             assert_eq!(doc.export_to_markdown(), expected);
         }
+    }
+
+    /// #1606: grouped description lists render like ungrouped ones, in both walks.
+    #[test]
+    fn dl_div_groups_render_like_plain_entries() {
+        let grouped = "<h1>Terms</h1><dl>\n<div><dt>Apple</dt><dd>A red fruit.</dd></div>\n<div><dt>Pear</dt><dd>A green fruit.</dd></div>\n</dl><p>End.</p>";
+        let plain = "<h1>Terms</h1><dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Pear</dt><dd>A green fruit.</dd></dl><p>End.</p>";
+        let md = convert(grouped).export_to_markdown();
+        assert_eq!(
+            md.trim(),
+            "# Terms\n\n- **Apple**\n    - A red fruit.\n- **Pear**\n    - A green fruit.\n\nEnd."
+        );
+        assert_eq!(md, convert(plain).export_to_markdown());
+
+        let flat = |html: &str| {
+            convert_html_flat("t", html, &crate::backend::images::NoFetch, false, false)
+                .export_to_markdown()
+        };
+        assert_eq!(flat(grouped), flat(plain));
+        assert!(flat(grouped).contains("Apple"));
+
+        let mixed = r#"<h1>Terms</h1><dl><div></div><dt>A</dt><dd>a</dd><div><dt>B</dt><dd>b<dl><div><dt>Inner</dt><dd>inner</dd></div></dl></dd></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><div><div><dt>Deep</dt></div></div></dl>"#;
+        let expected = r#"<h1>Terms</h1><dl><dt>A</dt><dd>a</dd><dt>B</dt><dd>b<dl><dt>Inner</dt><dd>inner</dd></dl></dd><dt>Deep</dt></dl>"#;
+        assert_eq!(flat(mixed), flat(expected));
+        assert_eq!(
+            convert(mixed).export_to_markdown(),
+            convert(expected).export_to_markdown()
+        );
     }
 }

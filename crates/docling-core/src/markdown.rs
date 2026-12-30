@@ -305,6 +305,79 @@ impl Ctx {
         plain
     }
 
+    /// A rich cell's pictures under an image mode with data (#1610): the
+    /// cell's text holds one `<!-- image -->` per picture of its blocks
+    /// (the backend's rich-cell Markdown, rendered without images), which
+    /// docling's table serializer writes with the active image mode — the
+    /// cell's group is serialized by the same picture serializer as the
+    /// body. Each marker becomes its picture's image line, in order; a cell
+    /// whose markers and pictures do not pair up is left as it is. A cell a
+    /// span covers repeats its anchor's text, so it takes the anchor's
+    /// lines (and a referenced image is written once). `None` when nothing
+    /// changes — the placeholder mode, or no cell with a picture.
+    fn cell_pictures(&mut self, table: &Table) -> Option<Table> {
+        const MARKER: &str = "<!-- image -->";
+        if matches!(self.images, ImageMode::Placeholder) {
+            return None;
+        }
+        let blocks = table.cell_blocks.as_ref()?;
+        let mut out: Option<Table> = None;
+        let mut by_anchor_text: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for (r, row) in blocks.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let Some(text) = table.rows.get(r).and_then(|row| row.get(c)) else {
+                    continue;
+                };
+                let mut pictures = Vec::new();
+                crate::document::for_each_picture_in(cell, &mut |node| pictures.push(node));
+                if pictures.is_empty() || text.matches(MARKER).count() != pictures.len() {
+                    continue;
+                }
+                let mut parts = text.split(MARKER);
+                let mut new_text = parts.next().unwrap_or_default().to_string();
+                for (picture, part) in pictures.iter().zip(parts) {
+                    let Node::Picture {
+                        image, description, ..
+                    } = picture
+                    else {
+                        unreachable!("for_each_picture_in hands out pictures");
+                    };
+                    let alt = description
+                        .as_ref()
+                        .filter(|d| d.is_alt_text() && self.alt_text && !d.text.is_empty())
+                        .map(|d| d.text.as_str());
+                    new_text.push_str(&picture_marker(image.as_ref(), self, alt));
+                    new_text.push_str(part);
+                }
+                by_anchor_text.insert(text.clone(), new_text.clone());
+                out.get_or_insert_with(|| table.clone()).rows[r][c] = new_text;
+            }
+        }
+        let mut out = out?;
+        // The positions a span covers, which hold their anchor's text.
+        if let Some(structure) = &table.structure {
+            for (r, row) in out.rows.iter_mut().enumerate() {
+                for (c, cell) in row.iter_mut().enumerate() {
+                    let flag = |flags: &Vec<Vec<bool>>| {
+                        flags
+                            .get(r)
+                            .and_then(|f| f.get(c))
+                            .copied()
+                            .unwrap_or(false)
+                    };
+                    if !(flag(&structure.col_continuation) || flag(&structure.row_continuation)) {
+                        continue;
+                    }
+                    if let Some(new_text) = by_anchor_text.get(cell.as_str()) {
+                        *cell = new_text.clone();
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// Pictures some backends fold into an item's text (an HTML `<img>`
     /// inside a `<li>`, a LaTeX figure in a paragraph) arrive as baked
     /// `<!-- image -->` lines — docling's picture *children* of the item,
@@ -1730,6 +1803,8 @@ fn render_item(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
             }
             let rendered = if ctx.plain {
                 render_table_inner(&ctx.plain_table(table), ctx.compact_tables, true)
+            } else if let Some(with_images) = ctx.cell_pictures(table) {
+                render_table_inner(&with_images, ctx.compact_tables, false)
             } else {
                 render_table_inner(table, ctx.compact_tables, false)
             };
@@ -3322,6 +3397,105 @@ mod tests {
                 for splits in [&[][..], &[1][..], &[2][..], &[4][..], &[1, 4, 6, 7][..]] {
                     assert_stream_matches(&doc, strict, images, splits);
                 }
+            }
+        }
+    }
+
+    /// #1610: a rich cell's picture is written with the active image mode,
+    /// as a body picture is — the cell's `<!-- image -->` was the only thing
+    /// the Markdown writer saw. The placeholder mode keeps the text as it is;
+    /// a span's covered position takes its anchor's line, one artifact; the
+    /// streamer agrees.
+    #[test]
+    fn a_rich_cell_picture_follows_the_image_mode() {
+        use crate::document::{rich_cell_group, TableStructure};
+        let picture = |data: &[u8]| Node::Picture {
+            caption: None,
+            caption_href: None,
+            image: Some(PictureImage {
+                dpi: PictureImage::DEFAULT_DPI,
+                mimetype: "image/png".into(),
+                width: 2,
+                height: 2,
+                data: data.to_vec(),
+                display_size: None,
+            }),
+            classification: None,
+            description: None,
+            caption_parent: Default::default(),
+            caption_location: None,
+        };
+        let mut doc = DoclingDocument::new("d");
+        doc.push(picture(b"body"));
+        let cell = "Logo  <!-- image -->  Here".to_string();
+        doc.push(Node::Table(Table {
+            exact_cell_boxes: None,
+            footnotes: Vec::new(),
+            footnotes_as_runs: false,
+            rows: vec![
+                vec!["Name".into(), "Picture".into(), "Picture".into()],
+                vec!["Square".into(), cell.clone(), cell.clone()],
+            ],
+            location: None,
+            structure: Some(TableStructure {
+                header_row: vec![true, false],
+                col_continuation: vec![vec![false, false, true], vec![false, false, true]],
+                row_continuation: vec![vec![false; 3], vec![false; 3]],
+                ..Default::default()
+            }),
+            cell_blocks: Some(vec![
+                vec![Vec::new(), Vec::new(), Vec::new()],
+                vec![
+                    Vec::new(),
+                    vec![rich_cell_group(vec![
+                        Node::Paragraph {
+                            text: "Logo Here".into(),
+                        },
+                        picture(b"cell"),
+                    ])],
+                    Vec::new(),
+                ],
+            ]),
+            cells: None,
+            caption: None,
+            caption_parent: Default::default(),
+            caption_location: None,
+            document_index: false,
+        }));
+
+        let placeholder = to_markdown_images(&doc, false, ImageMode::Placeholder, "a").0;
+        assert!(
+            placeholder.contains("| Square | Logo  <!-- image -->  Here |"),
+            "{placeholder}"
+        );
+
+        let (md, artifacts) = to_markdown_images(&doc, false, ImageMode::Referenced, "a");
+        assert!(
+            md.contains("| Square | Logo  ![Image](a/image_000001.png)  Here | Logo  ![Image](a/image_000001.png)  Here |"),
+            "{md}"
+        );
+        assert_eq!(
+            artifacts.len(),
+            2,
+            "the spanned cell's picture is written once"
+        );
+        assert_eq!(artifacts[1].1, b"cell");
+
+        let md = to_markdown_images(&doc, false, ImageMode::Embedded, "a").0;
+        assert!(!md.contains("<!-- image -->"), "{md}");
+        assert_eq!(
+            md.matches("![Image](data:image/png;base64,").count(),
+            3,
+            "{md}"
+        );
+
+        for images in [
+            ImageMode::Placeholder,
+            ImageMode::Embedded,
+            ImageMode::Referenced,
+        ] {
+            for splits in [&[][..], &[1][..]] {
+                assert_stream_matches(&doc, false, images, splits);
             }
         }
     }

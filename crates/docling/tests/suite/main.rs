@@ -34,6 +34,7 @@ mod detect;
 mod djvu_prov;
 mod doc_runs_hidden;
 mod doclang_hyperlinks;
+mod doclang_page_breaks_no_location;
 mod doclang_page_breaks_rtl;
 mod doclang_paged;
 mod doclang_reading;
@@ -43,6 +44,7 @@ mod doclang_upstream;
 mod docling_json_prov;
 mod document_metadata;
 mod document_timeout;
+mod docx_numbered_cells;
 mod docx_upstream;
 #[cfg(any(feature = "pdf", feature = "pdf-text"))]
 mod empty_pages;
@@ -102,6 +104,7 @@ mod sideways_outlines;
 mod slide_media;
 mod svg;
 mod table_as_picture;
+mod table_cell_pictures;
 mod table_edits;
 mod tesseract;
 #[cfg(feature = "pdf")]
