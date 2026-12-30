@@ -85,18 +85,19 @@ pub(crate) fn to_svg(data: &[u8], size_hint: Option<(f64, f64)>) -> Option<Svg> 
 #[cfg(feature = "metafile")]
 fn rasterize(svg: &Svg) -> Option<PictureImage> {
     use resvg::{tiny_skia, usvg};
-    use std::sync::{Arc, OnceLock};
 
-    // System fonts load once per process: a document can hold hundreds of
-    // metafiles.
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        Arc::new(db)
-    });
     let opt = usvg::Options {
-        fontdb: fonts.clone(),
+        fontdb: fonts::current(),
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(|font, db| {
+                let id = (usvg::FontResolver::default_font_selector())(font, db)?;
+                Some(fonts::in_memory(id, db))
+            }),
+            select_fallback: Box::new(|c, used, db| {
+                let id = (usvg::FontResolver::default_fallback_selector())(c, used, db)?;
+                Some(fonts::in_memory(id, db))
+            }),
+        },
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(&svg.doc, &opt).ok()?;
@@ -127,6 +128,84 @@ fn rasterize(svg: &Svg) -> Option<PictureImage> {
 #[cfg(not(feature = "metafile"))]
 fn rasterize(_svg: &Svg) -> Option<PictureImage> {
     None
+}
+
+/// The host fonts the metafiles' text is drawn with (#1617). They load
+/// once per process — a document can hold hundreds of metafiles — but
+/// `fontdb` keeps only a font file's path, and `usvg` asks for a face's data
+/// up to four times per glyph (colour outline, SVG, bitmap, outline): each
+/// ask opened and mapped the file again, most of the time of a small Office
+/// document with such pictures (281 → 125 ms for 20 pictures of 20 texts;
+/// an antivirus that checks each opened file makes it worse on Windows).
+/// A face `usvg` selects now has its file read into memory once, its
+/// source swapped in place (the same slot of the database, so the order
+/// the fallback search walks, and with it every picture, is unchanged),
+/// and the database with the swap kept for the next picture. Only the
+/// fonts in use are read; `make_shared_face_data` would map them instead,
+/// but is `unsafe`.
+#[cfg(feature = "metafile")]
+mod fonts {
+    use resvg::usvg::fontdb::{Database, Source, ID};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+    fn shared() -> &'static Mutex<Arc<Database>> {
+        static FONTS: OnceLock<Mutex<Arc<Database>>> = OnceLock::new();
+        FONTS.get_or_init(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            Mutex::new(Arc::new(db))
+        })
+    }
+
+    /// The database as the last picture left it.
+    pub(super) fn current() -> Arc<Database> {
+        shared()
+            .lock()
+            .map(|db| db.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    /// `id` with its data in memory: a face whose source is a file gets the
+    /// file's bytes (read once per process, shared by the faces of a
+    /// collection) as its source, in its own slot; the database is then the
+    /// one the next picture starts from. A file that cannot be read keeps
+    /// its path, as before.
+    pub(super) fn in_memory(id: ID, db: &mut Arc<Database>) -> ID {
+        let Some(info) = db.face(id) else {
+            return id;
+        };
+        let Source::File(path) = &info.source else {
+            return id;
+        };
+        let Some(bytes) = file_bytes(path) else {
+            return id;
+        };
+        let mut info = info.clone();
+        info.source = Source::Binary(bytes);
+        let db_mut = Arc::make_mut(db);
+        // A slot map hands the slot just freed to the next face pushed.
+        db_mut.remove_face(id);
+        let id = db_mut.push_face_info(info);
+        if let Ok(mut kept) = shared().lock() {
+            *kept = db.clone();
+        }
+        id
+    }
+
+    fn file_bytes(path: &PathBuf) -> Option<Bytes> {
+        static FILES: OnceLock<Mutex<HashMap<PathBuf, Bytes>>> = OnceLock::new();
+        let files = FILES.get_or_init(Default::default);
+        if let Some(bytes) = files.lock().ok()?.get(path) {
+            return Some(bytes.clone());
+        }
+        let bytes: Bytes = Arc::new(std::fs::read(path).ok()?);
+        files.lock().ok()?.insert(path.clone(), bytes.clone());
+        Some(bytes)
+    }
 }
 
 /// The pixel size for a picture `w` × `h` points-ish units already in
@@ -1816,5 +1895,47 @@ pub(crate) mod tests {
         let px = image::load_from_memory(&img.data).unwrap().to_rgb8();
         assert_eq!(px.get_pixel(5, 5).0, [0, 0xff, 0], "the green triangle");
         assert_eq!(px.get_pixel(90, 5).0, [0xff; 3]);
+    }
+
+    /// #1617: a face the text is drawn with gets its file's bytes as its
+    /// source, in the slot it had — the order the fallback search walks is
+    /// unchanged — and a picture drawn again is the same picture.
+    #[cfg(feature = "metafile")]
+    #[test]
+    fn a_selected_font_is_read_once_and_keeps_its_place() {
+        use resvg::usvg::fontdb::{Database, Source};
+        use std::sync::Arc;
+
+        let first = render(&emf_sample(), None).expect("png");
+        let again = render(&emf_sample(), None).expect("png");
+        assert_eq!(first.data, again.data);
+
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let order = |db: &Database| -> Vec<(String, u32)> {
+            db.faces()
+                .map(|f| (f.post_script_name.clone(), f.index))
+                .collect()
+        };
+        let before = order(&db);
+        let Some((at, id)) = db
+            .faces()
+            .enumerate()
+            .find(|(_, f)| matches!(f.source, Source::File(_)))
+            .map(|(at, f)| (at, f.id))
+        else {
+            return; // a host without font files
+        };
+        let mut db = Arc::new(db);
+        let new_id = fonts::in_memory(id, &mut db);
+        assert_eq!(order(&db), before);
+        let face = db.faces().nth(at).expect("still there");
+        assert_eq!(face.id, new_id);
+        assert!(matches!(face.source, Source::Binary(_)));
+        assert!(db
+            .with_face_data(new_id, |data, _| !data.is_empty())
+            .unwrap_or(false));
+        // A face already in memory is left as it is.
+        assert_eq!(fonts::in_memory(new_id, &mut db), new_id);
     }
 }
