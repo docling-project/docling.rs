@@ -176,6 +176,9 @@ pub(super) struct Styles {
     /// (`presentation:visibility="hidden"` on their
     /// `style:drawing-page-properties`; #753, docling#4767).
     hidden_pages: HashSet<String>,
+    /// What a `drawing-page` style keeps off its slides (#1616, #1627): the
+    /// declared footer, the declared date, the master page's shapes.
+    pub(super) page_display: HashMap<String, PageDisplay>,
     /// The `table` styles that hide a sheet (`table:display="false"` on
     /// their `style:table-properties`, #1599).
     pub(super) hidden_tables: HashSet<String>,
@@ -394,7 +397,8 @@ pub(crate) fn convert_odf(
                 // (placeholder classes, notes, transitions): its pages read
                 // as slides. docling has no OpenDocument drawing reader.
                 "presentation" | "drawing" => {
-                    let tree = super::odf_tree::build_presentation(office, &styles);
+                    let masters = master_pages(&content_dom, styles_dom.as_ref());
+                    let tree = super::odf_tree::build_presentation(office, &styles, &masters);
                     built = Some(tree);
                 }
                 _ => continue,
@@ -408,7 +412,8 @@ pub(crate) fn convert_odf(
             // document's, `office:class="drawing"`, too).
             let class = attr(content_dom.root_element(), "class");
             if class == Some("presentation") || body.children().any(|c| c.has_tag_name("page")) {
-                let tree = super::odf_tree::build_presentation(body, &styles);
+                let masters = master_pages(&content_dom, styles_dom.as_ref());
+                let tree = super::odf_tree::build_presentation(body, &styles, &masters);
                 built = Some(tree);
             } else if class == Some("spreadsheet") {
                 let comments = annotations(body);
@@ -481,6 +486,7 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
     let mut map = HashMap::new();
     let mut lists = HashMap::new();
     let mut hidden_pages = HashSet::new();
+    let mut page_display = HashMap::new();
     let mut hidden_tables = HashSet::new();
     for dom in [Some(content), styles].into_iter().flatten() {
         for s in dom.descendants() {
@@ -495,6 +501,22 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
                             });
                         if hides_page {
                             hidden_pages.insert(name.to_string());
+                        }
+                        if attr(s, "family") == Some("drawing-page") {
+                            if let Some(props) = s
+                                .children()
+                                .find(|c| c.has_tag_name("drawing-page-properties"))
+                            {
+                                let off = |name| attr(props, name) == Some("false");
+                                page_display.insert(
+                                    name.to_string(),
+                                    PageDisplay {
+                                        no_footer: off("display-footer"),
+                                        no_date_time: off("display-date-time"),
+                                        no_backdrop: off("background-objects-visible"),
+                                    },
+                                );
+                            }
                         }
                         let hides_table = attr(s, "family") == Some("table")
                             && s.children().any(|c| {
@@ -547,10 +569,54 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
         parts: None,
         policy: ImagePolicy::default(),
         hidden_pages,
+        page_display,
         hidden_tables,
         comment_slots: HashMap::new(),
         drawings: None,
     }
+}
+
+/// What a slide's `drawing-page` style keeps off it (#1616, #1627):
+/// `presentation:display-footer` / `display-date-time` = `false` hide the
+/// footer and date the slide names, `presentation:background-objects-visible`
+/// = `false` ("Hide background objects") the shapes of its master page.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PageDisplay {
+    pub(super) no_footer: bool,
+    pub(super) no_date_time: bool,
+    pub(super) no_backdrop: bool,
+}
+
+/// The [`PageDisplay`] of a `<draw:page>`.
+pub(super) fn page_display(page: XmlNode, styles: &Styles) -> PageDisplay {
+    attr(page, "style-name")
+        .and_then(|name| styles.page_display.get(name))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// The master pages of a presentation or drawing by name (#1627):
+/// `styles.xml`'s `<office:master-styles>`, or the one DOM's for a flat
+/// file.
+pub(super) fn master_pages<'a, 'i>(
+    content: &'a Document<'i>,
+    styles: Option<&'a Document<'i>>,
+) -> HashMap<String, XmlNode<'a, 'i>> {
+    let mut out = HashMap::new();
+    for dom in [styles, Some(content)].into_iter().flatten() {
+        for master in dom
+            .root_element()
+            .children()
+            .filter(|c| c.has_tag_name("master-styles"))
+        {
+            for page in master.children().filter(|c| c.has_tag_name("master-page")) {
+                if let Some(name) = attr(page, "name") {
+                    out.entry(name.to_string()).or_insert(page);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether a `<draw:page>` is a hidden slide: its `draw:style-name` names a

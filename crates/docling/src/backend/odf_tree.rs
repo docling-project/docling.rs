@@ -243,8 +243,13 @@ pub(super) fn build_text(
 }
 
 /// `<office:presentation>`: `OdpDocumentBackend.convert`.
-pub(super) fn build_presentation(pres: XmlNode, styles: &Styles) -> Built {
+pub(super) fn build_presentation(
+    pres: XmlNode,
+    styles: &Styles,
+    masters: &HashMap<String, XmlNode>,
+) -> Built {
     let mut w = Walker::new(styles);
+    let decls = SlideDecls::read(pres);
     for (idx, page) in pres
         .children()
         .filter(|c| c.has_tag_name("page"))
@@ -270,12 +275,13 @@ pub(super) fn build_presentation(pres: XmlNode, styles: &Styles) -> Built {
             );
         }
         w.walk_slide(page, slide);
+        w.add_slide_furniture(page, slide, masters, &decls);
         w.add_slide_comments(page, idx);
         // `_hide_slide` (#753, docling#4767): the slide group and its body
-        // items move to the invisible layer.
+        // items move to the invisible layer, its furniture with them.
         if slide_is_hidden(page, styles) {
             for item in &mut w.tree.items[slide..] {
-                if item.layer.is_none() {
+                if item.layer.is_none() || item.layer == Some(ContentLayer::Furniture) {
                     item.layer = Some(ContentLayer::Invisible);
                 }
             }
@@ -285,6 +291,39 @@ pub(super) fn build_presentation(pres: XmlNode, styles: &Styles) -> Built {
         tree: w.tree,
         pages: Vec::new(),
         notices: w.notices,
+    }
+}
+
+/// A presentation's footer and date declarations by name (#1616): the
+/// text Impress's "Header and Footer" writes once, which each slide that
+/// shows it names. A date that is the current one (`presentation:source`
+/// `current`) has no text of the slide's.
+#[derive(Default)]
+struct SlideDecls {
+    footers: HashMap<String, String>,
+    dates: HashMap<String, String>,
+}
+
+impl SlideDecls {
+    fn read(pres: XmlNode) -> Self {
+        let mut decls = Self::default();
+        for el in pres.children().filter(XmlNode::is_element) {
+            let map = match el.tag_name().name() {
+                "footer-decl" => &mut decls.footers,
+                "date-time-decl" if attr(el, "source") != Some("current") => &mut decls.dates,
+                _ => continue,
+            };
+            let text: String = el
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let (Some(name), false) = (attr(el, "name"), text.is_empty()) {
+                map.insert(name.to_string(), text);
+            }
+        }
+        decls
     }
 }
 
@@ -1901,6 +1940,99 @@ impl<'s> Walker<'s> {
 
     // ------------------------------------------------------------ presentation
 
+    /// #1616, #1627: what a slide shows that is not written on it, on its
+    /// furniture layer after its content, as the DOCX backend has a page's
+    /// header and footer — first the text of its master page's shapes
+    /// (a text box placed there, or a footer frame's own words), then the
+    /// footer and the date the slide names from the presentation's
+    /// declarations (Impress's "Header and Footer": `presentation:footer-decl`
+    /// / `date-time-decl`, written once in `content.xml`, which a master's
+    /// footer frame shows through its `<presentation:footer/>` field). A
+    /// deliberate divergence: docling reads a slide's own elements only, so
+    /// it has none of them; on the furniture layer the default exports stay
+    /// docling's. A master's placeholders (the outline's "Click to add
+    /// Text") and its slide number stay out; a date that is the current one
+    /// says when the file is opened, not what the slide shows. The slide's
+    /// `drawing-page` style can hide each part ([`PageDisplay`]).
+    fn add_slide_furniture(
+        &mut self,
+        page: XmlNode,
+        slide: usize,
+        masters: &HashMap<String, XmlNode>,
+        decls: &SlideDecls,
+    ) {
+        let display = super::odf::page_display(page, self.styles);
+        let master = attr(page, "master-page-name").and_then(|name| masters.get(name));
+        if let (Some(master), false) = (master, display.no_backdrop) {
+            for el in master.children().filter(XmlNode::is_element) {
+                let shown = match attr(el, "class") {
+                    None => true,
+                    Some("footer") => !display.no_footer,
+                    Some("date-time") => !display.no_date_time,
+                    Some(_) => false,
+                };
+                if shown && attr(el, "placeholder") != Some("true") && element_has_text(el) {
+                    self.walk_backdrop_element(el, slide);
+                }
+            }
+        }
+        let named = [
+            ("use-footer-name", &decls.footers, display.no_footer),
+            ("use-date-time-name", &decls.dates, display.no_date_time),
+        ];
+        for (use_attr, decls, hidden) in named {
+            // Impress shows them through the master's footer and date
+            // frames, which "Hide background objects" hides too.
+            if hidden || display.no_backdrop {
+                continue;
+            }
+            let Some(text) = attr(page, use_attr).and_then(|name| decls.get(name)) else {
+                continue;
+            };
+            self.tree.add(
+                Some(slide),
+                Some(ContentLayer::Furniture),
+                text_kind("page_footer", text, None, None),
+            );
+        }
+    }
+
+    /// A shape of a master page with text (#1627), as the slide's own are
+    /// walked, on the furniture layer.
+    fn walk_backdrop_element(&mut self, el: XmlNode, slide: usize) {
+        let layer = Some(ContentLayer::Furniture);
+        match el.tag_name().name() {
+            "g" => {
+                for child in el.children().filter(XmlNode::is_element) {
+                    if element_has_text(child) {
+                        self.walk_backdrop_element(child, slide);
+                    }
+                }
+            }
+            "frame" => {
+                let boxes: Vec<XmlNode> = el
+                    .descendants()
+                    .filter(|n| n.has_tag_name("text-box"))
+                    .collect();
+                for tb in boxes {
+                    self.walk_textbox_children(
+                        tb.children().filter(XmlNode::is_element),
+                        slide,
+                        false,
+                        layer,
+                    );
+                }
+            }
+            "notes" => {}
+            _ => self.walk_textbox_children(
+                el.children().filter(XmlNode::is_element),
+                slide,
+                false,
+                layer,
+            ),
+        }
+    }
+
     /// `_walk_slide`.
     fn walk_slide(&mut self, page: XmlNode, slide: usize) {
         let mut seen_text = false;
@@ -3098,6 +3230,69 @@ mod tests {
             let doc = convert(&xml, InputFormat::Odt);
             assert_eq!(doc.export_to_markdown().trim_end(), want, "{body}");
         }
+    }
+
+    /// #1616, #1627: a slide's master-page text box, its master's footer
+    /// frame words, and the footer and date it names from the presentation's
+    /// declarations are furniture under the slide, after its content; the
+    /// master's placeholders, slide number and a current date stay out, and
+    /// the slide's `drawing-page` style hides each part.
+    #[test]
+    fn slide_master_text_and_declared_footer_are_furniture() {
+        let xml = format!(
+            r#"<office:document {NS}>
+            <office:automatic-styles>
+              <style:style style:name="dp1" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="true" presentation:display-date-time="true"/></style:style>
+              <style:style style:name="dp2" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="false" presentation:background-objects-visible="false"/></style:style>
+            </office:automatic-styles>
+            <office:master-styles><style:master-page style:name="Default">
+              <draw:frame presentation:class="title" presentation:placeholder="true"><draw:text-box/></draw:frame>
+              <draw:frame presentation:class="outline"><draw:text-box><text:p>Click to add Text</text:p></draw:text-box></draw:frame>
+              <draw:frame><draw:text-box><text:p>Project Falcon</text:p></draw:text-box></draw:frame>
+              <draw:frame presentation:class="footer"><draw:text-box><text:p><presentation:footer/></text:p></draw:text-box></draw:frame>
+              <draw:frame presentation:class="page-number"><draw:text-box><text:p><text:page-number>1</text:page-number></text:p></draw:text-box></draw:frame>
+            </style:master-page></office:master-styles>
+            <office:body><office:presentation>
+              <presentation:footer-decl presentation:name="ftr1">Internal use only</presentation:footer-decl>
+              <presentation:date-time-decl presentation:name="dtd1" presentation:source="fixed">12 May</presentation:date-time-decl>
+              <presentation:date-time-decl presentation:name="dtd2" presentation:source="current">30/12/2026</presentation:date-time-decl>
+              <draw:page draw:name="p1" draw:style-name="dp1" draw:master-page-name="Default" presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>First title</text:p></draw:text-box></draw:frame></draw:page>
+              <draw:page draw:name="p2" draw:style-name="dp2" draw:master-page-name="Default" presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd2">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Second title</text:p></draw:text-box></draw:frame></draw:page>
+            </office:presentation></office:body></office:document>"#
+        );
+        let doc = convert(&xml, InputFormat::Odp);
+        let t = doc.tree.as_ref().expect("tree");
+        let f = Some(docling_core::ContentLayer::Furniture);
+        let items: Vec<(
+            String,
+            String,
+            Option<usize>,
+            Option<docling_core::ContentLayer>,
+        )> = t
+            .items
+            .iter()
+            .map(|it| (label(it), text(it).to_string(), it.parent, it.layer))
+            .collect();
+        let item =
+            |l: &str, x: &str, p: Option<usize>, layer| (l.to_string(), x.to_string(), p, layer);
+        assert_eq!(
+            items,
+            [
+                item("chapter:slide-0", "", None, None),
+                item("title", "First title", Some(0), None),
+                item("text", "Project Falcon", Some(0), f),
+                item("page_footer", "Internal use only", Some(0), f),
+                item("page_footer", "12 May", Some(0), f),
+                item("chapter:slide-1", "", None, None),
+                item("title", "Second title", Some(5), None),
+            ]
+        );
+        assert_eq!(
+            doc.export_to_markdown(),
+            "# First title\n\n# Second title\n"
+        );
     }
 
     /// A presentation: a `chapter` group per slide named `slide-{0-based}`,
