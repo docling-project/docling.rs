@@ -15,9 +15,19 @@ pub type AssembledPage = (Vec<Node>, Vec<(String, String)>);
 use crate::layout::{label_threshold, Region};
 use crate::pdfium_backend::{PdfPage, TextCell};
 
-/// The native pipeline's region-refinement chain, in its exact order:
-/// per-label score thresholds → overlap resolution → orphan text regions for
-/// detector-missed cells → false-picture drops → contained-regular drops.
+/// The native worker's region refinement before OCR (`Worker::prepare_page`),
+/// in its order: per-label score thresholds → full-page picture drop →
+/// same-label picture dedup → overlap resolution → orphan text regions for
+/// detector-missed cells → false-picture drops → contained-regular drops →
+/// heading-body footers → and, on a page without a text layer (`cells`
+/// empty: a scan, OCR'd region by region), the merge of regular regions
+/// over the same ink, so no line is recognized twice.
+///
+/// Two steps follow for the browser's sake and are no-ops before OCR: the
+/// text-panel recovery and the fit of the regions to their cells. Once the
+/// OCR cells exist, re-run [`crate::assemble::fit_regions_to_cells`] with
+/// them, as the native worker does (#1624).
+///
 /// `cells` is the page's (possibly empty, pre-OCR) text-cell set.
 pub fn refine_regions(
     regions: Vec<Region>,
@@ -28,11 +38,22 @@ pub fn refine_regions(
     let mut regions = regions;
     regions.retain(|r| r.score >= label_threshold(r.label));
     crate::assemble::drop_full_page_pictures(&mut regions, page_w, page_h);
+    // A figure proposed both whole and as sub-panels collapses to one box
+    // before resolution, as in the native worker (#1624: it was missing here).
+    crate::assemble::dedup_pictures(&mut regions);
     let mut regions = crate::assemble::resolve(regions);
     crate::assemble::add_orphan_regions(&mut regions, cells);
     crate::assemble::drop_false_pictures(&mut regions, cells, page_w, page_h);
     crate::assemble::drop_contained_regulars(&mut regions);
     crate::assemble::reclaim_heading_body_footers(&mut regions, page_w);
+    // No text layer: the regions are OCR'd crop by crop, so a low-score
+    // paragraph box over the line boxes `resolve` kept would read each line
+    // twice. The native worker merges such groups before its OCR (#1624: it
+    // was missing here); a digital page settles the overlap through cell
+    // ownership in `fit_regions_to_cells`.
+    if cells.is_empty() {
+        crate::assemble::merge_overlapping_regulars(&mut regions);
+    }
     // A "picture" that is really a colored text panel reads out as paragraphs
     // instead of shipping as pixels (needs a text layer; pre-OCR this is a
     // no-op and the OCR paths re-run it once cells exist).
@@ -210,5 +231,53 @@ mod duplicate_claims {
         let kept = super::drop_duplicate_text_claims(regions, &cells);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].score, 0.9);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(label: &'static str, score: f32, l: f32, t: f32, r: f32, b: f32) -> Region {
+        Region {
+            label,
+            score,
+            l,
+            t,
+            r,
+            b,
+        }
+    }
+
+    /// #1624: a scan (no cells) with a low-score paragraph box over the
+    /// three line boxes `resolve` keeps — the native worker merges them
+    /// before its region OCR, so each line is read once; `refine_regions`
+    /// kept all four.
+    #[test]
+    fn a_scan_merges_a_block_over_its_lines() {
+        let regions = vec![
+            region("text", 0.84, 60.0, 186.0, 270.0, 198.0),
+            region("text", 0.80, 60.0, 160.0, 294.0, 172.0),
+            region("text", 0.79, 59.0, 107.0, 272.0, 119.0),
+            region("text", 0.52, 59.0, 107.0, 295.0, 200.0),
+        ];
+        let refined = refine_regions(regions, &[], 595.0, 842.0);
+        assert_eq!(refined.len(), 1, "{refined:?}");
+        let r = &refined[0];
+        assert_eq!((r.l, r.t, r.r, r.b), (59.0, 107.0, 295.0, 200.0));
+    }
+
+    /// #1624: a figure proposed whole and as a sub-panel collapses to one
+    /// picture before resolution, as `dedup_pictures` does in the worker.
+    #[test]
+    fn a_figure_and_its_panel_collapse() {
+        let whole = region("picture", 0.80, 100.0, 100.0, 400.0, 400.0);
+        let panel = region("picture", 0.85, 100.0, 100.0, 250.0, 250.0);
+        let mut native = vec![whole.clone(), panel.clone()];
+        crate::assemble::dedup_pictures(&mut native);
+        let refined = refine_regions(vec![whole, panel], &[], 595.0, 842.0);
+        let pictures: Vec<_> = refined.iter().filter(|r| r.label == "picture").collect();
+        assert_eq!(pictures.len(), native.len(), "{refined:?}");
+        assert_eq!(pictures.len(), 1);
     }
 }

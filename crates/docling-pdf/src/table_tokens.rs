@@ -21,7 +21,7 @@ fn touches(a: &TextCell, b: &TextCell) -> bool {
 }
 
 /// The cells that overlap none of `covers` — docling's `_uncovered`.
-pub(crate) fn uncovered<'a>(
+pub fn uncovered<'a>(
     cells: impl IntoIterator<Item = &'a TextCell>,
     covers: &[TextCell],
 ) -> Vec<TextCell> {
@@ -42,7 +42,7 @@ pub(crate) fn uncovered<'a>(
 ///
 /// The OCR engine here reports lines only, so `ocr_words` is empty on every
 /// path today; the argument keeps the port whole.
-pub(crate) fn words_and_ocr_cells(
+pub fn words_and_ocr_cells(
     native_words: &[TextCell],
     ocr_words: &[TextCell],
     ocr_lines: &[TextCell],

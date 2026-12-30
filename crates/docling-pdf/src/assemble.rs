@@ -83,7 +83,7 @@ fn greedy(mut regions: Vec<Region>) -> Vec<Region> {
 /// unless it is > 0.3 less confident. Net effect on the corpus: a figure the
 /// detector proposes both whole and as its sub-panels (2206's four-thumbnail
 /// Figure 1) collapses to the whole-figure box, exactly like docling.
-pub(crate) fn dedup_pictures(regions: &mut Vec<Region>) {
+pub fn dedup_pictures(regions: &mut Vec<Region>) {
     remove_overlapping_specials(regions, |l| l == "picture", 2.0, 0.3);
 }
 
@@ -223,7 +223,7 @@ fn remove_overlapping_specials(
 /// group, keeping its label and score, with the group's **union** box so the
 /// single crop still covers every merged line. Pictures and wrappers are not
 /// regulars and are left alone ([`dedup_pictures`], [`resolve`]).
-pub(crate) fn merge_overlapping_regulars(regions: &mut Vec<Region>) {
+pub fn merge_overlapping_regulars(regions: &mut Vec<Region>) {
     let idx: Vec<usize> = (0..regions.len())
         .filter(|&i| regions[i].label != "picture" && !is_wrapper(regions[i].label))
         .collect();
