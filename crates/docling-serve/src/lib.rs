@@ -4277,8 +4277,8 @@ fn stream_one_inner(
     // disconnects mid-stream abandons the conversion and counts as
     // neither).
     match converter.convert_streaming_images(source, image_mode) {
-        Ok(stream) => {
-            for chunk in stream {
+        Ok(mut stream) => {
+            for chunk in stream.by_ref() {
                 match chunk {
                     Ok(s) => {
                         if !tx.send(Ok((s, Vec::new()))) {
@@ -4298,6 +4298,11 @@ fn stream_one_inner(
                         return fail(tx, conversion_api_error(&e));
                     }
                 }
+            }
+            // What the conversion survived (#1591): the response is out, so
+            // the server's log is where it can still be said.
+            for problem in stream.errors() {
+                eprintln!("docling-serve: partial document: {}", problem.describe());
             }
             o11y::record_conversion(true);
             true

@@ -2123,9 +2123,14 @@ fn main() -> ExitCode {
             eprintln!("error: writing output: {e}");
             return ExitCode::FAILURE;
         }
-        // The pages the stream produced no text for (#1405), now that it
-        // has ended.
-        let empty = warn_empty_pages(None, &stream.pages(), &[]);
+        // What the conversion survived (#1591: a sheet left out), as on the
+        // buffered path below, and the pages the stream produced no text for
+        // (#1405), now that it has ended.
+        let errors = stream.errors();
+        for problem in &errors {
+            eprintln!("warning: partial document: {}", problem.describe());
+        }
+        let empty = warn_empty_pages(None, &stream.pages(), &errors);
         if image_mode == ImageMode::Referenced {
             eprintln!("referenced images (if any) written to ./artifacts/ as pages completed");
         }
