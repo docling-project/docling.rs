@@ -124,6 +124,8 @@ paths:
         - { $ref: "#/components/parameters/max_image_total_mb" }
         - { $ref: "#/components/parameters/min_image_bytes" }
         - { $ref: "#/components/parameters/skip_empty_cells" }
+        - { $ref: "#/components/parameters/gap_tolerance" }
+        - { $ref: "#/components/parameters/sheet_headings" }
         - { $ref: "#/components/parameters/compact_tables" }
         - { $ref: "#/components/parameters/picture_alt_text" }
         - { $ref: "#/components/parameters/page_break_placeholder" }
@@ -241,6 +243,8 @@ paths:
                 max_image_total_mb: { type: integer, minimum: 0 }
                 min_image_bytes: { type: integer, minimum: 0 }
                 skip_empty_cells: { type: boolean }
+                gap_tolerance: { type: integer, minimum: 0 }
+                sheet_headings: { type: boolean }
                 compact_tables: { type: boolean }
                 picture_alt_text: { type: boolean }
                 list_attachments: { type: boolean }
@@ -1448,6 +1452,20 @@ components:
             XLSX/XLS — omit empty cells from sparse-sheet table grids instead
             of materialising each region's full bounding box (docling.rs
             extension; a table that loses cells drops its span overlay).
+        gap_tolerance:
+          type: integer
+          minimum: 0
+          default: 0
+          description: >
+            XLSX/XLS — empty rows or columns a table may hold between its
+            cells (docling's `gap_tolerance`); 0 cuts a table at every blank
+            row or column.
+        sheet_headings:
+          type: boolean
+          default: false
+          description: >
+            XLSX/XLS — open each sheet with a `## <name>` heading in the
+            Markdown (docling-core's `MsExcelMarkdownDocSerializer`).
         compact_tables:
           type: boolean
           default: false
@@ -2096,6 +2114,10 @@ components:
       { name: min_image_bytes, in: query, schema: { type: integer, minimum: 0 } }
     skip_empty_cells:
       { name: skip_empty_cells, in: query, schema: { type: boolean } }
+    gap_tolerance:
+      { name: gap_tolerance, in: query, schema: { type: integer, minimum: 0 } }
+    sheet_headings:
+      { name: sheet_headings, in: query, schema: { type: boolean } }
     compact_tables:
       { name: compact_tables, in: query, schema: { type: boolean } }
     picture_alt_text:

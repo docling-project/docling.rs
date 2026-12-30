@@ -454,6 +454,11 @@ impl PyDocumentConverter {
     /// * `skip_empty_cells` — omit empty cells from sparse XLSX/XLS table
     ///   grids instead of materialising each region's full bounding box
     ///   (#271; docling.rs extension, off by default).
+    /// * `gap_tolerance` — empty rows/columns an XLSX/XLS table may hold
+    ///   between its cells (#1640; docling's `gap_tolerance`, default 0).
+    /// * `sheet_headings` — open each XLSX/XLS sheet with a `## <name>`
+    ///   heading in the engine's Markdown (#1640; docling-core's
+    ///   `MsExcelMarkdownDocSerializer`, off by default).
     /// * `compact_tables` — unpadded `| a | b |` Markdown tables, all
     ///   formats (#271; docling.rs extension, off by default).
     /// * `picture_alt_text` — render pictures' alt text (DOCX/PPTX/XLSX,
@@ -598,6 +603,8 @@ impl PyDocumentConverter {
         list_attachments = false,
         parse_calendar_invitations = true,
         skip_empty_cells = false,
+        gap_tolerance = None,
+        sheet_headings = false,
         compact_tables = false,
         picture_alt_text = false,
         ebcdic_layout = None,
@@ -696,6 +703,8 @@ impl PyDocumentConverter {
         list_attachments: bool,
         parse_calendar_invitations: bool,
         skip_empty_cells: bool,
+        gap_tolerance: Option<usize>,
+        sheet_headings: bool,
         compact_tables: bool,
         picture_alt_text: bool,
         ebcdic_layout: Option<String>,
@@ -738,6 +747,8 @@ impl PyDocumentConverter {
             o.list_attachments = Some(list_attachments);
             o.parse_calendar_invitations = Some(parse_calendar_invitations);
             o.skip_empty_cells = Some(skip_empty_cells);
+            o.gap_tolerance = gap_tolerance;
+            o.sheet_headings = Some(sheet_headings);
             o.compact_tables = Some(compact_tables);
             o.picture_alt_text = Some(picture_alt_text);
             o.ebcdic_layout = ebcdic_layout;

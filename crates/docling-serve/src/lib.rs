@@ -164,6 +164,11 @@
 //!   matter at the top of the Markdown as well)
 //! - `skip_empty_cells` — omit empty cells from sparse XLSX/XLS table grids
 //!   (#271; docling.rs extension, off by default)
+//! - `gap_tolerance` — empty rows/columns an XLSX/XLS table may hold
+//!   between its cells (#1640; docling's `gap_tolerance`, default 0)
+//! - `sheet_headings` — a `## <sheet name>` heading opening each XLSX/XLS
+//!   sheet in the Markdown (#1640; docling-core's
+//!   `MsExcelMarkdownDocSerializer`, off by default)
 //! - `compact_tables` — unpadded `| a | b |` Markdown tables, all formats
 //!   (#271; docling.rs extension, off by default)
 //! - `picture_alt_text` — pictures' alt text (DOCX/PPTX/XLSX, #676) in the

@@ -119,3 +119,4 @@ mod vtt_export;
 mod warm_pipeline;
 mod word6;
 mod xlsx_number_formats;
+mod xlsx_sheet_options;

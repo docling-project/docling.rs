@@ -213,6 +213,12 @@ pub struct DoclingDocument {
     /// [`crate::markdown`] for where a break lands (only between two rendered
     /// blocks that sit on different pages, never leading or trailing).
     pub page_break_placeholder: Option<String>,
+    /// The Markdown export opens each spreadsheet sheet (a `sheet` group on
+    /// the body layer) with a `## <name>` heading — what docling-core's
+    /// `MsExcelMarkdownDocSerializer` writes (#1640). `false` (the default)
+    /// is docling's default export. Markdown only. Set by
+    /// `DocumentConverter::sheet_headings`.
+    pub sheet_headings: bool,
     /// Hyperlinks recovered from the source, as `(anchor_text, href)` pairs in
     /// document order. docling's standard pipeline drops PDF link annotations, so
     /// these are rendered as Markdown `[anchor](href)` **only in strict mode**
@@ -322,6 +328,7 @@ impl PartialEq for DoclingDocument {
             metadata,
             metadata_output,
             page_break_placeholder,
+            sheet_headings,
             links,
             confidence,
             tree,
@@ -343,6 +350,7 @@ impl PartialEq for DoclingDocument {
             && *metadata == other.metadata
             && *metadata_output == other.metadata_output
             && *page_break_placeholder == other.page_break_placeholder
+            && *sheet_headings == other.sheet_headings
             && *links == other.links
             && *confidence == other.confidence
             && *tree == other.tree
@@ -2192,6 +2200,7 @@ impl DoclingDocument {
             metadata: Default::default(),
             metadata_output: Default::default(),
             page_break_placeholder: None,
+            sheet_headings: false,
             links: Vec::new(),
             confidence: None,
             tree: None,

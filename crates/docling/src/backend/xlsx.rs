@@ -888,8 +888,12 @@ fn sheet_merges<R: std::io::Read + std::io::Seek>(wb: &mut Xlsx<R>, name: &str) 
 #[derive(Default)]
 pub struct XlsxBackend {
     /// Omit empty cells from sparse-sheet table grids (#271, opt-in) — see
-    /// [`find_tables`].
+    /// [`find_tables_with_gap`].
     pub skip_empty: bool,
+    /// docling's `MsExcelBackendOptions.gap_tolerance` (#1640, default 0):
+    /// how many empty rows or columns a table may hold between its cells —
+    /// see [`find_tables_with_gap`].
+    pub gap_tolerance: usize,
 }
 
 impl DeclarativeBackend for XlsxBackend {
@@ -905,7 +909,7 @@ impl DeclarativeBackend for XlsxBackend {
         if Package::open(&source.bytes)
             .is_some_and(|mut pkg| pkg.read_bytes("xl/workbook.bin").is_some())
         {
-            return convert_xlsb(source, self.skip_empty);
+            return convert_xlsb(source, self.skip_empty, self.gap_tolerance);
         }
         let mut shared: Arc<[u8]> = Arc::from(source.bytes.as_slice());
         let mut workbook: Xlsx<_> = match Xlsx::new(Cursor::new(shared.clone())) {
@@ -1161,7 +1165,15 @@ impl DeclarativeBackend for XlsxBackend {
         let find = |name: &str, budget: &mut FillBudget| {
             let (range, merges, formats) = ranges.get(name)?;
             let frame = sheet_frame(range, merges);
-            let tables = find_tables(range, &frame, self.skip_empty, formats, is_1904, budget);
+            let tables = find_tables_with_gap(
+                range,
+                &frame,
+                self.skip_empty,
+                self.gap_tolerance,
+                formats,
+                is_1904,
+                budget,
+            );
             Some((frame.origin, tables))
         };
         let mut found: Vec<Option<SheetTables>> = metas
@@ -1451,6 +1463,7 @@ fn sheet_group(name: &str, hidden: bool, children: Vec<Node>) -> Node {
 fn convert_xlsb(
     source: &SourceDocument,
     skip_empty: bool,
+    gap_tolerance: usize,
 ) -> Result<DoclingDocument, ConversionError> {
     let mut workbook: calamine::Xlsb<_> =
         match calamine::Xlsb::new(Cursor::new(source.bytes.clone())) {
@@ -1509,10 +1522,11 @@ fn convert_xlsb(
         let (or, oc) = frame.origin;
         let mut items: Vec<((usize, usize, usize, usize), Node)> = Vec::new();
         // The binary styles part is not read: every cell prints raw (#634).
-        for t in find_tables(
+        for t in find_tables_with_gap(
             &range,
             &frame,
             skip_empty,
+            gap_tolerance,
             &SheetFormats::default(),
             false,
             &mut budget,
@@ -2257,12 +2271,15 @@ fn rect_area((min_r, max_r, min_c, max_c): (usize, usize, usize, usize)) -> usiz
     (max_r + 1 - min_r).saturating_mul(max_c + 1 - min_c)
 }
 
-/// docling's `_split_table_region` (gap tolerance 0): a region's cells as
-/// rectangles with few empty positions. Consecutive rows join one rectangle
-/// while its empty positions stay within [`TABLE_FILL_RATIO`] × its cells; a
-/// single row that breaks the ratio is cut at its gaps. Inclusive
+/// docling's `_split_table_region`: a region's cells as rectangles with few
+/// empty positions. Consecutive rows join one rectangle while its empty
+/// positions stay within [`TABLE_FILL_RATIO`] × its cells; a single row that
+/// breaks the ratio is cut at its gaps wider than `gap_tolerance`. Inclusive
 /// `(min_r, max_r, min_c, max_c)`, in row order.
-fn split_region(cells: &HashSet<(usize, usize)>) -> Vec<(usize, usize, usize, usize)> {
+fn split_region(
+    cells: &HashSet<(usize, usize)>,
+    gap_tolerance: usize,
+) -> Vec<(usize, usize, usize, usize)> {
     let mut by_row: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
     for &(r, c) in cells {
         by_row.entry(r).or_default().push(c);
@@ -2283,7 +2300,7 @@ fn split_region(cells: &HashSet<(usize, usize)>) -> Vec<(usize, usize, usize, us
         // Only a single row breaks the ratio: its runs of columns.
         let (mut start, mut prev) = (first_cols[0], first_cols[0]);
         for &c in &first_cols[1..] {
-            if c - prev > 1 {
+            if c - prev > gap_tolerance + 1 {
                 rects.push((b.0, b.1, start, prev));
                 start = c;
             }
@@ -2326,7 +2343,8 @@ pub(crate) struct FoundTable {
     pub(crate) max_c: usize,
 }
 
-/// docling's default `gap_tolerance = 0`), in row-major discovery order. A cell
+/// docling's default `gap_tolerance = 0`, [`find_tables_with_gap`] for
+/// another), in row-major discovery order. A cell
 /// covered by a merge counts as content even if its own value is empty.
 ///
 /// `skip_empty` (#271, opt-in — docling materialises the full box too): omit
@@ -2337,10 +2355,28 @@ pub(crate) struct FoundTable {
 /// their surviving cells in column order; a table that loses cells this way
 /// also drops its span/structure overlay (the grid positions no longer line
 /// up), while a dense region is byte-identical to the default path.
+#[cfg(test)]
 pub(crate) fn find_tables(
     range: &impl CellGrid,
     frame: &SheetFrame,
     skip_empty: bool,
+    formats: &SheetFormats,
+    is_1904: bool,
+    budget: &mut FillBudget,
+) -> Vec<FoundTable> {
+    find_tables_with_gap(range, frame, skip_empty, 0, formats, is_1904, budget)
+}
+
+/// [`find_tables`] with docling's `gap_tolerance` (#1640): the flood fill
+/// joins a cell to one up to `gap_tolerance` empty positions away in each
+/// of the four directions — the nearest first, never jumping over a cell of
+/// the region — so a blank row or column inside a table (between its
+/// groups) no longer cuts it in two. `0` is the default, 4-connected cells.
+pub(crate) fn find_tables_with_gap(
+    range: &impl CellGrid,
+    frame: &SheetFrame,
+    skip_empty: bool,
+    gap_tolerance: usize,
     formats: &SheetFormats,
     is_1904: bool,
     budget: &mut FillBudget,
@@ -2439,15 +2475,26 @@ pub(crate) fn find_tables(
                 max_r = max_r.max(cr);
                 min_c = min_c.min(cc);
                 max_c = max_c.max(cc);
-                let neighbors = [
-                    (cr.wrapping_sub(1), cc),
-                    (cr + 1, cc),
-                    (cr, cc.wrapping_sub(1)),
-                    (cr, cc + 1),
-                ];
-                for (nr, nc) in neighbors {
-                    if nr < height && nc < width && has_content(nr, nc) && cells.insert((nr, nc)) {
-                        stack.push((nr, nc));
+                // docling's `for step in range(1, GAP_TOLERANCE + 2)`: the
+                // nearest content cell in each direction, at most
+                // `gap_tolerance` empty positions away; a cell already in
+                // the region stops the look.
+                for (dr, dc) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                    for step in 1..=gap_tolerance.saturating_add(1) {
+                        let (Some(nr), Some(nc)) = (
+                            cr.checked_add_signed(dr * step as isize),
+                            cc.checked_add_signed(dc * step as isize),
+                        ) else {
+                            break;
+                        };
+                        if nr >= height || nc >= width || cells.contains(&(nr, nc)) {
+                            break;
+                        }
+                        if has_content(nr, nc) {
+                            cells.insert((nr, nc));
+                            stack.push((nr, nc));
+                            break;
+                        }
                     }
                 }
             }
@@ -2459,7 +2506,7 @@ pub(crate) fn find_tables(
             let rects = if budget.fit(empty, content) {
                 vec![(min_r, max_r, min_c, max_c)]
             } else {
-                let rects = split_region(&cells);
+                let rects = split_region(&cells, gap_tolerance);
                 eprintln!(
                     "docling: split a table region of {} x {} cells into {} tables: the \
                      tables of the workbook hold more than {MAX_TABLE_FILL_CELLS} empty cells",

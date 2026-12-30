@@ -2,7 +2,7 @@
 //!
 //! Native parsing of the legacy binary workbook: `calamine`'s `Xls` reader
 //! decodes the CFB container and BIFF records, and the sheet content then goes
-//! through the *same* region detection as the XLSX backend ([`find_tables`]),
+//! through the *same* region detection as the XLSX backend ([`find_tables_with_gap`]),
 //! so a workbook produces identical tables whether it arrives as `.xls` or
 //! `.xlsx`. docling proper reaches these files by shelling out to LibreOffice
 //! (`docling` PR #3804); here the format is a first-class input instead.
@@ -18,7 +18,7 @@ use calamine::{Reader, Xls};
 use docling_core::{DoclingDocument, Node};
 
 use crate::backend::numfmt::{self, SheetFormats};
-use crate::backend::xlsx::{find_tables, location_value, sheet_frame, Merges};
+use crate::backend::xlsx::{find_tables_with_gap, location_value, sheet_frame, Merges};
 use crate::backend::DeclarativeBackend;
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
@@ -26,8 +26,10 @@ use crate::source::SourceDocument;
 #[derive(Default)]
 pub struct XlsBackend {
     /// Omit empty cells from sparse-sheet table grids (#271, opt-in) — see
-    /// [`find_tables`].
+    /// [`find_tables_with_gap`].
     pub skip_empty: bool,
+    /// docling's `gap_tolerance` (#1640) — see [`find_tables_with_gap`].
+    pub gap_tolerance: usize,
 }
 
 impl DeclarativeBackend for XlsBackend {
@@ -129,10 +131,11 @@ impl DeclarativeBackend for XlsBackend {
             let (or, oc) = frame.origin;
 
             let mut items: Vec<((usize, usize, usize, usize), Node)> = Vec::new();
-            for t in find_tables(
+            for t in find_tables_with_gap(
                 &range,
                 &frame,
                 self.skip_empty,
+                self.gap_tolerance,
                 &formats,
                 is_1904,
                 &mut fill_budget,

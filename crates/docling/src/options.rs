@@ -138,6 +138,12 @@ pub struct ConvertOptions {
     pub parse_calendar_invitations: Option<bool>,
     /// Omit empty cells from sparse XLSX/XLS table grids (#271).
     pub skip_empty_cells: Option<bool>,
+    /// Empty rows or columns a spreadsheet table may hold between its cells
+    /// (#1640; docling's `gap_tolerance`, 0).
+    pub gap_tolerance: Option<usize>,
+    /// Open each spreadsheet sheet with a `## <name>` heading in the
+    /// Markdown (#1640; docling-core's `MsExcelMarkdownDocSerializer`).
+    pub sheet_headings: Option<bool>,
     /// EBCDIC copybook layout (#252): inline JSON or a file path.
     pub ebcdic_layout: Option<String>,
     /// Character encoding of text inputs (a WHATWG label); unset = detect.
@@ -692,6 +698,8 @@ pub const OPTIONS: &[OptionInfo] = &[
         ..row("parse_calendar_invitations")
     },
     row("skip_empty_cells"),
+    row("gap_tolerance"),
+    row("sheet_headings"),
     row("ebcdic_layout"),
     row("encoding"),
     row("ipynb_outputs"),
@@ -1521,6 +1529,12 @@ impl ConvertOptions {
         }
         if let Some(v) = self.skip_empty_cells {
             c = c.skip_empty_cells(v);
+        }
+        if let Some(v) = self.gap_tolerance {
+            c = c.gap_tolerance(v);
+        }
+        if let Some(v) = self.sheet_headings {
+            c = c.sheet_headings(v);
         }
         if self.ebcdic_layout.is_some() {
             c = c.ebcdic_layout_opt(self.ebcdic_layout.clone());

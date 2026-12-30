@@ -191,6 +191,13 @@ pub struct ConverterOptions {
     /// Omit empty cells from sparse XLSX/XLS table grids (#271; docling.rs
     /// extension). Default `false`.
     pub skip_empty_cells: Option<bool>,
+    /// Empty rows/columns an XLSX/XLS table may hold between its cells
+    /// (#1640; docling's `gap_tolerance`). Default 0.
+    pub gap_tolerance: Option<u32>,
+    /// A `## <name>` heading opening each XLSX/XLS sheet in the Markdown
+    /// (#1640; docling-core's `MsExcelMarkdownDocSerializer`). Default
+    /// `false`.
+    pub sheet_headings: Option<bool>,
     /// Unpadded `| a | b |` Markdown tables, all formats (#271; docling.rs
     /// extension). Default `false`.
     pub compact_tables: Option<bool>,
@@ -607,6 +614,11 @@ pub struct ConvertOptions {
     /// Omit empty cells from sparse XLSX/XLS table grids (#271). Default
     /// `false`.
     pub skip_empty_cells: Option<bool>,
+    /// Empty rows/columns an XLSX/XLS table may hold (#1640). Default 0.
+    pub gap_tolerance: Option<u32>,
+    /// A `## <name>` heading per XLSX/XLS sheet in the Markdown (#1640).
+    /// Default `false`.
+    pub sheet_headings: Option<bool>,
     /// Unpadded Markdown tables (#271). Default `false`.
     pub compact_tables: Option<bool>,
     /// Pictures' alt text (#676) in Markdown and HTML. Default `false`.
@@ -1814,7 +1826,8 @@ impl DocumentConverter {
                     &cfg.artifacts_dir,
                 )
                 .with_page_break_placeholder(cfg.page_break_placeholder.clone())
-                .with_picture_alt_text(cfg.opts.picture_alt_text.unwrap_or(false));
+                .with_picture_alt_text(cfg.opts.picture_alt_text.unwrap_or(false))
+                .with_sheet_headings(doc.sheet_headings);
                 if doc.metadata_output.front_matter() {
                     streamer = streamer.with_metadata(&doc.metadata);
                 }

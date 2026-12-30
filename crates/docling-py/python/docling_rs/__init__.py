@@ -426,6 +426,12 @@ class DocumentConverter:
       this wrapper's ``document.export_to_markdown()`` runs upstream Python
       docling-core, whose padded table style is untouched;
       ``skip_empty_cells`` is structural and carries through everywhere.
+    * ``gap_tolerance`` — empty rows/columns an XLSX/XLS table may hold
+      between its cells (#1640; docling's ``MsExcelBackendOptions.gap_tolerance``,
+      default 0); structural, so it carries through everywhere.
+    * ``sheet_headings`` — open each XLSX/XLS sheet with a ``## <name>``
+      heading in the *engine's* Markdown (#1640; docling-core's
+      ``MsExcelMarkdownDocSerializer``, off by default).
     * ``picture_alt_text`` — render pictures' author-written alt text (the
       ``descr``/``title`` of a DOCX, PPTX or XLSX picture, #676) in the
       engine's Markdown and HTML; the JSON (and so ``result.document``)
@@ -647,6 +653,8 @@ class DocumentConverter:
         ocr_textline_orientation: Optional[bool] = None,
         ocr_engine: Optional[str] = None,
         skip_empty_cells: bool = False,
+        gap_tolerance: Optional[int] = None,
+        sheet_headings: bool = False,
         compact_tables: bool = False,
         picture_alt_text: bool = False,
         asr_model: Optional[str] = None,
@@ -953,6 +961,8 @@ class DocumentConverter:
             ocr_textline_orientation=ocr_textline_orientation,
             ocr_engine=ocr_engine,
             skip_empty_cells=skip_empty_cells,
+            gap_tolerance=gap_tolerance,
+            sheet_headings=sheet_headings,
             compact_tables=compact_tables,
             picture_alt_text=picture_alt_text,
             asr_model=asr_model,

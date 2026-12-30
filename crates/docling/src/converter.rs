@@ -293,6 +293,10 @@ pub struct DocumentConverter {
     /// Omit empty cells from sparse spreadsheet table grids (#271, XLSX/XLS
     /// family; opt-in docling.rs extension).
     skip_empty_cells: bool,
+    /// See [`Self::gap_tolerance`] (#1640).
+    gap_tolerance: usize,
+    /// See [`Self::sheet_headings`] (#1640).
+    sheet_headings: bool,
     /// Emit Markdown tables in the compact `| a | b |` form instead of the
     /// width-padded GitHub serializer (#271, opt-in docling.rs extension).
     compact_tables: bool,
@@ -771,6 +775,8 @@ impl Default for DocumentConverter {
             parse_calendar_invitations: true,
             mediawiki: crate::MediaWikiOptions::from_env(),
             skip_empty_cells: false,
+            gap_tolerance: 0,
+            sheet_headings: false,
             compact_tables: false,
             picture_alt_text: false,
             metadata_output: Default::default(),
@@ -1844,6 +1850,29 @@ impl DocumentConverter {
         self
     }
 
+    /// How many empty rows or columns a spreadsheet table may hold between
+    /// its cells (#1640, XLSX / XLSM / XLSB / XLS) — docling's
+    /// `MsExcelBackendOptions.gap_tolerance`. `0` (the default, docling's)
+    /// cuts a table at every blank row or column, so an author's blank row
+    /// between the groups of one table makes two, the second without its
+    /// column names; `1` keeps them one table, the blank row an empty row of
+    /// it.
+    pub fn gap_tolerance(mut self, gap: usize) -> Self {
+        self.gap_tolerance = gap;
+        self
+    }
+
+    /// Open each spreadsheet sheet with a `## <sheet name>` heading in the
+    /// Markdown export (#1640) — what docling-core's
+    /// `MsExcelMarkdownDocSerializer` writes from the `sheet` groups, as
+    /// upstream's own XLSX groundtruth does. Markdown only: the document is
+    /// unchanged, the JSON already names each sheet's group. Off by
+    /// default, as docling's default export is.
+    pub fn sheet_headings(mut self, on: bool) -> Self {
+        self.sheet_headings = on;
+        self
+    }
+
     /// Emit Markdown tables in the compact `| a | b |` / `| - | - |` form
     /// instead of docling-core's width-padded GitHub serializer (#271, all
     /// formats; opt-in — a docling.rs extension). On sparse spreadsheets the
@@ -1955,6 +1984,10 @@ impl DocumentConverter {
         // the document so every Markdown export of it agrees.
         if self.page_break_placeholder.is_some() {
             document.page_break_placeholder = self.page_break_placeholder.clone();
+        }
+        // Sheet headings (#1640): a Markdown knob, additive.
+        if self.sheet_headings {
+            document.sheet_headings = true;
         }
         // First-class cells for every table (#240): backends with page
         // geometry (the PDF TableFormer paths) set them; everything else —
@@ -3632,6 +3665,7 @@ impl DocumentConverter {
                 .convert(source)?,
                 InputFormat::Xlsx => XlsxBackend {
                     skip_empty: self.skip_empty_cells,
+                    gap_tolerance: self.gap_tolerance,
                 }
                 .convert(source)?,
                 InputFormat::Pptx => crate::backend::PptxOptions {
@@ -3696,6 +3730,7 @@ impl DocumentConverter {
                 // proper converts these through LibreOffice first (PR #3804).
                 InputFormat::Xls => XlsBackend {
                     skip_empty: self.skip_empty_cells,
+                    gap_tolerance: self.gap_tolerance,
                 }
                 .convert(source)?,
                 InputFormat::Ppt => PptBackend.convert(source)?,
