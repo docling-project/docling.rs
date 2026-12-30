@@ -920,6 +920,21 @@ pub(super) fn resolve_fmt(styles: &Styles, name: Option<&str>, base: Fmt) -> Fmt
     fmt
 }
 
+/// Base inline formatting inherited from a `<text:p>`'s paragraph style (and
+/// its parent chain). Headings (`<text:h>`) and Title/Subtitle paragraphs keep
+/// `Fmt::default()` so heading styling does not leak into runs.
+pub(super) fn paragraph_fmt(el: XmlNode, styles: &Styles) -> Fmt {
+    if !el.has_tag_name("p") {
+        return Fmt::default();
+    }
+    let style_name = attr(el, "style-name");
+    let names = paragraph_style_names(styles, style_name);
+    if names.iter().any(|n| n == "Title" || n == "Subtitle") {
+        return Fmt::default();
+    }
+    resolve_fmt(styles, style_name, Fmt::default())
+}
+
 /// The list a paragraph is numbered with through its *paragraph style*
 /// (#826): the `style:list-style-name` of the style, or of the nearest
 /// ancestor style setting one (an empty value cancels the inheritance), and
@@ -1888,7 +1903,7 @@ fn add_style_list_paragraph(
 ) {
     emit_paragraph_images(el, styles, doc);
     let mut runs = Vec::new();
-    collect_runs(el, styles, Fmt::default(), &mut runs);
+    collect_runs(el, styles, paragraph_fmt(el, styles), &mut runs);
     let text = clean_lines(&runs_to_text(runs));
     if text.is_empty() {
         walk_text_boxes(el, styles, doc);
@@ -1977,7 +1992,7 @@ fn handle_shown_block(
             emit_drawings(|| OdfDrawings::find(el, true), styles, doc);
             let names = paragraph_style_names(styles, attr(el, "style-name"));
             let mut runs = Vec::new();
-            collect_runs(el, styles, Fmt::default(), &mut runs);
+            collect_runs(el, styles, paragraph_fmt(el, styles), &mut runs);
             let text = runs_to_text(runs.clone());
             if text.is_empty() {
                 // A paragraph that only anchors a text box still yields the
@@ -2292,7 +2307,7 @@ pub(super) fn odf_item_content<'a, 'i>(
             n if is_list_tag(n) => nested.push(child),
             "p" => {
                 let mut runs = Vec::new();
-                collect_runs(child, styles, Fmt::default(), &mut runs);
+                collect_runs(child, styles, paragraph_fmt(child, styles), &mut runs);
                 let text = clean_lines(&runs_to_text(runs));
                 if !text.is_empty() {
                     parts.push(text);
@@ -2868,6 +2883,11 @@ fn is_rich_cell_as(tc: XmlNode, styles: &Styles, styled_rich: bool) -> bool {
 /// script) or a hyperlink — so a one-paragraph typed cell such as
 /// `H<sub>2</sub>O` keeps its runs as a rich cell instead of flattening to
 /// plain text. A span whose style sets no formatting stays plain.
+///
+/// Formatting inherited only from a paragraph style (#1630) does not turn a
+/// plain cell into a rich one: such a cell keeps its unformatted text, as
+/// upstream docling and the DOCX backend's plain cells do. Cells that are
+/// rich for another reason still keep their paragraphs' style formatting.
 fn has_styled_run(tc: XmlNode, styles: &Styles) -> bool {
     tc.children().filter(|c| c.has_tag_name("p")).any(|p| {
         let mut runs = Vec::new();
@@ -3651,6 +3671,178 @@ mod tests {
             .filter(|n| matches!(n, Node::Table(_)))
             .count();
         assert_eq!(tables, 2);
+    }
+
+    #[test]
+    fn paragraph_style_bold_and_italic_preserved_except_headings() {
+        let content = r#"<office:document-content
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="BoldStyle" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+            <style:style style:name="BoldParent" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+            <style:style style:name="BoldChild" style:family="paragraph" style:parent-style-name="BoldParent"/>
+            <style:style style:name="ItalicStyle" style:family="paragraph">
+              <style:text-properties fo:font-style="italic"/>
+            </style:style>
+            <style:style style:name="NormalSpan" style:family="text">
+              <style:text-properties fo:font-style="normal"/>
+            </style:style>
+            <style:style style:name="HeadingBold" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:h text:outline-level="1" text:style-name="HeadingBold">Plain Heading</text:h>
+            <text:p text:style-name="BoldStyle">Bold by style</text:p>
+            <text:p text:style-name="BoldChild">Bold by parent</text:p>
+            <text:p text:style-name="ItalicStyle">Italic <text:span text:style-name="NormalSpan">plain</text:span></text:p>
+          </office:text></office:body>
+        </office:document-content>"#;
+        let dom = Document::parse(content).unwrap();
+        let styles = parse_styles(&dom, None);
+        let body = dom.descendants().find(|n| n.has_tag_name("text")).unwrap();
+        let mut doc = DoclingDocument::new("t");
+        walk_text(body, &styles, &mut doc);
+        let md = doc.export_to_markdown();
+        assert!(
+            md.contains("## Plain Heading"),
+            "heading must stay unformatted: {md}"
+        );
+        assert!(
+            !md.contains("**Plain Heading**"),
+            "heading must not be bolded: {md}"
+        );
+        assert!(
+            md.contains("**Bold by style**"),
+            "direct bold paragraph style missing: {md}"
+        );
+        assert!(
+            md.contains("**Bold by parent**"),
+            "inherited bold paragraph style missing: {md}"
+        );
+        assert!(
+            md.contains("*Italic* plain"),
+            "italic paragraph style with normal span override failed: {md}"
+        );
+    }
+
+    #[test]
+    fn paragraph_style_formatting_keeps_plain_table_cells_plain() {
+        let xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+            <style:style style:name="I" style:family="paragraph" style:parent-style-name="B">
+              <style:text-properties fo:font-style="italic"/>
+            </style:style>
+            <style:style style:name="T" style:family="text">
+              <style:text-properties fo:font-style="italic"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:p text:style-name="B">Body paragraph</text:p>
+            <table:table table:name="Table1">
+              <table:table-row>
+                <table:table-cell office:value-type="string"><text:p text:style-name="B">Plain header</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Column</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Column</text:p></table:table-cell>
+              </table:table-row>
+              <table:table-row>
+                <table:table-cell office:value-type="string"><text:p text:style-name="I">Plain cell</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Inline <text:span text:style-name="T">span</text:span></text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p text:style-name="B">Rich paragraph</text:p><text:p>Second paragraph</text:p></table:table-cell>
+              </table:table-row>
+            </table:table>
+          </office:text></office:body>
+        </office:document>"#;
+        let source = crate::SourceDocument::from_bytes(
+            "t.fodt",
+            crate::InputFormat::Odt,
+            xml.as_bytes().to_vec(),
+        );
+        let doc = convert_odf(&source, &ImagePolicy::default(), None, None).expect("converts");
+        let md = doc.export_to_markdown();
+        assert!(md.contains("**Body paragraph**"), "{md}");
+        let html = doc.export_to_html();
+        assert!(html.contains("<th>Plain header</th>"), "{html}");
+        assert!(html.contains("<td>Plain cell</td>"), "{html}");
+        assert!(html.contains("Inline <em>span</em>"), "{html}");
+        assert!(html.contains("<strong>Rich paragraph</strong>"), "{html}");
+    }
+
+    #[test]
+    fn paragraph_style_applies_to_list_items_but_not_slide_titles() {
+        let odt_xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:list>
+              <text:list-item><text:p text:style-name="B">Bold list item</text:p></text:list-item>
+            </text:list>
+          </office:text></office:body>
+        </office:document>"#;
+        let odt_src = crate::SourceDocument::from_bytes(
+            "list.fodt",
+            crate::InputFormat::Odt,
+            odt_xml.as_bytes().to_vec(),
+        );
+        let odt_doc = convert_odf(&odt_src, &ImagePolicy::default(), None, None).expect("converts");
+        let odt_md = odt_doc.export_to_markdown();
+        assert!(odt_md.contains("- **Bold list item**"), "{odt_md}");
+
+        let odp_xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:presentation>
+            <draw:page draw:name="page1">
+              <draw:frame presentation:class="title">
+                <draw:text-box><text:p text:style-name="B">Slide title</text:p></draw:text-box>
+              </draw:frame>
+              <draw:frame presentation:class="outline">
+                <draw:text-box><text:p text:style-name="B">Slide body</text:p></draw:text-box>
+              </draw:frame>
+            </draw:page>
+          </office:presentation></office:body>
+        </office:document>"#;
+        let odp_src = crate::SourceDocument::from_bytes(
+            "slide.fodp",
+            crate::InputFormat::Odp,
+            odp_xml.as_bytes().to_vec(),
+        );
+        let odp_doc = convert_odf(&odp_src, &ImagePolicy::default(), None, None).expect("converts");
+        let odp_md = odp_doc.export_to_markdown();
+        assert!(odp_md.contains("# Slide title"), "{odp_md}");
+        assert!(!odp_md.contains("**Slide title**"), "{odp_md}");
+        assert!(odp_md.contains("**Slide body**"), "{odp_md}");
     }
 
     #[test]

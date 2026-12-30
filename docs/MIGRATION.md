@@ -1206,6 +1206,7 @@ converted once more as that format with a warning.
 - #851: the reader gives the accepted view (its `text:tracked-changes` region skipped, deletions left out)
   - `track_changes=accept` names it, `reject` / `all` are refused (`ConversionError::UnsupportedOption`) rather than answered with it
 - #1016 (docling#4809): a table cell (ODT, ODS, ODP) with a run that has formatting (bold, italic, strike, underline, a script) or a hyperlink is a rich cell, even when it is a typed one-paragraph cell — `text_document_03`'s `**bold**`, `~~strikethrough~~`, `*italic*`, `x`+superscript `2` and `H`+subscript `2`+`O` cells keep their runs (Markdown matches upstream's groundtruth; JSON cell for cell); a span whose style sets no formatting stays plain; a table nested in a rich cell is still flattened to its cells' plain text, as upstream prints it
+- #1630: body paragraphs, list items, captions and rich table cells inherit bold and italic from their paragraph style and its parent chain, with span overrides (`font-weight="normal"`, `font-style="normal"`) honoured; headings, Title/Subtitle paragraphs, slide titles and plain table cells stay unformatted (**beyond docling**, whose ODF reader ignores paragraph-style formatting)
 
 #### JATS
 
