@@ -1067,6 +1067,7 @@ impl Pipeline {
             // formats arrive in one piece.
             let per_page = fmt == InputFormat::Pdf;
             track.pages(pages.filter(|_| per_page));
+            let doc_name = name.clone();
             let src = SourceDocument::from_bytes(name, fmt, bytes);
             let mut stream = opts
                 .converter()
@@ -1091,6 +1092,11 @@ impl Pipeline {
                     Some(Err(e)) => return Err(RagError::Conversion(e.to_string())),
                     None => break,
                 }
+            }
+            // What the conversion survived (#1591): the document is indexed
+            // without it.
+            for problem in stream.errors() {
+                tracing::warn!(document = %doc_name, "partial document: {}", problem.describe());
             }
             track.parsed();
             Ok((pages, parse_secs))

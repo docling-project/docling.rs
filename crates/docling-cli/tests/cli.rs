@@ -18,6 +18,31 @@ fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 /// `--version` / `-V`: exit 0, the crate version on stdout, nothing on stderr.
+/// #1591: a sheet left out is said on stderr by the default, streamed
+/// Markdown path as by the buffered one, and the exit code stays 0. (A cap of
+/// one cell leaves out every sheet of the fixture.)
+#[test]
+fn a_skipped_sheet_is_reported_on_every_markdown_path() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/xlsx/sources/xlsx_01.xlsx"
+    );
+    for args in [vec![fixture], vec![fixture, "--no-stream"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_docling-rs"))
+            .args(&args)
+            .env("DOCLING_RS_SHEET_MAX_CELLS", "1")
+            .output()
+            .expect("the CLI runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("warning: partial document: page 1:")
+                && stderr.contains("filled cells exceed DOCLING_RS_SHEET_MAX_CELLS (1)"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn version_flag_reports_the_crate_version() {
     for flag in ["--version", "-V"] {

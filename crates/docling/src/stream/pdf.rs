@@ -7,7 +7,7 @@
 
 use docling_core::MarkdownExportOptions;
 
-use super::{store_pages, streamer, write_artifacts, Item, PageSlot};
+use super::{store, streamer, write_artifacts, Item, PageSlot};
 use crate::error::ConversionError;
 use crate::source::SourceDocument;
 
@@ -148,7 +148,7 @@ pub(super) fn run_pdf(
         Ok(completion) => {
             // Before the tail goes out, so a consumer that has read the
             // last chunk finds the report in place.
-            store_pages(pages, page_text.finish(None));
+            store(pages, page_text.finish(None));
             let tail = streamer.finish();
             if !tail.is_empty() {
                 emit(Ok(tail));
