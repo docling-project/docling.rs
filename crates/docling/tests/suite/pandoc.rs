@@ -44,9 +44,9 @@ const CASES: &[&str] = &[
     "docx/pandoc_footnotes.docx",
     "odf/footnotes.odt",
     // #833: a formatted, linked caption and a multi-run list item with a
-    // nested list; a hyperlink in a one-paragraph table cell (plain, as
-    // docling reads it: the link's text without the link); a multi-run
-    // caption and heading from a docling JSON document.
+    // nested list; a hyperlink in a one-paragraph table cell (a rich cell
+    // since #1625, so a `Link`; docling reads it as plain text); a
+    // multi-run caption and heading from a docling JSON document.
     "html/pandoc_inlines.html",
     "docx/pandoc_table_cell_hyperlink.docx",
     "json_docling/pandoc_caption_heading_inline.json",
@@ -73,6 +73,10 @@ const CASES: &[&str] = &[
     // equation, in a table cell.
     "docx/docx_list_comments.docx",
     "docx/docx_list_bookmarks.docx",
+    // #1625 / #1626 / #1628: a link filling a table cell, `Caption`
+    // paragraphs above tables (plain and of formatted runs), a comment on a
+    // plain cell.
+    "docx/docx_table_cell_links_captions_comments.docx",
 ];
 
 fn root() -> PathBuf {

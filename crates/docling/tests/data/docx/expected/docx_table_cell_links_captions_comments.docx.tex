@@ -1,0 +1,74 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+
+\begin{document}
+
+Links in cells (\#1625).
+
+\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Reference & Status \\ \hline
+\href{https://example.org/table-cell-doc}{Portal Specification Link} & Active \\ \hline
+\textbf{Tracker} \href{https://example.org/table-cell-tracker}{Issue Tracker Link} & Pending \\ \hline
+\end{tabular}
+\end{table}
+
+A captioned table (\#1626).
+
+\begin{table}[h]
+\caption{**Table 1:** [**Multi-run caption text**](https://example.org/caption)}
+\begin{tabular}{|l|l|}
+\hline
+Header A & Value A \\ \hline
+Row 1 & 10 \\ \hline
+\end{tabular}
+\end{table}
+
+An ordinary paragraph before a table.
+
+\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Header B & Value B \\ \hline
+Row 2 & 20 \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{**Table 2: a plain caption**}
+\begin{tabular}{|l|l|}
+\hline
+Header C & Value C \\ \hline
+Row 3 & 30 \\ \hline
+\end{tabular}
+\end{table}
+
+A caption that belongs to no table:
+
+\textbf{Figure 9: nothing follows}
+
+Closing text.
+
+A comment on a plain cell (\#1628).
+
+\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Name & Value \\ \hline
+Alpha & 10 \\ \hline
+\end{tabular}
+\end{table}
+
+\end{document}

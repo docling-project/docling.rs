@@ -517,6 +517,17 @@ fn text_kind(label: &str, text: &str, fmt: Option<Formatting>, link: Option<Stri
     }
 }
 
+/// Whether a paragraph style is Word's `Caption` (by name, `caption` in a
+/// localized template's style id too).
+fn is_caption_style(style_id: &str, ctx: &Ctx) -> bool {
+    !style_id.is_empty()
+        && (style_id.eq_ignore_ascii_case("caption")
+            || ctx
+                .style_names
+                .get(style_id)
+                .is_some_and(|n| n.eq_ignore_ascii_case("caption")))
+}
+
 fn group_kind(label: &str, name: &str) -> TreeKind {
     TreeKind::Group {
         label: label.into(),
@@ -1378,7 +1389,12 @@ impl Walker {
     /// `_walk_linear` over a container's element children.
     fn walk_linear(&mut self, container: XmlNode, ctx: &Ctx) -> Vec<usize> {
         let mut added: Vec<usize> = Vec::new();
+        // The previous element, when it is a `Caption`-styled paragraph, and
+        // the items it added (#1626).
+        let mut caption: Option<Vec<usize>> = None;
         for element in child_elements(container) {
+            let first_added = added.len();
+            let prev_caption = caption.take();
             let tag = element.tag_name().name();
             let blips: Vec<XmlNode> = element
                 .descendants()
@@ -1439,7 +1455,11 @@ impl Walker {
             if tag == "altChunk" {
                 added.extend(self.handle_alt_chunk(element, ctx));
             } else if tag == "tbl" {
-                added.extend(self.handle_tables(element, ctx));
+                let refs = self.handle_tables(element, ctx);
+                if let Some(cap) = &prev_caption {
+                    self.attach_table_caption(cap, &refs);
+                }
+                added.extend(refs);
             } else if tag == "sdt" {
                 if let Some(content) = element.children().find(|n| n.has_tag_name("sdtContent")) {
                     added.extend(self.walk_linear(content, ctx));
@@ -1476,9 +1496,81 @@ impl Walker {
                 }
             } else if tag == "p" {
                 added.extend(self.handle_text_elements(element, ctx, false));
+                if is_caption_style(super::docx::paragraph_style_id(element, ctx), ctx) {
+                    caption = Some(added[first_added..].to_vec());
+                }
+            }
+            // A bookmark or range marker between the caption and the table
+            // adds nothing and keeps the caption pending.
+            if caption.is_none()
+                && added.len() == first_added
+                && !matches!(tag, "p" | "tbl" | "sdt" | "altChunk")
+            {
+                caption = prev_caption;
             }
         }
         added
+    }
+
+    /// A `Caption`-styled paragraph right above a table becomes the table's
+    /// caption (#1626), a deliberate divergence: docling leaves it a loose
+    /// paragraph, though the author marked it and the model has the field —
+    /// the HTML export then writes `<caption>`, the Pandoc export the
+    /// `Table`'s caption, and a program that moves or extracts the table
+    /// keeps its title. Only a paragraph that made one text item or one
+    /// inline group of formatted runs is taken, and only for a table
+    /// item; a `Caption` paragraph anywhere else, and an ordinary paragraph
+    /// before a table, stay as they are.
+    fn attach_table_caption(&mut self, caption: &[usize], table_refs: &[usize]) {
+        // The paragraph's item: its one text, or the inline group its runs
+        // (the items it returned) are the children of.
+        let cap = match caption {
+            [one] => *one,
+            [first, ..] => {
+                let parent = self.tree.items[*first].parent;
+                match parent {
+                    Some(g)
+                        if self.tree.items[g].children.as_slice() == caption
+                            && matches!(&self.tree.items[g].kind,
+                                TreeKind::Group { label, .. } if label == "inline") =>
+                    {
+                        g
+                    }
+                    _ => return,
+                }
+            }
+            [] => return,
+        };
+        let Some(&table) = table_refs.first() else {
+            return;
+        };
+        if !matches!(self.tree.items[table].kind, TreeKind::Table { .. }) {
+            return;
+        }
+        let item = match &mut self.tree.items[cap].kind {
+            TreeKind::Text { label, .. } if label == "text" || label == "paragraph" => {
+                *label = "caption".to_string();
+                cap
+            }
+            // A caption of formatted runs: an empty caption item holding the
+            // inline group, the shape the Pandoc and HTML writers read a
+            // multi-run caption from (#833).
+            TreeKind::Group { label, .. } if label == "inline" => {
+                let layer = self.tree.items[cap].layer;
+                let item = self
+                    .tree
+                    .add(Some(table), layer, text_kind("caption", "", None, None));
+                self.tree.reparent(cap, Some(item));
+                item
+            }
+            _ => return,
+        };
+        if item == cap {
+            self.tree.reparent(cap, Some(table));
+        }
+        if let TreeKind::Table { captions, .. } = &mut self.tree.items[table].kind {
+            captions.push(item);
+        }
     }
 
     /// The textbox elements of a body element: `.//w:txbxContent |
@@ -1854,12 +1946,33 @@ impl Walker {
         if has_blip(tc) || has_textbox(tc) {
             return true;
         }
-        // A `w:hyperlink` alone does not make the cell rich (#833 asked for
-        // it): python-docx's `paragraph.runs` never lists a hyperlink's
-        // runs, so docling reads such a cell as plain text and its HTML of
-        // `docx_rich_tables_01` — a reference fixture here — has the link's
-        // text alone; the cell stays plain for that parity, and the link is
-        // lost with it, as in docling.
+        // A cell that is nothing but a link is rich (#1625), a deliberate
+        // divergence: python-docx's `paragraph.runs` never lists a
+        // hyperlink's runs, so docling reads it as plain text and drops the
+        // address — while the same link beside a bold word is kept. Its
+        // paragraph is then walked as body text is, and the link reaches
+        // the Markdown, HTML and Pandoc exports. A link beside plain text
+        // still leaves the cell plain, as docling has it (#833): docling's
+        // HTML of `docx_rich_tables_01`, a reference fixture here, has those
+        // cells' text alone.
+        //
+        // A reviewer comment anchored in the cell makes it rich too (#1628):
+        // a plain cell has no item to carry the `comments` back-reference,
+        // so the comment was linked to nothing and the Pandoc export dropped
+        // it; docling keeps the comment unlinked, also a documented
+        // divergence.
+        if paras.iter().any(|p| {
+            p.descendants().any(|n| {
+                n.is_element()
+                    && matches!(
+                        n.tag_name().name(),
+                        "commentRangeStart" | "commentReference"
+                    )
+            })
+        }) || paras.iter().any(|p| Self::is_all_link(*p))
+        {
+            return true;
+        }
         for p in &paras {
             for r in child_elements(*p).filter(|c| c.has_tag_name("r") && !is_math(*c)) {
                 if self.format_from_run(r, None, None, ctx) != Formatting::default() {
@@ -1875,6 +1988,25 @@ impl Walker {
             }
         }
         false
+    }
+
+    /// Whether a paragraph's text is all inside `w:hyperlink`s (and it has
+    /// some) — a cell that is one link (#1625).
+    fn is_all_link(p: XmlNode) -> bool {
+        let mut linked = false;
+        for t in p.descendants().filter(|n| {
+            n.has_tag_name("t") && !is_math(*n) && !n.text().unwrap_or("").trim().is_empty()
+        }) {
+            if !t
+                .ancestors()
+                .take_while(|a| a.id() != p.id())
+                .any(|a| a.has_tag_name("hyperlink"))
+            {
+                return false;
+            }
+            linked = true;
+        }
+        linked
     }
 
     /// A plain cell's automatic number ahead of its text (#1611): a table
