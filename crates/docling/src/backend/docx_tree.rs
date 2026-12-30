@@ -843,11 +843,43 @@ impl Walker {
         Some(docling_href(&address))
     }
 
+    /// A `HYPERLINK` field instruction's link (#1595): the address, with
+    /// the `\l` bookmark as its fragment, as docling serializes it — the
+    /// port of docling#5816, which reads the address alone. Past it, as a
+    /// `w:hyperlink` with only an anchor resolves here (#849) and the DOC
+    /// reader's fields do (#852), a field naming only a bookmark of this
+    /// document links to its `#id`; an unknown bookmark, any other field
+    /// and a malformed instruction link nothing.
+    fn field_target(&self, instruction: &str, ctx: &Ctx) -> Option<String> {
+        let (url, bookmark) = super::doc::hyperlink_instruction(instruction)?;
+        match (url, bookmark) {
+            (Some(url), Some(bm)) => Some(docling_href(&format!("{url}#{bm}"))),
+            (Some(url), None) => Some(docling_href(&url)),
+            (None, Some(bm)) => match ctx.bookmarks.get(&bm) {
+                Some(id) => Some(format!("#{id}")),
+                None => {
+                    docling_core::debug_log!("docx: HYPERLINK \\l names no bookmark {bm:?}");
+                    None
+                }
+            },
+            (None, None) => None,
+        }
+    }
+
     /// `_iter_paragraph_content`: one part per run, hyperlink or content
     /// control, recursing through `smartTag` / `customXml` / `ins` /
     /// `fldSimple` wrappers only — and `moveTo`, a tracked move's destination,
     /// which docling skips (its text vanished, #545; the source `moveFrom`
     /// stays out, like a deletion).
+    ///
+    /// A link may also be a `HYPERLINK` field (#1595, docling#5816): a
+    /// `w:fldSimple` whose `w:instr` names it, or a complex field — the
+    /// `w:fldChar` begin, the `w:instrText` runs, separate, the result
+    /// runs, end. The result's runs make one link part, as a
+    /// `w:hyperlink`'s runs do; a field nested in a link's result (a
+    /// `PAGE` in it) keeps the link, and a field's instruction runs are
+    /// never text. A field is followed within its paragraph: one whose
+    /// result goes on in the next paragraph links only the first part.
     fn iter_paragraph_content(&self, p: XmlNode, ctx: &Ctx) -> Vec<Part> {
         // Each child with the tracked change it sits in (#851): under
         // `accept` an insertion's runs read as plain and a deletion's are
@@ -893,13 +925,86 @@ impl Walker {
                 }
             }
         }
+        /// A complex field (`w:fldChar` begin to end) not yet ended.
+        struct OpenField {
+            /// The innermost link the field's result is in: its own, or an
+            /// enclosing field's — `(field number, address)`.
+            link: Option<(usize, String)>,
+            instruction: String,
+            in_result: bool,
+        }
         let mut children = Vec::new();
         children_recursive(p, ctx.policy(), None, &mut children);
         let mut parts = Vec::new();
+        let mut open: Vec<OpenField> = Vec::new();
+        let mut fields_seen = 0usize;
+        // The link the last part shows, so the next run of the same field
+        // joins it. Simple fields are keyed past the complex ones' numbers.
+        let mut last_link: Option<usize> = None;
         for (child, revision) in children {
             if is_math(child) {
                 continue;
             }
+            if child.has_tag_name("r") {
+                if let Some(fld) = child.children().find(|c| c.has_tag_name("fldChar")) {
+                    match attr(fld, "fldCharType") {
+                        Some("begin") => open.push(OpenField {
+                            link: open.last().and_then(|f| f.link.clone()),
+                            instruction: String::new(),
+                            in_result: false,
+                        }),
+                        Some("separate") => {
+                            if let Some(field) = open.last_mut() {
+                                field.in_result = true;
+                                if let Some(address) = self.field_target(&field.instruction, ctx) {
+                                    fields_seen += 1;
+                                    field.link = Some((fields_seen, address));
+                                }
+                            }
+                        }
+                        Some("end") => {
+                            open.pop();
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if let Some(field) = open.last_mut().filter(|f| !f.in_result) {
+                    for t in child.children().filter(|c| c.has_tag_name("instrText")) {
+                        field.instruction.push_str(t.text().unwrap_or(""));
+                    }
+                    continue;
+                }
+                let simple = || {
+                    child
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|a| a.id() != p.id())
+                        .filter(|a| a.has_tag_name("fldSimple"))
+                        .find_map(|f| {
+                            let address = self.field_target(attr(f, "instr")?, ctx)?;
+                            Some((usize::MAX - f.id().get_usize(), address))
+                        })
+                };
+                let link = open.last().and_then(|f| f.link.clone()).or_else(simple);
+                if let Some((key, address)) = link {
+                    let text = run_text(child);
+                    match parts.last_mut() {
+                        Some(Part { text: last, .. }) if last_link == Some(key) => {
+                            last.push_str(&text);
+                        }
+                        _ => parts.push(Part {
+                            text,
+                            fmt: Some(self.format_from_run(child, Some(p), Some(p), ctx)),
+                            link: Some(address),
+                            revision,
+                        }),
+                    }
+                    last_link = Some(key);
+                    continue;
+                }
+            }
+            last_link = None;
             match child.tag_name().name() {
                 "sdt" => {
                     let in_content = |n: XmlNode| {
