@@ -540,8 +540,86 @@ pub(super) fn build_tree(
         });
     w.layer = has_header.then_some(ContentLayer::Furniture);
     w.walk(content);
+    attach_link_targets(parsed, &w.el_of, &mut w.tree);
     collect_blocks(root, &w.el_of, &mut w.tree);
     w.tree
+}
+
+/// #1629: the elements the document's own links lead to (`href="#oak"` →
+/// `id="oak"`, or a legacy `<a name="oak">`) become link destinations
+/// ([`TreeItem::anchors`](docling_core::tree::TreeItem), as a DOCX bookmark,
+/// #849), so the outputs that write them — HTML, Pandoc — have a target for
+/// the link. Only identifiers some link asks for: a page full of `id`s
+/// changes nothing. An EPUB's cross-document links reach here already
+/// reduced to their fragment (`rewrite_internal_links`). docling keeps no
+/// identifier at all — a documented divergence.
+///
+/// The destination lands on the first text item made from the element or
+/// inside it (`<p id>`, `<h2 id>`, a `<section id>` around a heading); an
+/// element without items of its own — an empty `<a id>` before the text —
+/// hands it to the nearest enclosing element that has some (its
+/// paragraph). The first element with an identifier wins, as in a browser.
+fn attach_link_targets(parsed: &Html, el_of: &HashMap<usize, NodeId>, tree: &mut ItemTree) {
+    let wanted: std::collections::HashSet<&str> = parsed
+        .select(sel!("a[href]"))
+        .filter_map(|a| a.value().attr("href")?.trim().strip_prefix('#'))
+        .filter(|f| !f.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let tied: std::collections::HashSet<NodeId> = el_of.values().copied().collect();
+    let mut seen: std::collections::HashSet<&str> = Default::default();
+    // The element each destination attaches through → its identifiers.
+    let mut carriers: HashMap<NodeId, Vec<String>> = HashMap::new();
+    for node in parsed.root_element().descendants() {
+        let Some(el) = ElementRef::wrap(node) else {
+            continue;
+        };
+        let e = el.value();
+        let ids = e
+            .attr("id")
+            .into_iter()
+            .chain(e.attr("name").filter(|_| e.name() == "a"));
+        for id in ids {
+            let Some(id) = wanted.get(id).copied() else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            let has_items = el.descendants().any(|d| tied.contains(&d.id()));
+            let carrier = if has_items {
+                Some(el.id())
+            } else {
+                el.ancestors().map(|a| a.id()).find(|a| tied.contains(a))
+            };
+            if let Some(c) = carrier {
+                carriers.entry(c).or_default().push(id.to_string());
+            }
+        }
+    }
+    if carriers.is_empty() {
+        return;
+    }
+    let mut items: Vec<usize> = el_of.keys().copied().collect();
+    items.sort_unstable();
+    for i in items {
+        if !matches!(&tree.items[i].kind, TreeKind::Text { text, .. } if !text.is_empty()) {
+            continue;
+        }
+        let Some(node) = parsed.tree.get(el_of[&i]) else {
+            continue;
+        };
+        for n in std::iter::once(node).chain(node.ancestors()) {
+            if let Some(ids) = carriers.remove(&n.id()) {
+                tree.items[i].anchors.extend(ids);
+            }
+        }
+        if carriers.is_empty() {
+            break;
+        }
+    }
 }
 
 /// Tags of the elements that are a block even when empty (#903): the ones
@@ -2708,6 +2786,45 @@ mod tests {
             TreeKind::Text { text, .. } | TreeKind::Code { text, .. } => text,
             _ => "",
         }
+    }
+
+    /// #1629: an `id` (or `<a name>`) an internal link leads to is a link
+    /// destination of the first text item made from or inside its element;
+    /// an empty `<a id>` hands it to its paragraph; an `id` no link asks for
+    /// is not kept, nor a second element with the same `id`.
+    #[test]
+    fn link_targets_become_anchors() {
+        let t = tree(
+            r##"<html><body><h1>Trees</h1>
+            <p>See <a href="#oak">oak</a>, <a href="#pine">pine</a>, <a href="#notes">notes</a>,
+            <a href="#fir">fir</a>, <a href="#elm">elm</a>, <a href="#missing">x</a>.</p>
+            <p id="oak">Oak</p>
+            <p><a id="pine"></a>Pine</p>
+            <h2 id="notes">Notes</h2>
+            <section id="fir"><h3>Fir</h3><p>Body</p></section>
+            <p><a name="elm"></a>Elm <b>tree</b></p>
+            <p id="unused">Unused</p>
+            <p id="oak">Second oak</p>
+            </body></html>"##,
+        );
+        let anchored: Vec<(String, Vec<String>)> = t
+            .items
+            .iter()
+            .filter(|it| !it.anchors.is_empty())
+            .map(|it| (text(it).to_string(), it.anchors.clone()))
+            .collect();
+        let want = |t: &str, a: &str| (t.to_string(), vec![a.to_string()]);
+        assert_eq!(
+            anchored,
+            vec![
+                want("Oak", "oak"),
+                want("Pine", "pine"),
+                want("Notes", "notes"),
+                want("Fir", "fir"),
+                // The first run of a formatted paragraph keeps its edge space.
+                want("Elm ", "elm"),
+            ]
+        );
     }
 
     /// The texts of a page's items, in creation order.
