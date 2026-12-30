@@ -1,0 +1,37 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{Inline HTML formatting}
+
+\begin{document}
+
+\maketitle
+
+H2O and x2, \textbf{bold}, \textbf{strong}, \textit{italic}, \textit{i}, underlined, inserted, \sout{struck}, \sout{deleted}, \texttt{code}, \texttt{Ctrl}.
+
+Nested: \textbf{bold and *italic}*; a \texttt{c}; unclosed stays plain.
+
+\begin{itemize}
+\item E = mc2
+\item underlined item
+\end{itemize}
+
+\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Formula & Note \\ \hline
+CO2 & \textbf{gas} \\ \hline
+\end{tabular}
+\end{table}
+
+\end{document}

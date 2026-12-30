@@ -25,9 +25,9 @@ Markdown after the block.
 |-------------------------|---------|
 | **bold** and `a &lt; b` | x_1     |
 
-| a                 | b   |
-|-------------------|-----|
-| line one line two | x   |
+| a                 | b     |
+|-------------------|-------|
+| line one line two | **x** |
 
 - one
 - two

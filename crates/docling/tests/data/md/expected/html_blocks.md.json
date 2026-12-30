@@ -42,10 +42,10 @@
         "$ref": "#/tables/1"
       },
       {
-        "$ref": "#/groups/8"
+        "$ref": "#/groups/10"
       },
       {
-        "$ref": "#/texts/30"
+        "$ref": "#/texts/31"
       }
     ],
     "content_layer": "body",
@@ -216,14 +216,42 @@
     {
       "self_ref": "#/groups/8",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tables/1"
+      },
+      "children": [
+        {
+          "$ref": "#/groups/9"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_1_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/9",
+      "parent": {
+        "$ref": "#/groups/8"
       },
       "children": [
         {
           "$ref": "#/texts/28"
-        },
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/10",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
         {
           "$ref": "#/texts/29"
+        },
+        {
+          "$ref": "#/texts/30"
         }
       ],
       "content_layer": "body",
@@ -648,7 +676,26 @@
     {
       "self_ref": "#/texts/28",
       "parent": {
-        "$ref": "#/groups/8"
+        "$ref": "#/groups/9"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "x",
+      "text": "x",
+      "formatting": {
+        "bold": true,
+        "italic": false,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/29",
+      "parent": {
+        "$ref": "#/groups/10"
       },
       "children": [],
       "content_layer": "body",
@@ -660,9 +707,9 @@
       "marker": ""
     },
     {
-      "self_ref": "#/texts/29",
+      "self_ref": "#/texts/30",
       "parent": {
-        "$ref": "#/groups/8"
+        "$ref": "#/groups/10"
       },
       "children": [],
       "content_layer": "body",
@@ -674,7 +721,7 @@
       "marker": ""
     },
     {
-      "self_ref": "#/texts/30",
+      "self_ref": "#/texts/31",
       "parent": {
         "$ref": "#/body"
       },
@@ -831,7 +878,11 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/8"
+        }
+      ],
       "content_layer": "body",
       "label": "table",
       "prov": [],
@@ -890,7 +941,10 @@
             "column_header": false,
             "row_header": false,
             "row_section": false,
-            "fillable": false
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/8"
+            }
           }
         ],
         "num_rows": 2,
