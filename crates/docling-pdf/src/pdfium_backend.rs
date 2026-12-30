@@ -2069,7 +2069,9 @@ pub(crate) use native::bind_for_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_render_dims, max_render_side, to_display_frame};
+    use super::to_display_frame;
+    #[cfg(feature = "render")]
+    use super::{checked_render_dims, max_render_side};
 
     /// #897: the adaptive schedule starts renders eagerly for the first
     /// pages, then while at least half of the last 8 verdicts read the
@@ -2444,6 +2446,7 @@ mod tests {
     /// with a recoverable error, before pdfium or `image` allocates the
     /// multi-gigabyte bitmap that would otherwise abort the process; a normal
     /// page passes through with its dimensions rounded to `i32`.
+    #[cfg(feature = "render")]
     #[test]
     fn oversized_render_is_rejected_not_allocated() {
         let cap = f64::from(max_render_side());

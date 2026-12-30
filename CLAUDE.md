@@ -392,6 +392,12 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   the switches itself, lacked `geometric_tables` and `keep_table_regions`,
   and so accepted both and applied neither). The Node binding's `Pipeline`
   still lists them in `warm_pipeline_config`; a new switch needs a line there.
+- A page's OCR passes — what is read, in which order, what the lines do to the
+  regions — live in `docling_pdf::page_plan::PagePlan` (#1624), which the
+  native worker (`Worker::prepare_page`) and docling-wasm both drive with
+  their own models. A new pass or trigger is a step of the plan, never code
+  around one caller's inference; it must compile and pass its tests with
+  `--no-default-features --features ocr-prep` (CI runs them).
 - Degradation over failure: a missing optional tool/model (ffmpeg, enrichment
   model) warns and degrades; only "nothing convertible at all" errors.
 - A document with an item tree is described twice — the flat `Node` stream

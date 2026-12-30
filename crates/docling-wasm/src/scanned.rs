@@ -24,14 +24,17 @@
 //! (`www/index.html` is the complete wiring.)
 
 use docling_pdf::assemble::{geometric_table_is_reliable, reconstruct_table};
-use docling_pdf::layout::{decode_layout, layout_input, SIDE};
+use docling_pdf::layout::{decode_layout, layout_input, Region, SIDE};
+use docling_pdf::ocr_det;
 use docling_pdf::ocr_prep::{
-    batch_input, decode_row_scored, dict_chars, normalize_polarity, prep_region_lines,
-    prep_region_lines_det, prep_table_words, prep_table_words_det, text_score, width_batches,
+    batch_input, decode_row_scored, dict_chars, normalize_polarity, text_score, width_batches,
     PrepLine, REC_HEIGHT,
 };
+use docling_pdf::page_plan::{
+    ocr_input, page_ocr_scale, Detect, LayoutRetry, PageInput, PagePlan, PlanOptions, PlannedPage,
+};
 use docling_pdf::pdfium_backend::{PdfPage, TextCell};
-use docling_pdf::scanned::{assemble_page_with_tables, finish_document, refine_regions};
+use docling_pdf::scanned::{assemble_page_with_tables, finish_document};
 use image::RgbImage;
 use wasm_bindgen::prelude::*;
 
@@ -49,10 +52,19 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     pub async fn run(this: &LayoutSession, data: js_sys::Float32Array) -> Result<JsValue, JsValue>;
 
+    /// Optional: the same call on the fp32 graph, for a host whose `run` is
+    /// the int8 one. Asked only for a digital page the int8 detections fit
+    /// badly (`docling_pdf::page_plan::LayoutRetry`, the native worker's
+    /// retry), so the host can load that model on the first call; `null` =
+    /// not available, the int8 detections stay.
+    #[wasm_bindgen(method, catch, js_name = runFp32)]
+    async fn run_fp32(this: &LayoutSession, data: js_sys::Float32Array)
+        -> Result<JsValue, JsValue>;
+
     /// The JS-side text-detection session (#429): a wrapper around an
     /// `ort.InferenceSession` over `ocr_det.onnx` exposing `run(h, w, data)` —
-    /// feed the `(1, 3, h, w)` CHW float buffer `docling_pdf::ocr_det::
-    /// prep_det_input` produced, resolve to `{ data, dims: [1, 1, h, w] }`,
+    /// feed a `(1, 3, h, w)` CHW float buffer `docling_pdf::ocr_det::
+    /// prep_det_input_to` produced, resolve to `{ data, dims: [1, 1, h, w] }`,
     /// the DB probability map. Optional: without one the browser pipeline is
     /// recognition-only, like a native install without the model.
     pub type DetSession;
@@ -137,17 +149,13 @@ impl ScannedConverter {
 
 /// Recognize a set of prepared line/word crops: width-batch them and run
 /// each batch through the JS recognition session, greedy-CTC-decoding the
-/// probabilities. Returns one string per input crop, in order — empty for a
-/// crop whose confidence falls under RapidOCR's `text_score` (#570, the same
-/// filter the native path applies), which callers already skip. Shared by
-/// the scanned path (every text region) and the digital path (embedded raster
-/// pictures with no text cells — see `digital.rs`).
-pub(crate) async fn ocr_lines(
+/// probabilities. Returns one `(text, confidence)` per input crop, in order.
+async fn ocr_lines(
     chars: &[String],
     rec: &RecSession,
     lines: &[PrepLine],
-) -> Result<Vec<String>, JsError> {
-    let mut texts = vec![String::new(); lines.len()];
+) -> Result<Vec<(String, f32)>, JsError> {
+    let mut texts = vec![(String::new(), 0.0); lines.len()];
     for (w, chunk) in width_batches(lines) {
         let data = batch_input(w, &chunk, lines);
         let out = rec
@@ -163,14 +171,141 @@ pub(crate) async fn ocr_lines(
         if probs.len() < chunk.len() * t_len * nc {
             return Err(JsError::new("rec session.run returned a short tensor"));
         }
-        let min_conf = text_score();
         for (i, &ix) in chunk.iter().enumerate() {
-            let (text, conf) =
-                decode_row_scored(chars, &probs[i * t_len * nc..(i + 1) * t_len * nc], nc);
-            texts[ix] = if conf < min_conf { String::new() } else { text };
+            texts[ix] = decode_row_scored(chars, &probs[i * t_len * nc..(i + 1) * t_len * nc], nc);
         }
     }
     Ok(texts)
+}
+
+/// One layout inference's raw detections, in page points.
+fn layout_regions(
+    out: Result<JsValue, JsValue>,
+    page_w: f32,
+    page_h: f32,
+) -> Result<Vec<Region>, JsError> {
+    let out = out.map_err(|e| JsError::new(&format!("layout session.run: {e:?}")))?;
+    let get = |k: &str| {
+        js_sys::Reflect::get(&out, &JsValue::from_str(k))
+            .map_err(|_| JsError::new(&format!("layout result has no `{k}`")))
+    };
+    let (logits, q, c) = tensor_parts(&get("logits")?)?;
+    let (boxes, bq, four) = tensor_parts(&get("boxes")?)?;
+    if bq != q || four != 4 {
+        return Err(JsError::new("layout boxes dims must be [1, q, 4]"));
+    }
+    Ok(decode_layout(&logits, &boxes, q, c, page_w, page_h))
+}
+
+/// The page's raw layout detections: Rust preprocessing → JS inference → Rust
+/// decoding. `cells` is the page's text layer (empty on a scan); where the
+/// detections fit it badly and the host has the fp32 graph, that one page is
+/// detected again and the better result kept, as in the native worker.
+pub(crate) async fn detect_layout(
+    layout: &LayoutSession,
+    img: &RgbImage,
+    cells: &[TextCell],
+    page_w: f32,
+    page_h: f32,
+) -> Result<Vec<Region>, JsError> {
+    let input = js_sys::Float32Array::from(layout_input(img).as_slice());
+    let first = layout_regions(layout.run(input.clone()).await, page_w, page_h)?;
+    let Some(retry) = LayoutRetry::wanted(&first, cells, page_w, page_h) else {
+        return Ok(first);
+    };
+    let session: &JsValue = layout.as_ref();
+    let has_fp32 =
+        js_sys::Reflect::get(session, &JsValue::from_str("runFp32")).is_ok_and(|f| f.is_function());
+    if !has_fp32 {
+        return Ok(first);
+    }
+    // A retry that cannot run costs nothing: the page has its detections.
+    let out = match layout.run_fp32(input).await {
+        Ok(out) if !out.is_null() && !out.is_undefined() => out,
+        _ => return Ok(first),
+    };
+    let second = layout_regions(Ok(out), page_w, page_h)?;
+    let better = retry.is_better(&second, cells, page_w, page_h);
+    Ok(if better { second } else { first })
+}
+
+/// The text detector's boxes for what the plan asks for, in `img` pixels: a
+/// scan's whole page under the native worker's size budget, or the crops
+/// around a digital page's unread regions.
+async fn detect_lines(
+    det: &DetSession,
+    what: &Detect,
+    img: &RgbImage,
+    scale: f32,
+    budget: bool,
+) -> Result<Vec<ocr_det::DetBox>, JsError> {
+    let run = |img: RgbImage, size: (u32, u32)| async move {
+        let (input, w, h) = ocr_det::prep_det_input_to(&img, size);
+        let out = det
+            .run(h, w, js_sys::Float32Array::from(input.as_slice()))
+            .await
+            .map_err(|e| JsError::new(&format!("det session.run: {e:?}")))?;
+        let (prob, ph, pw) = tensor_parts(&out)?;
+        Ok::<_, JsError>(ocr_det::db_boxes(&prob, pw, ph, img.width(), img.height()))
+    };
+    if matches!(what, Detect::Page) {
+        return match ocr_det::scan_input_size(img, budget) {
+            Some(size) => run(img.clone(), size).await,
+            None => Ok(Vec::new()),
+        };
+    }
+    let rects = what.rects(scale);
+    let mut crops = Vec::with_capacity(rects.len());
+    for (rect, crop, size) in ocr_det::region_inputs(img, &rects) {
+        let boxes = run(crop, size).await?;
+        crops.push((
+            rect,
+            ocr_det::offset_boxes(boxes, rect.0 as f32, rect.1 as f32),
+        ));
+    }
+    Ok(ocr_det::merge_crop_boxes(crops, img.dimensions()))
+}
+
+/// Run a page's OCR plan — the native worker's own (`PagePlan`, #1624) — with
+/// the JS sessions. The detector is optional: without it the recognizer reads
+/// the ink-projection lines of the regions, like a native install without the
+/// model.
+pub(crate) async fn run_plan(
+    mut plan: PagePlan,
+    img: &RgbImage,
+    scale: f32,
+    chars: &[String],
+    rec: &RecSession,
+    det: Option<&DetSession>,
+) -> Result<PlannedPage, JsError> {
+    let mut boxes = Vec::new();
+    let (width, height) = (img.width() as f32 / scale, img.height() as f32 / scale);
+    // The bitmap the OCR reads: the page's render, or — an image input, which
+    // is its own scale-1 page — docling's 3 px/pt within 2000 px (#570).
+    let ocr_scale = page_ocr_scale(None, width, height, scale);
+    // A page render is detected at a size budgeted to its own text (#945), an
+    // image input at the full cap.
+    let budget = ocr_scale.is_none() && scale != 1.0;
+    let mut view = None;
+    let (img, scale) = ocr_input(&mut view, img, scale, ocr_scale);
+    if let (Some(det), Some(what)) = (det, plan.detect()) {
+        boxes = detect_lines(det, &what, img, scale, budget).await?;
+        plan.detected(&boxes, scale);
+    }
+    // RapidOCR's `text_score` (#570): less certain lines are dropped, as on
+    // the native path.
+    let min_conf = text_score();
+    while let Some(read) = plan.next_read() {
+        let (bboxes, lines) = read.prep(img, scale, &boxes);
+        let texts = ocr_lines(chars, rec, &lines).await?;
+        let read = bboxes.into_iter().zip(texts);
+        let cells = read.filter_map(|((l, t, r, b), (text, conf))| {
+            let text = text.trim().to_string();
+            (!text.is_empty() && conf >= min_conf).then_some((TextCell { text, l, t, r, b }, conf))
+        });
+        plan.lines_read(cells.collect());
+    }
+    Ok(plan.finish())
 }
 
 impl ScannedConverter {
@@ -227,138 +362,15 @@ pub(crate) async fn scan_page(
         let img = normalize_polarity(img);
         let (page_w, page_h) = (px_w as f32 / scale, px_h as f32 / scale);
 
-        // Layout: Rust preprocessing → JS inference → Rust decoding.
-        let input = layout_input(&img);
-        let out = layout
-            .run(js_sys::Float32Array::from(input.as_slice()))
-            .await
-            .map_err(|e| JsError::new(&format!("layout session.run: {e:?}")))?;
-        let get = |k: &str| {
-            js_sys::Reflect::get(&out, &JsValue::from_str(k))
-                .map_err(|_| JsError::new(&format!("layout result has no `{k}`")))
-        };
-        let (logits, q, c) = tensor_parts(&get("logits")?)?;
-        let (boxes, bq, four) = tensor_parts(&get("boxes")?)?;
-        if bq != q || four != 4 {
-            return Err(JsError::new("layout boxes dims must be [1, q, 4]"));
-        }
-        let regions = decode_layout(&logits, &boxes, q, c, page_w, page_h);
-        let mut regions = refine_regions(regions, &[], page_w, page_h);
-
-        // Text detection (#429) first: with the detector on board its boxes
-        // are the recognizer's line source inside the regions too (#570,
-        // RapidOCR's own crops — the native worker does the same), and the
-        // lines no region covers are recognized below.
-        let mut boxes: Vec<docling_pdf::ocr_det::DetBox> = Vec::new();
-        if let Some(det) = det {
-            if let Some((input, dw, dh)) = docling_pdf::ocr_det::prep_det_input(&img) {
-                let out = det
-                    .run(dh, dw, js_sys::Float32Array::from(input.as_slice()))
-                    .await
-                    .map_err(|e| JsError::new(&format!("det session.run: {e:?}")))?;
-                let (prob, ph, pw) = tensor_parts(&out)?;
-                boxes = docling_pdf::ocr_det::db_boxes(&prob, pw, ph, img.width(), img.height());
-            }
-        }
-
-        // OCR the text regions (same gather/batch/decode as native ocr_page).
-        let (bboxes, lines) = if boxes.is_empty() {
-            prep_region_lines(&img, &regions, scale)
-        } else {
-            prep_region_lines_det(&img, &regions, scale, &boxes)
-        };
-        let texts = ocr_lines(chars, rec, &lines).await?;
-        let mut cells = Vec::new();
-        for ((l, t, r, b), text) in bboxes.into_iter().zip(texts) {
-            let text = text.trim().to_string();
-            if text.is_empty() {
-                continue;
-            }
-            cells.push(TextCell { text, l, t, r, b });
-        }
-
-        // Table interiors carry no words yet (prep_region_lines skips non-text
-        // labels, and the browser has no pdfium text layer). Recognize their
-        // word crops so the cell matcher — geometric or TableFormer — can fill
-        // the grid; assemble routes these cells into the table region, not into
-        // stray paragraphs.
-        let (tbboxes, tlines) = if boxes.is_empty() {
-            prep_table_words(&img, &regions, scale)
-        } else {
-            prep_table_words_det(&img, &regions, scale, &boxes)
-        };
-        let ttexts = ocr_lines(chars, rec, &tlines).await?;
-        for ((l, t, r, b), text) in tbboxes.into_iter().zip(ttexts) {
-            let text = text.trim().to_string();
-            if text.is_empty() {
-                continue;
-            }
-            cells.push(TextCell { text, l, t, r, b });
-        }
-
-        // Python docling OCRs the *whole* page — pictures included — and its
-        // orphan-cell recovery turns the cells no text cluster claims into text
-        // clusters beside the picture. Region-scoped OCR skips `picture`, so a
-        // figure that is really a text box (terms and conditions exported as an
-        // image, a screenshot inside a scan) lost its words. Recognize the big
-        // picture crops (docling's bitmap_area_threshold: ≥ 5 % of the page) and
-        // recover their lines the same way.
-        let bare: Vec<_> = regions
-            .iter()
-            .filter(|r| {
-                r.label == "picture"
-                    && (r.r - r.l) * (r.b - r.t) / (page_w * page_h).max(1.0) >= 0.05
-            })
-            .map(|r| docling_pdf::layout::Region {
-                label: "text",
-                ..r.clone()
-            })
-            .collect();
-        if !bare.is_empty() {
-            let (pbboxes, plines) = prep_region_lines(&img, &bare, scale);
-            let ptexts = ocr_lines(chars, rec, &plines).await?;
-            let mut pcells = Vec::new();
-            for ((l, t, r, b), text) in pbboxes.into_iter().zip(ptexts) {
-                let text = text.trim().to_string();
-                if !text.is_empty() {
-                    pcells.push(TextCell { text, l, t, r, b });
-                }
-            }
-            if !pcells.is_empty() {
-                cells.extend(pcells.iter().cloned());
-                // Dense wide OCR text demotes the crop to paragraphs; sparse
-                // text (a chat screenshot's bubbles) keeps the picture and
-                // reads out beside it, as before.
-                docling_pdf::assemble::recover_text_panels(&mut regions, &cells);
-                // Pictures no longer count as claimers (#165), so the plain
-                // orphan pass places the recognized lines directly.
-                docling_pdf::assemble::add_orphan_regions(&mut regions, &pcells);
-            }
-        }
-
-        // The detected lines the region pass did not cover (#429) — the same
-        // supplement the native worker runs: recognized and placed by the
-        // orphan pass; those inside a kept picture or table become its silent
-        // children (docling parity).
-        if !boxes.is_empty() {
-            let uncovered = docling_pdf::ocr_det::uncovered_lines(&boxes, scale, &regions, &cells);
-            if !uncovered.is_empty() {
-                let (dbboxes, dlines) = prep_region_lines(&img, &uncovered, scale);
-                let dtexts = ocr_lines(chars, rec, &dlines).await?;
-                let mut dcells = Vec::new();
-                for ((l, t, r, b), text) in dbboxes.into_iter().zip(dtexts) {
-                    let text = text.trim().to_string();
-                    if !text.is_empty() {
-                        dcells.push(TextCell { text, l, t, r, b });
-                    }
-                }
-                if !dcells.is_empty() {
-                    cells.extend(dcells.iter().cloned());
-                    docling_pdf::assemble::add_orphan_regions(&mut regions, &dcells);
-                    docling_pdf::assemble::drop_contained_regulars(&mut regions);
-                }
-            }
-        }
+        let raw = detect_layout(layout, &img, &[], page_w, page_h).await?;
+        let page = PageInput::new(page_w, page_h, Vec::new());
+        let plan = PagePlan::new(raw, page, PlanOptions::default());
+        let PlannedPage {
+            regions,
+            cells,
+            word_cells,
+            ..
+        } = run_plan(plan, &img, scale, chars, rec, det).await?;
 
         // TableFormer (opt-in): resolve each table region's structure through
         // the ONNX graphs + shared matcher; other regions stay `None` (geometric
@@ -381,8 +393,13 @@ pub(crate) async fn scan_page(
                     continue;
                 }
                 rows.push(
-                    crate::tableformer::predict_table_rows(tf, &img, [r.l, r.t, r.r, r.b], &cells)
-                        .await,
+                    crate::tableformer::predict_table_rows(
+                        tf,
+                        &img,
+                        [r.l, r.t, r.r, r.b],
+                        &word_cells,
+                    )
+                    .await,
                 );
             }
             rows

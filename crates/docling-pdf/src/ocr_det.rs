@@ -268,6 +268,55 @@ pub fn prep_det_input_to(img: &RgbImage, (w, h): (u32, u32)) -> (Vec<f32>, u32, 
     (data, w, h)
 }
 
+/// The detector's network input size for a whole scanned page: under the
+/// page's own budget ([`scan_budget`], from its line heights) when `budget`
+/// is set — a page render, whose resolution the pipeline chose — and the
+/// feature on ([`budget_enabled`]), else under [`max_side_cap`] (an image
+/// input, an `ocr_scale` resample). `None` for an empty image. Shared by the
+/// native detector and programs that run the model themselves (#1624); feed
+/// the size to [`prep_det_input_to`].
+pub fn scan_input_size(img: &RgbImage, budget: bool) -> Option<(u32, u32)> {
+    let cap = max_side_cap();
+    let (w, h) = img.dimensions();
+    if !budget || !budget_enabled() {
+        return det_input_size_capped(w, h, cap);
+    }
+    let line = crate::timing::timed("ocr.det.budget", || line_height_p25(img));
+    let budget = scan_budget(w, h, line, cap);
+    if budget != cap {
+        docling_core::debug_log!(
+            "docling-pdf: text detector budget {budget} px for {w}×{h} (p25 line {:.0} px)",
+            line.unwrap_or(0.0)
+        );
+    }
+    det_input_size_capped(w, h, budget)
+}
+
+/// A crop of the page to detect text in: its `(l, t, r, b)` pixel rectangle,
+/// its pixels, and the network input size ([`prep_det_input_to`]).
+pub type RegionInput = ((u32, u32, u32, u32), RgbImage, (u32, u32));
+
+/// The detector inputs for the given `(l, t, r, b)` pixel rectangles of `img`
+/// (#945), each clamped to the image; empty ones are skipped. Every crop's
+/// boxes go back to page pixels with [`offset_boxes`], and the lot through
+/// [`merge_crop_boxes`]. Lazy, so one crop is in memory at a time.
+pub fn region_inputs<'a>(
+    img: &'a RgbImage,
+    rects: &'a [(u32, u32, u32, u32)],
+) -> impl Iterator<Item = RegionInput> + 'a {
+    let (iw, ih) = img.dimensions();
+    let cap = max_side_cap();
+    rects.iter().filter_map(move |&(l, t, r, b)| {
+        let (r, b) = (r.min(iw), b.min(ih));
+        if r <= l || b <= t {
+            return None;
+        }
+        let size = det_crop_size(r - l, b - t, cap)?;
+        let crop = image::imageops::crop_imm(img, l, t, r - l, b - t).to_image();
+        Some(((l, t, r, b), crop, size))
+    })
+}
+
 /// Translate boxes detected on a crop at `(dx, dy)` back onto the page.
 pub fn offset_boxes(mut boxes: Vec<DetBox>, dx: f32, dy: f32) -> Vec<DetBox> {
     for b in &mut boxes {
@@ -810,9 +859,8 @@ pub use session::DetModel;
 #[cfg(feature = "ml")]
 mod session {
     use super::{
-        budget_enabled, db_boxes, det_crop_size, det_input_size, det_input_size_capped,
-        line_height_p25, max_side_cap, merge_crop_boxes, offset_boxes, prep_det_input_to,
-        scan_budget, DetBox,
+        db_boxes, det_input_size, det_input_size_capped, merge_crop_boxes, offset_boxes,
+        prep_det_input_to, region_inputs, scan_input_size, DetBox,
     };
     use image::RgbImage;
     use ort::session::Session;
@@ -867,21 +915,10 @@ mod session {
         /// down to the 960 px floor for large type — unless
         /// `DOCLING_RS_OCR_DET_BUDGET=full`.
         pub fn detect_scan(&mut self, img: &RgbImage, budget: bool) -> Result<Vec<DetBox>, String> {
-            if !budget || !budget_enabled() {
-                return self.detect(img);
+            match scan_input_size(img, budget) {
+                Some(size) => self.detect_at(img, size),
+                None => Ok(Vec::new()),
             }
-            let cap = max_side_cap();
-            let line = crate::timing::timed("ocr.det.budget", || line_height_p25(img));
-            let budget = scan_budget(img.width(), img.height(), line, cap);
-            if budget != cap {
-                docling_core::debug_log!(
-                    "docling-pdf: text detector budget {budget} px for {}×{} (p25 line {:.0} px)",
-                    img.width(),
-                    img.height(),
-                    line.unwrap_or(0.0)
-                );
-            }
-            self.detect_capped(img, budget)
         }
 
         /// [`detect`](Self::detect) under an explicit longer-side cap
@@ -912,24 +949,14 @@ mod session {
             img: &RgbImage,
             rects: &[(u32, u32, u32, u32)],
         ) -> Result<Vec<DetBox>, String> {
-            let (iw, ih) = img.dimensions();
-            let cap = max_side_cap();
             let mut crops = Vec::with_capacity(rects.len());
-            for &(l, t, r, b) in rects {
-                let (r, b) = (r.min(iw), b.min(ih));
-                if r <= l || b <= t {
-                    continue;
-                }
-                let Some(size) = det_crop_size(r - l, b - t, cap) else {
-                    continue;
-                };
-                let crop = image::imageops::crop_imm(img, l, t, r - l, b - t).to_image();
-                let boxes = offset_boxes(self.detect_at(&crop, size)?, l as f32, t as f32);
-                crops.push(((l, t, r, b), boxes));
+            for (rect, crop, size) in region_inputs(img, rects) {
+                let boxes = self.detect_at(&crop, size)?;
+                crops.push((rect, offset_boxes(boxes, rect.0 as f32, rect.1 as f32)));
             }
             // Padded crops overlap; a line two of them saw is kept once
             // (#1133).
-            Ok(merge_crop_boxes(crops, (iw, ih)))
+            Ok(merge_crop_boxes(crops, img.dimensions()))
         }
 
         /// One detector run over `img` resized to `size`; boxes in `img`

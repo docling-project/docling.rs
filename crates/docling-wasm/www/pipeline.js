@@ -370,6 +370,30 @@ export function createOcr({ onStatus }) {
   // Interop wrapper docling_wasm expects (see src/scanned.rs).
   let layout = null;
   let layoutKind = null;
+  const layoutSession = (session) => async (data) => {
+    const results = await run("layout", session, {
+      pixel_values: new ort.Tensor("float32", data, [1, 3, 640, 640]),
+    });
+    const t = (n) => ({ data: results[n].data, dims: Array.from(results[n].dims) });
+    return { logits: t("logits"), boxes: t("pred_boxes") };
+  };
+  // The fp32 graph for the one page the int8 one does badly on (the native
+  // pipeline's retry, #1624), loaded when the first such page asks for it. A
+  // file picked from the device or served next to the page only: the mirror's
+  // copy is 164 MB, too much to fetch unasked for one page. null = keep the
+  // int8 detections.
+  let fp32Promise = null;
+  function runFp32(data) {
+    fp32Promise ??= (async () => {
+      try {
+        const { buf } = await fetchModel("layout_heron.onnx", ["./.models/"], "fp32 layout model (retry of one page)");
+        return layoutSession(await createSession(null, buf));
+      } catch (e) {
+        return null;
+      }
+    })();
+    return fp32Promise.then((again) => again && again(data));
+  }
   async function loadLayout() {
     // int8 first on wasm (smaller download, conformance-validated on CPU);
     // fp32 first under WebGPU, where the int8 graph runs but diverges (#629:
@@ -391,15 +415,8 @@ export function createOcr({ onStatus }) {
       const session = await createSession(kind === "fp32" ? "layout" : null, buf);
       if (kind === "int8") backend.layout = gpuLayout ? "wasm (int8 never runs on WebGPU)" : "wasm";
       layoutKind = kind;
-      layout = {
-        run: async (data) => {
-          const results = await run("layout", session, {
-            pixel_values: new ort.Tensor("float32", data, [1, 3, 640, 640]),
-          });
-          const t = (n) => ({ data: results[n].data, dims: Array.from(results[n].dims) });
-          return { logits: t("logits"), boxes: t("pred_boxes") };
-        },
-      };
+      layout = { run: layoutSession(session) };
+      if (kind === "int8") layout.runFp32 = runFp32;
       return layoutKind;
     }
     return null;

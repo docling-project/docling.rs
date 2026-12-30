@@ -15,51 +15,71 @@ pub type AssembledPage = (Vec<Node>, Vec<(String, String)>);
 use crate::layout::{label_threshold, Region};
 use crate::pdfium_backend::{PdfPage, TextCell};
 
-/// The native worker's region refinement before OCR (`Worker::prepare_page`),
-/// in its order: per-label score thresholds → full-page picture drop →
-/// same-label picture dedup → overlap resolution → orphan text regions for
-/// detector-missed cells → false-picture drops → contained-regular drops →
-/// heading-body footers → and, on a page without a text layer (`cells`
-/// empty: a scan, OCR'd region by region), the merge of regular regions
-/// over the same ink, so no line is recognized twice.
+/// The native worker's region refinement before OCR, in its order: per-label
+/// score thresholds → full-page picture drop → same-label picture dedup →
+/// overlap resolution → orphan text regions for detector-missed cells →
+/// false-picture drops → contained-regular drops → heading-body footers → and,
+/// on a page without a text layer (`cells` empty: a scan, OCR'd region by
+/// region), the merge of regular regions over the same ink, so no line is
+/// recognized twice. The first step of [`crate::page_plan::PagePlan`].
+pub(crate) fn refine_before_ocr(
+    mut regions: Vec<Region>,
+    cells: &[TextCell],
+    page_w: f32,
+    page_h: f32,
+) -> Vec<Region> {
+    // docling's LayoutPostprocessor drops each detection below its label's
+    // confidence threshold (stricter than the 0.3 base the predictor keeps),
+    // before any overlap resolution. This removes the low-confidence tables /
+    // pictures / list-items that otherwise double-emit or mis-classify.
+    regions.retain(|r| r.score >= label_threshold(r.label));
+    // docling's full-page picture filter and same-label picture dedup run on
+    // the thresholded detections, before overlap resolution: a picture that
+    // is the whole page goes (its text reads out as text), and a figure
+    // proposed both whole and as sub-panels collapses to one box.
+    crate::assemble::drop_full_page_pictures(&mut regions, page_w, page_h);
+    crate::assemble::dedup_pictures(&mut regions);
+    let mut regions = crate::assemble::resolve(regions);
+    // Text the detector missed becomes orphan text regions (docling parity).
+    crate::assemble::add_orphan_regions(&mut regions, cells);
+    // Phantom empty low-confidence picture boxes go (docling parity).
+    crate::assemble::drop_false_pictures(&mut regions, cells, page_w, page_h);
+    // A regular region fully inside a surviving table/index/picture is that
+    // special's child (a cell / in-figure label), not a separate block —
+    // removed so it isn't emitted twice (docling parity).
+    crate::assemble::drop_contained_regulars(&mut regions);
+    // A one-line paragraph in the bottom margin under a body-less heading is
+    // that heading's text, not furniture (deliberate deviation).
+    crate::assemble::reclaim_heading_body_footers(&mut regions, page_w);
+    // Region-scoped OCR recognizes each region's crop, so two regular regions
+    // over the same ink would read it twice — a low-score paragraph box over
+    // the high-score line boxes `resolve` keeps. Collapse such groups to one
+    // region first; a digital page resolves the same overlap through cell
+    // ownership in `fit_regions_to_cells` and needs nothing here.
+    if cells.is_empty() {
+        crate::assemble::merge_overlapping_regulars(&mut regions);
+    }
+    regions
+}
+
+/// The region refinement alone, for a page that is assembled without OCR: the
+/// native worker's chain before its OCR, then the text-panel recovery and the
+/// fit of the regions to their cells (both no-ops without cells).
 ///
-/// Two steps follow for the browser's sake and are no-ops before OCR: the
-/// text-panel recovery and the fit of the regions to their cells. Once the
-/// OCR cells exist, re-run [`crate::assemble::fit_regions_to_cells`] with
-/// them, as the native worker does (#1624).
+/// A program that also runs OCR wants [`crate::page_plan::PagePlan`], which
+/// does this and says what to read, in the worker's order (#1624).
 ///
-/// `cells` is the page's (possibly empty, pre-OCR) text-cell set.
+/// `cells` is the page's text-cell set.
 pub fn refine_regions(
     regions: Vec<Region>,
     cells: &[TextCell],
     page_w: f32,
     page_h: f32,
 ) -> Vec<Region> {
-    let mut regions = regions;
-    regions.retain(|r| r.score >= label_threshold(r.label));
-    crate::assemble::drop_full_page_pictures(&mut regions, page_w, page_h);
-    // A figure proposed both whole and as sub-panels collapses to one box
-    // before resolution, as in the native worker (#1624: it was missing here).
-    crate::assemble::dedup_pictures(&mut regions);
-    let mut regions = crate::assemble::resolve(regions);
-    crate::assemble::add_orphan_regions(&mut regions, cells);
-    crate::assemble::drop_false_pictures(&mut regions, cells, page_w, page_h);
-    crate::assemble::drop_contained_regulars(&mut regions);
-    crate::assemble::reclaim_heading_body_footers(&mut regions, page_w);
-    // No text layer: the regions are OCR'd crop by crop, so a low-score
-    // paragraph box over the line boxes `resolve` kept would read each line
-    // twice. The native worker merges such groups before its OCR (#1624: it
-    // was missing here); a digital page settles the overlap through cell
-    // ownership in `fit_regions_to_cells`.
-    if cells.is_empty() {
-        crate::assemble::merge_overlapping_regulars(&mut regions);
-    }
+    let mut regions = refine_before_ocr(regions, cells, page_w, page_h);
     // A "picture" that is really a colored text panel reads out as paragraphs
-    // instead of shipping as pixels (needs a text layer; pre-OCR this is a
-    // no-op and the OCR paths re-run it once cells exist).
+    // instead of shipping as pixels.
     crate::assemble::recover_text_panels(&mut regions, cells);
-    // Fit the regular regions to their cells (#419) — a no-op pre-OCR, when
-    // there are none yet.
     crate::assemble::fit_regions_to_cells(&mut regions, cells);
     regions
 }

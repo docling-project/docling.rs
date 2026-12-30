@@ -318,6 +318,12 @@ jobs:
       - name: Test docling with pdf-text (no default features)
         run: cargo test -p docling --no-default-features --features pdf-text --lib --tests --locked
 
+      # The page plan and the model pre/post-processing as a host that runs
+      # the models itself gets them (docling-wasm, #1624): no ONNX Runtime,
+      # no renderer.
+      - name: Test docling-pdf with ocr-prep (no default features)
+        run: cargo test -p docling-pdf --no-default-features --features ocr-prep --lib --locked
+
       - name: Compile tests with pdf but without asr
         run: cargo test -p docling --no-default-features --features pdf --test suite --no-run --locked
 

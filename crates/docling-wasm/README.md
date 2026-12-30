@@ -133,18 +133,29 @@ const markdown = conv.finish("bill.pdf", "md", "embedded");
 geometric reconstruction looks unreliable.
 
 With a dictionary (`setDict`, or the constructor's second argument) and a
-recognition session, embedded raster pictures that carry no text cells are
-OCR'd too — Python docling's `bitmap_area_threshold` behavior: a digital page's
-images (a terms-and-conditions box exported as a bitmap) hold text its text
-layer cannot see. Without them the path fetches no recognition model and keeps
-its old text-layer-only behavior.
+recognition session, what the text layer cannot see is OCR'd too, by the plan
+the native pipeline runs (`docling_pdf::page_plan`):
 
-A page with no text layer at all — a photographed certificate bound after a
-typed cover page — is OCR'd whole with them, exactly as `ScannedConverter`
-reads a page (the text detector too, attached with `setDetector`), as the
-native pipeline OCRs a page whose text cells are empty. Before, such a page
-came out as a bare picture: only the typed pages read, and Force OCR was the
-way to the rest.
+- embedded raster pictures over 5 % of the page without text or a caption — a
+  terms-and-conditions box exported as a bitmap reads as paragraphs, a picture
+  that stays a picture keeps its pixels and no text;
+- regions the layout model finds where the text layer has nothing (text drawn
+  as outlines), or next to nothing over a scan (a form with one typed-in
+  value);
+- the words of a table that is a screenshot;
+- a page with no text layer at all — a photographed certificate bound after a
+  typed cover page — whole, exactly as `ScannedConverter` reads a page.
+
+`setDetector` attaches the optional text detector, whose lines the recognizer
+then reads. Without a recognition session the path fetches no recognition model
+and keeps to the text layer.
+
+A layout session over the int8 model may also carry `runFp32(data)`, the same
+call on `layout_heron.onnx`. It is asked only for a digital page whose text the
+int8 detections barely cover, and the better result is kept, as natively;
+resolve to `null` when that model is not at hand. The demo offers it when the
+file is served next to the page or picked from the device — it never downloads
+it for this.
 
 ### Scanned pages (OCR)
 
@@ -232,7 +243,7 @@ segmentation, CTC decoding, RT-DETR box decoding, the TableFormer
 autoregressive loop and its bbox bookkeeping, span merging, OTSL→grid layout,
 cell matching, region refinement and reading-order assembly — runs in Rust,
 **the exact same functions the native pipeline uses**
-(`docling_pdf::{ocr_prep, layout, scanned, tf_core, tf_match, resample}`). Only
+(`docling_pdf::{ocr_prep, layout, page_plan, scanned, tf_core, tf_match, resample}`). Only
 the four ONNX graphs are delegated to
 [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/) via small JS
 wrappers around `ort.InferenceSession`. One implementation is what keeps the

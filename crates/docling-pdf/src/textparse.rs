@@ -2282,7 +2282,7 @@ impl PageTextParser {
     /// document's cells. A blank page (no cells) for an index the page tree
     /// doesn't have.
     pub fn text_page(&mut self, index: usize) -> crate::pdfium_backend::PdfPage {
-        let (w, h, (glyphs, inks, _, shapes)) = match self.pages.get(index) {
+        let (w, h, (glyphs, inks, bitmaps, shapes)) = match self.pages.get(index) {
             Some(&pid) => {
                 let (w, h) = page_size(&self.doc, pid);
                 (w, h, page_glyphs_and_inks(&self.doc, pid, &mut self.caches))
@@ -2304,7 +2304,7 @@ impl PageTextParser {
             code_cells: crate::pdfium_backend::code_cells_from_glyphs(&glyphs, h),
             word_cells: words,
             checkboxes: crate::checkbox::find(&inks, h),
-            bitmaps: Vec::new(),
+            bitmaps,
             shapes,
             #[cfg(feature = "ocr-prep")]
             image: image::RgbImage::new(1, 1),
