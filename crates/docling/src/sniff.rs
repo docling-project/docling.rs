@@ -574,7 +574,8 @@ fn cfb_kind(bytes: &[u8]) -> Option<InputFormat> {
         Some(InputFormat::Doc)
     } else if has("Workbook") || has("Book") {
         Some(InputFormat::Xls)
-    } else if has("PowerPoint Document") {
+    } else if has("PowerPoint Document") || has("PP40") {
+        // `PP40`: PowerPoint 4 (#1634).
         Some(InputFormat::Ppt)
     } else if has("__properties_version1.0") {
         Some(InputFormat::Email)

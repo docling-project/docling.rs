@@ -104,6 +104,7 @@ mod pages_iwa;
 mod pages_xml;
 mod palmdoc;
 mod ppt;
+mod ppt4;
 mod pptx;
 mod pptx_chart;
 mod pptx_chartex;
