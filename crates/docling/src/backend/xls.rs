@@ -98,6 +98,7 @@ impl DeclarativeBackend for XlsBackend {
                 cells: sheet_cells.next().unwrap_or_default(),
                 // BIFF has no rich values.
                 images: Default::default(),
+                links: Default::default(),
             };
             let SheetShapes {
                 boxes: text,

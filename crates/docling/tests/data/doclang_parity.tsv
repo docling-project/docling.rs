@@ -1,6 +1,6 @@
 # Fixtures without an item tree whose DocLang differs between the flat nodes'
 # writer and the tree their JSON reads into (#1448), with the lines that differ
-# — see src/backend/tree_parity.rs. 55 of 219 fixtures.
+# — see src/backend/tree_parity.rs. 56 of 221 fixtures.
 # Regenerate: DOCLING_RS_REGEN=1.
 abiword/unit_test_formatting.abw	37
 abiword/word_sample.abw	38
@@ -52,6 +52,7 @@ xlsx/xlsx_09_section_label_header.xlsx	8
 xlsx/xlsx_10_place_in_cell.xlsx	23
 xlsx/xlsx_11_image_function.xlsx	15
 xlsx/xlsx_12_image_function_and_place_in_cell.xlsx	16
+xlsx/xlsx_cell_links.xlsx	24
 xlsx/xlsx_chart_sheet.xlsx	16
 xlsx/xlsx_emf.xlsx	3
 xlsx/xlsx_prefixed_ampersand_sheet.xlsx	8

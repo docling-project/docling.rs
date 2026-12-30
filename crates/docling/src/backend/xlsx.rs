@@ -197,6 +197,214 @@ fn formulas_without_value(xml: &str) -> usize {
     count
 }
 
+/// The addresses a sheet's cells link to (#1592, docling#5849 /
+/// docling#5850's `_cell_hyperlink`), by absolute 0-based `(row, col)`.
+/// A `<hyperlink>` names a range and openpyxl gives every cell of it the
+/// link; a range too large to list (a whole column) is kept as a range and
+/// looked up by containment.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct CellLinks {
+    cells: HashMap<(u32, u32), String>,
+    ranges: Vec<((u32, u32, u32, u32), String)>,
+}
+
+/// A `<hyperlink>` range listed cell by cell up to this many cells.
+const LINK_RANGE_CELLS: u64 = 4096;
+
+impl CellLinks {
+    /// The address the cell at absolute `(row, col)` links to.
+    pub(crate) fn at(&self, row: usize, col: usize) -> Option<&str> {
+        let (row, col) = (u32::try_from(row).ok()?, u32::try_from(col).ok()?);
+        if let Some(url) = self.cells.get(&(row, col)) {
+            return Some(url);
+        }
+        self.ranges
+            .iter()
+            .find(|((r0, c0, r1, c1), _)| (*r0..=*r1).contains(&row) && (*c0..=*c1).contains(&col))
+            .map(|(_, url)| url.as_str())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.ranges.is_empty()
+    }
+
+    /// The first link a cell gets is its link (openpyxl keeps the last
+    /// `<hyperlink>` of a cell, but a sheet naming one cell twice is broken
+    /// either way; the `<hyperlinks>` element wins over a formula).
+    fn add(&mut self, (min_c, min_r, max_c, max_r): xlsx_drawings::RangeBounds, url: String) {
+        let (Ok(r0), Ok(c0), Ok(r1), Ok(c1)) = (
+            u32::try_from(min_r),
+            u32::try_from(min_c),
+            u32::try_from(max_r),
+            u32::try_from(max_c),
+        ) else {
+            return;
+        };
+        let area = (u64::from(r1 - r0) + 1) * (u64::from(c1 - c0) + 1);
+        if area > LINK_RANGE_CELLS {
+            self.ranges.push(((r0, c0, r1, c1), url));
+            return;
+        }
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                self.cells.entry((r, c)).or_insert_with(|| url.clone());
+            }
+        }
+    }
+}
+
+/// Whether a worksheet part may hold a link: a `<hyperlink>` element or a
+/// `HYPERLINK` formula. Most sheets have neither, and skip the walk and the
+/// read of their relationships.
+fn may_have_links(xml: &str) -> bool {
+    xml.contains("hyperlink") || xml.contains("HYPERLINK") || xml.contains("yperlink(")
+}
+
+/// docling#5850's `_cell_hyperlink`: the address of a link — `None` for a
+/// place inside the workbook (a `location` alone, or an address starting
+/// with `#`); a `location` beside an address is joined to it after a `#`,
+/// as the DOCX backend does. An unsafe address (`javascript:`) is none.
+fn link_address(target: Option<&str>, location: Option<&str>) -> Option<String> {
+    let target = target.map(str::trim).filter(|t| !t.is_empty())?;
+    if target.starts_with('#') || !docling_core::hyperlink::is_safe_hyperlink(target) {
+        return None;
+    }
+    Some(match location.filter(|l| !l.is_empty()) {
+        Some(location) if !target.contains('#') => format!("{target}#{location}"),
+        _ => target.to_string(),
+    })
+}
+
+/// The address of a `HYPERLINK("address", …)` formula whose first argument
+/// is a plain string — one step past docling (#1592): openpyxl does not
+/// evaluate formulas, so docling keeps only the `<hyperlink>` links. A
+/// computed address (`HYPERLINK("a"&B1)`, a cell reference) is left alone:
+/// there is no value to read it from.
+fn hyperlink_formula(formula: &str) -> Option<String> {
+    let f = formula.trim_start();
+    let f = f.strip_prefix('=').unwrap_or(f).trim_start();
+    let name = f.get(..9)?;
+    if !name.eq_ignore_ascii_case("HYPERLINK") {
+        return None;
+    }
+    let rest = f.get(9..)?.trim_start().strip_prefix('(')?.trim_start();
+    let mut chars = rest.strip_prefix('"')?.chars();
+    let mut address = String::new();
+    loop {
+        match chars.next()? {
+            '"' => {
+                let after = chars.as_str();
+                if let Some(more) = after.strip_prefix('"') {
+                    address.push('"');
+                    chars = more.chars();
+                    continue;
+                }
+                // The literal must be the whole argument.
+                if !matches!(after.trim_start().chars().next(), Some(',' | ')')) {
+                    return None;
+                }
+                break;
+            }
+            c => address.push(c),
+        }
+    }
+    link_address(Some(&address), None)
+}
+
+/// The links of a worksheet part (#1592): its `<hyperlink ref r:id
+/// location>` elements, the address from the sheet's relationship of that
+/// id (`parse_rels` unescapes it), and its cells' `HYPERLINK` formulas with
+/// a literal address ([`hyperlink_formula`]). A shared formula's other
+/// cells carry no text and are not read.
+pub(crate) fn sheet_hyperlinks(xml: &str, rels: &[super::ooxml::Relationship]) -> CellLinks {
+    let mut links = CellLinks::default();
+    let mut formulas: Vec<(xlsx_drawings::RangeBounds, String)> = Vec::new();
+    let mut reader = XmlReader::from_str(xml);
+    let mut cell: Option<String> = None;
+    let mut formula: Option<String> = None;
+    let attr = |e: &quick_xml::events::BytesStart, name: &[u8]| -> Option<String> {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.local_name().as_ref() == name)
+            .map(|a| {
+                let raw = String::from_utf8_lossy(&a.value);
+                quick_xml::escape::unescape(&raw)
+                    .map(|v| v.into_owned())
+                    .unwrap_or_else(|_| raw.into_owned())
+            })
+    };
+    while let Ok(event) = reader.read_event() {
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let opens = matches!(event, Event::Start(_));
+                match e.local_name().as_ref() {
+                    b"c" => cell = opens.then(|| attr(e, b"r")).flatten(),
+                    b"f" if opens && cell.is_some() => formula = Some(String::new()),
+                    b"hyperlink" => {
+                        let Some(bounds) = attr(e, b"ref")
+                            .and_then(|r| xlsx_drawings::parse_range_ref(r.trim()))
+                            .filter(|(sheet, _)| sheet.is_none())
+                            .map(|(_, b)| b)
+                        else {
+                            continue;
+                        };
+                        let target = attr(e, b"id").and_then(|id| {
+                            rels.iter().find(|r| r.id == id).map(|r| r.target.clone())
+                        });
+                        let location = attr(e, b"location");
+                        if let Some(url) = link_address(target.as_deref(), location.as_deref()) {
+                            links.add(bounds, url);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(t) => {
+                if let Some(f) = &mut formula {
+                    f.push_str(&String::from_utf8_lossy(t));
+                }
+            }
+            // An entity in the formula (`&amp;` in an address).
+            Event::GeneralRef(r) => {
+                if let Some(f) = &mut formula {
+                    let name = String::from_utf8_lossy(r);
+                    match r.resolve_char_ref() {
+                        Ok(Some(c)) => f.push(c),
+                        _ => match quick_xml::escape::resolve_xml_entity(&name) {
+                            Some(v) => f.push_str(v),
+                            None => {
+                                f.push('&');
+                                f.push_str(&name);
+                                f.push(';');
+                            }
+                        },
+                    }
+                }
+            }
+            Event::End(e) => match e.local_name().as_ref() {
+                b"f" => {
+                    if let (Some(f), Some(at)) = (formula.take(), cell.as_deref()) {
+                        if let (Some(url), Some((None, bounds))) =
+                            (hyperlink_formula(&f), xlsx_drawings::parse_range_ref(at))
+                        {
+                            formulas.push((bounds, url));
+                        }
+                    }
+                }
+                b"c" => cell = None,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    // `<hyperlinks>` follows `<sheetData>`: the formulas go in after it.
+    for (bounds, url) in formulas {
+        links.add(bounds, url);
+    }
+    links
+}
+
 /// A sheet's non-empty cells as calamine's reader gives them, and what it
 /// could not read.
 #[derive(Default)]
@@ -617,8 +825,17 @@ impl DeclarativeBackend for XlsxBackend {
         // A sheet's number formats and placed images, from its part's XML
         // (read once for both).
         let sheet_formats = |pkg: &mut Package, name: &str, range: &Range<Data>| {
-            let xml = sheet_parts.get(name).and_then(|part| pkg.read(part));
+            let part = sheet_parts.get(name);
+            let xml = part.and_then(|part| pkg.read(part));
             let uncalculated = xml.as_deref().map_or(0, formulas_without_value);
+            // The cells' links (#1592): the sheet's relationships are read
+            // only when its XML names a link at all.
+            let links = match (part, xml.as_deref()) {
+                (Some(part), Some(xml)) if may_have_links(xml) => {
+                    sheet_hyperlinks(xml, &pkg.rels_for(part))
+                }
+                _ => CellLinks::default(),
+            };
             let cells = xml
                 .as_deref()
                 .map(numfmt::xlsx_cell_styles)
@@ -643,6 +860,7 @@ impl DeclarativeBackend for XlsxBackend {
                 xfs: xfs.clone(),
                 cells,
                 images,
+                links,
             };
             (formats, uncalculated)
         };
@@ -1980,6 +2198,18 @@ pub(crate) fn find_tables(
             .unwrap_or_default()
     };
 
+    // The address a grid position's cell links to (#1592) — its merge's
+    // top-left cell's, as docling reads the merge's first cell — when the
+    // cell shows text (docling links only a cell with text; an image cell
+    // is the picture).
+    let link_at = |r: usize, c: usize| -> Option<&str> {
+        if formats.links.is_empty() || image_at(r, c).is_some() {
+            return None;
+        }
+        let (sr, sc) = merge_of.get(&(r, c)).copied().unwrap_or((r, c));
+        formats.links.at(origin.0 + sr, origin.1 + sc)
+    };
+
     let mut visited: HashSet<(usize, usize)> = HashSet::new();
     let mut tables = Vec::new();
     // The frame columns of the cells with a value, by frame row, ascending:
@@ -2113,7 +2343,7 @@ pub(crate) fn find_tables(
                 // picture's `meta`, which docling-core serializes after the item),
                 // the blocks' blank line flattened to two spaces.
                 let mut cell_blocks: Vec<Vec<Vec<Node>>> = Vec::new();
-                let mut any_image = false;
+                let mut any_rich = false;
                 let rows: Vec<Vec<String>> = (min_r..=max_r)
                     .map(|gr| {
                         let mut blocks_row = Vec::new();
@@ -2127,10 +2357,34 @@ pub(crate) fn find_tables(
                             })
                             .map(|gc| {
                                 let Some(img) = image_at(gr, gc) else {
-                                    blocks_row.push(Vec::new());
-                                    return cell_text(gr, gc);
+                                    let text = cell_text(gr, gc);
+                                    // A linked cell (#1592, docling#5850) is a
+                                    // `RichTableCell` over a text item with the
+                                    // link, its box the cell's; its flat text is
+                                    // the link's Markdown, what docling prints.
+                                    let link = link_at(gr, gc).filter(|_| !text.trim().is_empty());
+                                    let Some(url) = link else {
+                                        blocks_row.push(Vec::new());
+                                        return text;
+                                    };
+                                    any_rich = true;
+                                    let (tr, tc) =
+                                        merge_of.get(&(gr, gc)).copied().unwrap_or((gr, gc));
+                                    let anchor = (gr, gc) == (tr.max(min_r), tc.max(min_c));
+                                    blocks_row.push(if anchor {
+                                        let link = Node::LabeledText {
+                                            label: "text".into(),
+                                            text: text.clone(),
+                                            href: Some(url.to_string()),
+                                            level: None,
+                                        };
+                                        vec![cell_block(link, frame, (gr, gc), (max_r, max_c))]
+                                    } else {
+                                        Vec::new()
+                                    });
+                                    return docling_core::hyperlink::markdown_link(&text, url);
                                 };
-                                any_image = true;
+                                any_rich = true;
                                 let (tr, tc) = merge_of.get(&(gr, gc)).copied().unwrap_or((gr, gc));
                                 let anchor = (gr, gc) == (tr.max(min_r), tc.max(min_c));
                                 blocks_row.push(if anchor {
@@ -2243,7 +2497,7 @@ pub(crate) fn find_tables(
                         rows,
                         location: None,
                         structure,
-                        cell_blocks: any_image.then_some(cell_blocks),
+                        cell_blocks: any_rich.then_some(cell_blocks),
                         cells,
                         caption: None,
                         caption_parent: Default::default(),
@@ -2273,6 +2527,26 @@ pub(crate) fn find_tables(
 fn cell_picture(
     img: &xlsx_richdata::CellImage,
     frame: &SheetFrame,
+    at: (usize, usize),
+    max: (usize, usize),
+) -> Node {
+    let picture = Node::Picture {
+        caption: None,
+        caption_href: None,
+        image: img.image.clone(),
+        classification: None,
+        description: img.alt_text.clone().map(PictureDescription::docling_meta),
+        caption_parent: Default::default(),
+        caption_location: None,
+    };
+    cell_block(picture, frame, at, max)
+}
+
+/// A rich cell's one block — its picture ([`cell_picture`]) or its linked
+/// text (#1592) — wrapped in the provenance of the cell's box.
+fn cell_block(
+    inner: Node,
+    frame: &SheetFrame,
     (gr, gc): (usize, usize),
     (max_r, max_c): (usize, usize),
 ) -> Node {
@@ -2288,15 +2562,7 @@ fn cell_picture(
         charspan: [0, 0],
         bottom_left: false,
         seq: None,
-        inner: Box::new(Node::Picture {
-            caption: None,
-            caption_href: None,
-            image: img.image.clone(),
-            classification: None,
-            description: img.alt_text.clone().map(PictureDescription::docling_meta),
-            caption_parent: Default::default(),
-            caption_location: None,
-        }),
+        inner: Box::new(inner),
     }
 }
 
@@ -2759,6 +3025,106 @@ mod tests {
             zw.write_all(&body).unwrap();
         }
         zw.finish().unwrap().into_inner()
+    }
+
+    /// #1592 (docling#5849 / docling#5850): a sheet's `<hyperlink>`s name
+    /// their address through the sheet's relationships — every cell of the
+    /// range gets it, a `location` alone (a place in the workbook) or an
+    /// address starting with `#` gives none, a `location` beside an
+    /// address is joined after `#` — and a `HYPERLINK` formula links its
+    /// cell when its address is a plain string.
+    #[test]
+    fn cell_links_are_read_from_hyperlinks_and_formulas() {
+        let rel = |id: &str, target: &str| super::super::ooxml::Relationship {
+            id: id.into(),
+            rel_type:
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                    .into(),
+            target: target.into(),
+            external: true,
+        };
+        let rels = [
+            rel("rId1", "https://example.org/a?x=1&y=2"),
+            rel("rId2", "https://example.org/page"),
+            rel("rId3", "#Other!A1"),
+            rel("rId4", "javascript:alert(1)"),
+            rel("rId5", "https://example.org/col"),
+        ];
+        let xml = r##"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData>
+            <row r="1"><c r="C1" t="str"><f>HYPERLINK("https://example.org/f?a=1&amp;b=""q""", "shown")</f><v>shown</v></c>
+            <c r="D1" t="str"><f>hyperlink( "#Sheet2!A1" ,"inside")</f><v>inside</v></c>
+            <c r="E1" t="str"><f>HYPERLINK("https://example.org/"&amp;A1,"computed")</f><v>computed</v></c>
+            <c r="F1" t="str"><f>HYPERLINK(A1)</f><v>ref</v></c></row>
+            <row r="2"><c r="A2" t="str"><f>HYPERLINK("https://example.org/formula","both")</f><v>both</v></c></row>
+            </sheetData><hyperlinks>
+            <hyperlink ref="A1:B2" r:id="rId1"/>
+            <hyperlink ref="A3" r:id="rId2" location="part"/>
+            <hyperlink ref="A4" location="Other!A1"/>
+            <hyperlink ref="A5" r:id="rId3"/>
+            <hyperlink ref="A6" r:id="rId4"/>
+            <hyperlink ref="A7" r:id="rMissing"/>
+            <hyperlink ref="H:H" r:id="rId5"/>
+            </hyperlinks></worksheet>"##;
+        let links = sheet_hyperlinks(xml, &rels);
+        // `(row, col)`, 0-based.
+        for at in [(0, 0), (0, 1), (1, 1)] {
+            assert_eq!(
+                links.at(at.0, at.1),
+                Some("https://example.org/a?x=1&y=2"),
+                "{at:?}"
+            );
+        }
+        // The `<hyperlinks>` element wins over the formula of its cell.
+        assert_eq!(links.at(1, 0), Some("https://example.org/a?x=1&y=2"));
+        assert_eq!(links.at(2, 0), Some("https://example.org/page#part"));
+        for row in [3, 4, 5, 6] {
+            assert_eq!(links.at(row, 0), None, "row {row}");
+        }
+        assert_eq!(links.at(0, 2), Some("https://example.org/f?a=1&b=\"q\""));
+        for col in [3, 4, 5] {
+            assert_eq!(links.at(0, col), None, "col {col}");
+        }
+        // A whole column is looked up, not listed.
+        assert_eq!(links.at(1_000_000, 7), Some("https://example.org/col"));
+        assert!(links.cells.len() < 16);
+        assert!(!may_have_links("<worksheet><sheetData/></worksheet>"));
+    }
+
+    /// #1592 end to end: a linked cell is a `RichTableCell` over a text
+    /// item with its `hyperlink` (docling#5850's shape) and Markdown's
+    /// `[text](address)`; a merged linked cell keeps its span.
+    #[test]
+    fn a_linked_cell_keeps_its_address() {
+        let src = SourceDocument::from_bytes(
+            "xlsx_cell_links.xlsx",
+            InputFormat::Xlsx,
+            fixture("xlsx_cell_links.xlsx"),
+        );
+        let doc = XlsxBackend::default().convert(&src).unwrap();
+        let md = doc.export_to_markdown();
+        for link in [
+            "[the manual](https://example.org/manual)",
+            "[the annex](https://example.org/annex)",
+            "[section](https://example.org/page#part)",
+            "[write to us](mailto:team@example.org)",
+        ] {
+            assert!(md.contains(link), "{link} in\n{md}");
+        }
+        assert!(md.contains("| go to Other "), "{md}");
+        let json = doc.export_to_json_value();
+        let cells = json["tables"][0]["data"]["table_cells"].as_array().unwrap();
+        let wide = cells
+            .iter()
+            .find(|c| c["text"] == "wide link")
+            .expect("the merged linked cell");
+        assert_eq!(wide["col_span"], 2);
+        let item = wide["ref"]["$ref"].as_str().unwrap();
+        let ix: usize = item.rsplit('/').next().unwrap().parse().unwrap();
+        assert_eq!(json["texts"][ix]["text"], "wide link");
+        assert_eq!(json["texts"][ix]["hyperlink"], "https://example.org/wide");
+        assert_eq!(json["texts"][ix]["parent"]["$ref"], "#/tables/0");
+        let inside = cells.iter().find(|c| c["text"] == "go to Other").unwrap();
+        assert!(inside.get("ref").is_none());
     }
 
     /// #1505: what cannot be read of a sheet costs itself, not the sheet, and

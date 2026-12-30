@@ -103,6 +103,9 @@ pub(crate) struct SheetFormats {
     /// (docling#5015, [`super::xlsx_richdata`]): the cells whose `vm` names
     /// an image rich value. Their `#VALUE!` fallback is not cell text.
     pub(crate) images: HashMap<(u32, u32), std::sync::Arc<super::xlsx_richdata::CellImage>>,
+    /// The addresses the sheet's cells link to (#1592,
+    /// [`super::xlsx::sheet_hyperlinks`]).
+    pub(crate) links: super::xlsx::CellLinks,
 }
 
 impl SheetFormats {
@@ -1318,6 +1321,7 @@ mod tests {
             xfs: std::sync::Arc::new(xfs),
             cells,
             images: Default::default(),
+            links: Default::default(),
         };
         assert_eq!(formats.at(0, 0), Some("0.0%"));
         assert_eq!(
