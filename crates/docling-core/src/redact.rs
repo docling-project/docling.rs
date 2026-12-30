@@ -1195,7 +1195,7 @@ impl<'a> Redactor<'a> {
         }
     }
 
-    fn redact_image(&mut self, image: &mut Option<crate::PictureImage>) {
+    fn redact_image<I>(&mut self, image: &mut Option<I>) {
         if self.opts.images == ImageRedaction::Drop {
             *image = None;
         }

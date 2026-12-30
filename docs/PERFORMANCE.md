@@ -948,6 +948,24 @@ paper, INT8 stack:
 
 `DOCLING_RS_PDF_WORKERS` remains the coarse memory knob on top.
 
+The item tree's cost per item (#1619): `TreeItem` was 1056 bytes, 504 of
+them its `TreeKind`, the size of the largest variant — a picture with a
+288-byte chart `Table` and an image inline — and a run of four letters paid
+as much as a table. The large, rare payloads are boxed (`TreeKind` 160,
+`TreeItem` 568 bytes, held by a test). A DOCX of 300,000 runs in 2,500
+paragraphs, each run its own format (85 KB zipped, 300,000 items), `--to
+md`: peak **495 → 355 MB**, 0.82 → 0.76 s CPU; the same runs in one format
+(joined by the reader) are unchanged at 122 MB. The item's other rarely set
+fields (`comments`, `anchors`, `notes`, `classes`, …, ~250 bytes) are still
+inline — grouping them behind one box is the issue's second step.
+
+A table's group name counts the tables before it (docling's
+`len(doc.tables)`); the Markdown reader counted them by walking every item,
+once per table, so its time grew with the square of the table count
+(#1620). A running `TableTally` reads each item once: 48,000 one-row
+tables (1.7 MB) **6.0 → 0.75 s**, output byte-identical; the DOCX and HTML
+readers name their rich cells the same way.
+
 The OCR recognizer's activations grow with a run's total input width, so a
 run is capped at 16 lines *and* 16 × 1 024 px of width
 (`ocr_prep::REC_BATCH_COLUMNS`, #1250): 16 lines at ~8 200 px peaked at

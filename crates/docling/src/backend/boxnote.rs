@@ -288,7 +288,7 @@ impl Builder {
             parent,
             None,
             TreeKind::Table {
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
                 footnotes: Vec::new(),
@@ -379,7 +379,7 @@ impl Builder {
             table, rich_cells, ..
         } = &mut self.tree.items[table_id].kind
         {
-            *table = Table {
+            **table = Table {
                 rows: grid,
                 cells: Some(cells),
                 ..Table::default()

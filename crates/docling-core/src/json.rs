@@ -2393,7 +2393,7 @@ impl Builder {
                     }
                     // The source of a picture no engine rendered (a LaTeX
                     // `tikzpicture`): `PictureMeta.code`.
-                    if let Some((text, language)) = &item.code_meta {
+                    if let Some((text, language)) = item.code_meta.as_deref() {
                         let code = json!({ "text": text, "language": language });
                         match meta.as_mut() {
                             Some(Value::Object(m)) => {
@@ -2412,12 +2412,12 @@ impl Builder {
                     }
                     let prov = self.take_prov(0);
                     // A track's frame: its `TrackSource` instant.
-                    self.pending_picture_source = item.source.clone();
+                    self.pending_picture_source = item.source.as_deref().cloned();
                     let r = self.push_picture(
                         prov,
                         captions.iter().map(|&c| ref_of(c)).collect(),
                         children,
-                        image.as_ref(),
+                        image.as_deref(),
                         meta,
                         parent,
                     );
@@ -2483,7 +2483,7 @@ impl Builder {
                         prov,
                         captions.iter().map(|&c| ref_of(c)).collect(),
                         children,
-                        image.as_ref(),
+                        image.as_deref(),
                         *dpi,
                         [audio.as_ref(), video.as_ref()],
                         layer,
@@ -5103,10 +5103,10 @@ mod tests {
                 classification: Some("bar_chart".into()),
                 description: None,
                 confidence: None,
-                chart: Some(Table {
+                chart: Some(Box::new(Table {
                     rows: vec![vec!["".into(), "s".into()], vec!["c".into(), "1".into()]],
                     ..Table::default()
-                }),
+                })),
                 dpi: None,
             },
         );
@@ -5198,14 +5198,14 @@ mod tests {
             None,
             TreeKind::Picture {
                 captions: Vec::new(),
-                image: Some(crate::PictureImage {
+                image: Some(Box::new(crate::PictureImage {
                     dpi: crate::PictureImage::DEFAULT_DPI,
                     mimetype: "image/png".into(),
                     width: 2,
                     height: 2,
                     data: vec![0],
                     display_size: None,
-                }),
+                })),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,
@@ -5685,7 +5685,7 @@ mod tests {
             None,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table {
+                table: Box::new(Table {
                     rows: vec![vec!["a  \n&lt;".into(), "b".into()]],
                     cells: Some(vec![
                         crate::TableCell {
@@ -5712,7 +5712,7 @@ mod tests {
                         },
                     ]),
                     ..Table::default()
-                },
+                }),
                 rich_cells: vec![(0, 1, 0)], // patched below
                 captions: Vec::new(),
             },

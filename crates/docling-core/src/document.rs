@@ -2271,7 +2271,7 @@ impl DoclingDocument {
                     .enumerate()
                     .filter(|(i, _)| target[*i])
                     .filter_map(|(_, item)| match &mut item.kind {
-                        crate::tree::TreeKind::Table { table, .. } => Some(table),
+                        crate::tree::TreeKind::Table { table, .. } => Some(&mut **table),
                         _ => None,
                     })
                     .collect();
@@ -2390,7 +2390,7 @@ impl DoclingDocument {
                 .body_tables()
                 .into_iter()
                 .filter_map(|id| match &clean.items[id].kind {
-                    crate::tree::TreeKind::Table { table, .. } => Some(table),
+                    crate::tree::TreeKind::Table { table, .. } => Some(&**table),
                     _ => None,
                 })
                 .collect();
@@ -3382,7 +3382,7 @@ mod table_api_tests {
         let mut nodes = Vec::new();
         for id in tree.body_tables() {
             if let crate::tree::TreeKind::Table { table, .. } = &tree.items[id].kind {
-                nodes.push(Node::Table(table.clone()));
+                nodes.push(Node::Table((**table).clone()));
             }
         }
         sink(nodes);
@@ -3400,7 +3400,7 @@ mod table_api_tests {
                 None,
                 None,
                 TreeKind::Table {
-                    table: t,
+                    table: Box::new(t),
                     rich_cells: Vec::new(),
                     captions: Vec::new(),
                     footnotes: Vec::new(),

@@ -167,7 +167,7 @@ pub(crate) fn nodes_through_json(doc: &mut DoclingDocument) -> Option<Vec<Node>>
     let mut images: Vec<Option<PictureImage>> = Vec::new();
     for item in doc.tree.as_mut()?.items.iter_mut().filter(|i| !i.deleted) {
         if let TreeKind::Picture { image, .. } = &mut item.kind {
-            images.push(image.take());
+            images.push(image.take().map(|image| *image));
         }
     }
     let json = doc.export_to_json_value();
@@ -176,7 +176,7 @@ pub(crate) fn nodes_through_json(doc: &mut DoclingDocument) -> Option<Vec<Node>>
     let mut restore = restore.into_iter();
     for item in doc.tree.as_mut()?.items.iter_mut().filter(|i| !i.deleted) {
         if let TreeKind::Picture { image, .. } = &mut item.kind {
-            *image = restore.next().flatten();
+            *image = restore.next().flatten().map(Box::new);
         }
     }
     lowered.ok().map(DoclingDocument::into_nodes)

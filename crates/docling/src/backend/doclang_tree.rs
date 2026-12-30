@@ -1752,7 +1752,7 @@ impl Builder<'_> {
                 None,
                 TreeKind::Table {
                     footnotes,
-                    table: empty_table(),
+                    table: Box::new(empty_table()),
                     rich_cells: Vec::new(),
                     captions,
                 },
@@ -1767,7 +1767,7 @@ impl Builder<'_> {
             layer,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: empty_table(),
+                table: Box::new(empty_table()),
                 rich_cells: Vec::new(),
                 captions: captions.clone(),
             },
@@ -1805,7 +1805,7 @@ impl Builder<'_> {
         let table = table_from_cells(table_cells, num_rows, num_cols);
         self.tree.items[tbl].kind = TreeKind::Table {
             footnotes,
-            table,
+            table: Box::new(table),
             rich_cells,
             captions,
         };
@@ -2014,13 +2014,13 @@ impl Builder<'_> {
             layer,
             TreeKind::Picture {
                 captions,
-                image,
+                image: image.map(Box::new),
                 extra_classes: Vec::new(),
                 classification,
                 description: None,
                 // `PictureClassificationPrediction(class_name, confidence=1.0)`.
                 confidence: Some(1.0),
-                chart,
+                chart: chart.map(Box::new),
                 dpi: None,
             },
             provs,
@@ -2051,7 +2051,7 @@ impl Builder<'_> {
             layer,
             TreeKind::Track {
                 captions,
-                image,
+                image: image.map(Box::new),
                 dpi: None,
                 audio,
                 video,
@@ -2072,7 +2072,7 @@ impl Builder<'_> {
                         let id =
                             self.tree
                                 .add(Some(track), layer, Self::text_kind("text", &text, None));
-                        self.tree.items[id].source = Some(source(false, voice));
+                        self.tree.items[id].source = Some(Box::new(source(false, voice)));
                     }
                     TrackCue::Frame(frame) => {
                         let captions = self.extract_captions(frame);
@@ -2083,7 +2083,7 @@ impl Builder<'_> {
                             layer_of(frame).or(layer),
                             TreeKind::Picture {
                                 captions,
-                                image,
+                                image: image.map(Box::new),
                                 classification: None,
                                 extra_classes: Vec::new(),
                                 description: None,
@@ -2094,7 +2094,7 @@ impl Builder<'_> {
                             provs,
                             None,
                         );
-                        self.tree.items[id].source = Some(source(true, None));
+                        self.tree.items[id].source = Some(Box::new(source(true, None)));
                     }
                 }
             }

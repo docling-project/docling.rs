@@ -415,7 +415,7 @@ fn add_transcript_item(
             layer,
             TreeKind::Track {
                 captions: Vec::new(),
-                image: picture_image(item),
+                image: picture_image(item).map(Box::new),
                 dpi: None,
                 audio: None,
                 video: None,
@@ -484,7 +484,7 @@ fn add_transcript_item(
                 },
             )
         };
-        tree.items[id].source = item["source"]
+        tree.items[id].source = (item["source"]
             .as_array()
             .and_then(|s| s.iter().find(|x| x["kind"] == "track"))
             .map(|t| TreeTrack {
@@ -492,7 +492,8 @@ fn add_transcript_item(
                 end_time: t["end_time"].as_f64().unwrap_or(0.0),
                 identifier: t["identifier"].as_str().map(str::to_string),
                 voice: t["voice"].as_str().map(str::to_string),
-            });
+            }))
+        .map(Box::new);
         id
     } else {
         return None;

@@ -117,11 +117,11 @@ fn cell(text: &str, col: usize) -> TableCell {
 fn table(cells: &[&str]) -> TreeKind {
     let cells: Vec<TableCell> = cells.iter().enumerate().map(|(i, t)| cell(t, i)).collect();
     TreeKind::Table {
-        table: Table {
+        table: Box::new(Table {
             rows: vec![cells.iter().map(|c| c.text.clone()).collect()],
             cells: Some(cells),
             ..Default::default()
-        },
+        }),
         rich_cells: Vec::new(),
         captions: Vec::new(),
         footnotes: Vec::new(),

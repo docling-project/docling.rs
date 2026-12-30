@@ -455,7 +455,7 @@ impl Reader<'_> {
             Some(_) => return Err(format!("{what}: `hyperlink` is not a string")),
         };
         if let Some(source) = obj.get("source") {
-            item.source = Some(track(source, what)?);
+            item.source = Some(Box::new(track(source, what)?));
         }
         if label == "code" {
             unknown(
@@ -585,7 +585,7 @@ impl Reader<'_> {
             .map(|(row, col, reference)| Ok((row, col, self.id(reference, what)?)))
             .collect::<Res<Vec<_>>>()?;
         item.kind = TreeKind::Table {
-            table,
+            table: Box::new(table),
             rich_cells,
             captions: self.refs(obj.get("captions"), what)?,
             footnotes: self.refs(obj.get("footnotes"), what)?,
@@ -624,7 +624,7 @@ impl Reader<'_> {
         empty_list(obj, "references", what)?;
         item.footnotes = self.refs(obj.get("footnotes"), what)?;
         if let Some(source) = obj.get("source") {
-            item.source = Some(track(source, what)?);
+            item.source = Some(Box::new(track(source, what)?));
         }
         let (image, dpi) = match obj.get("image") {
             None => (None, None),
@@ -747,7 +747,7 @@ impl Reader<'_> {
                 let field = |k: &str| code.and_then(|c| c.get(k)).and_then(Value::as_str);
                 match (field("text"), field("language")) {
                     (Some(text), Some(language)) => {
-                        item.code_meta = Some((text.to_string(), language.to_string()));
+                        item.code_meta = Some(Box::new((text.to_string(), language.to_string())));
                     }
                     _ => return Err(format!("{what}: `meta.code`")),
                 }
@@ -790,12 +790,12 @@ impl Reader<'_> {
         }
         item.kind = TreeKind::Picture {
             captions: self.refs(obj.get("captions"), what)?,
-            image,
+            image: image.map(Box::new),
             classification,
             extra_classes,
             description,
             confidence,
-            chart,
+            chart: chart.map(Box::new),
             dpi,
         };
         Ok(())
@@ -855,7 +855,7 @@ impl Reader<'_> {
         };
         item.kind = TreeKind::Track {
             captions: self.refs(obj.get("captions"), what)?,
-            image,
+            image: image.map(Box::new),
             dpi,
             audio: media("audio")?,
             video: media("video")?,

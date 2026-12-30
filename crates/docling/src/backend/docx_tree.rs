@@ -125,6 +125,8 @@ struct SavedListCtx {
 
 struct Walker {
     tree: ItemTree,
+    /// The tables so far, for a rich cell's group name (#1620).
+    tables: docling_core::tree::TableTally,
     /// `parents[k + 1]` is upstream's `self.parents[k]`, k from −1.
     parents: Vec<Option<usize>>,
     level: i64,
@@ -532,6 +534,7 @@ impl Walker {
                 inline_whitespace: true,
                 ..ItemTree::default()
             },
+            tables: Default::default(),
             parents: vec![None; LEVELS],
             level: 0,
             level_at_new_list: None,
@@ -1738,7 +1741,7 @@ impl Walker {
                 layer,
                 TreeKind::Picture {
                     captions: Vec::new(),
-                    image: img,
+                    image: img.map(Box::new),
                     extra_classes: Vec::new(),
                     classification: None,
                     description: super::docx::drawing_alt(*image).map(PictureDescription::alt_text),
@@ -1774,7 +1777,7 @@ impl Walker {
             self.layer,
             TreeKind::Picture {
                 captions: Vec::new(),
-                image,
+                image: image.map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,
@@ -1832,7 +1835,7 @@ impl Walker {
                 classification: spec.map(|(kind, _, _)| kind.clone()),
                 description: None,
                 confidence: None,
-                chart: spec.map(|(_, _, table)| table.clone()),
+                chart: spec.map(|(_, _, table)| Box::new(table.clone())),
                 dpi: None,
             },
         ))
@@ -2033,7 +2036,7 @@ impl Walker {
             self.layer,
             TreeKind::Table {
                 footnotes: Vec::new(),
-                table: Table::default(),
+                table: Box::new(Table::default()),
                 rich_cells: Vec::new(),
                 captions: Vec::new(),
             },
@@ -2083,7 +2086,7 @@ impl Walker {
                 if !provs.is_empty() {
                     let name = format!(
                         "rich_cell_group_{}_{}_{}",
-                        self.tree.table_count(),
+                        self.tables.count(&self.tree),
                         grid_col,
                         row_idx
                     );
@@ -2129,7 +2132,7 @@ impl Walker {
             table, rich_cells, ..
         } = &mut self.tree.items[table_id].kind
         {
-            *table = Table {
+            **table = Table {
                 rows: grid_rows,
                 cells: Some(cells),
                 ..Table::default()
@@ -2485,7 +2488,7 @@ impl Walker {
                     self.layer,
                     text_kind(label, &el.text, el.fmt, el.link.clone()),
                 );
-                self.tree.items[item].revision = el.revision.clone();
+                self.tree.items[item].revision = el.revision.clone().map(Box::new);
                 refs.push(item);
             }
         }
@@ -2860,7 +2863,7 @@ impl Walker {
                         list,
                     },
                 );
-                self.tree.items[item].revision = e.revision.clone();
+                self.tree.items[item].revision = e.revision.clone().map(Box::new);
                 items.push(item);
             }
         } else {

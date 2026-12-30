@@ -788,7 +788,7 @@ impl Parser<'_> {
             None,
             TreeKind::Picture {
                 captions,
-                image: image.clone(),
+                image: image.clone().map(Box::new),
                 extra_classes: Vec::new(),
                 classification: None,
                 description: None,
@@ -1040,10 +1040,10 @@ impl Parser<'_> {
                 None,
                 TreeKind::Table {
                     footnotes: Vec::new(),
-                    table: Table {
+                    table: Box::new(Table {
                         cells: Some(cells),
                         ..table.clone()
-                    },
+                    }),
                     rich_cells: Vec::new(),
                     captions,
                 },

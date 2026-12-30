@@ -1268,7 +1268,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 let own = self.flavor != Flavor::Docling;
                 self.nodes.push(Node::TrackItem {
                     caption: self.caption_of(captions),
-                    cover: image.clone().filter(|_| own),
+                    cover: image.as_deref().cloned().filter(|_| own),
                     audio: audio.clone().filter(|_| own),
                     video: video.clone().filter(|_| own),
                     children,
@@ -2406,7 +2406,7 @@ impl<'a, 's> Lowering<'a, 's> {
                     table: if self.structured() {
                         // The backend's own table, as its flat walk handed
                         // it over (the header band marked by row).
-                        data.clone()
+                        Table::clone(data)
                     } else {
                         Table {
                             rows,
@@ -2424,7 +2424,7 @@ impl<'a, 's> Lowering<'a, 's> {
             caption_parent: self.caption_parent(id, captions),
             caption_location: None,
             caption_href: self.caption_href(captions),
-            image: image.clone(),
+            image: image.as_deref().cloned(),
             classification: classes,
             description,
         }

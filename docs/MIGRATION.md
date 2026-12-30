@@ -237,6 +237,7 @@ Subsequent rolling-series API adjustments:
 | Was | Is |
 |---|---|
 | `docling_core::chunker::ChunkItem::text: String` | `Arc<str>` (shared across split chunks so splitting a large table does not deep-copy it into every chunk; derefs to `&str`, use `.as_ref()` or `&*item.text` instead of `.as_str()`) |
+| `docling_core::tree::TreeKind::Table { table: Table, .. }`, `Picture { image: Option<PictureImage>, chart: Option<Table>, .. }`, `Track { image: Option<PictureImage>, .. }`; `TreeItem::source: Option<TreeTrack>`, `revision: Option<Revision>`, `code_meta: Option<(String, String)>` (#1619) | boxed: `Box<Table>`, `Option<Box<PictureImage>>`, `Option<Box<Table>>`, `Option<Box<TreeTrack>>`, `Option<Box<Revision>>`, `Option<Box<(String, String)>>` — an enum is the size of its largest variant, so every run of text paid for a table and an image (`TreeItem` 1056 → 568 bytes). Reading through the box is unchanged (`table.rows`); build with `Box::new(…)` / `.map(Box::new)`, read an option with `.as_deref()` |
 
 ### Conversion progress events (#783)
 
