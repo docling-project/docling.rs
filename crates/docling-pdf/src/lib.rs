@@ -81,6 +81,12 @@ mod redact_ocr;
 pub mod resample;
 #[cfg(feature = "ocr-prep")]
 pub mod scanned;
+// The page plan's pure decisions between the models (#1624): what a page
+// with a text layer OCRs, and around which rectangles — shared with
+// programs that run the models themselves.
+#[cfg(feature = "ocr-prep")]
+#[doc(hidden)]
+pub mod page_plan;
 // Built-in standard-14 font metrics for the pure-Rust text parser (#187) —
 // no feature gate: the wasm/pdf-text path needs them like the native one.
 pub mod info;
@@ -102,7 +108,7 @@ pub mod render;
 mod script_position;
 mod std14;
 mod symbol_fonts;
-#[cfg(feature = "ml")]
+#[cfg(feature = "ocr-prep")]
 mod table_tokens;
 #[cfg(feature = "ml")]
 pub mod tableformer;
@@ -867,132 +873,6 @@ const PROBE_DET_MAX_SIDE: u32 = 960;
 /// [`sparse_text_layer`]'s word cap: a page number plus a running header of
 /// a few words, not a caption.
 const SPARSE_LAYER_WORDS: usize = 12;
-
-#[cfg(feature = "ml")]
-/// The layout regions of a page with a text layer that no programmatic text
-/// touches — docling's "clusters without any visible programmatic text"
-/// (`_find_pdf_aware_layout_ocr_rects`: any text cell intersecting the
-/// cluster counts), so their text, if any, is drawn as outlines (#931).
-/// Text, furniture and table regions only: pictures have their own pass.
-/// Furniture is relabeled `text`, the label region OCR reads.
-fn text_less_regions(regions: &[layout::Region], cells: &[TextCell]) -> Vec<layout::Region> {
-    regions
-        .iter()
-        .filter(|r| {
-            ocr_prep::is_text_label(r.label)
-                || assemble::is_table_like(r.label)
-                || matches!(r.label, "page_header" | "page_footer")
-        })
-        .filter(|r| {
-            !cells.iter().any(|c| {
-                !c.text.trim().is_empty()
-                    && c.r.min(r.r) > c.l.max(r.l)
-                    && c.b.min(r.b) > c.t.max(r.t)
-            })
-        })
-        .map(|r| layout::Region {
-            label: match r.label {
-                "page_header" | "page_footer" => "text",
-                l => l,
-            },
-            ..r.clone()
-        })
-        .collect()
-}
-
-#[cfg(feature = "ml")]
-/// docling's `THIN_SHAPE_LINE_HEIGHTS`: a band no thicker than this many
-/// text lines is accounted for by any text on it.
-const THIN_BAND_LINES: f32 = 2.0;
-#[cfg(feature = "ml")]
-/// docling's `TEXT_BACKED_MIN_COVERAGE`: a thicker area is accounted for
-/// when text covers this share of it.
-const TEXT_BACKED_MIN_COVERAGE: f32 = 0.1;
-#[cfg(feature = "ml")]
-/// The share of a region a bitmap must cover for [`bitmap_regions`] to OCR
-/// it.
-const BITMAP_REGION_COVER: f32 = 0.5;
-
-#[cfg(feature = "ml")]
-/// The layout regions of a page with a text layer that lie on a bitmap the
-/// text layer does not account for (#999) — docling's other
-/// `_find_pdf_aware_layout_ocr_rects` trigger, "clusters overlapping a
-/// bitmap": a scanned form with one typed-in value has text in its table
-/// region, so [`text_less_regions`] skipped it and the table read the one
-/// native word. The same labels as there; regions [`text_less_regions`]
-/// already takes are left to it.
-///
-/// Narrower than docling, on purpose: docling OCRs every cluster that
-/// touches a bitmap. Here the bitmap must cover at least
-/// [`BITMAP_REGION_COVER`] of the region, and its part inside the region
-/// must not be accounted for by the text layer, judged with docling's own
-/// rule for shapes (`_text_accounts_for`: a band no thicker than two text
-/// lines is explained by any text on it, a thicker one by text over a
-/// tenth of it). A searchable scan — an invisible text layer over the
-/// page image — and a digital page's logo or figure beside its text are
-/// left to their text layer instead of being OCR'd a second time.
-fn bitmap_regions(
-    regions: &[layout::Region],
-    cells: &[TextCell],
-    bitmaps: &[[f32; 4]],
-) -> Vec<layout::Region> {
-    if bitmaps.is_empty() {
-        return Vec::new();
-    }
-    let ink = |c: &&TextCell| !c.text.trim().is_empty();
-    regions
-        .iter()
-        .filter(|r| {
-            ocr_prep::is_text_label(r.label)
-                || assemble::is_table_like(r.label)
-                || matches!(r.label, "page_header" | "page_footer")
-        })
-        .filter(|r| {
-            // Regions with no text at all are `text_less_regions`'.
-            cells
-                .iter()
-                .filter(ink)
-                .any(|c| c.r.min(r.r) > c.l.max(r.l) && c.b.min(r.b) > c.t.max(r.t))
-        })
-        .filter(|r| {
-            let area = ((r.r - r.l) * (r.b - r.t)).max(1.0);
-            bitmaps.iter().any(|&[bl, bt, br, bb]| {
-                let (l, t, rr, b) = (bl.max(r.l), bt.max(r.t), br.min(r.r), bb.min(r.b));
-                let (w, h) = (rr - l, b - t);
-                if w <= 0.0 || h <= 0.0 || w * h < BITMAP_REGION_COVER * area {
-                    return false;
-                }
-                let under: Vec<(f32, f32)> = cells
-                    .iter()
-                    .filter(ink)
-                    .filter_map(|c| {
-                        let iw = c.r.min(rr) - c.l.max(l);
-                        let ih = c.b.min(b) - c.t.max(t);
-                        (iw > 0.0 && ih > 0.0).then_some((c.b - c.t, iw * ih))
-                    })
-                    .collect();
-                if under.is_empty() {
-                    return true;
-                }
-                let mut heights: Vec<f32> = under.iter().map(|u| u.0).collect();
-                heights.sort_by(f32::total_cmp);
-                let line = heights[heights.len() / 2];
-                if w.min(h) <= THIN_BAND_LINES * line {
-                    return false;
-                }
-                let covered: f32 = under.iter().map(|u| u.1).sum();
-                covered / (w * h) < TEXT_BACKED_MIN_COVERAGE
-            })
-        })
-        .map(|r| layout::Region {
-            label: match r.label {
-                "page_header" | "page_footer" => "text",
-                l => l,
-            },
-            ..r.clone()
-        })
-        .collect()
-}
 
 #[cfg(feature = "ml")]
 /// The OCR'd cells with their recognition confidence, for the per-cell report
@@ -2605,8 +2485,12 @@ impl Worker {
             // picture pass below). Its other trigger, a cluster over a
             // bitmap, takes the regions a scan's image covers past a thin
             // text layer (#999, `bitmap_regions`).
-            let mut empty = text_less_regions(&regions, &page.cells);
-            empty.extend(bitmap_regions(&regions, &page.cells, &page.bitmaps));
+            let mut empty = page_plan::text_less_regions(&regions, &page.cells);
+            empty.extend(page_plan::bitmap_regions(
+                &regions,
+                &page.cells,
+                &page.bitmaps,
+            ));
             if !empty.is_empty() && self.ocr_model()?.is_some() {
                 // A page with a text layer and no picture or table had its
                 // bitmap declined (#897); render it now — rare, and only
@@ -2620,15 +2504,7 @@ impl Worker {
                 // half a line keeps the DB net's context at the edges.
                 let rects: Vec<(u32, u32, u32, u32)> = empty
                     .iter()
-                    .map(|r| {
-                        let m = (0.5 * (r.b - r.t)).clamp(4.0, 24.0) * scl;
-                        (
-                            ((r.l * scl - m).max(0.0)) as u32,
-                            ((r.t * scl - m).max(0.0)) as u32,
-                            (r.r * scl + m).ceil() as u32,
-                            (r.b * scl + m).ceil() as u32,
-                        )
-                    })
+                    .map(|r| page_plan::detector_rect(r, scl))
                     .collect();
                 let detected = self
                     .with_det(|det| timing::timed("ocr.det", || det.detect_regions(img, &rects)))
@@ -2649,7 +2525,7 @@ impl Worker {
                 // a typed-in value over its own scanned pixels is read once.
                 let native = page.cells.clone();
                 let pdf_first = |cells: &mut Vec<(TextCell, f32)>| {
-                    cells.retain(|(c, _)| table_tokens::uncovered([c], &native).len() == 1)
+                    cells.retain(|(c, _)| page_plan::uncovered([c], &native).len() == 1)
                 };
                 let mut scored = timing::timed("ocr.page", || {
                     ocr.ocr_page_with(img, &empty, scl, det_lines)
@@ -2679,8 +2555,7 @@ impl Worker {
                     // `_words_and_ocr_cells`): the native words beside the
                     // surviving OCR lines — the matcher saw the natives
                     // alone, and one typed-in value made the whole table.
-                    page.word_cells =
-                        table_tokens::words_and_ocr_cells(&page.word_cells, &[], &words);
+                    page.word_cells = page_plan::words_and_ocr_cells(&page.word_cells, &[], &words);
                 }
             }
         }
@@ -5582,67 +5457,6 @@ mod text_layer_auto_tests {
             nodes
         };
         assert_eq!(streamed(&mut only), streamed(&mut auto));
-    }
-}
-
-#[cfg(all(test, feature = "ml"))]
-mod bitmap_region_tests {
-    use super::{bitmap_regions, layout::Region, TextCell};
-
-    fn region(label: &'static str, l: f32, t: f32, r: f32, b: f32) -> Region {
-        Region {
-            label,
-            score: 1.0,
-            l,
-            t,
-            r,
-            b,
-        }
-    }
-
-    fn cell(text: &str, l: f32, t: f32, r: f32, b: f32) -> TextCell {
-        TextCell {
-            text: text.into(),
-            l,
-            t,
-            r,
-            b,
-        }
-    }
-
-    const PAGE: [f32; 4] = [0.0, 0.0, 612.0, 792.0];
-
-    /// #999: a scanned table with one typed-in value is OCR'd; a text-less
-    /// region is left to `text_less_regions`; a page without a bitmap, or a
-    /// region the scan barely touches, is not.
-    #[test]
-    fn a_scan_under_a_thin_layer_is_read() {
-        let table = region("table", 100.0, 300.0, 500.0, 500.0);
-        let blank = region("text", 100.0, 100.0, 500.0, 120.0);
-        let cells = [cell("420", 226.0, 444.0, 251.0, 458.0)];
-        let got = bitmap_regions(&[table.clone(), blank], &cells, &[PAGE]);
-        assert_eq!(got.len(), 1);
-        assert_eq!((got[0].label, got[0].t), ("table", 300.0));
-        assert!(bitmap_regions(std::slice::from_ref(&table), &cells, &[]).is_empty());
-        // A logo over a corner of the region: not half of it.
-        let logo = [450.0, 290.0, 520.0, 340.0];
-        assert!(bitmap_regions(&[table], &cells, &[logo]).is_empty());
-    }
-
-    /// A searchable scan — an invisible layer over the page image — keeps
-    /// its text layer: a one-line region is a thin band any text explains,
-    /// a paragraph is covered well past a tenth of its area.
-    #[test]
-    fn a_searchable_scan_keeps_its_text_layer() {
-        let line = region("text", 72.0, 100.0, 540.0, 114.0);
-        let para = region("text", 72.0, 200.0, 540.0, 260.0);
-        let cells: Vec<TextCell> = std::iter::once(cell("Heading", 72.0, 100.0, 300.0, 114.0))
-            .chain((0..4).map(|i| {
-                let t = 200.0 + 15.0 * i as f32;
-                cell("body text", 72.0, t, 540.0, t + 12.0)
-            }))
-            .collect();
-        assert!(bitmap_regions(&[line, para], &cells, &[PAGE]).is_empty());
     }
 }
 

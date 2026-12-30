@@ -112,7 +112,7 @@ pub const DEFAULT_MAX_SIDE: u32 = 2000;
 /// side — [`DEFAULT_MAX_SIDE`] unless set, `0` = uncapped (RapidOCR's rule).
 /// The DB net is the costliest OCR stage on a scanned page and its cost is
 /// linear in input pixels; a tighter cap trades small-print recall for time.
-pub(crate) fn max_side_cap() -> u32 {
+pub fn max_side_cap() -> u32 {
     static CAP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
         docling_core::env::parse::<u32>("DOCLING_RS_OCR_DET_MAX_SIDE").unwrap_or(DEFAULT_MAX_SIDE)
