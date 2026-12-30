@@ -1369,10 +1369,13 @@ impl<'a, 's> Lowering<'a, 's> {
     /// the item a provenance box.
     fn implicit_page(&mut self, id: usize, list_item: bool) {
         let tree = self.tree;
-        if tree.doclang_pages.is_empty() || self.in_table_cell {
+        let item = &tree.items[id];
+        let Some(page) = item.doclang_page else {
+            return;
+        };
+        if self.in_table_cell {
             return;
         }
-        let item = &tree.items[id];
         if item.deleted
             || item.prov.is_some()
             || self.claimed[id]
@@ -1385,10 +1388,8 @@ impl<'a, 's> Lowering<'a, 's> {
         if matches!(item.kind, TreeKind::Group { .. }) && !inline {
             return;
         }
-        if let Some(&page) = tree.doclang_pages.get(id) {
-            if page > self.cur_page {
-                self.enter_page(page, list_item);
-            }
+        if page > self.cur_page {
+            self.enter_page(page, list_item);
         }
     }
 

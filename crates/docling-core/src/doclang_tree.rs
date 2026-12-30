@@ -417,9 +417,9 @@ impl<'t> Ser<'t> {
         let mut prev: Option<usize> = None;
         let mut n = 0;
         let mut looked: std::collections::HashSet<usize> = Default::default();
+        let implicit = tree.has_doclang_pages();
         for id in order {
             let item = &tree.items[id];
-            let implicit = !tree.doclang_pages.is_empty();
             let ahead = self.is_list_group(id)
                 || self.is_inline_group(id)
                 // A transparent group is written whole: announce the break

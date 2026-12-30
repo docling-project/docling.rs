@@ -351,6 +351,12 @@ pub struct TreeItem {
     /// the flat nodes; no JSON field.
     #[doc(hidden)]
     pub flavor: Option<TreeFlavor>,
+    /// The page this item was read on in a multi-page DocLang document with
+    /// elements without locations (#1647). Keeps the position of page breaks
+    /// without inventing provenance: those items still have an empty `prov`.
+    /// `None` for every other item; no JSON field.
+    #[doc(hidden)]
+    pub doclang_page: Option<usize>,
 }
 
 /// A block of the source document (#903, #904): the original element an
@@ -722,13 +728,6 @@ pub struct ItemTree {
     /// number.
     #[doc(hidden)]
     pub exact_integer_page_image_sizes: Vec<(usize, [bool; 2])>,
-    /// The page each item (indexed like the items themselves) was read on in
-    /// a multi-page DocLang document with elements without locations
-    /// (#1647). Keeps the position of page breaks without inventing
-    /// provenance: those items still have an empty `prov`. Empty for every
-    /// other tree; no JSON field.
-    #[doc(hidden)]
-    pub doclang_pages: Vec<usize>,
 }
 
 impl ItemTree {
@@ -739,7 +738,12 @@ impl ItemTree {
             .prov
             .as_ref()
             .map(|p| p.page_no)
-            .or_else(|| self.doclang_pages.get(id).copied().filter(|&p| p > 0))
+            .or_else(|| self.items[id].doclang_page.filter(|&p| p > 0))
+    }
+
+    /// Whether this tree records DocLang pages for elements without locations.
+    pub(crate) fn has_doclang_pages(&self) -> bool {
+        self.items.iter().any(|item| item.doclang_page.is_some())
     }
 
     /// The body's tables in document order: body-layer `Table` items
@@ -854,6 +858,7 @@ impl ItemTree {
             href_source: None,
             classes: Vec::new(),
             flavor: None,
+            doclang_page: None,
         });
         match parent {
             Some(p) => self.items[p].children.push(id),
@@ -1452,10 +1457,6 @@ impl ItemTree {
                 };
                 let id = self.items.len();
                 self.items.push(copy);
-                if let Some(&page) = self.doclang_pages.get(li) {
-                    self.doclang_pages.resize(id, 0);
-                    self.doclang_pages.push(page);
-                }
                 for c in children {
                     self.items[c].parent = Some(id);
                 }
@@ -1777,5 +1778,60 @@ mod tests {
         for id in [inline, run_a, run_b] {
             assert!(!t.items[id].deleted, "item {id} must survive the re-homing");
         }
+    }
+    /// DocLang's page metadata moves with its item through reordering,
+    /// appending and re-homing list items (#1647).
+    #[test]
+    fn doclang_pages_stay_with_their_items() {
+        let mut t = ItemTree::default();
+        let content = t.add_paragraph(None, "first");
+        let group = t.add(
+            None,
+            None,
+            TreeKind::Group {
+                label: "section".into(),
+                name: "g".into(),
+            },
+        );
+        t.reparent(content, Some(group));
+        t.items[content].doclang_page = Some(1);
+        t.items[group].doclang_page = Some(1);
+
+        let mut other = ItemTree::default();
+        let second = other.add_paragraph(None, "second");
+        other.items[second].doclang_page = Some(2);
+        let plain = other.add_paragraph(None, "plain");
+        t.append(other);
+
+        let map = t.renumber_in_traversal_order();
+        assert_eq!(map[group], Some(0));
+        let content = map[content].unwrap();
+        let second = map[2 + second].unwrap();
+        assert_eq!(t.break_page(content), Some(1));
+        assert_eq!(t.break_page(second), Some(2));
+        assert!(t.items[content].prov.is_none());
+        assert_eq!(t.items[map[2 + plain].unwrap()].doclang_page, None);
+        assert!(t.has_doclang_pages());
+
+        let mut misplaced_kind = text("list");
+        if let TreeKind::Text { label, .. } = &mut misplaced_kind {
+            *label = "list_item".into();
+        }
+        let misplaced = t.add(None, None, misplaced_kind);
+        t.items[misplaced].doclang_page = Some(3);
+        t.wrap_misplaced_list_items();
+        let copies: Vec<_> = t
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                !item.deleted
+                    && matches!(&item.kind, TreeKind::Text { label, .. } if label == "list_item")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(t.break_page(copies[0]), Some(3));
+        assert!(!ItemTree::default().has_doclang_pages());
     }
 }

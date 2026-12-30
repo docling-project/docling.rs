@@ -188,10 +188,10 @@ fn page_breaks_between_and_inside_nested_content_without_location() {
     let markers = ["First", "Second", "Third", "Fifth", "Sixth", "Seventh"];
     assert_doclang_between(&doc, &markers, 1);
     assert_eq!(doc.export_to_doclang().matches("<page_break/>").count(), 5);
+    let md = doc.export_to_markdown();
+    assert_between(&md, "[BREAK]", &markers, 1);
+    assert_eq!(md.matches("[BREAK]").count(), 5, "{md}");
 
-    // The Markdown lowering, like that of located elements, may repeat a
-    // break inside a group after the group closes. Check boundaries between
-    // top-level elements in a document without an internal group break.
     let doc = parse(concat!(
         "<text>First</text><page_break/>",
         "<group name=\"g\"><text>Second</text></group>",
@@ -251,4 +251,78 @@ fn unlocated_field_region_fallback_keeps_page_break() {
         1,
     );
     assert_doclang_between(&doc, &["First", "Second"], 1);
+}
+
+#[test]
+fn markdown_writes_one_break_for_a_group_spanning_pages() {
+    // Unlocated, located and mixed elements: the break stays inside the
+    // group, and B1 and C1 remain together on the second page.
+    for located in [
+        [false, false, false],
+        [true, true, true],
+        [true, false, false],
+        [false, true, true],
+        [true, true, false],
+    ] {
+        let text = |i: usize, value: &str| {
+            format!("<text>{}{value}</text>", if located[i] { LOC } else { "" })
+        };
+        let a = text(0, "A1");
+        let b = text(1, "B1");
+        let c = text(2, "C1");
+        for (open, close) in [
+            (r#"<group name="g">"#, "</group>"),
+            (
+                r#"<group name="outer"><group name="inner">"#,
+                "</group></group>",
+            ),
+        ] {
+            let doc = parse(&format!("{open}{a}<page_break/>{b}{close}{c}"));
+            assert_eq!(
+                doc.export_to_markdown().trim(),
+                ["A1", "[BREAK]", "B1", "C1"].join("\n\n"),
+                "located={located:?}, group={open}"
+            );
+            assert_eq!(doc.doclang_from_nodes().matches("<page_break/>").count(), 1);
+            assert_doclang_between(&doc, &["A1", "B1"], 1);
+            assert_eq!(doc.export_to_doclang().matches("<page_break/>").count(), 1);
+
+            // The group itself can start on a new page.
+            let doc = parse(&format!("{a}<page_break/>{open}{b}{close}{c}"));
+            assert_eq!(
+                doc.export_to_markdown().trim(),
+                ["A1", "[BREAK]", "B1", "C1"].join("\n\n"),
+                "located={located:?}, group={open}"
+            );
+
+            // A real transition after the group is still written once.
+            let doc = parse(&format!("{open}{a}<page_break/>{b}{close}<page_break/>{c}"));
+            assert_eq!(
+                doc.export_to_markdown().trim(),
+                ["A1", "[BREAK]", "B1", "[BREAK]", "C1"].join("\n\n"),
+                "located={located:?}, group={open}"
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_reads_one_break_from_docling_json_group() {
+    let doc = parse(&format!(
+        "<group name='g'><text>{LOC}A1</text><page_break/><text>{LOC}B1</text></group><text>{LOC}C1</text>"
+    ));
+    let json = doc.export_to_json_value().to_string();
+    let back = DocumentConverter::new()
+        .page_break_placeholder(Some("[BREAK]".into()))
+        .convert(SourceDocument::from_bytes(
+            "t.json",
+            InputFormat::JsonDocling,
+            json.into_bytes(),
+        ))
+        .expect("convert JSON")
+        .document;
+    assert_eq!(
+        back.export_to_markdown().trim(),
+        ["A1", "[BREAK]", "B1", "C1"].join("\n\n")
+    );
 }
