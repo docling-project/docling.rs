@@ -404,9 +404,7 @@ impl<'t> Ser<'t> {
     fn first_page(&self, id: usize) -> Option<usize> {
         let mut order = Vec::new();
         pre_order(self.tree, id, &mut order);
-        order
-            .into_iter()
-            .find_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no))
+        order.into_iter().find_map(|i| self.tree.break_page(i))
     }
 
     /// `_iterate_items(add_page_breaks=True)` over `order`: each item, with
@@ -419,9 +417,14 @@ impl<'t> Ser<'t> {
         let mut prev: Option<usize> = None;
         let mut n = 0;
         let mut looked: std::collections::HashSet<usize> = Default::default();
+        let implicit = tree.has_doclang_pages();
         for id in order {
             let item = &tree.items[id];
-            let ahead = self.is_list_group(id) || self.is_inline_group(id);
+            let ahead = self.is_list_group(id)
+                || self.is_inline_group(id)
+                // A transparent group is written whole: announce the break
+                // of its first item before it for DocLang without locations.
+                || (implicit && matches!(item.kind, TreeKind::Group { .. }));
             if ahead && looked.insert(id) {
                 // The first located item of the group's own walk; the groups
                 // met on the way have had their look.
@@ -429,10 +432,13 @@ impl<'t> Ser<'t> {
                 pre_order(tree, id, &mut sub);
                 let mut first = None;
                 for i in sub {
-                    if self.is_list_group(i) || self.is_inline_group(i) {
+                    if self.is_list_group(i)
+                        || self.is_inline_group(i)
+                        || (implicit && matches!(tree.items[i].kind, TreeKind::Group { .. }))
+                    {
                         looked.insert(i);
-                    } else if let Some(p) = &tree.items[i].prov {
-                        first = Some(p.page_no);
+                    } else if let Some(page) = tree.break_page(i) {
+                        first = Some(page);
                         break;
                     }
                 }
@@ -445,10 +451,10 @@ impl<'t> Ser<'t> {
                         });
                     }
                 }
-            } else if let (false, Some(p)) =
-                (matches!(item.kind, TreeKind::Group { .. }), &item.prov)
-            {
-                let page = p.page_no;
+            } else if let (false, Some(page)) = (
+                matches!(item.kind, TreeKind::Group { .. }),
+                tree.break_page(id),
+            ) {
                 if prev.is_none_or(|before| page > before) {
                     if let Some(before) = prev {
                         out.push(Step::Break {
@@ -570,7 +576,7 @@ impl<'t> Ser<'t> {
                 let page = order
                     .into_iter()
                     .filter(|&i| !matches!(self.tree.items[i].kind, TreeKind::Group { .. }))
-                    .find_map(|i| self.tree.items[i].prov.as_ref().map(|p| p.page_no))
+                    .find_map(|i| self.tree.break_page(i))
                     .unwrap_or(declared[0]);
                 (page, page)
             }
@@ -775,7 +781,7 @@ impl<'t> Ser<'t> {
         // Each segment with its primary page (`_primary_page_no`): an
         // item's first box's, none for a nested list.
         let mut segments: Vec<(String, Option<usize>)> = Vec::new();
-        let page_of = |i: usize| tree.items[i].prov.as_ref().map(|p| p.page_no);
+        let page_of = |i: usize| tree.break_page(i);
         let children = &tree.items[id].children;
         for &c in children {
             if self.is_list_group(c) {

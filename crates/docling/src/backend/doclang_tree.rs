@@ -740,6 +740,8 @@ pub(super) struct Builder<'p> {
     tree: ItemTree,
     page_no: usize,
     pages: usize,
+    /// How many items (in creation order) already recorded their DocLang page.
+    recorded_pages: usize,
     /// The `.dclx` package, when reading an archive: `<src uri>` resolves to
     /// its assets (docling's `media_root`); a bare `.dclg` keeps no image.
     pkg: Option<&'p mut Package>,
@@ -758,6 +760,7 @@ pub(super) fn build(root: XmlNode, pkg: Option<&mut Package>) -> (ItemTree, usiz
         tree: ItemTree::default(),
         page_no: 1,
         pages: 1,
+        recorded_pages: 0,
         pkg,
         threads: Default::default(),
         tracks: 0,
@@ -765,7 +768,38 @@ pub(super) fn build(root: XmlNode, pkg: Option<&mut Package>) -> (ItemTree, usiz
     for el in root.children().filter(|n| n.is_element()) {
         b.dispatch(el, None);
     }
+    if b.pages > 1 {
+        b.record_doclang_pages();
+        // Fully located documents keep their existing page handling.
+        if !(0..b.tree.items.len())
+            .any(|i| !b.tree.items[i].deleted && needs_implicit_page(&b.tree, i))
+        {
+            for item in &mut b.tree.items {
+                item.doclang_page = None;
+            }
+        }
+    }
     (b.tree, b.pages)
+}
+
+/// Whether an item is content whose page cannot be read from provenance.
+fn needs_implicit_page(tree: &ItemTree, id: usize) -> bool {
+    let item = &tree.items[id];
+    if item.prov.is_some() || matches!(item.kind, TreeKind::Group { .. }) {
+        return false;
+    }
+    // Runs and rich-cell content inherit the page of their host.
+    let mut parent = item.parent;
+    while let Some(p) = parent {
+        let host = &tree.items[p];
+        if host.prov.is_some()
+            || matches!(host.kind, TreeKind::Table { .. } | TreeKind::Picture { .. })
+        {
+            return false;
+        }
+        parent = host.parent;
+    }
+    true
 }
 
 impl Builder<'_> {
@@ -889,6 +923,14 @@ impl Builder<'_> {
         }
     }
 
+    /// Record the current page on each item read since the last page break.
+    fn record_doclang_pages(&mut self) {
+        for item in &mut self.tree.items[self.recorded_pages..] {
+            item.doclang_page = Some(self.page_no);
+        }
+        self.recorded_pages = self.tree.items.len();
+    }
+
     // ------------- core walkers -------------
 
     /// `_dispatch_element`.
@@ -901,6 +943,9 @@ impl Builder<'_> {
                 self.text_like(el, parent)
             }
             "page_break" => {
+                // Remember the page of every item read so far, located or not
+                // (#1647).
+                self.record_doclang_pages();
                 self.page_no += 1;
                 self.pages = self.pages.max(self.page_no);
             }
