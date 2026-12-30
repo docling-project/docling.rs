@@ -403,6 +403,9 @@ fn convert_slide(
             handle_shape(shape, &ctx, &mut out);
         }
     }
+    // #1627: the text boxes the slide shows from its layout and master.
+    let hides_backdrop = shows_no_master_shapes(slide.root_element());
+    slide_backdrop_text(hides_backdrop, &ctx, &mut pkg, &mut out);
     // Speaker notes are slide content (docling gives them a zero-bbox
     // provenance on the slide's page), so they precede the page break.
     slide_notes(&mut pkg, part, &dir, page_no, &mut out);
@@ -423,6 +426,111 @@ fn convert_slide(
     }
     slide_comments(&mut pkg, part, &dir, slide_ix, authors, &mut out.tree);
     Some(SlideFrag { tree: out.tree })
+}
+
+/// `showMasterSp="0"` on a slide or layout ("Hide Background Graphics"):
+/// the shapes of what it is based on are not shown on it.
+fn shows_no_master_shapes(root: XmlNode) -> bool {
+    matches!(root.attribute("showMasterSp"), Some("0") | Some("false"))
+}
+
+/// #1627: the text a slide shows from its layout and its master — a text
+/// box placed on them that is not a placeholder (a project name, a
+/// confidentiality notice), which PowerPoint draws on every slide based on
+/// them — on the slide's furniture layer, master first, as the DOCX
+/// backend has a page's header and footer. A deliberate divergence:
+/// python-pptx's `slide.shapes` holds the slide's own shapes only, so
+/// docling reads none of them; on the furniture layer the default exports
+/// stay docling's. Placeholders stay out (a layout's prompt text; a slide
+/// fills its own), and so do the layout's master shapes under its
+/// `showMasterSp="0"`, and both under the slide's. Only text shapes are
+/// read: a picture or drawing there is background art.
+fn slide_backdrop_text(hidden: bool, ctx: &SlideCtx, pkg: &mut Package, out: &mut SlideOut) {
+    if hidden {
+        return;
+    }
+    // Parsed only for a shape that can be one ([`may_hold_backdrop_text`]):
+    // nearly every deck's layouts and master hold placeholders alone.
+    for (part, xml) in &ctx.phmap.backdrop {
+        let Ok(doc) = Document::parse(xml) else {
+            continue;
+        };
+        let Some(tree) = descendant(doc.root_element(), "spTree") else {
+            continue;
+        };
+        let shapes: Vec<XmlNode> = tree
+            .children()
+            .filter(|n| n.has_tag_name("sp") && descendant(*n, "ph").is_none())
+            .filter(|n| !is_hidden_shape(*n))
+            .collect();
+        if shapes.is_empty() {
+            continue;
+        }
+        // A link on the shape resolves through its own part's relationships.
+        let dir = part.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        let rels = pkg.rels_for(part);
+        let targets: HashMap<String, String> = rels
+            .iter()
+            .map(|r| (r.id.clone(), r.target.clone()))
+            .collect();
+        let locations: HashMap<String, String> = rels
+            .iter()
+            .map(|r| {
+                let at = if r.external {
+                    r.target.clone()
+                } else {
+                    resolve(&dir, &r.target).trim_start_matches('/').to_string()
+                };
+                (r.id.clone(), at)
+            })
+            .collect();
+        let empty_imgs = HashSet::new();
+        let empty_pictures = HashMap::new();
+        let empty_charts = HashMap::new();
+        let empty_text = HashMap::new();
+        let part_ctx = SlideCtx {
+            valid_imgs: &empty_imgs,
+            images: &empty_pictures,
+            metafiles: &empty_imgs,
+            charts: &empty_charts,
+            targets: &targets,
+            locations: &locations,
+            slide_size: ctx.slide_size,
+            phmap: ctx.phmap,
+            page_no: ctx.page_no,
+            drawings: None,
+            smart_art: ctx.smart_art,
+            smart_art_text: &empty_text,
+        };
+        let mark = out.mark();
+        for shape in shapes {
+            handle_text_shape(shape, &part_ctx, out);
+        }
+        out.move_to_layer(mark, ContentLayer::Furniture, &[None]);
+    }
+}
+
+/// Whether a layout or master part may hold a text shape that is not a
+/// placeholder (#1627): a `p:sp` with text and no `p:ph`, by a scan of the
+/// text — a part written with another prefix than `p:` is parsed anyway.
+fn may_hold_backdrop_text(xml: &str) -> bool {
+    if !xml.contains("<p:spTree") {
+        return true;
+    }
+    let mut rest = xml;
+    while let Some(at) = rest.find("<p:sp") {
+        rest = rest.get(at + "<p:sp".len()..).unwrap_or("");
+        if !(rest.starts_with('>') || rest.starts_with(' ')) {
+            continue;
+        }
+        let end = rest.find("</p:sp>").unwrap_or(rest.len());
+        let shape = rest.get(..end).unwrap_or("");
+        if !shape.contains("<p:ph") && (shape.contains("<a:t>") || shape.contains("<a:t ")) {
+            return true;
+        }
+        rest = rest.get(end..).unwrap_or("");
+    }
+    false
 }
 
 /// Author id → (name, initials) from `ppt/commentAuthors.xml`.
@@ -1494,6 +1602,10 @@ struct PhMap {
     layout_lists: Vec<(u32, LevelMarkers)>,
     /// The master's `p:txStyles`: `titleStyle`, `bodyStyle`, `otherStyle`.
     master_styles: [LevelMarkers; 3],
+    /// The master and layout parts, by name, that may hold text the slide
+    /// shows (#1627, [`slide_backdrop_text`]) — master first, read here
+    /// with the rest so a slide reads each part once.
+    backdrop: Vec<(String, String)>,
 }
 
 /// The marker [`declared_marker`] reads from each of the nine `a:lvl{N}pPr`
@@ -1616,17 +1728,33 @@ fn slide_placeholders(pkg: &mut Package, slide_part: &str) -> PhMap {
     let Some(layout_part) = rel_target(pkg, slide_part, slide_dir, "/slideLayout") else {
         return map;
     };
+    let mut layout_backdrop = None;
+    let mut layout_hides_master = false;
     if let Some(xml) = pkg.read(&layout_part) {
         collect_placeholders(&xml, &mut map);
         map.layout_lists = layout_list_styles(&xml);
+        // `showMasterSp` sits on the root element, ahead of the shape tree.
+        let head = xml
+            .find("<p:cSld")
+            .and_then(|end| xml.get(..end))
+            .unwrap_or(&xml);
+        layout_hides_master =
+            head.contains("showMasterSp=\"0\"") || head.contains("showMasterSp=\"false\"");
+        if may_hold_backdrop_text(&xml) {
+            layout_backdrop = Some((layout_part.clone(), xml));
+        }
     }
     let layout_dir = layout_part.rsplit_once('/').map_or("", |(d, _)| d);
     if let Some(master_part) = rel_target(pkg, &layout_part, layout_dir, "/slideMaster") {
         if let Some(xml) = pkg.read(&master_part) {
             collect_placeholders(&xml, &mut map);
             map.master_styles = master_text_styles(&xml);
+            if !layout_hides_master && may_hold_backdrop_text(&xml) {
+                map.backdrop.push((master_part, xml));
+            }
         }
     }
+    map.backdrop.extend(layout_backdrop);
     map
 }
 
@@ -2654,5 +2782,42 @@ mod run_tests {
             "{md}"
         );
         assert!(md.contains("\nOnly text\n"), "{md}");
+    }
+
+    /// #1627: a text box placed on the slide's master and on its layout
+    /// (not a placeholder) is furniture of the slide, master first, after
+    /// the slide's own shapes; `showMasterSp="0"` on the slide keeps both
+    /// off it. The default export is the slide's own text.
+    #[test]
+    fn layout_and_master_text_boxes_are_slide_furniture() {
+        let path = format!(
+            "{}/tests/data/pptx/sources/pptx_layout_master_text.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(path).expect("fixture exists");
+        let src = SourceDocument::from_bytes("x.pptx", InputFormat::Pptx, bytes);
+        let doc = super::PptxBackend.convert(&src).expect("converts");
+        let tree = doc.tree.as_ref().expect("tree");
+        let texts: Vec<(String, Option<usize>, Option<docling_core::ContentLayer>)> = tree
+            .items
+            .iter()
+            .filter_map(|it| match &it.kind {
+                docling_core::tree::TreeKind::Text { text, .. } => {
+                    Some((text.clone(), it.parent, it.layer))
+                }
+                _ => None,
+            })
+            .collect();
+        let f = Some(docling_core::ContentLayer::Furniture);
+        assert_eq!(
+            texts,
+            [
+                ("Budget".to_string(), Some(0), None),
+                ("Project Falcon".to_string(), Some(0), f),
+                ("Text of the layout".to_string(), Some(0), f),
+                ("No background".to_string(), Some(4), None),
+            ]
+        );
+        assert_eq!(doc.export_to_markdown(), "# Budget\n\n# No background\n");
     }
 }
