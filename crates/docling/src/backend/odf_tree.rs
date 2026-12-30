@@ -35,9 +35,9 @@ use super::odf::{
     is_rich_cell, is_slide_title_element, is_text_box, is_transparent_container, item_has_content,
     item_headings, level_is_enumerated, level_start, list_has_direct_text, list_has_renderable,
     list_items, list_level, list_starts_with_empty_nested, max_repeated_cells, odf_item_content,
-    odf_marker, ods_cell_text, para_plain_text, paragraph_list_style, paragraph_style_names,
-    section_is_hidden, slide_has_visible_title, slide_is_hidden, text_boxes, Annotation, Fmt,
-    MasterPart, OdfLevel, Repeats, Run, Styles,
+    odf_marker, ods_cell_text, para_plain_text, paragraph_fmt, paragraph_list_style,
+    paragraph_style_names, section_is_hidden, slide_has_visible_title, slide_is_hidden, text_boxes,
+    Annotation, Fmt, MasterPart, OdfLevel, Repeats, Run, Styles,
 };
 
 /// The tree plus the spreadsheet pages docling adds (`page_no`, width,
@@ -482,7 +482,7 @@ fn text_from_runs(runs: &[Run]) -> String {
 /// `_odf_text_runs(element)`, normalized.
 fn runs_of(el: XmlNode, styles: &Styles) -> Vec<Run> {
     let mut runs = Vec::new();
-    collect_runs(el, styles, Fmt::default(), &mut runs);
+    collect_runs(el, styles, paragraph_fmt(el, styles), &mut runs);
     normalize_runs(runs)
 }
 
@@ -1494,7 +1494,12 @@ impl<'s> Walker<'s> {
         for child in item.children().filter(XmlNode::is_element) {
             match child.tag_name().name() {
                 n if is_list_tag(n) => has_nested = true,
-                "p" => collect_runs(child, self.styles, Fmt::default(), &mut runs),
+                "p" => collect_runs(
+                    child,
+                    self.styles,
+                    paragraph_fmt(child, self.styles),
+                    &mut runs,
+                ),
                 _ => {}
             }
         }
