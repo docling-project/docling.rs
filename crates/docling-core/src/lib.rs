@@ -31,6 +31,7 @@ mod json;
 mod labels;
 mod latex;
 pub mod limits;
+mod link_targets;
 mod markdown;
 mod mathml;
 pub mod memory;

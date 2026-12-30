@@ -92,12 +92,32 @@ pub fn to_typst(doc: &DoclingDocument, options: &TypstExportOptions) -> TypstOut
         artifacts: Vec::new(),
         next_number: 1,
     };
+    // #1629: internal links and their destinations, decided at the end.
+    let links = crate::link_targets::scope();
     // A run at a time (#1448): owed nodes are rendered as they are lowered.
     let mut parts = Vec::new();
     UNTRANSLATED.with_borrow_mut(Vec::clear);
     doc.for_each_node_run(&mut |run| parts.extend(render_nodes(&mut ctx, run, 0)));
     warn_untranslated(&UNTRANSLATED.with_borrow_mut(std::mem::take));
-    let body = parts.join("\n\n");
+    let body = crate::link_targets::resolve(
+        parts.join("\n\n"),
+        |name, written| {
+            if written {
+                format!("<{name}>")
+            } else {
+                string_lit(&format!("#{name}"))
+            }
+        },
+        |kind, name| match kind {
+            // A heading's label ends its line.
+            'H' => format!(" <{name}>"),
+            // Anything else's is an invisible, locatable element in front:
+            // on a line of its own before a block that must open one.
+            'C' => format!("#metadata(none)<{name}>\n"),
+            _ => format!("#metadata(none)<{name}>"),
+        },
+    );
+    drop(links);
     let body = if body.is_empty() {
         body
     } else {
@@ -460,6 +480,10 @@ fn hyperlink(label: &[char], url: &str, formulas: bool) -> String {
     }
     if content.is_empty() {
         format!("#link({})", string_lit(&url))
+    } else if let Some(placeholder) = crate::link_targets::link(&url) {
+        // #1629: a place in the document (`#oak`) is a label, `<oak>`,
+        // when the document writes it (`link_targets`) — Pandoc's shape.
+        format!("#link({placeholder})[{content}]")
     } else {
         format!("#link({})[{content}]", string_lit(&url))
     }
@@ -526,6 +550,13 @@ fn render_nodes(ctx: &mut Ctx, nodes: &[Node], indent: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
+        // #1629: a link destination goes in front of the next block.
+        if let Node::Anchor { id } = &nodes[i] {
+            crate::link_targets::met(id);
+            i += 1;
+            continue;
+        }
+        let before = parts.len();
         if matches!(nodes[i], Node::ListItem { .. }) {
             let start = i;
             i += 1;
@@ -561,8 +592,32 @@ fn render_nodes(ctx: &mut Ctx, nodes: &[Node], indent: usize) -> Vec<String> {
             }
             i += 1;
         }
+        if parts.len() > before && crate::link_targets::waiting() {
+            label_block(&mut parts[before]);
+        }
     }
     parts
+}
+
+/// #1629: the waiting link destinations onto a rendered block: a heading
+/// takes the first as its label (`== Notes <notes>`); the others, and any
+/// other block's, are `#metadata` elements in front — on a line of their
+/// own when the block opens with line-start markup (a list, a heading, a
+/// raw block).
+fn label_block(block: &mut String) {
+    let heading = block.starts_with('=');
+    let own_line = heading || block.starts_with(['-', '+', '/']) || block.starts_with("```");
+    let mut marks = match (heading, own_line) {
+        (true, _) => crate::link_targets::take('H', 'C'),
+        (false, true) => crate::link_targets::take('C', 'C'),
+        (false, false) => crate::link_targets::take('B', 'B'),
+    };
+    if heading && !marks.is_empty() {
+        block.push_str(&marks.remove(0));
+    }
+    let mut out = marks.concat();
+    out.push_str(block);
+    *block = out;
 }
 
 /// Whether [`render_one`] renders `node` through nodes inside it.
@@ -2590,6 +2645,37 @@ mod tests {
     #[test]
     fn empty_document_is_empty() {
         assert_eq!(typ(Vec::new()), "");
+    }
+
+    /// #1629: an internal link leads to a label when the document writes
+    /// its destination — a heading's at the end of its line, a block's as
+    /// a `#metadata` in front — and stays the old address otherwise; a
+    /// destination no link asks for is not written.
+    #[test]
+    fn internal_links_lead_to_labels() {
+        let anchor = |id: &str| Node::Anchor { id: id.into() };
+        let out = typ(vec![
+            para("See [the oak](#oak), [the notes](#notes), [gone](#gone)."),
+            anchor("oak"),
+            para("Oak"),
+            anchor("unused"),
+            para("Plain"),
+            anchor("notes"),
+            anchor("alias"),
+            Node::Heading {
+                level: 2,
+                text: "Notes".into(),
+            },
+            para("[again](#alias) [oak](#oak)"),
+        ]);
+        assert_eq!(
+            out,
+            "See #link(<oak>)[the oak], #link(<notes>)[the notes], \
+             #link(\"#gone\")[gone].\n\n\
+             #metadata(none)<oak>Oak\n\nPlain\n\n\
+             #metadata(none)<alias>\n== Notes <notes>\n\n\
+             #link(<alias>)[again] #link(<oak>)[oak]\n"
+        );
     }
 
     #[test]

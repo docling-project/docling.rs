@@ -291,6 +291,8 @@ fn lower(
         last_list_level: None,
         list_cut: false,
         list_base: 0,
+        link_anchors: Rc::new(linked_anchors(tree)),
+        anchors_done: HashSet::new(),
     };
     for &id in &tree.body {
         if !tree.items[id].deleted {
@@ -312,6 +314,30 @@ fn lower(
         }
     }
     (!walk.unreadable).then_some(walk.nodes)
+}
+
+/// The link destinations ([`TreeItem::anchors`]: a DOCX bookmark, an HTML
+/// `id`) that some internal link of the tree (`hyperlink: "#id"`) leads to
+/// — the only ones lowered (#1629), as the HTML export writes only those.
+fn linked_anchors(tree: &ItemTree) -> HashSet<String> {
+    let live = || tree.items.iter().filter(|i| !i.deleted);
+    if live().all(|i| i.anchors.is_empty()) {
+        return HashSet::new();
+    }
+    let targets: HashSet<&str> = live()
+        .filter_map(|i| match &i.kind {
+            TreeKind::Text { hyperlink, .. } | TreeKind::Code { hyperlink, .. } => {
+                hyperlink.as_deref()?.trim().strip_prefix('#')
+            }
+            _ => None,
+        })
+        .filter(|f| !f.is_empty())
+        .collect();
+    live()
+        .flat_map(|i| &i.anchors)
+        .filter(|a| targets.contains(a.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// The footnotes an item lists, as the JSON writes its `footnotes`: the
@@ -856,6 +882,11 @@ struct Lowering<'a, 's> {
     nodes: Vec<Node>,
     /// Something the up-front check could not rule out turned up.
     unreadable: bool,
+    /// The link destinations some internal link of the document leads to
+    /// ([`linked_anchors`], #1629), and those already written: each goes
+    /// out once, as a [`Node::Anchor`] ahead of its item's node.
+    link_anchors: Rc<HashSet<String>>,
+    anchors_done: HashSet<&'a str>,
     /// Streaming ([`stream`]): where finished nodes go, and how many make
     /// a piece worth handing over. `None` builds the whole list.
     sink: Option<&'s mut (dyn FnMut(Vec<Node>) + 's)>,
@@ -975,12 +1006,53 @@ impl<'a, 's> Lowering<'a, 's> {
         // walk for the document's nodes, not in the reader's own flavor.
         let outer = self.flavor;
         self.implicit_page(id, self.label(id) == "list_item");
+        self.push_anchors(id);
         if outer == Flavor::Markdown {
             self.flavor = self.tree.items[id].flavor.unwrap_or(outer);
         }
         self.walk_inner(id, level);
         self.flavor = outer;
         self.depth -= 1;
+    }
+
+    /// #1629: the link destinations of the item about to be lowered — its
+    /// own, and its inline runs' (a formatted paragraph's first run, the
+    /// runs a heading over an inline group is made of) — as
+    /// [`Node::Anchor`]s ahead of its node, for the writers that read the
+    /// nodes (LaTeX, Typst) to write the place an internal link leads to.
+    /// Only destinations some link asks for ([`linked_anchors`]), so a
+    /// document without internal links lowers as before; none inside a list
+    /// (a node between two items would split it) or a table cell, nor in
+    /// the reader's flavor.
+    fn push_anchors(&mut self, id: usize) {
+        // The reader's flavor is the JSON reader's walk exactly, and the
+        // JSON export has no destinations.
+        if self.link_anchors.is_empty() || self.list_depth > 0 || self.flavor == Flavor::Docling {
+            return;
+        }
+        let tree = self.tree;
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let item = &tree.items[at];
+            for a in &item.anchors {
+                if self.link_anchors.contains(a) && self.anchors_done.insert(a) {
+                    self.nodes.push(Node::Anchor { id: a.clone() });
+                }
+            }
+            let inline = self.is_inline_group(at);
+            let children: Vec<usize> = self.children(at).collect();
+            let runs = children.iter().rev().copied().filter(|&c| {
+                inline || (matches!(item.kind, TreeKind::Text { .. }) && self.is_inline_group(c))
+            });
+            // A text item's inline group is its runs only when it opens the
+            // item (a heading over its runs); later children are content.
+            let runs: Vec<usize> = if inline {
+                runs.collect()
+            } else {
+                runs.filter(|&c| children.first() == Some(&c)).collect()
+            };
+            stack.extend(runs);
+        }
     }
 
     /// The subtree at `id`, flat: every item not walked yet, in document
@@ -2456,6 +2528,10 @@ impl<'a, 's> Lowering<'a, 's> {
             last_list_level: None,
             list_cut: false,
             list_base: 0,
+            // A cell's blocks keep no destinations: a table cell has no
+            // place for one in the writers that read them.
+            link_anchors: Rc::default(),
+            anchors_done: HashSet::new(),
         }
     }
 
