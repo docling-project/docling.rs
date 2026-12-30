@@ -93,6 +93,10 @@ public class ConvertOptionsBuilder internal constructor(from: ConvertOptions) {
     public var listAttachments: Boolean? by flag()
     public var parseCalendarInvitations: Boolean? by flag()
     public var skipEmptyCells: Boolean? by flag()
+    /** Empty rows/columns an XLSX/XLS table may hold between its cells (#1640). */
+    public var gapTolerance: Int? by number()
+    /** A `## <name>` heading per XLSX/XLS sheet in the Markdown (#1640). */
+    public var sheetHeadings: Boolean? by flag()
 
     /** Inline layout JSON or a file path. */
     public var ebcdicLayout: String? by text()

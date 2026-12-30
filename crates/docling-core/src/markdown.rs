@@ -43,6 +43,9 @@ struct Ctx {
     /// separates two pages ([`DoclingDocument::page_break_placeholder`]).
     /// `None` omits page breaks, docling's default.
     page_break: Option<String>,
+    /// Open a body-layer `sheet` group with a `## <name>` heading (#1640,
+    /// [`DoclingDocument::sheet_headings`]).
+    sheet_headings: bool,
     /// A page boundary has been crossed since the last rendered block, so the
     /// next block is preceded by the placeholder. docling yields its
     /// `_PageBreakNode` between two *items* whose `prov.page_no` differ, so a
@@ -166,6 +169,7 @@ impl Ctx {
             pic_index: 0,
             in_table_cell: false,
             page_break: doc.page_break_placeholder.clone(),
+            sheet_headings: doc.sheet_headings,
             pending_page_break: false,
             emitted_any: false,
             layers: options.layers,
@@ -627,6 +631,8 @@ pub struct MarkdownStreamer {
     /// over from the previous push (a page batch opens with its page marker,
     /// so the break it implies is paid by that batch's first block).
     page_break: Option<String>,
+    /// [`DoclingDocument::sheet_headings`] (#1640).
+    sheet_headings: bool,
     pending_page_break: bool,
     /// Whether an earlier push rendered an *item* — the page-break scan's
     /// state ([`Ctx`]'s `emitted_any`). It differs from `emitted_any` (text
@@ -685,6 +691,7 @@ impl MarkdownStreamer {
             artifacts: Vec::new(),
             pic_index: 0,
             page_break: None,
+            sheet_headings: false,
             pending_page_break: false,
             items_emitted: false,
             held: None,
@@ -722,6 +729,14 @@ impl MarkdownStreamer {
     /// omits page breaks. Set before the first [`push`](Self::push).
     pub fn with_page_break_placeholder(mut self, placeholder: Option<String>) -> Self {
         self.page_break = placeholder;
+        self
+    }
+
+    /// Open each sheet with a `## <name>` heading (#1640), mirroring
+    /// [`DoclingDocument::sheet_headings`] for the buffered path. Set before
+    /// the first [`push`](Self::push).
+    pub fn with_sheet_headings(mut self, on: bool) -> Self {
+        self.sheet_headings = on;
         self
     }
 
@@ -792,6 +807,7 @@ impl MarkdownStreamer {
             pic_index: self.pic_index,
             in_table_cell: false,
             page_break: std::mem::take(&mut self.page_break),
+            sheet_headings: self.sheet_headings,
             pending_page_break: self.pending_page_break,
             emitted_any: self.items_emitted,
             layers: self.layers,
@@ -1896,6 +1912,22 @@ fn render_item(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
             let outer = ctx.current_layer.replace(*layer);
             render(children, blocks, ctx);
             ctx.current_layer = outer;
+        }
+        // docling-core's `MsExcelMarkdownDocSerializer` (#1640): a sheet
+        // opens with its name as a level-2 heading, rendered like any other
+        // heading (and so not inside a table cell, where none is).
+        Node::Group {
+            label,
+            name: Some(name),
+            children,
+            ..
+        } if ctx.sheet_headings && label == "sheet" => {
+            let heading = Node::Heading {
+                level: 2,
+                text: name.clone(),
+            };
+            render(std::slice::from_ref(&heading), blocks, ctx);
+            render(children, blocks, ctx);
         }
         Node::Group { children, .. } => render(children, blocks, ctx),
         // A track is written as its captions, then its cues (docling-core#940's
@@ -3250,6 +3282,32 @@ mod tests {
         assert_eq!(doc.export_to_markdown_with(true), "# a_b\n\nx_y\n\n- i_j\n");
     }
 
+    /// #1640: `sheet_headings` opens each body-layer `sheet` group with a
+    /// `## <name>` heading, the stream as the buffered export; a hidden
+    /// sheet gets none, and without the flag no group does.
+    #[test]
+    fn sheet_headings_open_each_sheet() {
+        let sheet = |name: &str, layer: Option<ContentLayer>| Node::Group {
+            label: "sheet".into(),
+            name: Some(name.into()),
+            layer,
+            children: vec![Node::Paragraph {
+                text: format!("{name} cell"),
+            }],
+        };
+        let mut doc = DoclingDocument::new("t");
+        doc.push(sheet("Sales", None));
+        doc.push(sheet("Hidden", Some(ContentLayer::Invisible)));
+        doc.push(sheet("Costs", None));
+        assert_eq!(to_markdown(&doc, false), "Sales cell\n\nCosts cell\n");
+        doc.sheet_headings = true;
+        assert_eq!(
+            to_markdown(&doc, false),
+            "## Sales\n\nSales cell\n\n## Costs\n\nCosts cell\n"
+        );
+        assert_stream_matches(&doc, false, ImageMode::Placeholder, &[1, 2]);
+    }
+
     /// Drive a document's nodes through [`MarkdownStreamer`] in the given page
     /// splits and assert the concatenated chunks equal the buffered serializer.
     fn assert_stream_matches(
@@ -3261,7 +3319,8 @@ mod tests {
         let (want, want_artifacts) = to_markdown_images(doc, strict, images, "artifacts");
         let mut streamer =
             MarkdownStreamer::with_artifacts(strict, images, doc.compact_tables, "artifacts")
-                .with_page_break_placeholder(doc.page_break_placeholder.clone());
+                .with_page_break_placeholder(doc.page_break_placeholder.clone())
+                .with_sheet_headings(doc.sheet_headings);
         let mut got = String::new();
         let mut got_artifacts = Vec::new();
         let mut start = 0;

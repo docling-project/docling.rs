@@ -442,7 +442,11 @@ and defaults in [`docs/OPTIONS.md`](../../docs/OPTIONS.md):
   demoting uncaptioned dense-text "pictures" into paragraphs (#173).
 - `--skip-empty-cells`, `--compact-tables` (#271): sparse-spreadsheet
   relief — omit empty cells from XLSX table rows; unpadded `| a | b |`
-  Markdown tables. `--page-break-placeholder TEXT`: docling's
+  Markdown tables. `--gap-tolerance N` (#1640): docling's `gap_tolerance`,
+  the empty rows/columns a spreadsheet table may hold between its cells;
+  `--sheet-headings`: a `## <sheet>` heading per sheet in the Markdown, as
+  docling-core's `MsExcelMarkdownDocSerializer` writes it.
+  `--page-break-placeholder TEXT`: docling's
   `page_break_placeholder` between rendered pages.
   `--formatting-fallback-mode html`: underline and sub/superscript as
   `<u>`, `<sub>`, `<sup>` in the Markdown (docling-core's

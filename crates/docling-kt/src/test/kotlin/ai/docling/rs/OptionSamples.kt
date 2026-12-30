@@ -21,6 +21,8 @@ internal object OptionSamples {
         sample("list_attachments", listOf(true, false)) { listAttachments = it },
         sample("parse_calendar_invitations", listOf(true, false)) { parseCalendarInvitations = it },
         sample("skip_empty_cells", listOf(true, false)) { skipEmptyCells = it },
+        sample("gap_tolerance", listOf(1, 0)) { gapTolerance = it },
+        sample("sheet_headings", listOf(true, false)) { sheetHeadings = it },
         sample("ebcdic_layout", listOf("x")) { ebcdicLayout = it },
         sample("encoding", listOf("utf-8")) { encoding = it },
         sample("ipynb_outputs", NotebookOutputs.entries) { ipynbOutputs = it },
