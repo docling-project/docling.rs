@@ -1841,14 +1841,14 @@ impl DocumentConverter {
                     return;
                 }
             };
-            let stream = match converter.convert_streaming_images(source, image_mode) {
+            let mut stream = match converter.convert_streaming_images(source, image_mode) {
                 Ok(s) => s,
                 Err(e) => {
                     callback.call(Err(convert_err(e)), ThreadsafeFunctionCallMode::NonBlocking);
                     return;
                 }
             };
-            for chunk in stream {
+            for chunk in stream.by_ref() {
                 match chunk {
                     Ok(s) => {
                         callback.call(Ok(Some(s)), ThreadsafeFunctionCallMode::NonBlocking);
@@ -1858,6 +1858,11 @@ impl DocumentConverter {
                         return;
                     }
                 }
+            }
+            // What the conversion survived (#1591): the callback takes text
+            // or an error that ends the stream, so it goes to stderr.
+            for problem in stream.errors() {
+                eprintln!("docling: partial document: {}", problem.describe());
             }
             // End-of-stream sentinel.
             callback.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);

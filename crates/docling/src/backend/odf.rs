@@ -576,6 +576,31 @@ fn parse_styles(content: &Document, styles: Option<&Document>) -> Styles {
     }
 }
 
+/// Whether a field on a slide master's shape holds a stand-in (`<number>`,
+/// `<date/time>`, `<footer>`) rather than what a slide shows: the page's
+/// number, count or name, a date or time that is not a fixed one, and the
+/// header, footer and date the slide declares. A text document's page
+/// header and footer (`style:header`, `style:footer`), in a master page
+/// too, are read as they are.
+fn is_slide_field_stand_in(el: XmlNode) -> bool {
+    let field = match el.tag_name().name() {
+        "page-number" | "page-count" | "page-name" | "header" | "footer" | "date-time" => true,
+        "date" | "time" => attr(el, "fixed") != Some("true"),
+        _ => false,
+    };
+    field
+        && el
+            .ancestors()
+            .find(|a| {
+                a.parent()
+                    .is_some_and(|p| p.is_element() && p.has_tag_name("master-page"))
+            })
+            .is_some_and(|part| {
+                let name = part.tag_name().name();
+                !name.starts_with("header") && !name.starts_with("footer")
+            })
+}
+
 /// What a slide's `drawing-page` style keeps off it (#1616, #1627):
 /// `presentation:display-footer` / `display-date-time` = `false` hide the
 /// footer and date the slide names, `presentation:background-objects-visible`
@@ -1232,6 +1257,7 @@ fn collect_runs_linked(
                 // a drawing shape's (#1515).
                 "text-box" => {}
                 _ if is_shape_block(child) => {}
+                _ if is_slide_field_stand_in(child) => {}
                 // docling's `_odf_text_runs` recurses into every child, so an
                 // image's `<svg:desc>`/`<svg:title>` text is picked up too —
                 // kept for parity (docling's groundtruth has it in the

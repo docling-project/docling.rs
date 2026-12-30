@@ -279,7 +279,8 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   `DOCLING_RS_LATEX_MAX_MACRO_EXPANSIONS` / `_MAX_MACRO_EXPANSION_CHARS`
   (#1297; 50 000 / 2 000 000 — a LaTeX document's custom-macro budget,
   docling#5610; past it the rest stay as written),
-  `DOCLING_RS_SHEET_MAX_CELLS` (10M; a sheet's used area before it is
+  `DOCLING_RS_SHEET_MAX_CELLS` (10M; a sheet's used area before it is read
+  from its filled cells, #1591, and those and its tables' positions before it is
   skipped — calamine materializes a dense grid), `DOCLING_RS_MAX_TABLE_CELLS`
   / `DOCLING_RS_MAX_TOTAL_TABLE_CELLS` (#861; 1M per table, 5M per document —
   docling-core 2.103.1's caps; a docling-JSON, DocTags or DocLang table

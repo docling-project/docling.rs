@@ -598,7 +598,8 @@ text. The status stays `Success` unless the converter was built with
 `.fail_on_empty_pages(true)` (`--fail-on-empty-pages`,
 `DOCLING_RS_FAIL_ON_EMPTY_PAGES`), which records one
 `ErrorItem::empty_page` per page (`PartialSuccess`); the streamed Markdown
-reports the same once it ends (`MarkdownStream::empty_pages()`), and
+reports the same once it ends (`MarkdownStream::empty_pages()`, and
+`MarkdownStream::errors()` for what `result.errors` would hold), and
 `docling::page_reports(&doc, format)` reads it off any converted document:
 
 ```rust

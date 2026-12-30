@@ -21,25 +21,29 @@ use calamine::{Data, Range, Reader, Xlsx};
 use super::numfmt::{self, SheetFormats};
 use super::xlsx_richdata;
 
-/// The most cells a sheet's used area (the bounding box of its non-empty
-/// cells) may span before the sheet is skipped: `DOCLING_RS_SHEET_MAX_CELLS`,
-/// default ten million (~320 MB of cell storage). calamine materializes a
-/// sheet as a *dense* grid over that box, so a 4 KB file with one value in
-/// `A1` and one in `XFD1048576` asked for 17 billion cells — a 512 GB
-/// allocation that aborted the whole process (and with it a docling-serve
-/// instance). Real sheets sit far below the cap: 200 000 rows × 20 columns
-/// is 4 million.
+/// The most cells a sheet may lay out: `DOCLING_RS_SHEET_MAX_CELLS`, default
+/// ten million (~320 MB of cell storage). calamine materializes a sheet as a
+/// *dense* grid over its used area (the bounding box of its non-empty
+/// cells), so a 4 KB file with one value in `A1` and one in `XFD1048576`
+/// asked for 17 billion cells — a 512 GB allocation that aborted the whole
+/// process (and with it a docling-serve instance).
+///
+/// A used area within the cap is laid out so. A larger one is read from its
+/// filled cells ([`SparseSheet`], #1591): one stray value far from the data
+/// makes the area huge, not the content. The cap then holds what the sheet
+/// still costs — its filled cells, and the positions its tables hold
+/// ([`FillBudget::within`]) — and a sheet past it is skipped.
 fn sheet_max_cells() -> u64 {
     docling_core::env::parse::<u64>("DOCLING_RS_SHEET_MAX_CELLS").unwrap_or(10_000_000)
 }
 
 /// `Xlsx::worksheet_range` with the used area checked *before* the dense grid
 /// is allocated: the non-empty cells stream through calamine's cell reader
-/// (the same reader and value decoding `worksheet_range` uses), their
-/// bounding box is compared against [`sheet_max_cells`], and only then does
-/// `Range::from_sparse` lay them out. An oversized sheet is skipped (`None`),
-/// and [`SheetRange::skipped`] says why — the caller's `page_skipped` notice
-/// (#1591: it was a line on standard error, and the result a success).
+/// (the same reader and value decoding `worksheet_range` uses), and only a
+/// bounding box within [`sheet_max_cells`] is laid out by
+/// `Range::from_sparse`; a larger one stays the list of its cells (#1591). A
+/// sheet with more filled cells than the cap is skipped (`None`), and
+/// [`SheetRange::skipped`] says why — the caller's `page_skipped` notice.
 ///
 /// What cannot be read costs itself and nothing else (#1505, it used to cost
 /// the sheet without a word): a cell calamine refuses is left out, a sheet
@@ -73,41 +77,17 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     let problem = (!problems.is_empty()).then(|| problems.join("; "));
     if cells.is_empty() {
         return Ok(SheetRange {
-            range: Some(Range::empty()),
+            range: Some(SheetGrid::Dense(Range::empty())),
             problem,
             skipped: None,
         });
     }
-    let (mut r0, mut r1, mut c0, mut c1) = (u32::MAX, 0u32, u32::MAX, 0u32);
-    for (r, c) in cells.iter().map(calamine::Cell::get_position) {
-        r0 = r0.min(r);
-        r1 = r1.max(r);
-        c0 = c0.min(c);
-        c1 = c1.max(c);
-    }
-    let area = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
-    if area > sheet_max_cells() {
-        let skipped = format!(
-            "used area {}×{} cells ({area}) exceeds DOCLING_RS_SHEET_MAX_CELLS ({}); \
-             sheet skipped",
-            r1 - r0 + 1,
-            c1 - c0 + 1,
-            sheet_max_cells()
-        );
-        return Ok(SheetRange {
-            range: None,
-            problem,
-            skipped: Some(skipped),
-        });
-    }
-    // `from_sparse` wants row order; a sheet's XML may list rows out of order.
+    // Row order, which `from_sparse` wants too; a sheet's XML may list rows
+    // out of order.
     cells.sort_by_key(|c| c.get_position());
-    // calamine ≥ 0.39 (#1271) caps the dense range itself at its `MAX_CELLS`
-    // (100M) — only reachable when `DOCLING_RS_SHEET_MAX_CELLS` is raised
-    // past it; that sheet is skipped like an oversized one.
-    let (range, skipped) = match Range::from_sparse(cells) {
-        Ok(range) => (Some(range), None),
-        Err(e) => (None, Some(format!("{e}; sheet skipped"))),
+    let (range, skipped) = match sheet_grid(cells, sheet_max_cells()) {
+        Ok(grid) => (Some(grid), None),
+        Err(why) => (None, Some(format!("{why}; sheet skipped"))),
     };
     Ok(SheetRange {
         range,
@@ -116,10 +96,170 @@ fn bounded_worksheet_range<RS: std::io::Read + std::io::Seek>(
     })
 }
 
+/// `cells`, in position order and not empty, laid out in a dense grid when
+/// their bounding box is within `cap` positions, else kept as a list (#1591);
+/// more filled cells than `cap` are refused, with the reason.
+fn sheet_grid(cells: Vec<calamine::Cell<Data>>, cap: u64) -> Result<SheetGrid, String> {
+    let (mut first, mut last) = ((u32::MAX, u32::MAX), (0u32, 0u32));
+    for (r, c) in cells.iter().map(calamine::Cell::get_position) {
+        first = (first.0.min(r), first.1.min(c));
+        last = (last.0.max(r), last.1.max(c));
+    }
+    let area = u64::from(last.0 - first.0 + 1) * u64::from(last.1 - first.1 + 1);
+    // calamine caps the dense range itself (#1271) — only reachable when
+    // `DOCLING_RS_SHEET_MAX_CELLS` is raised past it.
+    if area <= cap.min(calamine::MAX_CELLS as u64) {
+        return Range::from_sparse(cells)
+            .map(SheetGrid::Dense)
+            .map_err(|e| e.to_string());
+    }
+    let sheet = SparseSheet::new(cells, first, last);
+    match sheet.cells.len() as u64 {
+        n if n > cap => Err(format!(
+            "{n} filled cells exceed DOCLING_RS_SHEET_MAX_CELLS ({cap})"
+        )),
+        _ => Ok(SheetGrid::Sparse(sheet)),
+    }
+}
+
+/// The cells of a sheet, positions relative to its first used row and column
+/// — what the table search reads, whether they are laid out in calamine's
+/// dense [`Range`] or kept as a list ([`SparseSheet`]).
+pub(crate) trait CellGrid {
+    /// Absolute `(row, column)` of the used area's first and last cell.
+    fn first(&self) -> Option<(u32, u32)>;
+    fn last(&self) -> Option<(u32, u32)>;
+    /// `(rows, columns)` of the used area.
+    fn size(&self) -> (usize, usize);
+    /// The cell at a relative position; `None` outside the used area, and
+    /// for an empty cell of a list.
+    fn cell(&self, at: (usize, usize)) -> Option<&Data>;
+    /// The cells with a value, in row-major order.
+    fn filled(&self) -> Box<dyn Iterator<Item = (usize, usize, &Data)> + '_>;
+}
+
+impl CellGrid for Range<Data> {
+    fn first(&self) -> Option<(u32, u32)> {
+        self.start()
+    }
+    fn last(&self) -> Option<(u32, u32)> {
+        self.end()
+    }
+    fn size(&self) -> (usize, usize) {
+        self.get_size()
+    }
+    fn cell(&self, at: (usize, usize)) -> Option<&Data> {
+        self.get(at)
+    }
+    fn filled(&self) -> Box<dyn Iterator<Item = (usize, usize, &Data)> + '_> {
+        Box::new(self.used_cells())
+    }
+}
+
+/// A sheet as the list of its filled cells (#1591), for a used area too large
+/// to lay out: memory follows the content, not the distance between cells.
+struct SparseSheet {
+    first: (u32, u32),
+    last: (u32, u32),
+    /// By position, one per position.
+    cells: Vec<calamine::Cell<Data>>,
+}
+
+impl SparseSheet {
+    /// `cells` in position order, which span `first..=last`.
+    fn new(mut cells: Vec<calamine::Cell<Data>>, first: (u32, u32), last: (u32, u32)) -> Self {
+        // A position written twice holds its last value, as in the dense
+        // grid. `dedup_by` keeps the first of a run, so move the value up.
+        cells.dedup_by(|later, kept| {
+            let same = later.get_position() == kept.get_position();
+            if same {
+                std::mem::swap(later, kept);
+            }
+            same
+        });
+        SparseSheet { first, last, cells }
+    }
+}
+
+impl CellGrid for SparseSheet {
+    fn first(&self) -> Option<(u32, u32)> {
+        Some(self.first)
+    }
+    fn last(&self) -> Option<(u32, u32)> {
+        Some(self.last)
+    }
+    fn size(&self) -> (usize, usize) {
+        (
+            (self.last.0 - self.first.0) as usize + 1,
+            (self.last.1 - self.first.1) as usize + 1,
+        )
+    }
+    fn cell(&self, (r, c): (usize, usize)) -> Option<&Data> {
+        let at = (
+            self.first.0.checked_add(u32::try_from(r).ok()?)?,
+            self.first.1.checked_add(u32::try_from(c).ok()?)?,
+        );
+        let ix = self
+            .cells
+            .binary_search_by_key(&at, |c| c.get_position())
+            .ok()?;
+        Some(self.cells[ix].get_value())
+    }
+    fn filled(&self) -> Box<dyn Iterator<Item = (usize, usize, &Data)> + '_> {
+        Box::new(self.cells.iter().map(|cell| {
+            let (r, c) = cell.get_position();
+            (
+                (r - self.first.0) as usize,
+                (c - self.first.1) as usize,
+                cell.get_value(),
+            )
+        }))
+    }
+}
+
+/// A sheet's cells, laid out or listed.
+enum SheetGrid {
+    Dense(Range<Data>),
+    Sparse(SparseSheet),
+}
+
+impl CellGrid for SheetGrid {
+    fn first(&self) -> Option<(u32, u32)> {
+        match self {
+            SheetGrid::Dense(g) => g.first(),
+            SheetGrid::Sparse(g) => g.first(),
+        }
+    }
+    fn last(&self) -> Option<(u32, u32)> {
+        match self {
+            SheetGrid::Dense(g) => g.last(),
+            SheetGrid::Sparse(g) => g.last(),
+        }
+    }
+    fn size(&self) -> (usize, usize) {
+        match self {
+            SheetGrid::Dense(g) => g.size(),
+            SheetGrid::Sparse(g) => g.size(),
+        }
+    }
+    fn cell(&self, at: (usize, usize)) -> Option<&Data> {
+        match self {
+            SheetGrid::Dense(g) => g.cell(at),
+            SheetGrid::Sparse(g) => g.cell(at),
+        }
+    }
+    fn filled(&self) -> Box<dyn Iterator<Item = (usize, usize, &Data)> + '_> {
+        match self {
+            SheetGrid::Dense(g) => g.filled(),
+            SheetGrid::Sparse(g) => g.filled(),
+        }
+    }
+}
+
 /// What [`bounded_worksheet_range`] read of a sheet.
 struct SheetRange {
-    /// The dense grid; `None` for a sheet skipped as too large.
-    range: Option<Range<Data>>,
+    /// The cells; `None` for a sheet skipped as too large.
+    range: Option<SheetGrid>,
     /// What could not be read of a sheet that was otherwise converted.
     problem: Option<String>,
     /// Why the sheet was skipped, when it was.
@@ -824,7 +964,7 @@ impl DeclarativeBackend for XlsxBackend {
         let rich_images = xlsx_richdata::rich_value_images(&mut pkg, &wb_rels_raw);
         // A sheet's number formats and placed images, from its part's XML
         // (read once for both).
-        let sheet_formats = |pkg: &mut Package, name: &str, range: &Range<Data>| {
+        let sheet_formats = |pkg: &mut Package, name: &str, range: &SheetGrid| {
             let part = sheet_parts.get(name);
             let xml = part.and_then(|part| pkg.read(part));
             let uncalculated = xml.as_deref().map_or(0, formulas_without_value);
@@ -845,9 +985,7 @@ impl DeclarativeBackend for XlsxBackend {
             let images = match xml.as_deref() {
                 Some(xml)
                     if !rich_images.is_empty()
-                        && range
-                            .used_cells()
-                            .any(|(_, _, d)| matches!(d, Data::Error(_))) =>
+                        && range.filled().any(|(_, _, d)| matches!(d, Data::Error(_))) =>
                 {
                     xlsx_richdata::cells_with_rich_values(xml)
                         .into_iter()
@@ -877,7 +1015,7 @@ impl DeclarativeBackend for XlsxBackend {
         // dominates on many-sheet files). All ranges must be loaded before
         // any sheet's items assemble: chart series resolve by reference into
         // arbitrary sheets.
-        type Loaded = (Range<Data>, Merges, SheetFormats);
+        type Loaded = (SheetGrid, Merges, SheetFormats);
         let load = |wb: &mut Xlsx<Cursor<Arc<[u8]>>>,
                     pkg: &mut Package,
                     page_no: usize,
@@ -972,24 +1110,30 @@ impl DeclarativeBackend for XlsxBackend {
             let Some((range, _, _)) = ranges.get(&sheet) else {
                 return Vec::new();
             };
-            let (rs_r, rs_c) = range.start().unwrap_or((0, 0));
+            let (rs_r, rs_c) = range.first().unwrap_or((0, 0));
             // A range stops at its sheet's last used row and column — a
             // whole-column `$B:$B`, or one declared to row 1,048,576, reads
             // the cells there are (docling#4812); past them every cell is
             // empty, which the chart table trims anyway.
-            let (re_r, re_c) = range.end().unwrap_or((0, 0));
+            let (re_r, re_c) = range.last().unwrap_or((0, 0));
             let max_r = max_r.min(re_r as usize);
             let max_c = max_c.min(re_c as usize);
             let mut out = Vec::new();
             for r in min_r..=max_r {
                 for c in min_c..=max_c {
+                    // No reader of a reference takes more ([`chart_table`]),
+                    // and the area it names is not bounded by the cap any
+                    // more (#1591).
+                    if out.len() == xlsx_drawings::MAX_CHART_TABLE_CELLS {
+                        return out;
+                    }
                     let rr = (r as u32).wrapping_sub(rs_r) as usize;
                     let cc = (c as u32).wrapping_sub(rs_c) as usize;
                     // A chart's data is the cell's value, not its display:
                     // `str(value)`, a date as ISO 8601 (docling#4812).
                     let v = if r as u32 >= rs_r && c as u32 >= rs_c {
                         range
-                            .get((rr, cc))
+                            .cell((rr, cc))
                             .map(|d| numfmt::chart_text(d, is_1904))
                             .unwrap_or_default()
                     } else {
@@ -1009,6 +1153,11 @@ impl DeclarativeBackend for XlsxBackend {
         // workbook that never reaches the budget redoes nothing, and the
         // result is the sequential walk's either way.
         let pool = std::sync::atomic::AtomicUsize::new(MAX_TABLE_FILL_CELLS);
+        let cap = |name: &str| match ranges.get(name) {
+            Some((SheetGrid::Sparse(_), _, _)) => sheet_max_cells(),
+            // The used area is within the cap.
+            _ => u64::MAX,
+        };
         let find = |name: &str, budget: &mut FillBudget| {
             let (range, merges, formats) = ranges.get(name)?;
             let frame = sheet_frame(range, merges);
@@ -1021,23 +1170,36 @@ impl DeclarativeBackend for XlsxBackend {
                 if !matches!(typ, calamine::SheetType::WorkSheet) {
                     return None;
                 }
-                let mut budget = FillBudget::shared(&pool);
+                let mut budget = FillBudget::shared(&pool).within(cap(name));
                 let (origin, tables) = find(name, &mut budget)?;
-                Some((origin, tables, budget.used, budget.refused))
+                Some((origin, tables, budget.used, budget.refused, budget.over))
             })
             .collect();
         let mut remaining = MAX_TABLE_FILL_CELLS;
         for ((name, _, _), slot) in metas.iter().zip(found.iter_mut()) {
-            let Some((_, _, used, refused)) = slot else {
+            let Some((_, _, used, refused, _)) = slot else {
                 continue;
             };
             if !*refused && *used <= remaining {
                 remaining -= *used;
                 continue;
             }
-            let mut budget = FillBudget::new(remaining);
-            *slot = find(name, &mut budget).map(|(o, t)| (o, t, budget.used, false));
+            let mut budget = FillBudget::new(remaining).within(cap(name));
+            *slot = find(name, &mut budget).map(|(o, t)| (o, t, budget.used, false, budget.over));
             remaining -= budget.used;
+        }
+
+        for (page_ix, ((name, _, _), slot)) in metas.iter().zip(&found).enumerate() {
+            if matches!(slot, Some((_, _, _, _, true))) {
+                notices.push(docling_core::Notice::page_skipped(
+                    page_ix + 1,
+                    format!(
+                        "sheet {name:?}: its tables hold more cells than \
+                         DOCLING_RS_SHEET_MAX_CELLS ({}); sheet skipped",
+                        sheet_max_cells()
+                    ),
+                ));
+            }
         }
 
         let mut doc = DoclingDocument::new(&source.name);
@@ -1056,7 +1218,7 @@ impl DeclarativeBackend for XlsxBackend {
             .enumerate()
             .map(|(page_ix, ((name, typ, _), tables))| {
                 sheet_items(SheetCtx {
-                    tables: tables.map(|(origin, tables, _, _)| (origin, tables)),
+                    tables: tables.map(|(origin, tables, _, _, _)| (origin, tables)),
                     pkg: pkg.clone(),
                     name,
                     typ: *typ,
@@ -1425,8 +1587,8 @@ struct SheetCtx<'a, F: Fn(&str, &str) -> Vec<String> + Sync> {
 }
 
 /// One sheet's frame origin, tables, and what its table search took from
-/// the fill budget (`used`, `refused`).
-type SheetTables = ((usize, usize), Vec<FoundTable>, usize, bool);
+/// the fill budget (`used`, `refused`, `over`).
+type SheetTables = ((usize, usize), Vec<FoundTable>, usize, bool, bool);
 
 /// Assemble one sheet's `(bbox, node)` items and its comment lines — the
 /// per-sheet half of `convert`, run under rayon; the caller merges results
@@ -1833,7 +1995,7 @@ pub(crate) struct SheetFrame {
     pub(crate) merge_of: HashMap<(usize, usize), (usize, usize)>,
 }
 
-pub(crate) fn sheet_frame(range: &Range<Data>, merges: &Merges) -> SheetFrame {
+pub(crate) fn sheet_frame(range: &impl CellGrid, merges: &Merges) -> SheetFrame {
     // docling's `_MergedCellIndex` (docling#5483, #1167): the cells a merge
     // covers outside the values' bounds are kept up to
     // [`MAX_MERGED_CELLS_OUTSIDE_DATA`] per sheet; a merge that does not fit
@@ -1858,7 +2020,7 @@ pub(crate) fn sheet_frame(range: &Range<Data>, merges: &Merges) -> SheetFrame {
         })
         .collect();
     let merges = &merges;
-    let (rs_r, rs_c) = range.start().unwrap_or((0, 0));
+    let (rs_r, rs_c) = range.first().unwrap_or((0, 0));
     // Reach back to the earliest merge start, never past cell (0, 0).
     let (mut or, mut oc) = (rs_r, rs_c);
     for &((sr, sc), _) in merges {
@@ -1875,7 +2037,7 @@ pub(crate) fn sheet_frame(range: &Range<Data>, merges: &Merges) -> SheetFrame {
             }
         }
     }
-    let (rh, rw) = range.get_size();
+    let (rh, rw) = range.size();
     let height = (rh + shift.0).max(merge_of.keys().map(|(r, _)| r + 1).max().unwrap_or(0));
     let width = (rw + shift.1).max(merge_of.keys().map(|(_, c)| c + 1).max().unwrap_or(0));
     SheetFrame {
@@ -1890,10 +2052,10 @@ pub(crate) fn sheet_frame(range: &Range<Data>, merges: &Merges) -> SheetFrame {
 /// The smallest region holding every cell with a value, absolute and
 /// inclusive: `(min_row, min_col, max_row, max_col)` — docling's
 /// `_value_bounds`. `None` for a sheet without values.
-pub(crate) fn value_bounds(range: &Range<Data>) -> Option<(u32, u32, u32, u32)> {
-    let (r0, c0) = range.start()?;
+fn value_bounds(range: &impl CellGrid) -> Option<(u32, u32, u32, u32)> {
+    let (r0, c0) = range.first()?;
     let mut b: Option<(u32, u32, u32, u32)> = None;
-    for (r, c, _) in range.used_cells() {
+    for (r, c, _) in range.filled() {
         let (r, c) = (r0 + r as u32, c0 + c as u32);
         b = Some(match b {
             None => (r, c, r, c),
@@ -1953,7 +2115,7 @@ impl Default for MergeBudget {
 
 impl MergeBudget {
     /// Clip one sheet's merges in place, `range` giving its values.
-    pub(crate) fn fit_sheet(&mut self, merges: &mut Merges, range: &Range<Data>) {
+    pub(crate) fn fit_sheet(&mut self, merges: &mut Merges, range: &impl CellGrid) {
         let bounds = value_bounds(range);
         for m in merges.iter_mut() {
             let covered = |m: ((u32, u32), (u32, u32))| {
@@ -2002,6 +2164,10 @@ pub(crate) struct FillBudget<'a> {
     remaining: usize,
     pub(crate) used: usize,
     pub(crate) refused: bool,
+    /// The positions the tables may still hold ([`within`](Self::within)),
+    /// and whether one did not fit.
+    cells: usize,
+    over: bool,
     shared: Option<&'a std::sync::atomic::AtomicUsize>,
 }
 
@@ -2017,8 +2183,27 @@ impl<'a> FillBudget<'a> {
             remaining,
             used: 0,
             refused: false,
+            cells: usize::MAX,
+            over: false,
             shared: None,
         }
+    }
+
+    /// Hold the tables found under this budget to `cells` positions in all —
+    /// for a sheet read as a list of cells (#1591), whose used area is past
+    /// the cap that bounds them otherwise. A table past it ends the search
+    /// before it is built, with `over` set and no tables.
+    fn within(mut self, cells: u64) -> Self {
+        self.cells = usize::try_from(cells).unwrap_or(usize::MAX);
+        self
+    }
+
+    fn lay_out(&mut self, positions: usize) -> bool {
+        match self.cells.checked_sub(positions) {
+            Some(left) => self.cells = left,
+            None => self.over = true,
+        }
+        !self.over
     }
 
     /// A speculative run drawing from `pool` as well.
@@ -2065,6 +2250,13 @@ impl<'a> FillBudget<'a> {
     }
 }
 
+/// The positions of an inclusive `(min_r, max_r, min_c, max_c)` rectangle.
+/// Saturating: a region of a sheet kept as a list (#1591) can span all 2³⁴
+/// positions of a sheet, which a 32-bit `usize` (wasm) does not hold.
+fn rect_area((min_r, max_r, min_c, max_c): (usize, usize, usize, usize)) -> usize {
+    (max_r + 1 - min_r).saturating_mul(max_c + 1 - min_c)
+}
+
 /// docling's `_split_table_region` (gap tolerance 0): a region's cells as
 /// rectangles with few empty positions. Consecutive rows join one rectangle
 /// while its empty positions stay within [`TABLE_FILL_RATIO`] × its cells; a
@@ -2079,13 +2271,12 @@ fn split_region(cells: &HashSet<(usize, usize)>) -> Vec<(usize, usize, usize, us
     let mut band: Option<(usize, usize, usize, usize)> = None;
     let mut first_cols: Vec<usize> = Vec::new();
     let mut count = 0usize;
-    let area = |b: (usize, usize, usize, usize)| (b.1 + 1 - b.0) * (b.3 + 1 - b.2);
     let close = |band: Option<(usize, usize, usize, usize)>,
                  count: usize,
                  first_cols: &[usize],
                  rects: &mut Vec<(usize, usize, usize, usize)>| {
         let Some(b) = band else { return };
-        if area(b) - count <= TABLE_FILL_RATIO * count {
+        if rect_area(b) - count <= TABLE_FILL_RATIO * count {
             rects.push(b);
             return;
         }
@@ -2105,7 +2296,7 @@ fn split_region(cells: &HashSet<(usize, usize)>) -> Vec<(usize, usize, usize, us
         if let Some(b) = band {
             let grown = (b.0, row, b.2.min(cols[0]), b.3.max(*cols.last().unwrap()));
             let grown_count = count + cols.len();
-            if area(grown) - grown_count <= TABLE_FILL_RATIO * grown_count {
+            if rect_area(grown) - grown_count <= TABLE_FILL_RATIO * grown_count {
                 band = Some(grown);
                 count = grown_count;
                 continue;
@@ -2147,7 +2338,7 @@ pub(crate) struct FoundTable {
 /// also drops its span/structure overlay (the grid positions no longer line
 /// up), while a dense region is byte-identical to the default path.
 pub(crate) fn find_tables(
-    range: &Range<Data>,
+    range: &impl CellGrid,
     frame: &SheetFrame,
     skip_empty: bool,
     formats: &SheetFormats,
@@ -2165,7 +2356,7 @@ pub(crate) fn find_tables(
     // A frame position rebased onto calamine's clipped range — `None` where the
     // frame reaches above/left of it (rows only a merge extends into).
     let value_at = |r: usize, c: usize| -> Option<&Data> {
-        range.get((r.checked_sub(shift.0)?, c.checked_sub(shift.1)?))
+        range.cell((r.checked_sub(shift.0)?, c.checked_sub(shift.1)?))
     };
     let has_value =
         |r: usize, c: usize| -> bool { value_at(r, c).is_some_and(|d| !matches!(d, Data::Empty)) };
@@ -2217,7 +2408,7 @@ pub(crate) fn find_tables(
     // without a walk over every position of its box (docling's
     // `value_cols`, docling#5483).
     let mut value_cols: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-    for (r, c, _) in range.used_cells() {
+    for (r, c, _) in range.filled() {
         value_cols.entry(r + shift.0).or_default().push(c + shift.1);
     }
     for cols in value_cols.values_mut() {
@@ -2264,7 +2455,7 @@ pub(crate) fn find_tables(
             // positions fit the workbook's fill budget; otherwise it is split
             // into denser rectangles (docling#5483, #1167).
             let content = cells.len();
-            let empty = (max_r + 1 - min_r) * (max_c + 1 - min_c) - content;
+            let empty = rect_area((min_r, max_r, min_c, max_c)) - content;
             let rects = if budget.fit(empty, content) {
                 vec![(min_r, max_r, min_c, max_c)]
             } else {
@@ -2278,6 +2469,12 @@ pub(crate) fn find_tables(
                 );
                 rects
             };
+            let positions = rects
+                .iter()
+                .fold(0usize, |sum, &r| sum.saturating_add(rect_area(r)));
+            if !budget.lay_out(positions) {
+                return Vec::new();
+            }
             for (rect_min_r, max_r, min_c, max_c) in rects {
                 let mut min_r = rect_min_r;
                 // A table holds every cell of its rectangle, disconnected values
@@ -3232,44 +3429,152 @@ mod tests {
         assert_eq!(names, ["A", "Z", "AA", "ZZ", "AAA", "XFD"]);
     }
 
+    /// The tables of a one-sheet workbook as `(rows, notices)`.
+    fn sheet_rows(bytes: Vec<u8>) -> (Vec<Vec<Vec<String>>>, usize) {
+        let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, bytes);
+        let doc = XlsxBackend::default().convert(&src).expect("converts");
+        let tables = flatten(doc.nodes())
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Table(t) => Some(t.rows.clone()),
+                _ => None,
+            })
+            .collect();
+        (tables, doc.notices.len())
+    }
+
     /// A 4 KB workbook with a value in `A1` and one in `XFD1048576` spans 17
     /// billion cells: calamine's dense grid for it is a 512 GB allocation
-    /// that aborted the process. The used area is checked first and the
-    /// sheet skipped; a compact sheet still converts.
+    /// that aborted the process, and skipping the sheet lost its content for
+    /// one stray value (#1591). It is read from its two cells.
     #[test]
-    fn oversized_used_area_skips_the_sheet_instead_of_allocating() {
-        let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, tiny_xlsx("XFD1048576"));
-        let doc = XlsxBackend::default().convert(&src).expect("converts");
-        // (Items sit inside the sheet group — look through it.)
-        assert!(
-            !flatten(doc.nodes())
-                .iter()
-                .any(|n| matches!(n, Node::Table(_))),
-            "{:?}",
-            doc.nodes()
-        );
-        // #1591: the result says so — it was a line on standard error.
-        assert_eq!(doc.notices.len(), 1, "{:?}", doc.notices);
+    fn a_value_far_from_the_others_keeps_the_sheet() {
+        let one = |t: &str| vec![vec![t.to_string()]];
         assert_eq!(
-            doc.notices[0].kind,
-            docling_core::NoticeKind::PageSkipped { page_no: 1 }
-        );
-        assert!(
-            doc.notices[0]
-                .message
-                .contains("sheet \"Sheet\": used area 1048576×16384 cells"),
-            "{}",
-            doc.notices[0].message
+            sheet_rows(tiny_xlsx("XFD1048576")),
+            (vec![one("a"), one("b")], 0)
         );
         // (`A2`, not `B2`: diagonal cells are two regions under docling's
         // 4-neighbour flood fill.)
-        let src = SourceDocument::from_bytes("x.xlsx", InputFormat::Xlsx, tiny_xlsx("A2"));
-        let doc = XlsxBackend::default().convert(&src).expect("converts");
-        let table = flatten(doc.nodes()).into_iter().find_map(|n| match n {
-            Node::Table(t) => Some(t),
-            _ => None,
-        });
-        assert_eq!(table.map(|t| t.rows.len()), Some(2), "{:?}", doc.nodes());
+        assert_eq!(
+            sheet_rows(tiny_xlsx("A2")),
+            (vec![vec![vec!["a".into()], vec!["b".into()]]], 0)
+        );
+    }
+
+    fn cells_of(at: &[(u32, u32)]) -> Vec<calamine::Cell<Data>> {
+        let mut cells: Vec<_> = at
+            .iter()
+            .enumerate()
+            .map(|(i, &at)| calamine::Cell::new(at, Data::String(format!("v{i}"))))
+            .collect();
+        cells.sort_by_key(|c| c.get_position());
+        cells
+    }
+
+    /// The cap holds the used area for a dense grid and the filled cells for
+    /// a list; a position written twice holds its last value in both.
+    #[test]
+    fn a_sheet_is_laid_out_listed_or_refused_by_its_cells() {
+        let cells = cells_of(&[(0, 0), (4, 4), (0, 0)]);
+        for (cap, dense) in [(25, true), (24, false), (2, false)] {
+            let grid = sheet_grid(cells.clone(), cap).unwrap();
+            assert_eq!(matches!(grid, SheetGrid::Dense(_)), dense, "{cap}");
+            assert_eq!((grid.first(), grid.last()), (Some((0, 0)), Some((4, 4))));
+            assert_eq!(grid.cell((0, 0)), Some(&Data::String("v2".into())));
+            assert_eq!(grid.filled().count(), 2);
+        }
+        let refused = sheet_grid(cells, 1).err().unwrap();
+        assert!(refused.contains("2 filled cells exceed"), "{refused}");
+    }
+
+    /// The two forms of a sheet give the same tables: random cells and
+    /// merges, the used area starting anywhere.
+    #[test]
+    fn a_listed_sheet_finds_the_tables_a_dense_one_does() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let mut tables_seen = 0;
+        for round in 0..300 {
+            let (h, w) = (1 + rnd(14), 1 + rnd(9));
+            let origin = (rnd(5), rnd(5));
+            let at: Vec<(u32, u32)> = (0..1 + rnd(h * w))
+                .map(|_| (origin.0 + rnd(h), origin.1 + rnd(w)))
+                .collect();
+            let merges: Merges = (0..rnd(3))
+                .map(|_| {
+                    let (r, c) = (rnd(12), rnd(9));
+                    ((r, c), (r + rnd(3), c + rnd(4)))
+                })
+                .collect();
+            let cells = cells_of(&at);
+            let dense = Range::from_sparse(cells.clone()).unwrap();
+            let sparse = SparseSheet::new(cells, dense.start().unwrap(), dense.end().unwrap());
+            for skip_empty in [false, true] {
+                fn found(
+                    grid: &impl CellGrid,
+                    merges: &Merges,
+                    skip_empty: bool,
+                ) -> (SheetFrame, Vec<FoundTable>) {
+                    let frame = sheet_frame(grid, merges);
+                    let tables = find_tables(
+                        grid,
+                        &frame,
+                        skip_empty,
+                        &SheetFormats::default(),
+                        false,
+                        // A small budget, so that regions are split too.
+                        &mut FillBudget::new(10),
+                    );
+                    (frame, tables)
+                }
+                let print = |(frame, tables): (SheetFrame, Vec<FoundTable>)| {
+                    let tables: Vec<String> = tables
+                        .iter()
+                        .map(|t| {
+                            let at = (t.min_r, t.max_r, t.min_c, t.max_c);
+                            format!("{:?} {at:?} {:?}", t.table, t.label)
+                        })
+                        .collect();
+                    (frame.origin, frame.height, frame.width, tables)
+                };
+                let want = print(found(&dense, &merges, skip_empty));
+                tables_seen += want.3.len();
+                assert_eq!(
+                    print(found(&sparse, &merges, skip_empty)),
+                    want,
+                    "round {round}: {at:?} {merges:?}"
+                );
+            }
+        }
+        assert!(tables_seen > 600, "{tables_seen}");
+    }
+
+    /// A listed sheet's tables hold no more positions than the cap: its used
+    /// area does not bound them, as a dense sheet's does.
+    #[test]
+    fn a_listed_sheets_tables_stay_within_the_cap() {
+        // A 10 × 10 frame of 19 cells: one region, 100 positions.
+        let at: Vec<(u32, u32)> = (0..10)
+            .map(|i| (i, 0))
+            .chain((1..10).map(|i| (0, i)))
+            .collect();
+        let Ok(grid) = sheet_grid(cells_of(&at), 99) else {
+            panic!("19 filled cells")
+        };
+        assert!(matches!(grid, SheetGrid::Sparse(_)));
+        let frame = sheet_frame(&grid, &Merges::new());
+        for (cap, over) in [(100, false), (99, true)] {
+            let mut budget = FillBudget::default().within(cap);
+            let formats = SheetFormats::default();
+            let tables = find_tables(&grid, &frame, false, &formats, false, &mut budget);
+            assert_eq!((budget.over, tables.len()), (over, usize::from(!over)));
+        }
     }
 
     /// docling's sheet groups and cell comments: each worksheet becomes a

@@ -70,6 +70,8 @@ pub struct MarkdownStream {
     /// The per-page report (#1405), written by the producer once the
     /// conversion finished.
     pages: PageSlot,
+    /// What the conversion survived (#1591), written with it.
+    errors: ErrorSlot,
 }
 
 /// Where the stream's items come from.
@@ -93,6 +95,9 @@ enum Feed {
 /// Where the producer leaves the stream's page report.
 type PageSlot = std::sync::Arc<std::sync::Mutex<Vec<crate::PageReport>>>;
 
+/// Where the producer leaves what the conversion survived.
+type ErrorSlot = std::sync::Arc<std::sync::Mutex<Vec<crate::ErrorItem>>>;
+
 impl MarkdownStream {
     /// Each converted page's outcome (#1405) — see
     /// [`ConversionResult::pages`](crate::ConversionResult::pages) — once
@@ -114,8 +119,23 @@ impl MarkdownStream {
         crate::empty_pages(&self.pages())
     }
 
+    /// What the conversion ran into and survived (#1591) — the
+    /// [`ConversionResult::errors`](crate::ConversionResult::errors) of a
+    /// partial success: a sheet left out, a formula without a value — once
+    /// the stream has ended. A chunk stream has no status field, and the
+    /// Markdown alone does not say that something is missing from it.
+    ///
+    /// Empty for a PDF streamed page by page, which reports a spent document
+    /// budget as the stream's last item instead.
+    pub fn errors(&self) -> Vec<crate::ErrorItem> {
+        self.errors
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+    }
+
     /// The stream over `job`, on a worker thread when `threaded`.
-    fn start(job: Job, pages: PageSlot, threaded: bool) -> Self {
+    fn start(job: Job, pages: PageSlot, errors: ErrorSlot, threaded: bool) -> Self {
         let feed = if threaded {
             let (tx, rx) = sync_channel::<Item>(CHANNEL_DEPTH);
             let handle = std::thread::spawn(move || job(&mut |item| tx.send(item).is_ok()));
@@ -129,14 +149,18 @@ impl MarkdownStream {
                 ready: VecDeque::new(),
             }
         };
-        MarkdownStream { feed, pages }
+        MarkdownStream {
+            feed,
+            pages,
+            errors,
+        }
     }
 }
 
-fn store_pages(slot: &PageSlot, pages: Vec<crate::PageReport>) {
+fn store<T>(slot: &std::sync::Mutex<Vec<T>>, report: Vec<T>) {
     match slot.lock() {
-        Ok(mut p) => *p = pages,
-        Err(poisoned) => *poisoned.into_inner() = pages,
+        Ok(mut r) => *r = report,
+        Err(poisoned) => *poisoned.into_inner() = report,
     }
 }
 
@@ -206,9 +230,11 @@ pub(crate) fn spawn(
     options: MarkdownExportOptions,
 ) -> MarkdownStream {
     let pages = PageSlot::default();
-    let slot = pages.clone();
-    let job: Job = Box::new(move |emit| produce(converter, source, &options, emit, &slot));
-    MarkdownStream::start(job, pages, WORKER_THREAD)
+    let errors = ErrorSlot::default();
+    let (page_slot, error_slot) = (pages.clone(), errors.clone());
+    let job: Job =
+        Box::new(move |emit| produce(converter, source, &options, emit, &page_slot, &error_slot));
+    MarkdownStream::start(job, pages, errors, WORKER_THREAD)
 }
 
 /// Convert `source` and report its Markdown through `emit`.
@@ -217,7 +243,8 @@ fn produce(
     source: SourceDocument,
     options: &MarkdownExportOptions,
     emit: &mut dyn FnMut(Item) -> bool,
-    slot: &PageSlot,
+    pages: &PageSlot,
+    errors: &ErrorSlot,
 ) {
     // PDF is the format with internal page-level parallelism, so it gets the
     // true streaming path: emit each page's Markdown in order as it completes.
@@ -240,12 +267,12 @@ fn produce(
         // The stream's progress events (#783): the converter's
         // callbacks, as document 1, bracketing the page walk below.
         let reporter = std::sync::Arc::new(converter.reporter(1, &source.name, None));
-        return pdf::run_pdf(&converter, &source, options, emit, &reporter, slot);
+        return pdf::run_pdf(&converter, &source, options, emit, &reporter, pages);
     }
     // Every other backend builds the whole `DoclingDocument` synchronously, so
     // there is no latency to stream away; serialize it through the same chunk
     // API for a uniform interface (one chunk plus the trailing newline).
-    run_buffered(converter, source, options, emit, slot)
+    run_buffered(converter, source, options, emit, pages, errors)
 }
 
 /// The streamer for `options` (#599's layers, picture traversal, escaping,
@@ -297,11 +324,13 @@ fn run_buffered(
     options: &MarkdownExportOptions,
     emit: &mut dyn FnMut(Item) -> bool,
     pages: &PageSlot,
+    errors: &ErrorSlot,
 ) {
     let (strict, picture_alt_text) = converter.stream_markdown_style();
     let doc = match converter.convert(source) {
         Ok(result) => {
-            store_pages(pages, result.pages);
+            store(pages, result.pages);
+            store(errors, result.errors);
             result.document
         }
         Err(e) => {
@@ -352,7 +381,7 @@ mod tests {
     use super::*;
 
     fn stream_of(job: Job, threaded: bool) -> MarkdownStream {
-        MarkdownStream::start(job, PageSlot::default(), threaded)
+        MarkdownStream::start(job, PageSlot::default(), ErrorSlot::default(), threaded)
     }
 
     /// #395/#396: a producer that panics drops its sender exactly like one that
@@ -467,11 +496,13 @@ mod tests {
                     &MarkdownExportOptions::default(),
                     emit,
                     &slot,
+                    &ErrorSlot::default(),
                 )
             });
-            let streamed: String = MarkdownStream::start(job, pages, threaded)
-                .map(Result::unwrap)
-                .collect();
+            let streamed: String =
+                MarkdownStream::start(job, pages, ErrorSlot::default(), threaded)
+                    .map(Result::unwrap)
+                    .collect();
             assert_eq!(streamed, buffered, "threaded: {threaded}");
         }
         let streamed: String = converter
@@ -480,5 +511,30 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(streamed, buffered);
+    }
+
+    /// #1591: a conversion that lost something says so on the stream too —
+    /// the CLI's default Markdown path printed a workbook without one of its
+    /// sheets and not a word. Here a page past the DOM depth cap.
+    #[test]
+    fn the_stream_reports_what_the_conversion_survived() {
+        let source = |depth: usize| {
+            let html = format!(
+                "{}<p>x</p>{}",
+                "<div>".repeat(depth),
+                "</div>".repeat(depth)
+            );
+            SourceDocument::from_bytes("d.html", crate::InputFormat::Html, html.into_bytes())
+        };
+        let converter = DocumentConverter::new();
+        for (depth, reported) in [(3, 0), (2_500, 1)] {
+            let mut stream = converter.convert_streaming(source(depth)).unwrap();
+            assert!(stream.by_ref().all(|chunk| chunk.is_ok()));
+            let said: Vec<String> = stream.errors().iter().map(|e| e.describe()).collect();
+            assert_eq!(said.len(), reported, "{said:?}");
+            let converted = converter.convert(source(depth)).unwrap().errors;
+            let converted: Vec<String> = converted.iter().map(|e| e.describe()).collect();
+            assert_eq!(said, converted);
+        }
     }
 }

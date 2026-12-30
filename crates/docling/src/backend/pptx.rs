@@ -458,11 +458,8 @@ fn slide_backdrop_text(hidden: bool, ctx: &SlideCtx, pkg: &mut Package, out: &mu
         let Some(tree) = descendant(doc.root_element(), "spTree") else {
             continue;
         };
-        let shapes: Vec<XmlNode> = tree
-            .children()
-            .filter(|n| n.has_tag_name("sp") && descendant(*n, "ph").is_none())
-            .filter(|n| !is_hidden_shape(*n))
-            .collect();
+        let mut shapes = Vec::new();
+        backdrop_shapes(tree, &mut shapes);
         if shapes.is_empty() {
             continue;
         }
@@ -507,6 +504,18 @@ fn slide_backdrop_text(hidden: bool, ctx: &SlideCtx, pkg: &mut Package, out: &mu
             handle_text_shape(shape, &part_ctx, out);
         }
         out.move_to_layer(mark, ContentLayer::Furniture, &[None]);
+    }
+}
+
+/// The shown shapes of a layout or master that are not placeholders, those
+/// in a group (`p:grpSp`, at any depth) included, in document order.
+fn backdrop_shapes<'a, 'i>(tree: XmlNode<'a, 'i>, out: &mut Vec<XmlNode<'a, 'i>>) {
+    for shape in tree.children().filter(|n| !is_hidden_shape(*n)) {
+        if shape.has_tag_name("grpSp") {
+            backdrop_shapes(shape, out);
+        } else if shape.has_tag_name("sp") && descendant(shape, "ph").is_none() {
+            out.push(shape);
+        }
     }
 }
 
@@ -1855,12 +1864,7 @@ fn styled_runs(para: XmlNode, ctx: &SlideCtx) -> Option<Vec<StyledRun>> {
     for child in para.children().filter(XmlNode::is_element) {
         let run = match child.tag_name().name() {
             "r" | "fld" => {
-                let text = child
-                    .children()
-                    .find(|n| n.has_tag_name("t"))
-                    .and_then(|t| t.text())
-                    .unwrap_or("")
-                    .to_string();
+                let text = run_text(child).to_string();
                 let props = child.children().find(|n| n.has_tag_name("rPr"));
                 let on = |name: &str| {
                     props
@@ -2284,6 +2288,28 @@ fn list_kind(
     list_marker(para, tx_body, ph, phmap).map(ListKind::numbered)
 }
 
+/// The text of a run or field (`a:r` / `a:fld`). On a layout or master a
+/// slide-number or date field holds a stand-in (`‹#›`, the day the deck was
+/// made), not what a slide shows, and reads as nothing; a slide's own field
+/// holds the slide's value.
+fn run_text<'a>(run: XmlNode<'a, '_>) -> &'a str {
+    let stand_in = run.has_tag_name("fld")
+        && run
+            .attribute("type")
+            .is_some_and(|t| t == "slidenum" || t.starts_with("datetime"))
+        && matches!(
+            run.document().root_element().tag_name().name(),
+            "sldLayout" | "sldMaster"
+        );
+    if stand_in {
+        return "";
+    }
+    run.children()
+        .find(|n| n.has_tag_name("t"))
+        .and_then(|t| t.text())
+        .unwrap_or("")
+}
+
 /// Concatenate a paragraph's run text; line breaks (`<a:br>`) become spaces
 /// and each equation (`<a14:m>`, see [`paragraph_math`]) an inline `$…$`,
 /// set off from the surrounding words by a space.
@@ -2295,14 +2321,12 @@ pub(super) fn paragraph_text(para: XmlNode) -> String {
     for child in para.children().filter(XmlNode::is_element) {
         match child.tag_name().name() {
             "r" | "fld" => {
-                if let Some(t) = child.children().find(|n| n.has_tag_name("t")) {
-                    let t = t.text().unwrap_or("");
-                    if after_math && !t.is_empty() && !t.starts_with(char::is_whitespace) {
-                        out.push(' ');
-                    }
-                    after_math &= t.is_empty();
-                    out.push_str(t);
+                let t = run_text(child);
+                if after_math && !t.is_empty() && !t.starts_with(char::is_whitespace) {
+                    out.push(' ');
                 }
+                after_math &= t.is_empty();
+                out.push_str(t);
             }
             "br" => {
                 out.push(' ');
@@ -2345,12 +2369,7 @@ fn paragraph_math(para: XmlNode) -> Option<Vec<String>> {
     for child in para.children().filter(XmlNode::is_element) {
         match child.tag_name().name() {
             "r" | "fld" => {
-                let blank = child
-                    .children()
-                    .find(|n| n.has_tag_name("t"))
-                    .and_then(|t| t.text())
-                    .is_none_or(|t| t.trim().is_empty());
-                if !blank {
+                if !run_text(child).trim().is_empty() {
                     return None;
                 }
             }
@@ -2819,5 +2838,84 @@ mod run_tests {
             ]
         );
         assert_eq!(doc.export_to_markdown(), "# Budget\n\n# No background\n");
+    }
+
+    /// A master's text box in a group is read too, one hidden there is not,
+    /// and a slide-number or date field on the master (`‹#›`) is no text; a
+    /// slide's own field keeps its value.
+    #[test]
+    fn a_master_group_is_read_and_its_fields_are_not() {
+        let sp = |attrs: &str, runs: &str| {
+            format!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="9" name="t"{attrs}/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p>{runs}</a:p></p:txBody></p:sp>"#
+            )
+        };
+        let group = |attrs: &str, inner: &str| {
+            format!(
+                r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="8" name="g"{attrs}/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{inner}</p:grpSp>"#
+            )
+        };
+        let number = r#"<a:fld id="{1}" type="slidenum"><a:rPr/><a:t>‹#›</a:t></a:fld>"#;
+        let date = r#"<a:fld id="{2}" type="datetime1"><a:t>1/2/2020</a:t></a:fld>"#;
+        let words = |t: &str| format!("<a:r><a:t>{t}</a:t></a:r>");
+        let master_shapes = [
+            group("", &group("", &sp("", &words("Grouped")))),
+            group(r#" hidden="1""#, &sp("", &words("Hidden group"))),
+            sp("", number),
+            sp("", date),
+            sp("", &format!("{}{number}", words("Page "))),
+        ]
+        .concat();
+        let own = sp(
+            "",
+            r#"<a:fld id="{3}" type="slidenum"><a:t>1</a:t></a:fld>"#,
+        );
+
+        let path = format!(
+            "{}/tests/data/pptx/sources/pptx_layout_master_text.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut deck =
+            zip::ZipArchive::new(std::fs::File::open(path).expect("fixture exists")).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..deck.len() {
+            let mut part = deck.by_index(i).unwrap();
+            let name = part.name().unwrap().to_string();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut part, &mut bytes).unwrap();
+            let added = match name.as_str() {
+                "ppt/slideMasters/slideMaster1.xml" => Some(&master_shapes),
+                "ppt/slides/slide1.xml" => Some(&own),
+                _ => None,
+            };
+            if let Some(added) = added {
+                let xml = String::from_utf8(bytes).unwrap();
+                bytes = xml
+                    .replacen("</p:spTree>", &format!("{added}</p:spTree>"), 1)
+                    .into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut out, &bytes).unwrap();
+        }
+        let bytes = out.finish().unwrap().into_inner();
+        let src = SourceDocument::from_bytes("x.pptx", InputFormat::Pptx, bytes);
+        let doc = super::PptxBackend.convert(&src).expect("converts");
+        let texts = |layer: Option<docling_core::ContentLayer>| -> Vec<String> {
+            let tree = doc.tree.as_ref().expect("tree");
+            tree.items
+                .iter()
+                .filter(|it| it.layer == layer)
+                .filter_map(|it| match &it.kind {
+                    docling_core::tree::TreeKind::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            texts(Some(docling_core::ContentLayer::Furniture)),
+            ["Project Falcon", "Grouped", "Page ", "Text of the layout"]
+        );
+        assert_eq!(texts(None), ["Budget", "1", "No background"]);
     }
 }
