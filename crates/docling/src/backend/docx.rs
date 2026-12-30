@@ -1607,6 +1607,25 @@ pub(super) fn is_code_by_font(p: XmlNode, style_id: &str, ctx: &Ctx, prev_is_cod
     {
         return false;
     }
+    // #1618: the cheap refusals before the search for a code signal — every
+    // test must pass and none has a side effect, so the order does not
+    // change the answer, and nearly every paragraph is refused by its font
+    // before the ten regular expressions below run (a 100 000-paragraph
+    // file: 469 → 375 ms).
+    // Never reclassify a list item.
+    if num_pr(p).is_some() {
+        return false;
+    }
+    // A code-styled table cell is walked as rich content, not here.
+    if p.ancestors().any(|n| n.has_tag_name("tc")) {
+        return false;
+    }
+    // (Nearly) every character must be monospaced.
+    let sf = style_font(style_id, ctx);
+    let (mono, total) = monospaced_char_counts(p, &sf);
+    if total == 0 || (mono as f32) / (total as f32) < 0.9 {
+        return false;
+    }
     // A code signal: an indicative char other than a lone `;`, a call/def shape,
     // or an indented continuation of a preceding code block.
     let strong: Vec<char> = stripped
@@ -1621,21 +1640,7 @@ pub(super) fn is_code_by_font(p: XmlNode, style_id: &str, ctx: &Ctx, prev_is_cod
     .is_match(stripped);
     let has_code_char = has_strong || call || def || detect_code_language(stripped).is_some();
     let is_continuation = prev_is_code && raw.chars().next().is_some_and(|c| c.is_whitespace());
-    if !has_code_char && !is_continuation {
-        return false;
-    }
-    // Never reclassify a list item.
-    if num_pr(p).is_some() {
-        return false;
-    }
-    // (Nearly) every character must be monospaced.
-    let sf = style_font(style_id, ctx);
-    let (mono, total) = monospaced_char_counts(p, &sf);
-    if total == 0 || (mono as f32) / (total as f32) < 0.9 {
-        return false;
-    }
-    // A code-styled table cell is walked as rich content, not here.
-    !p.ancestors().any(|n| n.has_tag_name("tc"))
+    has_code_char || is_continuation
 }
 
 /// Count monospaced vs total non-space characters across a paragraph's runs
