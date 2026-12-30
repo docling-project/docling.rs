@@ -66,6 +66,10 @@ const OA_CLIENT_TEXTBOX: u16 = 0xF00D;
 /// Text-run types (TextHeaderAtom): 0 = title, 6 = centered title.
 const TX_TITLE: u32 = 0;
 const TX_CENTER_TITLE: u32 = 6;
+/// Body and other text ([MS-PPT] `TextTypeEnum`), what a PowerPoint 4
+/// page's texts are given (#1634).
+const TX_BODY: u32 = 1;
+const TX_OTHER: u32 = 4;
 
 pub struct PptBackend;
 
@@ -92,9 +96,18 @@ impl DeclarativeBackend for PptBackend {
                 .and_then(|&i| cfb.stream_by_index(i)),
             None => cfb.stream(name),
         };
-        let stream = part("PowerPoint Document").ok_or_else(|| {
-            ConversionError::Parse(cfb.stream_error("ppt", "PowerPoint Document"))
-        })?;
+        let stream = match part("PowerPoint Document") {
+            Some(stream) => stream,
+            // PowerPoint 4 wrote one stream of its own (#1634).
+            None => match part("PP40") {
+                Some(pp40) => return convert_pp40(&pp40, &source.name),
+                None => {
+                    return Err(ConversionError::Parse(
+                        cfb.stream_error("ppt", "PowerPoint Document"),
+                    ))
+                }
+            },
+        };
         // #624: an encrypted presentation used to convert to an empty
         // document — its records are ciphertext, so the walk below found no
         // slide. `EncryptedSummary` alone never fired on PowerPoint's own
@@ -207,6 +220,65 @@ impl DeclarativeBackend for PptBackend {
         }
         Ok(doc)
     }
+}
+
+/// A PowerPoint 4 presentation (#1634): each slide's texts, read by
+/// [`super::ppt4`], placed in docling's reading order like a later
+/// version's shapes ([`by_position`]) and emitted as they are — a title a
+/// heading, a bulleted paragraph a list item, any other a paragraph. The
+/// master's styles are not read: a paragraph says itself whether it has a
+/// bullet. Notes are not read, as for later versions.
+fn convert_pp40(stream: &[u8], name: &str) -> Result<DoclingDocument, ConversionError> {
+    let slides = super::ppt4::read(stream).ok_or_else(|| {
+        ConversionError::Parse("ppt: a PowerPoint 4 presentation this reader cannot read".into())
+    })?;
+    let master = MasterStyles::default();
+    let mut doc = DoclingDocument::new(name);
+    let mut first = true;
+    for texts in slides {
+        let units = texts
+            .into_iter()
+            .map(|t| {
+                let is_title = t.role == super::ppt4::Pp4Role::Title;
+                let text_type = match t.role {
+                    super::ppt4::Pp4Role::Title => TX_TITLE,
+                    super::ppt4::Pp4Role::Body => TX_BODY,
+                    super::ppt4::Pp4Role::Other => TX_OTHER,
+                };
+                let styles = (t.paras.iter())
+                    .map(|p| ParaStyle {
+                        count: p.count,
+                        indent: p.level,
+                        bullet: Some(p.bullet),
+                        autonum: None,
+                    })
+                    .collect();
+                let item = ShapeItem::Text {
+                    anchor: t.anchor,
+                    text: ShapeText {
+                        is_title,
+                        text_type,
+                        text: t.text,
+                        styles,
+                        outline_ref: None,
+                    },
+                };
+                (t.anchor, vec![item])
+            })
+            .collect();
+        let nodes = assemble_slide(Vec::new(), by_position(units), &master);
+        if nodes.is_empty() {
+            continue;
+        }
+        if !first {
+            doc.push(Node::PageBreak);
+        }
+        first = false;
+        for node in nodes {
+            doc.push(node);
+        }
+    }
+    Ok(doc)
 }
 
 /// A slide's (or title master's) `SlideAtom.masterIdRef` — the master's
@@ -708,7 +780,7 @@ struct ShapeText {
 }
 
 /// A shape's anchor rectangle: `(left, top, right, bottom)`.
-type Anchor = (i32, i32, i32, i32);
+pub(super) type Anchor = (i32, i32, i32, i32);
 
 /// One item discovered in a slide's drawing, in encounter order.
 #[derive(Clone)]
@@ -1963,5 +2035,168 @@ mod tests {
     fn garbage_is_an_error_not_a_panic() {
         let src = SourceDocument::from_bytes("x.ppt", InputFormat::Ppt, vec![0u8; 128]);
         assert!(PptBackend.convert(&src).is_err());
+    }
+
+    /// A PowerPoint 4 text: 54 bytes of head with its place at 8, the
+    /// letters, one character run, and a paragraph run per `\r` paragraph
+    /// as `(bullet, level)`.
+    fn pp40_text(place: [i16; 4], text: &[u8], paras: &[(bool, u8)]) -> Vec<u8> {
+        let mut out = vec![0u8; 54];
+        for (k, v) in place.iter().enumerate() {
+            out[8 + 2 * k..10 + 2 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        let bytes = text;
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+        if bytes.len() % 2 == 1 {
+            out.push(0);
+        }
+        let head = |n: u32| {
+            let mut h = vec![0u8; 8];
+            h.extend(n.to_le_bytes());
+            h
+        };
+        out.extend(head(1));
+        let mut run = vec![0u8; 16];
+        run[..4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend(run);
+        out.extend(head(paras.len() as u32));
+        let lines: Vec<&[u8]> = text.split(|&b| b == b'\r').collect();
+        for (k, &(bullet, level)) in paras.iter().enumerate() {
+            let mut run = vec![0u8; 28];
+            let count = lines.get(k).map_or(0, |l| l.len() + 1) as u32;
+            run[..4].copy_from_slice(&count.to_le_bytes());
+            run[4] = bullet as u8;
+            run[16] = level;
+            out.extend(run);
+        }
+        out
+    }
+
+    /// A `PP40` stream of `slides`, each `(title, body, others)`; object 0
+    /// is a master no slide leads to.
+    /// A slide's title, body and other texts.
+    type Pp40Slide = (Option<Vec<u8>>, Option<Vec<u8>>, Vec<Vec<u8>>);
+
+    fn pp40_stream(slides: &[Pp40Slide]) -> Vec<u8> {
+        let mut objects: Vec<Vec<u8>> = Vec::new();
+        let add = |o: Vec<u8>, objects: &mut Vec<Vec<u8>>| {
+            objects.push(o);
+            (objects.len() - 1) as u32
+        };
+        let master = pp40_text(
+            [0, 0, 10, 10],
+            b"Click to edit Master title style",
+            &[(false, 0)],
+        );
+        let mut texts = 14u32.to_le_bytes().to_vec();
+        texts.extend([0u8; 10]);
+        texts.extend(master);
+        add(texts, &mut objects);
+        let mut slide_ids = Vec::new();
+        for (title, body, others) in slides {
+            let mut page = vec![0u8; 14];
+            for other in others {
+                page.extend(other);
+            }
+            let end = page.len() as u32;
+            page[10..14].copy_from_slice(&end.to_le_bytes());
+            for (slot, text) in [(0usize, title), (4, body)] {
+                if let Some(text) = text {
+                    let at = page.len() as u32;
+                    page[slot..slot + 4].copy_from_slice(&at.to_le_bytes());
+                    page.extend(text);
+                }
+            }
+            let texts = add(page, &mut objects);
+            let page = add(texts.to_le_bytes().to_vec(), &mut objects);
+            let mut slide = vec![0u8; 16];
+            slide[8..12].copy_from_slice(&page.to_le_bytes());
+            slide_ids.push(add(slide, &mut objects));
+        }
+        let mut list = vec![0u8; 16];
+        for id in &slide_ids {
+            list.extend([0u8; 12]);
+            list.extend(id.to_le_bytes());
+        }
+        let list = add(list, &mut objects);
+        let mut slides_obj = vec![0u8; 14];
+        slides_obj[6..10].copy_from_slice(&list.to_le_bytes());
+        slides_obj[12..14].copy_from_slice(&(slide_ids.len() as u16).to_le_bytes());
+        let slides_obj = add(slides_obj, &mut objects);
+        let mut root = vec![0u8; 38];
+        root[34..38].copy_from_slice(&slides_obj.to_le_bytes());
+        let root = add(root, &mut objects);
+
+        let mut stream = vec![0u8; 32];
+        stream[..4].copy_from_slice(&[0xED, 0xDE, 0xAD, 0x0B]);
+        let mut directory = Vec::new();
+        for o in &objects {
+            directory.extend((o.len() as u32 | 0x4000_0000).to_le_bytes());
+            directory.extend((stream.len() as u32).to_le_bytes());
+            stream.extend(o);
+        }
+        let dir_at = stream.len() as u32;
+        stream.extend(directory);
+        stream[8..12].copy_from_slice(&dir_at.to_le_bytes());
+        stream[12..14].copy_from_slice(&(objects.len() as u16).to_le_bytes());
+        let len = stream.len() as u32;
+        stream[16..20].copy_from_slice(&len.to_le_bytes());
+        stream[22..24].copy_from_slice(&(root as u16).to_le_bytes());
+        stream
+    }
+
+    /// #1634: a PowerPoint 4 file (`PP40` stream) is read — its slides'
+    /// titles as headings, texts in reading order by their place, bulleted
+    /// paragraphs as nested list items, `0B` a line break, windows-1252
+    /// letters — and its master's text is not. A `PP40` stream this reader
+    /// cannot follow is an error that says what the file is.
+    #[test]
+    fn a_powerpoint_4_presentation_is_read() {
+        use std::io::Write;
+        let slides = [
+            (
+                Some(pp40_text(
+                    [-2000, -1500, 2000, -1200],
+                    b"Caf\xE9 plan",
+                    &[(false, 0)],
+                )),
+                Some(pp40_text(
+                    [-2000, -900, 2000, 700],
+                    b"First\rDeeper\rLine one\x0Bline two",
+                    &[(true, 1), (true, 2), (false, 1)],
+                )),
+                vec![pp40_text([1500, 900, 2000, 1000], b"3", &[(false, 0)])],
+            ),
+            (
+                None,
+                None,
+                vec![
+                    pp40_text([-2000, 900, 0, 1000], b"Below", &[(false, 0)]),
+                    pp40_text([-2000, -2000, 0, -1800], b"Above", &[(false, 0)]),
+                ],
+            ),
+        ];
+        let stream = pp40_stream(&slides);
+        let mut file = compound_file();
+        file.create_stream("/PP40")
+            .unwrap()
+            .write_all(&stream)
+            .unwrap();
+        let md = convert(file).unwrap();
+        assert_eq!(
+            md.trim(),
+            "# Café plan\n\n- First\n    - Deeper\n\nLine one  \nline two\n\n3\n\nAbove\n\nBelow",
+            "{md}"
+        );
+        assert!(!md.contains("Master"));
+
+        let mut file = compound_file();
+        file.create_stream("/PP40")
+            .unwrap()
+            .write_all(&[0xED, 0xDE, 0xAD, 0x0B, 0, 0])
+            .unwrap();
+        let error = convert(file).unwrap_err();
+        assert!(error.contains("PowerPoint 4"), "{error}");
     }
 }
