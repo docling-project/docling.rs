@@ -1866,22 +1866,28 @@ fn append_li_blocks<'a>(
     }
 }
 
-/// The `<dt>` and `<dd>` entries of a `<dl>`, in document order. HTML allows
-/// one level of `<div>` to group these entries (#1606).
+/// The `<dt>` and `<dd>` entries of a `<dl>`, in document order, through any
+/// `<div>` between them and the list (#1606). HTML allows one `<div>` around
+/// each group; accordion markup nests several, and docling's
+/// `_description_list_children` follows them all, so one level alone left
+/// such a list empty. A hidden wrapper hides its entries.
 pub(super) fn description_list_entries(dl: ElementRef<'_>) -> Vec<ElementRef<'_>> {
-    let mut entries = Vec::new();
-    for child in dl.children().filter_map(ElementRef::wrap) {
-        match child.value().name() {
-            "dt" | "dd" => entries.push(child),
-            "div" if !is_hidden(child.value()) => entries.extend(
-                child
-                    .children()
-                    .filter_map(ElementRef::wrap)
-                    .filter(|c| matches!(c.value().name(), "dt" | "dd")),
-            ),
-            _ => {}
+    fn collect<'a>(parent: ElementRef<'a>, depth: usize, entries: &mut Vec<ElementRef<'a>>) {
+        for child in parent.children().filter_map(ElementRef::wrap) {
+            match child.value().name() {
+                "dt" | "dd" => entries.push(child),
+                // The depth bound is the parser's own (`MAX_HTML_DEPTH`
+                // refuses a deeper page before it gets here); this one keeps
+                // the recursion honest on its own.
+                "div" if depth < 64 && !is_hidden(child.value()) => {
+                    collect(child, depth + 1, entries)
+                }
+                _ => {}
+            }
         }
     }
+    let mut entries = Vec::new();
+    collect(dl, 0, &mut entries);
     entries
 }
 
@@ -5246,7 +5252,7 @@ mod tests {
         assert!(flat(grouped).contains("Apple"));
 
         let mixed = r#"<h1>Terms</h1><dl><div></div><dt>A</dt><dd>a</dd><div><dt>B</dt><dd>b<dl><div><dt>Inner</dt><dd>inner</dd></div></dl></dd></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><div><div><dt>Deep</dt></div></div></dl>"#;
-        let expected = r#"<h1>Terms</h1><dl><dt>A</dt><dd>a</dd><dt>B</dt><dd>b<dl><dt>Inner</dt><dd>inner</dd></dl></dd></dl>"#;
+        let expected = r#"<h1>Terms</h1><dl><dt>A</dt><dd>a</dd><dt>B</dt><dd>b<dl><dt>Inner</dt><dd>inner</dd></dl></dd><dt>Deep</dt></dl>"#;
         assert_eq!(flat(mixed), flat(expected));
         assert_eq!(
             convert(mixed).export_to_markdown(),

@@ -3524,17 +3524,27 @@ mod tests {
         assert_eq!(dump(&tree(grouped)), dump(&tree(plain)));
     }
 
+    /// Entries under several `<div>`s are kept, as docling keeps them; a
+    /// hidden wrapper and an element that is not a `<div>` are not followed.
     #[test]
-    fn dl_ignores_deeper_div_wrappers_and_hidden_groups() {
-        let html = r#"<body><h1>Terms</h1><dl><div><div><dt>Deep</dt><dd>deep</dd></div></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><section><dt>Other</dt></section></dl></body>"#;
+    fn dl_follows_nested_div_wrappers_but_not_hidden_or_other_ones() {
+        let html = r#"<body><h1>Terms</h1><dl><div class="item"><div class="hdr"><dt>Deep</dt></div><div class="body"><dd>deep</dd></div></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><section><dt>Other</dt></section></dl></body>"#;
         let found = texts(html);
         assert!(
-            !found.iter().any(|t| t == "Deep"
-                || t == "deep"
-                || t == "Hidden"
-                || t == "hidden"
-                || t == "Other"),
+            found.iter().any(|t| t == "Deep") && found.iter().any(|t| t == "deep"),
             "{found:?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|t| t == "Hidden" || t == "hidden" || t == "Other"),
+            "{found:?}"
+        );
+        assert_eq!(
+            dump(&tree(
+                r#"<body><dl><div><div><div><dt>A</dt></div><dd>a</dd></div></div></dl></body>"#
+            )),
+            dump(&tree("<body><dl><dt>A</dt><dd>a</dd></dl></body>"))
         );
         assert_eq!(
             dump(&tree(
