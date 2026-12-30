@@ -2357,7 +2357,11 @@ pub fn pdf_text_pages(bytes: &[u8]) -> Vec<crate::pdfium_backend::PdfPage> {
 /// font names its glyphs `quotedbl` &c.), but the geometry does: two cells with
 /// different text where one lies inside the other on the same line is
 /// physically impossible for prose — ink from two words never occupies the
-/// same box. Both cells of such a pair are paint, not text.
+/// same box. Both cells of such a pair are paint, not text — when neither
+/// reads as text ([`reads_as_text`]). A list item behind a checkbox glyph that
+/// is painted twice holds its own second box the same way, and so does a
+/// fill-in line with the answer on it: there the words stay, and of the other
+/// cell only a mark the line already carries goes.
 ///
 /// Containment (not mere overlap) keeps this narrow: adjacent words touch but
 /// never contain each other, and a same-text near-duplicate (double-draw faux
@@ -2397,13 +2401,27 @@ fn drop_overpainted_cells(cells: &mut Vec<crate::pdfium_backend::TextCell>) {
             // `a` horizontally inside `b` (with a small tolerance).
             let ho = (a.r.min(b.r) - a.l.max(b.l)).max(0.0);
             if ho >= 0.8 * (a.r - a.l) && (a.r - a.l) <= (b.r - b.l) {
-                paint[i] = true;
-                paint[j] = true;
+                if !reads_as_text(&a.text) && !reads_as_text(&b.text) {
+                    paint[i] = true;
+                    paint[j] = true;
+                } else if !a.text.contains(char::is_alphanumeric) && b.text.contains(a.text.trim())
+                {
+                    paint[i] = true;
+                }
             }
         }
     }
     let mut keep = paint.iter().map(|p| !p);
     cells.retain(|_| keep.next().unwrap());
+}
+
+/// Whether a cell holds a word or a number rather than a glyph or two drawn as
+/// artwork: two letters or digits.
+fn reads_as_text(text: &str) -> bool {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .nth(1)
+        .is_some()
 }
 
 /// The text-state scalars inherited by a Form XObject when it is invoked via
@@ -8233,6 +8251,26 @@ mod overpainted {
         ];
         super::drop_overpainted_cells(&mut cells);
         assert_eq!(cells.len(), 4);
+    }
+
+    /// A questionnaire's answers behind a checkbox glyph the page paints twice
+    /// (`table_mislabeled_as_picture.pdf`): the second box lies inside the
+    /// line, and the pair took the line's words with it. The line stays and
+    /// its second box goes; a mark the line does not carry (a tick over the
+    /// box) and the answer on a fill-in line stay too.
+    #[test]
+    fn a_line_with_a_mark_painted_over_it_is_kept() {
+        let mut cells = vec![
+            cell("\u{84} No", 148.8, 478.9, 177.6, 491.0),
+            cell("\u{84}", 158.5, 479.8, 162.1, 490.5),
+            cell("☐ Yes", 148.8, 500.0, 177.6, 512.0),
+            cell("✓", 149.0, 500.5, 155.0, 511.5),
+            cell("________", 200.0, 500.0, 260.0, 512.0),
+            cell("12", 210.0, 500.0, 222.0, 512.0),
+        ];
+        super::drop_overpainted_cells(&mut cells);
+        let texts: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["\u{84} No", "☐ Yes", "✓", "________", "12"]);
     }
 
     /// #1129: a face that declares an ascent of 3117 and a descent of -2464
