@@ -1482,6 +1482,18 @@ impl<'a> Walker<'a> {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => added.extend(self.handle_heading(tag)),
             "ul" | "ol" | "dl" => added.extend(self.handle_list(tag)),
             "p" | "address" | "summary" => {
+                // In HTML quirks mode (no modern DOCTYPE), `<table>` does not
+                // close an open `<p>`, so html5ever nests the table under `<p>`
+                // (#1590). Walk its children as blocks so the text before the
+                // table stays a paragraph and the table is kept as a table.
+                if tag
+                    .descendants()
+                    .skip(1)
+                    .any(|d| d.value().as_element().is_some_and(|e| e.name() == "table"))
+                {
+                    added.extend(self.walk(tag));
+                    return added;
+                }
                 let parts = simplify(self.extract(*tag, false, true, false));
                 for list in split_by_newline(&parts) {
                     let list = normalize_whitespace(list);
@@ -3708,5 +3720,38 @@ mod tests {
             )),
             dump(&tree("<body><h1>Terms</h1><dl></dl></body>"))
         );
+    }
+
+    /// #1590: without a modern DOCTYPE, html5ever runs in quirks mode where
+    /// `<table>` does not close an open `<p>`. The paragraph's text before
+    /// the table must stay a paragraph and the table must remain a table,
+    /// matching HTML5 mode.
+    #[test]
+    fn table_after_unclosed_p_in_quirks_mode_is_preserved() {
+        let body = r#"<p>The prices of today:
+<table border="1">
+<tr><td>Fruit</td><td>Price</td></tr>
+<tr><td>Apple</td><td>12</td></tr>
+<tr><td>Pear</td><td>15</td></tr>
+</table>
+<p>After.</p>"#;
+        let html5 = format!("<!DOCTYPE html><html><body>{body}</body></html>");
+        let html32 = format!(
+            r#"<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN"><html><body>{body}</body></html>"#
+        );
+        let no_doctype = format!("<html><body>{body}</body></html>");
+
+        let expected = dump(&tree(&html5));
+        assert_eq!(dump(&tree(&no_doctype)), expected, "no DOCTYPE");
+        assert_eq!(dump(&tree(&html32)), expected, "HTML 3.2 DOCTYPE");
+
+        let convert = |s: &str| {
+            crate::backend::html::convert_html("t.html", s, &crate::backend::NoFetch)
+                .export_to_markdown()
+        };
+        let md5 = convert(&html5);
+        assert!(md5.contains("| Fruit"), "{md5}");
+        assert_eq!(convert(&no_doctype), md5, "no DOCTYPE markdown");
+        assert_eq!(convert(&html32), md5, "HTML 3.2 DOCTYPE markdown");
     }
 }
