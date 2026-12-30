@@ -3784,6 +3784,68 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_style_applies_to_list_items_but_not_slide_titles() {
+        let odt_xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:list>
+              <text:list-item><text:p text:style-name="B">Bold list item</text:p></text:list-item>
+            </text:list>
+          </office:text></office:body>
+        </office:document>"#;
+        let odt_src = crate::SourceDocument::from_bytes(
+            "list.fodt",
+            crate::InputFormat::Odt,
+            odt_xml.as_bytes().to_vec(),
+        );
+        let odt_doc = convert_odf(&odt_src, &ImagePolicy::default(), None, None).expect("converts");
+        let odt_md = odt_doc.export_to_markdown();
+        assert!(odt_md.contains("- **Bold list item**"), "{odt_md}");
+
+        let odp_xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:presentation>
+            <draw:page draw:name="page1">
+              <draw:frame presentation:class="title">
+                <draw:text-box><text:p text:style-name="B">Slide title</text:p></draw:text-box>
+              </draw:frame>
+              <draw:frame presentation:class="outline">
+                <draw:text-box><text:p text:style-name="B">Slide body</text:p></draw:text-box>
+              </draw:frame>
+            </draw:page>
+          </office:presentation></office:body>
+        </office:document>"#;
+        let odp_src = crate::SourceDocument::from_bytes(
+            "slide.fodp",
+            crate::InputFormat::Odp,
+            odp_xml.as_bytes().to_vec(),
+        );
+        let odp_doc = convert_odf(&odp_src, &ImagePolicy::default(), None, None).expect("converts");
+        let odp_md = odp_doc.export_to_markdown();
+        assert!(odp_md.contains("# Slide title"), "{odp_md}");
+        assert!(!odp_md.contains("**Slide title**"), "{odp_md}");
+        assert!(odp_md.contains("**Slide body**"), "{odp_md}");
+    }
+
+    #[test]
     fn formatting_resolves_through_parent_chain() {
         // P2 → P1 → Strong (bold). T1 adds italic directly.
         let content = r#"<root xmlns:style="s" xmlns:fo="f">

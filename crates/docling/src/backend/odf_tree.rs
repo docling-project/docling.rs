@@ -2269,7 +2269,13 @@ impl<'s> Walker<'s> {
                 }
                 "p" => {
                     prev = None;
-                    let runs = runs_of(el, self.styles);
+                    let runs = if is_title {
+                        let mut runs = Vec::new();
+                        collect_runs(el, self.styles, Fmt::default(), &mut runs);
+                        normalize_runs(runs)
+                    } else {
+                        runs_of(el, self.styles)
+                    };
                     self.add_text_runs(
                         &runs,
                         if is_title { "title" } else { "text" },
