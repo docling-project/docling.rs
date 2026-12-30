@@ -3678,7 +3678,10 @@ impl Builder {
     /// (#1119): a cell whose blocks are exactly one
     /// [`Node::Prov`]-wrapped picture is docling's `RichTableCell` over a
     /// picture item — the picture is the table's child, the cell keeps an
-    /// empty text and a `ref` to it. Other rich cells (and the PDF
+    /// empty text and a `ref` to it. A cell whose one block is a
+    /// `Prov`-wrapped linked [`Node::LabeledText`] (an XLSX cell link,
+    /// #1592) is the same over a text item with its `hyperlink`, the cell's
+    /// text that item's. Other rich cells (and the PDF
     /// pipeline's [`Node::Located`] in-cell pictures) keep their flat cell.
     /// The cells' blocks are parallel to `rows`; a ragged (compacted) row
     /// pairs its blocks with that row's first-class cells in column order.
@@ -3744,20 +3747,29 @@ impl Builder {
                 let [node @ Node::Prov { inner, .. }] = cell.as_slice() else {
                     continue;
                 };
-                if !matches!(**inner, Node::Picture { .. }) {
-                    continue;
-                }
+                // A picture's cell has no text; a linked cell's (#1592, the
+                // XLSX backend's, docling#5850) is its link's text, without
+                // the Markdown link the flat row holds.
+                let text = match &**inner {
+                    Node::Picture { .. } => String::new(),
+                    Node::LabeledText {
+                        text,
+                        href: Some(_),
+                        ..
+                    } => unescape_text(text),
+                    _ => continue,
+                };
                 let Some(target) = target else {
                     continue;
                 };
-                let Some(pic) = self.add_node(node, self_ref) else {
+                let Some(item) = self.add_node(node, self_ref) else {
                     continue;
                 };
-                let pic = ref_value(pic);
-                children.push(pic.clone());
+                let item = ref_value(item);
+                children.push(item.clone());
                 let cell = &mut data.cells[target];
-                cell.text = "".into();
-                cell.cell_ref = Some(Box::new(pic));
+                cell.text = text.into();
+                cell.cell_ref = Some(Box::new(item));
             }
         }
     }
