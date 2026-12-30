@@ -1664,11 +1664,7 @@ impl<'a> Walker<'a> {
             if is_description {
                 let mut current_dt: Option<usize> = None;
                 let mut dd_group: Option<usize> = None;
-                let children: Vec<ElementRef<'a>> = tag
-                    .children()
-                    .filter_map(ElementRef::wrap)
-                    .filter(|c| matches!(c.value().name(), "dt" | "dd"))
-                    .collect();
+                let children = super::html::description_list_entries(tag);
                 for child in children {
                     let first = self.tree.items.len();
                     if child.value().name() == "dt" {
@@ -3511,6 +3507,65 @@ mod tests {
                 s("list:description list", "", Some(9)),
                 s("list_item", "T2", Some(10)),
             ]
+        );
+    }
+
+    /// #1606: one level of <div> groups the entries of a <dl>.
+    #[test]
+    fn dl_div_groups_keep_entries() {
+        let grouped = "<body><h1>Terms</h1><dl>\n<div><dt>Apple</dt><dd>A red fruit.</dd></div>\n<div><dt>Pear</dt><dd>A green fruit.</dd></div>\n</dl><p>End.</p></body>";
+        let plain = "<body><h1>Terms</h1><dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Pear</dt><dd>A green fruit.</dd></dl><p>End.</p></body>";
+        assert_eq!(dump(&tree(grouped)), dump(&tree(plain)));
+        let s = |l: &str, t: &str, p: Option<usize>| (l.to_string(), t.to_string(), p);
+        assert_eq!(
+            &dump(&tree(grouped))[1..],
+            [
+                s("list:description list", "", Some(0)),
+                s("list_item", "Apple", Some(1)),
+                s("list:descriptions", "", Some(2)),
+                s("list_item", "A red fruit.", Some(3)),
+                s("list_item", "Pear", Some(1)),
+                s("list:descriptions", "", Some(5)),
+                s("list_item", "A green fruit.", Some(6)),
+                s("text", "End.", Some(0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn dl_div_groups_mixed_and_nested() {
+        let grouped = r#"<body><h1>Terms</h1><dl><div></div><dt>A</dt><dd>a1</dd><div><!-- comment --><dd>a2</dd></div><div><dt>B</dt><dt>C</dt><dd>c<dl><div></div><div><dt>Inner</dt><dd>inner</dd></div></dl></dd></div><div><dt>D<dl><div><dt>Sub</dt><dd>sub</dd></div></dl></dt></div><dd>d</dd><div></div></dl></body>"#;
+        let plain = r#"<body><h1>Terms</h1><dl><dt>A</dt><dd>a1</dd><dd>a2</dd><dt>B</dt><dt>C</dt><dd>c<dl><dt>Inner</dt><dd>inner</dd></dl></dd><dt>D<dl><dt>Sub</dt><dd>sub</dd></dl></dt><dd>d</dd></dl></body>"#;
+        assert_eq!(dump(&tree(grouped)), dump(&tree(plain)));
+    }
+
+    /// Entries under several `<div>`s are kept, as docling keeps them; a
+    /// hidden wrapper and an element that is not a `<div>` are not followed.
+    #[test]
+    fn dl_follows_nested_div_wrappers_but_not_hidden_or_other_ones() {
+        let html = r#"<body><h1>Terms</h1><dl><div class="item"><div class="hdr"><dt>Deep</dt></div><div class="body"><dd>deep</dd></div></div><div hidden><dt>Hidden</dt><dd>hidden</dd></div><section><dt>Other</dt></section></dl></body>"#;
+        let found = texts(html);
+        assert!(
+            found.iter().any(|t| t == "Deep") && found.iter().any(|t| t == "deep"),
+            "{found:?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|t| t == "Hidden" || t == "hidden" || t == "Other"),
+            "{found:?}"
+        );
+        assert_eq!(
+            dump(&tree(
+                r#"<body><dl><div><div><div><dt>A</dt></div><dd>a</dd></div></div></dl></body>"#
+            )),
+            dump(&tree("<body><dl><dt>A</dt><dd>a</dd></dl></body>"))
+        );
+        assert_eq!(
+            dump(&tree(
+                "<body><h1>Terms</h1><dl><div></div><div> </div></dl></body>"
+            )),
+            dump(&tree("<body><h1>Terms</h1><dl></dl></body>"))
         );
     }
 }

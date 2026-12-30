@@ -885,4 +885,35 @@ mod tests {
         let md = convert_epub(bytes).unwrap().export_to_markdown();
         assert!(md.contains("Literal body."), "{md}");
     }
+
+    /// #1606: EPUB chapters keep description lists grouped by <div>.
+    #[test]
+    fn dl_div_groups_are_kept_in_epub() {
+        let convert = |body: &str| {
+            let bytes = build_epub(
+                "OEBPS/content.opf",
+                "OEBPS/content.opf",
+                &[("ch1.xhtml", body)],
+            );
+            EpubBackend::default()
+                .convert(&SourceDocument::from_bytes(
+                    "book",
+                    crate::format::InputFormat::Epub,
+                    bytes,
+                ))
+                .unwrap()
+                .export_to_markdown()
+        };
+        let grouped = convert(
+            "<h1>Terms</h1><dl><div><dt>Apple</dt><dd>A red fruit.</dd></div><div><dt>Pear</dt><dd>A green fruit.</dd></div></dl>",
+        );
+        let plain = convert(
+            "<h1>Terms</h1><dl><dt>Apple</dt><dd>A red fruit.</dd><dt>Pear</dt><dd>A green fruit.</dd></dl>",
+        );
+        assert!(
+            grouped.contains("- **Apple**\n    - A red fruit."),
+            "{grouped}"
+        );
+        assert_eq!(grouped, plain);
+    }
 }
