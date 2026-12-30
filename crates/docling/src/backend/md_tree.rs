@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 
 use docling_core::tree::{Formatting, ItemTree, ListMeta, TreeFlavor, TreeKind, TreeNote};
-use docling_core::{Table, TableCell};
+use docling_core::{Script, Table, TableCell};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Tag, TagEnd};
 
 use super::html_tree::docling_href;
@@ -85,6 +85,10 @@ enum El {
     Strong(Vec<El>),
     /// docling's `_GfmStrikethrough` (`~~text~~`).
     Strike(Vec<El>),
+    /// An inline HTML format tag closed in the same block (`<sub>2</sub>`,
+    /// `<u>…</u>`, #1632): its content with the formatting the HTML
+    /// backend gives the tag ([`group_inline_html`]).
+    HtmlFormat(HtmlFmt, Vec<El>),
     Link {
         dest: String,
         children: Vec<El>,
@@ -121,7 +125,8 @@ impl El {
             | El::HtmlSpan(c)
             | El::Emphasis(c)
             | El::Strong(c)
-            | El::Strike(c) => c,
+            | El::Strike(c)
+            | El::HtmlFormat(_, c) => c,
             El::Heading { children, .. }
             | El::Footnote { children, .. }
             | El::Link { children, .. }
@@ -144,6 +149,7 @@ impl El {
                 | El::Emphasis(_)
                 | El::Strong(_)
                 | El::Strike(_)
+                | El::HtmlFormat(..)
                 | El::Link { .. }
                 | El::Image { .. }
                 | El::CodeSpan(_)
@@ -308,7 +314,7 @@ fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
         match &events[*i] {
             Event::End(_) => {
                 *i += 1;
-                return out;
+                break;
             }
             Event::Start(_) if depth >= MAX_NESTING => {
                 super::markdown::skip_subtree(events, i);
@@ -355,7 +361,161 @@ fn parse_children(events: &[Event], i: &mut usize, depth: u16) -> Vec<El> {
             }
         }
     }
+    group_inline_html(out)
+}
+
+/// The formatting of an inline HTML tag, as the HTML backend reads it
+/// (`html_tree.rs`'s `formatting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HtmlFmt {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Sub,
+    Super,
+    /// `<code>`, `<kbd>`, `<samp>`: a code span when its content is text.
+    Code,
+}
+
+/// An inline HTML tag's formatting and whether it closes: `<sub>` →
+/// `(Sub, false)`, `</b>` → `(Bold, true)`; any other tag, a comment or a
+/// self-closed one is `None`.
+fn html_format_tag(html: &str) -> Option<(HtmlFmt, bool)> {
+    let inner = html.strip_prefix('<')?.strip_suffix('>')?;
+    if inner.ends_with('/') {
+        return None;
+    }
+    let (closing, inner) = match inner.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, inner),
+    };
+    let end = inner
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(inner.len());
+    // A closing tag carries nothing after its name but whitespace.
+    let (name, rest) = (
+        inner.get(..end).unwrap_or(""),
+        inner.get(end..).unwrap_or(""),
+    );
+    if closing && !rest.trim().is_empty() {
+        return None;
+    }
+    if !closing && !(rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())) {
+        return None;
+    }
+    let fmt = match name.to_ascii_lowercase().as_str() {
+        "b" | "strong" => HtmlFmt::Bold,
+        "i" | "em" | "var" => HtmlFmt::Italic,
+        "u" | "ins" => HtmlFmt::Underline,
+        "s" | "del" | "strike" => HtmlFmt::Strike,
+        "sub" => HtmlFmt::Sub,
+        "sup" => HtmlFmt::Super,
+        "code" | "kbd" | "samp" => HtmlFmt::Code,
+        _ => return None,
+    };
+    Some((fmt, closing))
+}
+
+/// Inline HTML format tags among a block's runs, each opening tag paired
+/// with the next closing one of the same name at the same level (#1632):
+/// `H<sub>2</sub>O` is `H`, a subscript `2`, `O` — what the HTML backend
+/// reads of the same line. CommonMark has no syntax for subscript,
+/// superscript or underline, so authors write the tags. A deliberate
+/// divergence: marko keeps `InlineHTML` as nothing, so docling drops the
+/// formatting (docling#5204, an open PR, adds it). A tag left unpaired —
+/// opened in one block and closed in another, or never closed — stays as
+/// it was, walked as nothing. A code tag whose content is text alone is a
+/// code span, as `` `code` `` is; one holding markup keeps its runs.
+fn group_inline_html(mut out: Vec<El>) -> Vec<El> {
+    if !out
+        .iter()
+        .any(|el| matches!(el, El::InlineHtml(t) if html_format_tag(t).is_some()))
+    {
+        return out;
+    }
+    let mut k = 0;
+    while k < out.len() {
+        let open = match &out[k] {
+            El::InlineHtml(t) => html_format_tag(t).filter(|(_, closing)| !closing),
+            _ => None,
+        };
+        let Some((fmt, _)) = open else {
+            k += 1;
+            continue;
+        };
+        let El::InlineHtml(open_tag) = &out[k] else {
+            unreachable!()
+        };
+        let name = tag_name(open_tag);
+        // The matching close: nesting of the same tag counted.
+        let mut depth = 0usize;
+        let mut close = None;
+        for (j, el) in out.iter().enumerate().skip(k + 1) {
+            let El::InlineHtml(t) = el else { continue };
+            if tag_name(t) != name {
+                continue;
+            }
+            match html_format_tag(t) {
+                Some((_, false)) => depth += 1,
+                Some((_, true)) if depth == 0 => {
+                    close = Some(j);
+                    break;
+                }
+                Some((_, true)) => depth -= 1,
+                None => {}
+            }
+        }
+        let Some(close) = close else {
+            k += 1;
+            continue;
+        };
+        let inner: Vec<El> = out.drain(k + 1..close).collect();
+        // The open tag stays at `k`, the close is now at `k + 1`.
+        out.remove(k + 1);
+        let inner = group_inline_html(inner);
+        out[k] = if fmt == HtmlFmt::Code && inner.iter().all(|el| matches!(el, El::Text(_))) {
+            let text: String = (inner.iter())
+                .map(|el| match el {
+                    El::Text(t) => unescape_entities(t),
+                    _ => String::new(),
+                })
+                .collect();
+            El::CodeSpan(text)
+        } else {
+            El::HtmlFormat(fmt, inner)
+        };
+        k += 1;
+    }
     out
+}
+
+/// An HTML tag's name, lowercased (`</SUB>` → `sub`).
+fn tag_name(html: &str) -> String {
+    let inner = html.trim_start_matches('<').trim_start_matches('/');
+    let end = inner
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(inner.len());
+    inner.get(..end).unwrap_or("").to_ascii_lowercase()
+}
+
+impl HtmlFmt {
+    /// The tag's formatting laid over the runs' own.
+    fn apply(self, formatting: &mut Option<Formatting>) {
+        if self == HtmlFmt::Code {
+            return;
+        }
+        let f = formatting.get_or_insert_with(Formatting::default);
+        match self {
+            HtmlFmt::Bold => f.bold = true,
+            HtmlFmt::Italic => f.italic = true,
+            HtmlFmt::Underline => f.underline = true,
+            HtmlFmt::Strike => f.strikethrough = true,
+            HtmlFmt::Sub => f.script = Script::Sub,
+            HtmlFmt::Super => f.script = Script::Super,
+            HtmlFmt::Code => {}
+        }
+    }
 }
 
 fn parse_container(tag: Tag, events: &[Event], i: &mut usize, depth: u16) -> El {
@@ -515,6 +675,7 @@ fn is_inline_group(mut children: &[El]) -> bool {
     while let [El::Emphasis(inner)
     | El::Strong(inner)
     | El::Strike(inner)
+    | El::HtmlFormat(_, inner)
     | El::Link {
         children: inner, ..
     }] = children
@@ -570,7 +731,7 @@ fn note_text(blocks: &[El]) -> String {
                     out.push_str(&format!(" ({dest})"));
                 }
             }
-            El::Emphasis(c) | El::Strong(c) | El::Strike(c) => {
+            El::Emphasis(c) | El::Strong(c) | El::Strike(c) | El::HtmlFormat(_, c) => {
                 c.iter().for_each(|c| inline(c, out))
             }
             other => cell_plain_text(other, out),
@@ -625,6 +786,7 @@ fn is_rich(el: &El) -> bool {
             | El::Link { .. }
             | El::Image { .. }
             | El::Strike(_)
+            | El::HtmlFormat(..)
     ) || el.children().iter().any(is_rich)
 }
 
@@ -1235,6 +1397,7 @@ impl<'a> Walker<'a> {
                     .get_or_insert_with(Formatting::default)
                     .strikethrough = true
             }
+            El::HtmlFormat(fmt, _) => fmt.apply(&mut formatting),
             // A malformed or empty target is no link (docling#5462).
             El::Link { dest, .. } => {
                 hyperlink = (!super::odf::malformed_link(dest)).then(|| docling_href(dest))
@@ -1500,6 +1663,7 @@ impl<'a> Walker<'a> {
                 f.strikethrough = true;
                 formatting = Some(f);
             }
+            El::HtmlFormat(fmt, _) => fmt.apply(&mut formatting),
             El::Link { dest, .. } => {
                 // A malformed or empty target is no link (docling#5462).
                 hyperlink = (!super::odf::malformed_link(dest)).then(|| docling_href(dest));
@@ -1836,6 +2000,49 @@ mod tests {
                 "the picture is not on the body"
             );
         }
+    }
+
+    /// #1632: inline HTML format tags format their runs as the HTML
+    /// backend reads them; a code tag around text is a code span, and a tag
+    /// never closed formats nothing.
+    #[test]
+    fn inline_html_tags_format_their_runs() {
+        let t = tree(concat!(
+            "H<sub>2</sub>O and x<sup>2</sup>, <b>bold</b>, <em>italic</em>, ",
+            "<u>underlined</u>, <del>gone</del>, <code>code</code>, <kbd>Ctrl</kbd>, ",
+            "<b>bold <i>both</i></b>, <b>open.\n",
+        ));
+        let runs: Vec<(String, Option<Formatting>)> = (t.items.iter())
+            .filter_map(|it| match &it.kind {
+                TreeKind::Text {
+                    text, formatting, ..
+                } => Some((text.clone(), *formatting)),
+                TreeKind::Code { text, .. } => Some((format!("`{text}`"), None)),
+                _ => None,
+            })
+            .collect();
+        let f = |text: &str| {
+            runs.iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("no run {text:?} in {runs:?}"))
+                .1
+                .unwrap_or_default()
+        };
+        assert_eq!(f("2").script, Script::Sub);
+        assert_eq!(runs.iter().filter(|(t, _)| t == "2").count(), 2);
+        assert!(runs
+            .iter()
+            .any(|(t, f)| t == "2" && f.is_some_and(|f| f.script == Script::Super)));
+        assert!(f("bold").bold);
+        assert!(f("italic").italic);
+        assert!(f("underlined").underline);
+        assert!(f("gone").strikethrough);
+        assert!(f("both").bold && f("both").italic);
+        assert!(f("bold ").bold);
+        f("`code`");
+        f("`Ctrl`");
+        // `<b>open.` is never closed: plain, as before.
+        assert!(runs.iter().any(|(t, f)| t.contains("open.") && f.is_none()));
     }
 
     fn label(it: &TreeItem) -> String {
@@ -2256,7 +2463,8 @@ mod tests {
     }
 
     /// #1500: a `<br>` in a table cell is a line break — in a plain cell's
-    /// text and between a rich cell's runs — and any other tag is dropped.
+    /// text and between a rich cell's runs — and any other tag is dropped
+    /// from the cell's text.
     #[test]
     fn a_br_in_a_table_cell_is_a_line_break() {
         let t = tree(concat!(
@@ -2275,7 +2483,9 @@ mod tests {
             .filter(|it| matches!(it.kind, TreeKind::Text { .. } | TreeKind::Code { .. }))
             .map(text)
             .collect();
-        assert_eq!(runs, ["one", "\ntwo", "\n", "three", "x"]);
+        // `<sub>` formats its run (#1632): the cell is rich, as one with
+        // `*x*` is.
+        assert_eq!(runs, ["one", "\ntwo", "\n", "three", "H", "2", "O", "x"]);
     }
 
     /// #1496: the blocks of a list item are the item's children in source

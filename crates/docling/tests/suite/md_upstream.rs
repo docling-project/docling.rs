@@ -115,6 +115,27 @@ fn drop_image_source(doc: &mut Value) {
     }
 }
 
+/// Make room for `by` new items of `kind` at `at`: every reference to one
+/// at or after it moves up.
+fn shift_refs(v: &mut Value, kind: &str, at: usize, by: usize) {
+    let prefix = format!("#/{kind}/");
+    match v {
+        Value::String(r) => {
+            if let Some(n) = r
+                .strip_prefix(&prefix)
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                if n >= at {
+                    *r = format!("{prefix}{}", n + by);
+                }
+            }
+        }
+        Value::Object(m) => m.values_mut().for_each(|v| shift_refs(v, kind, at, by)),
+        Value::Array(a) => a.iter_mut().for_each(|v| shift_refs(v, kind, at, by)),
+        _ => {}
+    }
+}
+
 fn convert(name: &str) -> docling_core::DoclingDocument {
     let path = dir().join(name);
     DocumentConverter::new()
@@ -145,8 +166,53 @@ fn deliberate(name: &str, md: &mut String, json: &mut Value) {
             let url = "https://a.com/z";
             text(json, url)["hyperlink"] = url.into();
         }
-        // #1500: an inline tag in a table cell is markup, not text.
+        // #1500: an inline tag in a table cell is markup, not text — and a
+        // format tag formats its run (#1632), so the cell is rich: its
+        // group, an inline group and the bold run, as `**x**` makes.
         "tables_rich.md" => {
+            let groups = json["groups"].as_array().unwrap();
+            let at = groups
+                .iter()
+                .position(|g| g["name"] == "rich_cell_group_0_0_8")
+                .expect("the rich cell after it");
+            let text_at = json["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|t| t["text"] == "https://e.x/p")
+                .expect("the run after it");
+            shift_refs(json, "groups", at, 2);
+            shift_refs(json, "texts", text_at, 1);
+            let (g, g1, t) = (
+                format!("#/groups/{at}"),
+                format!("#/groups/{}", at + 1),
+                format!("#/texts/{text_at}"),
+            );
+            let groups = json["groups"].as_array_mut().unwrap();
+            groups.insert(
+                at,
+                serde_json::json!({"self_ref": g, "parent": {"$ref": "#/tables/0"},
+                    "children": [{"$ref": g1}], "content_layer": "body",
+                    "name": "rich_cell_group_0_1_7", "label": "unspecified"}),
+            );
+            groups.insert(
+                at + 1,
+                serde_json::json!({"self_ref": g1, "parent": {"$ref": g},
+                    "children": [{"$ref": t}], "content_layer": "body",
+                    "name": "group", "label": "inline"}),
+            );
+            json["texts"].as_array_mut().unwrap().insert(
+                text_at,
+                serde_json::json!({"self_ref": t, "parent": {"$ref": g1}, "children": [],
+                    "content_layer": "body", "label": "text", "prov": [], "orig": "x",
+                    "text": "x", "formatting": {"bold": true, "italic": false,
+                    "underline": false, "strikethrough": false, "script": "baseline"}}),
+            );
+            let children = json["tables"][0]["children"].as_array_mut().unwrap();
+            let k = (children.iter())
+                .position(|c| c["$ref"] == format!("#/groups/{}", at + 2))
+                .expect("the next rich cell");
+            children.insert(k, serde_json::json!({"$ref": g}));
             let mut changed = 0;
             let mut fix = |cell: &mut Value| {
                 if cell["text"] == "<b>x</b>" {
@@ -160,7 +226,14 @@ fn deliberate(name: &str, md: &mut String, json: &mut Value) {
                 grid.flat_map(|row| row.as_array_mut().unwrap())
                     .for_each(&mut fix);
                 let cells = data["table_cells"].as_array_mut().unwrap();
-                cells.iter_mut().for_each(&mut fix);
+                for cell in cells {
+                    if cell["text"] == "<b>x</b>" {
+                        // The cell list names its rich cell's group; the
+                        // grid does not.
+                        cell["ref"] = serde_json::json!({"$ref": g});
+                    }
+                    fix(cell);
+                }
             }
             assert_eq!(changed, 2);
         }
