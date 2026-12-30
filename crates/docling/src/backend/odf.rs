@@ -1305,7 +1305,18 @@ pub(super) struct Annotation {
 
 /// Every annotation below `body`, in document order.
 pub(super) fn annotations(body: XmlNode) -> Vec<Annotation> {
-    body.descendants()
+    annotations_in(body.descendants())
+}
+
+/// A slide's own comments (#1598): Impress writes a comment on a slide as an
+/// `<officeooo:annotation>` child of its `<draw:page>`, with the same
+/// creator, date and `<text:p>` body as Writer's `<office:annotation>`.
+pub(super) fn slide_annotations(page: XmlNode) -> Vec<Annotation> {
+    annotations_in(page.children())
+}
+
+fn annotations_in<'a, 'i: 'a>(nodes: impl Iterator<Item = XmlNode<'a, 'i>>) -> Vec<Annotation> {
+    nodes
         .filter(|n| n.has_tag_name("annotation"))
         .filter(|a| !a.ancestors().any(|x| x.has_tag_name("tracked-changes")))
         .filter_map(|a| {
@@ -3310,7 +3321,8 @@ pub(super) fn slide_has_visible_title(page: XmlNode) -> bool {
     let mut seen_text = false;
     for el in page.children().filter(XmlNode::is_element) {
         let tag = el.tag_name().name();
-        if tag == "notes" || tag == "par" {
+        // A comment on the slide (#1598) is no shape of it.
+        if tag == "notes" || tag == "par" || tag == "annotation" {
             continue;
         }
         if is_slide_title_element(el, !seen_text) {
