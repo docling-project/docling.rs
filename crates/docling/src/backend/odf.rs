@@ -2883,10 +2883,15 @@ fn is_rich_cell_as(tc: XmlNode, styles: &Styles, styled_rich: bool) -> bool {
 /// script) or a hyperlink — so a one-paragraph typed cell such as
 /// `H<sub>2</sub>O` keeps its runs as a rich cell instead of flattening to
 /// plain text. A span whose style sets no formatting stays plain.
+///
+/// Formatting inherited only from a paragraph style (#1630) does not turn a
+/// plain cell into a rich one: such a cell keeps its unformatted text, as
+/// upstream docling and the DOCX backend's plain cells do. Cells that are
+/// rich for another reason still keep their paragraphs' style formatting.
 fn has_styled_run(tc: XmlNode, styles: &Styles) -> bool {
     tc.children().filter(|c| c.has_tag_name("p")).any(|p| {
         let mut runs = Vec::new();
-        collect_runs(p, styles, paragraph_fmt(p, styles), &mut runs);
+        collect_runs(p, styles, Fmt::default(), &mut runs);
         runs.iter()
             .any(|r| r.fmt != Fmt::default() || r.href.is_some())
     })
@@ -3726,6 +3731,56 @@ mod tests {
             md.contains("*Italic* plain"),
             "italic paragraph style with normal span override failed: {md}"
         );
+    }
+
+    #[test]
+    fn paragraph_style_formatting_keeps_plain_table_cells_plain() {
+        let xml = r#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+            xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:automatic-styles>
+            <style:style style:name="B" style:family="paragraph">
+              <style:text-properties fo:font-weight="bold"/>
+            </style:style>
+            <style:style style:name="I" style:family="paragraph" style:parent-style-name="B">
+              <style:text-properties fo:font-style="italic"/>
+            </style:style>
+            <style:style style:name="T" style:family="text">
+              <style:text-properties fo:font-style="italic"/>
+            </style:style>
+          </office:automatic-styles>
+          <office:body><office:text>
+            <text:p text:style-name="B">Body paragraph</text:p>
+            <table:table table:name="Table1">
+              <table:table-row>
+                <table:table-cell office:value-type="string"><text:p text:style-name="B">Plain header</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Column</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Column</text:p></table:table-cell>
+              </table:table-row>
+              <table:table-row>
+                <table:table-cell office:value-type="string"><text:p text:style-name="I">Plain cell</text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p>Inline <text:span text:style-name="T">span</text:span></text:p></table:table-cell>
+                <table:table-cell office:value-type="string"><text:p text:style-name="B">Rich paragraph</text:p><text:p>Second paragraph</text:p></table:table-cell>
+              </table:table-row>
+            </table:table>
+          </office:text></office:body>
+        </office:document>"#;
+        let source = crate::SourceDocument::from_bytes(
+            "t.fodt",
+            crate::InputFormat::Odt,
+            xml.as_bytes().to_vec(),
+        );
+        let doc = convert_odf(&source, &ImagePolicy::default(), None, None).expect("converts");
+        let md = doc.export_to_markdown();
+        assert!(md.contains("**Body paragraph**"), "{md}");
+        let html = doc.export_to_html();
+        assert!(html.contains("<th>Plain header</th>"), "{html}");
+        assert!(html.contains("<td>Plain cell</td>"), "{html}");
+        assert!(html.contains("Inline <em>span</em>"), "{html}");
+        assert!(html.contains("<strong>Rich paragraph</strong>"), "{html}");
     }
 
     #[test]
