@@ -944,7 +944,7 @@ impl<'a, 'p> Reader<'a, 'p> {
                     return Vec::new();
                 };
                 table(model, self.objects)
-                    .map(Block::Table)
+                    .map(|t| Block::Table(Box::new(t)))
                     .into_iter()
                     .collect()
             }

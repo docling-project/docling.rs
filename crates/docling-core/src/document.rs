@@ -164,6 +164,13 @@ pub struct DoclingDocument {
     /// HTML stay byte-for-byte docling's; strict Markdown renders it
     /// regardless. Set by `DocumentConverter::picture_alt_text`.
     pub picture_alt_text: bool,
+    /// Write the destinations of the document's internal links into the
+    /// Markdown (#1629): an empty `<a id="oak"></a>` in front of what
+    /// `[oak](#oak)` leads to — a book's notes, index and table of contents.
+    /// Markdown has no syntax for one, so this is HTML inside it, and off
+    /// (docling's output) by default. Set by
+    /// `DocumentConverter::markdown_anchors`.
+    pub markdown_anchors: bool,
     /// Read Pandoc citation syntax (`[@doe2024]`, `[see @doe2024, p. 3;
     /// -@roe2025]`, a bare `@doe2024`) in the text items' runs as `Cite`
     /// inlines in the Pandoc export (#1275), so `pandoc --citeproc` can
@@ -321,6 +328,7 @@ impl PartialEq for DoclingDocument {
             strict_markdown,
             compact_tables,
             picture_alt_text,
+            markdown_anchors,
             pandoc_citations,
             inline_run_items,
             item_structure,
@@ -343,6 +351,7 @@ impl PartialEq for DoclingDocument {
             && *strict_markdown == other.strict_markdown
             && *compact_tables == other.compact_tables
             && *picture_alt_text == other.picture_alt_text
+            && *markdown_anchors == other.markdown_anchors
             && *pandoc_citations == other.pandoc_citations
             && *inline_run_items == other.inline_run_items
             && *item_structure == other.item_structure
@@ -540,6 +549,12 @@ pub enum Node {
         /// `None` for every other backend: the JSON then writes `text` twice
         /// and `-` or `N.` as before.
         split: Option<Box<ListItemSplit>>,
+        /// The link destinations on the item (#1629): identifiers some
+        /// internal link (`#id`) leads to, for the writers with a place for
+        /// one (LaTeX, Typst, Markdown under
+        /// [`DoclingDocument::markdown_anchors`]). On the item because a
+        /// [`Node::Anchor`] between two items would split their list.
+        anchors: Vec<String>,
         /// The item's hyperlink target, when its content is a link — docling's
         /// HTML backend emits it as an `<href uri=…/>` in the item head, and the
         /// anchor's Markdown link markup is stripped from the rendered content.
@@ -1732,6 +1747,13 @@ pub struct Table {
     /// through [`Self::set_cell_bbox`] replaces its entry.
     #[doc(hidden)]
     pub exact_cell_boxes: Option<Vec<Option<[f64; 4]>>>,
+    /// The link destinations in the cells (#1629): `(row, column, id)`, the
+    /// position the cell is anchored at — a glossary's `<td id="oak">`. For
+    /// the outputs that write them (HTML, Pandoc, LaTeX, Typst, Markdown
+    /// under [`DoclingDocument::markdown_anchors`]); docling's model has
+    /// none, so the JSON does not show them.
+    #[doc(hidden)]
+    pub cell_anchors: Vec<(usize, usize, String)>,
     /// The table is a table of contents — docling's `document_index` label
     /// (#1091), which the PDF layout model gives a TOC region and docling
     /// keeps on the `TableItem`. Only the JSON export (and its read-back)
@@ -1808,6 +1830,15 @@ impl Table {
             blocks.clear();
         }
         true
+    }
+
+    /// The link destinations of the cell anchored at `(row, col)`
+    /// ([`Self::cell_anchors`]).
+    pub(crate) fn anchors_in(&self, row: usize, col: usize) -> impl Iterator<Item = &String> {
+        self.cell_anchors
+            .iter()
+            .filter(move |(r, c, _)| (*r, *c) == (row, col))
+            .map(|(_, _, id)| id)
     }
 
     /// Derive first-class cells (#240) from the dense grid plus the
@@ -2193,6 +2224,7 @@ impl DoclingDocument {
             strict_markdown: false,
             compact_tables: false,
             picture_alt_text: false,
+            markdown_anchors: false,
             pandoc_citations: false,
             inline_run_items: false,
             item_structure: false,

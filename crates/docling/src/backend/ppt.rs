@@ -1143,6 +1143,7 @@ fn grid_table(cells: &[(Anchor, ShapeText)]) -> Option<Table> {
     });
     Some(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -1436,6 +1437,7 @@ fn push_text<F: Fn(u8) -> bool>(nodes: &mut Vec<Node>, para: Paragraphs<F>) {
             marker,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

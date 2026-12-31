@@ -72,6 +72,8 @@ public class ConvertOptionsBuilder internal constructor(from: ConvertOptions) {
     public var strict: Boolean? by flag()
     public var compactTables: Boolean? by flag()
     public var pictureAltText: Boolean? by flag()
+    /** Write the places internal links lead to into the Markdown, as `<a id="oak"></a>` (#1629). */
+    public var markdownAnchors: Boolean? by flag()
     public var pageBreakPlaceholder: String? by text()
     public var formattingFallbackMode: FormattingFallbackMode? by choice()
 

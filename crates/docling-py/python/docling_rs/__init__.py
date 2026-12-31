@@ -437,6 +437,9 @@ class DocumentConverter:
       engine's Markdown and HTML; the JSON (and so ``result.document``)
       carries it always as the picture's ``meta.description`` with
       ``created_by="alt_text"``. Off by default; strict Markdown implies it.
+    * ``markdown_anchors`` — write the places the document's internal links
+      lead to into the *engine's* Markdown, as ``<a id="oak"></a>`` (#1629):
+      a book's notes, index and table of contents work. Off by default.
       Likewise page breaks: ``document.export_to_markdown(page_break_placeholder=…)``
       is upstream docling-core's own option here and works off the items'
       ``prov.page_no`` in the engine's JSON (PDF and DjVu pages, slides, sheets); the
@@ -657,6 +660,7 @@ class DocumentConverter:
         sheet_headings: bool = False,
         compact_tables: bool = False,
         picture_alt_text: bool = False,
+        markdown_anchors: bool = False,
         asr_model: Optional[str] = None,
         asr_lang: Optional[str] = None,
         encoding: Optional[str] = None,
@@ -965,6 +969,7 @@ class DocumentConverter:
             sheet_headings=sheet_headings,
             compact_tables=compact_tables,
             picture_alt_text=picture_alt_text,
+            markdown_anchors=markdown_anchors,
             asr_model=asr_model,
             asr_lang=asr_lang,
             encoding=encoding,

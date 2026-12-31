@@ -423,6 +423,28 @@ pub mod ast {
         let classes: Vec<&str> = language.into_iter().collect();
         node("CodeBlock", arr([attr(&classes), text.into()]))
     }
+    /// `block` — one whose first field is its `Attr` — with an identifier.
+    pub fn with_id(mut block: Value, id: &str) -> Value {
+        if let Some(attr) = block["c"].get_mut(0).and_then(Value::as_array_mut) {
+            attr[0] = id.into();
+        }
+        block
+    }
+    /// `blocks` opened with `inlines`: in the first block when it is a line
+    /// of text, else as a line of their own.
+    pub fn opened_with(mut inlines: Vec<Value>, mut blocks: Vec<Value>) -> Vec<Value> {
+        let text = blocks
+            .first_mut()
+            .filter(|b| b["t"] == "Plain" || b["t"] == "Para")
+            .and_then(|b| b["c"].as_array_mut());
+        match text {
+            Some(text) => {
+                text.splice(0..0, inlines);
+            }
+            None => blocks.insert(0, plain(std::mem::take(&mut inlines))),
+        }
+        blocks
+    }
     pub fn bullet_list(items: Vec<Vec<Value>>) -> Value {
         node(
             "BulletList",
@@ -1615,6 +1637,21 @@ impl<'a> Serializer<'a> {
             .unwrap_or_default()
     }
 
+    /// `block` under the item's link destinations (#1629): the first is its
+    /// identifier, the others are anchor spans ahead of it.
+    fn identified(item: &Value, block: Value) -> Vec<Value> {
+        let anchors = Self::anchors(item);
+        let Some((first, rest)) = anchors.split_first() else {
+            return vec![block];
+        };
+        let mut out = Vec::new();
+        if !rest.is_empty() {
+            out.push(ast::plain(rest.iter().map(|id| ast::anchor(id)).collect()));
+        }
+        out.push(ast::with_id(block, first));
+        out
+    }
+
     fn is_group(item: &Value) -> bool {
         Self::self_ref(item).starts_with("#/groups/")
     }
@@ -2169,7 +2206,8 @@ impl<'a> Serializer<'a> {
                     .and_then(Value::as_str)
                     .filter(|l| !l.is_empty() && *l != "unknown")
                     .map(str::to_ascii_lowercase);
-                out.push(ast::code_block(lang.as_deref(), Self::text(item)));
+                let code = ast::code_block(lang.as_deref(), Self::text(item));
+                out.extend(Self::identified(item, code));
             }
             "formula" => {
                 let tex = Self::text(item).trim();
@@ -2400,7 +2438,13 @@ impl<'a> Serializer<'a> {
         (num_cols, grid)
     }
 
-    fn table_from_data(&mut self, data: &'a Value, caption: Value) -> Option<Value> {
+    /// `anchors`: the destinations that open a cell, by its position.
+    fn table_from_data(
+        &mut self,
+        data: &'a Value,
+        caption: Value,
+        anchors: &HashMap<(usize, usize), Vec<Value>>,
+    ) -> Option<Value> {
         let table = crate::json::table_view(data, self.tables);
         let (num_cols, grid) = Self::grid(&table);
         if grid.is_empty() || num_cols == 0 {
@@ -2408,7 +2452,10 @@ impl<'a> Serializer<'a> {
         }
         // A table of plain cells renders them without touching the walk's
         // state, so its rows can wait for the writer (#1622).
-        if self.defer_tables && table.cells.iter().all(|c| c.cell_ref.is_none()) {
+        if self.defer_tables
+            && anchors.is_empty()
+            && table.cells.iter().all(|c| c.cell_ref.is_none())
+        {
             let (header, reach) = Self::row_header_flags(&table, &grid);
             let head_len = Self::head_len(&header, &reach);
             let mut slot = |rows: std::ops::Range<usize>| {
@@ -2465,6 +2512,10 @@ impl<'a> Serializer<'a> {
                             vec![ast::plain(inl)]
                         }
                     }
+                };
+                let blocks = match anchors.get(&(i, j)) {
+                    Some(spans) => ast::opened_with(spans.clone(), blocks),
+                    None => blocks,
                 };
                 cells.push(ast::cell(g.row_span, g.col_span, blocks));
             }
@@ -2537,11 +2588,16 @@ impl<'a> Serializer<'a> {
             return Vec::new();
         }
         let caption_blocks = caption[1].clone();
+        let mut cell_anchors: HashMap<(usize, usize), Vec<Value>> = HashMap::new();
+        for (row, col, id) in crate::json::cell_anchors(item) {
+            let spans = cell_anchors.entry((row, col)).or_default();
+            spans.push(ast::anchor(id));
+        }
         if let Some(table) = item
             .get("data")
-            .and_then(|data| self.table_from_data(data, caption))
+            .and_then(|data| self.table_from_data(data, caption, &cell_anchors))
         {
-            return vec![table];
+            return Self::identified(item, table);
         }
         // A table without a grid has nothing a Pandoc `Table` can hold (no
         // column to specify) — a PDF table pasted as an image, converted
@@ -2627,14 +2683,21 @@ impl<'a> Serializer<'a> {
             .get("meta")
             .and_then(|m| m.get("tabular_chart"))
             .and_then(|t| t.get("chart_data"))
-            .and_then(|chart| self.table_from_data(chart, ast::caption(Vec::new())));
+            .and_then(|chart| {
+                self.table_from_data(chart, ast::caption(Vec::new()), &HashMap::new())
+            });
         if chart.is_none() && !has_caption {
             // Pandoc's own readers put a caption-less image in a paragraph.
-            return vec![ast::para(vec![image])];
+            let mut inlines: Vec<Value> = Self::anchors(item)
+                .iter()
+                .map(|id| ast::anchor(id))
+                .collect();
+            inlines.push(image);
+            return vec![ast::para(inlines)];
         }
         let mut blocks = vec![ast::plain(vec![image])];
         blocks.extend(chart);
-        vec![ast::figure(&[], caption, blocks)]
+        Self::identified(item, ast::figure(&[], caption, blocks))
     }
 
     /// Referenced mode: a `data:` URI becomes an artifact file named like

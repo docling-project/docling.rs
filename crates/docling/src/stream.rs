@@ -346,7 +346,8 @@ fn run_buffered(
         doc.metadata_output.front_matter().then_some(&doc.metadata),
         options,
     )
-    .with_sheet_headings(doc.sheet_headings);
+    .with_sheet_headings(doc.sheet_headings)
+    .with_link_anchors(&doc);
     // A run of nodes at a time (#1448): a document that owes its nodes to
     // its tree is streamed as they are lowered — a chunk per run, the list
     // never built — and one that holds them goes out in one chunk, as

@@ -292,7 +292,9 @@ pub(crate) fn to_json_typed_tables(
 /// [`to_json`] plus the note calls docling's model cannot express: a text
 /// item calling footnotes carries `"_notes": [[offset, text, marker], …]`,
 /// an item of such a note's body `"_note_body": true` (#538),
-/// a text item that is a link destination `"_anchors": ["id", …]` (#849),
+/// an item that is a link destination `"_anchors": ["id", …]` (#849), a
+/// table with destinations in its cells `"_cell_anchors": [[row, column,
+/// "id"], …]` (#1629),
 /// a heading whose text opens with generated numbering `"_number": "1.2"`
 /// (#850), a run kept as a tracked change `"_revision": {"kind":
 /// "insertion" | "deletion", "author", "date"}` (#851),
@@ -1170,6 +1172,19 @@ pub(crate) struct TableView<'a> {
     pub num_rows: usize,
     pub num_cols: usize,
     pub cells: Vec<CellView<'a>>,
+}
+
+/// A table item's `_cell_anchors` (#1629): the link destinations in its
+/// cells, each with the cell's position.
+pub(crate) fn cell_anchors(item: &Value) -> impl Iterator<Item = (usize, usize, &str)> {
+    item.get("_cell_anchors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let at = |i: usize| Some(a.get(i)?.as_u64()? as usize);
+            Some((at(0)?, at(1)?, a.get(2)?.as_str()?))
+        })
 }
 
 /// The [`TableView`] of a table item's `data`: the typed table it names
@@ -2498,6 +2513,15 @@ impl Builder {
                     written["_note_body"] = json!(true);
                 }
             }
+            // A text item wrote its link destinations above.
+            if self.note_keys
+                && !item.anchors.is_empty()
+                && !matches!(item.kind, TreeKind::Text { .. })
+            {
+                if let Some(written) = self.item_mut(&self_ref) {
+                    written["_anchors"] = json!(item.anchors);
+                }
+            }
             // An item over several boxes (a DocLang thread read back, #1207):
             // one `prov` entry per box.
             if !item.more_prov.is_empty() {
@@ -3536,11 +3560,13 @@ impl Builder {
             location,
             split,
             href,
+            anchors,
             ..
         } = node
         else {
             unreachable!()
         };
+        self.pending_anchors.extend(anchors.iter().cloned());
         self.adopt_loc(*location);
         let self_ref = format!("#/texts/{}", self.texts.len());
         // A page pipeline's item (PDF) is written as docling's
@@ -3653,7 +3679,7 @@ impl Builder {
                 self.add_cell_runs(t, &self_ref, &mut data, &mut children);
             }
         }
-        let item = json!({
+        let mut item = json!({
             "self_ref": self_ref,
             "parent": { "$ref": parent },
             "children": children,
@@ -3669,6 +3695,9 @@ impl Builder {
             "data": null,
             "annotations": [],
         });
+        if self.note_keys && !t.cell_anchors.is_empty() {
+            item["_cell_anchors"] = json!(t.cell_anchors);
+        }
         self.tables.push(TableItem { item, data });
         self_ref
     }
@@ -4500,6 +4529,7 @@ mod tests {
         ];
         doc.push(Node::Table(crate::Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,
@@ -4974,6 +5004,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -4987,12 +5018,14 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
         });
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["A".into(), "B".into()]],
@@ -6099,6 +6132,7 @@ mod tests {
                 marker: None,
                 location: None,
                 split: None,
+                anchors: Vec::new(),
                 dclx: None,
                 href: None,
                 layer: None,

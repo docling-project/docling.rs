@@ -2123,6 +2123,7 @@ fn parse_jats_table(table: XmlNode) -> Option<(Table, Vec<RichCell>)> {
     Some((
         Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: grid,

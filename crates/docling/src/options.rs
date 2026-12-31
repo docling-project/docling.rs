@@ -90,6 +90,10 @@ pub struct ConvertOptions {
     /// Render pictures' alt text (OOXML `descr`/`title`, #676) in Markdown
     /// and HTML; the JSON carries it always. Strict Markdown implies it.
     pub picture_alt_text: Option<bool>,
+    /// Write the places the document's internal links lead to into the
+    /// Markdown, as `<a id="oak"></a>`
+    /// ([`DocumentConverter::markdown_anchors`], #1629).
+    pub markdown_anchors: Option<bool>,
     /// Text inserted between pages in the Markdown export (docling-core's
     /// `MarkdownParams.page_break_placeholder`); docling-serve's historical
     /// spelling `md_page_break_placeholder` is accepted as an alias.
@@ -671,6 +675,7 @@ pub const OPTIONS: &[OptionInfo] = &[
     },
     row("compact_tables"),
     row("picture_alt_text"),
+    row("markdown_anchors"),
     // Python: `export_to_markdown(page_break_placeholder=…)`, docling's own
     // signature, not a converter kwarg.
     OptionInfo {
@@ -1493,6 +1498,9 @@ impl ConvertOptions {
         }
         if let Some(v) = self.picture_alt_text {
             c = c.picture_alt_text(v);
+        }
+        if let Some(v) = self.markdown_anchors {
+            c = c.markdown_anchors(v);
         }
         if self.page_break_placeholder.is_some() {
             c = c.page_break_placeholder(self.page_break_placeholder.clone());

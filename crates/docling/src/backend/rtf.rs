@@ -1307,6 +1307,7 @@ impl<'a> Parser<'a> {
         }
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,
@@ -1420,6 +1421,7 @@ impl<'a> Parser<'a> {
                     marker: Some(marker),
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,
@@ -1434,6 +1436,7 @@ impl<'a> Parser<'a> {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,

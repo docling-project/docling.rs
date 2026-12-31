@@ -9,6 +9,7 @@ internal object OptionSamples {
         sample("strict", listOf(true, false)) { strict = it },
         sample("compact_tables", listOf(true, false)) { compactTables = it },
         sample("picture_alt_text", listOf(true, false)) { pictureAltText = it },
+        sample("markdown_anchors", listOf(true, false)) { markdownAnchors = it },
         sample("page_break_placeholder", listOf("x")) { pageBreakPlaceholder = it },
         sample("formatting_fallback_mode", FormattingFallbackMode.entries) { formattingFallbackMode = it },
         sample("fetch_images", listOf(true, false)) { fetchImages = it },

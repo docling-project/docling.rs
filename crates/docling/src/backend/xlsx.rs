@@ -1814,6 +1814,7 @@ fn drawing_text(
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,
@@ -2736,6 +2737,7 @@ pub(crate) fn find_tables_with_gap(
                 tables.push(FoundTable {
                     table: Table {
                         exact_cell_boxes: None,
+                        cell_anchors: Vec::new(),
                         footnotes: Vec::new(),
                         footnotes_as_runs: false,
                         rows,

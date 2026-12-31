@@ -183,6 +183,7 @@ impl DeclarativeBackend for EmailBackend {
                         marker: None,
                         location: None,
                         split: None,
+                        anchors: Vec::new(),
                         dclx: None,
                         href: None,
                         layer: None,

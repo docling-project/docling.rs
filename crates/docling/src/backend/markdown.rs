@@ -2033,6 +2033,7 @@ impl MarkdownBackend {
                 .then_some(blocks);
             out.push(Node::Table(Table {
                 exact_cell_boxes: None,
+                cell_anchors: Vec::new(),
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,
@@ -2373,6 +2374,7 @@ fn emit_item(
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

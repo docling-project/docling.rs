@@ -128,6 +128,7 @@ paths:
         - { $ref: "#/components/parameters/sheet_headings" }
         - { $ref: "#/components/parameters/compact_tables" }
         - { $ref: "#/components/parameters/picture_alt_text" }
+        - { $ref: "#/components/parameters/markdown_anchors" }
         - { $ref: "#/components/parameters/page_break_placeholder" }
         - { $ref: "#/components/parameters/md_page_break_placeholder" }
         - { $ref: "#/components/parameters/formatting_fallback_mode" }
@@ -247,6 +248,7 @@ paths:
                 sheet_headings: { type: boolean }
                 compact_tables: { type: boolean }
                 picture_alt_text: { type: boolean }
+                markdown_anchors: { type: boolean }
                 list_attachments: { type: boolean }
                 parse_calendar_invitations: { type: boolean }
                 ebcdic_layout: { type: string }
@@ -1472,6 +1474,13 @@ components:
           description: >
             Render Markdown tables in the compact `| a | b |` form instead of
             the width-padded GitHub style (docling.rs extension, all formats).
+        markdown_anchors:
+          type: boolean
+          default: false
+          description: >
+            Write the places the document's internal links lead to into the
+            Markdown, as `<a id="oak"></a>` (#1629), so a book's notes, index
+            and table of contents work. HTML inside Markdown, hence off.
         picture_alt_text:
           type: boolean
           default: false
@@ -2122,6 +2131,8 @@ components:
       { name: compact_tables, in: query, schema: { type: boolean } }
     picture_alt_text:
       { name: picture_alt_text, in: query, schema: { type: boolean } }
+    markdown_anchors:
+      { name: markdown_anchors, in: query, schema: { type: boolean } }
     page_break_placeholder:
       { name: page_break_placeholder, in: query, schema: { type: string } }
     md_page_break_placeholder:

@@ -43,6 +43,7 @@ fn tag_shaped_cell_text_round_trips() {
     let mut doc = DoclingDocument::new("t");
     doc.push(Node::Table(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows: vec![
