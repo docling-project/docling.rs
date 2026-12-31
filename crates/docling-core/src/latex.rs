@@ -138,6 +138,27 @@ const INDENT: usize = 2;
 /// Serialize `doc` to a complete LaTeX document. No trailing newline — the
 /// upstream CLI writes the serializer's text verbatim into `<stem>.tex`.
 pub fn to_latex(doc: &DoclingDocument) -> String {
+    // #1629: internal links and their destinations, decided at the end.
+    let _links = crate::link_targets::scope();
+    let latex = latex_document(doc);
+    crate::link_targets::resolve(
+        latex,
+        |name, written| {
+            if written {
+                format!("\\hyperref[{name}]")
+            } else {
+                format!("\\href{{{}}}", escape_latex(&format!("#{name}")))
+            }
+        },
+        |kind, name| match kind {
+            // A heading's: hyperref's anchor of the sectioning command.
+            'A' => format!("\\label{{{name}}}"),
+            _ => format!("\\phantomsection\\label{{{name}}}"),
+        },
+    )
+}
+
+fn latex_document(doc: &DoclingDocument) -> String {
     // A run at a time (#1448): owed nodes are rendered as they are lowered.
     let mut parts = Vec::new();
     doc.for_each_node_run(&mut |run| parts.extend(render_nodes(run, 1, false)));
@@ -515,6 +536,11 @@ fn hyperlink(label: &[char], url: &str) -> String {
     if !crate::hyperlink::is_safe_hyperlink(&url) {
         return content;
     }
+    // #1629: a place in the document (`#oak`) is `\hyperref[oak]{…}` when
+    // the document writes the destination (`link_targets`), as Pandoc's.
+    if let Some(placeholder) = crate::link_targets::link(&url) {
+        return format!("{placeholder}{{{content}}}");
+    }
     let url = match url.find("://") {
         Some(p) => {
             let (scheme, rest) = url.split_at(p + 3);
@@ -538,6 +564,13 @@ fn render_nodes(nodes: &[Node], list_level: usize, inline: bool) -> Vec<String> 
     let mut parts = Vec::new();
     let mut i = 0;
     while i < nodes.len() {
+        // #1629: a link destination goes in front of the next block.
+        if let Node::Anchor { id } = &nodes[i] {
+            crate::link_targets::met(id);
+            i += 1;
+            continue;
+        }
+        let (before, node) = (parts.len(), &nodes[i]);
         if matches!(nodes[i], Node::ListItem { .. }) {
             // Fold the run exactly like the JSON export's `walk_into`: list
             // items plus an empty paragraph sitting between two of them.
@@ -565,8 +598,34 @@ fn render_nodes(nodes: &[Node], list_level: usize, inline: bool) -> Vec<String> 
             render_one(&nodes[i], list_level, inline, &mut parts);
             i += 1;
         }
+        if parts.len() > before && crate::link_targets::waiting() {
+            // A section's destination follows its command (`\label`, the
+            // section's own anchor); any other block's is a
+            // `\phantomsection\label` in front of it.
+            let first = &mut parts[before];
+            if section_level(node).is_some_and(|l| l > 1) {
+                first.extend(crate::link_targets::take('A', 'A'));
+            } else {
+                let mut marks = crate::link_targets::take('B', 'B').concat();
+                marks.push_str(first);
+                *first = marks;
+            }
+        }
     }
     parts
+}
+
+/// The heading level of `node`, through the wrappers that render it.
+fn section_level(node: &Node) -> Option<u8> {
+    match node {
+        Node::Heading { level, .. } => Some(*level),
+        Node::Located { inner, .. }
+        | Node::Prov { inner, .. }
+        | Node::Commented { inner, .. }
+        | Node::Track { inner, .. }
+        | Node::ScriptText { inner, .. } => section_level(inner),
+        _ => None,
+    }
 }
 
 fn render_one(node: &Node, list_level: usize, inline: bool, parts: &mut Vec<String>) {
@@ -1292,6 +1351,44 @@ mod tests {
         );
         // A plain cell keeps `$…$` literal.
         assert_eq!(inline_cell("$A=1$"), "\\$A=1\\$");
+    }
+
+    /// #1629: an internal link is a `\\hyperref` when the document writes
+    /// its destination — a section's `\\label` after its command, a
+    /// block's `\\phantomsection\\label` in front — and the old `\\href`
+    /// otherwise; a destination no link asks for is not written.
+    #[test]
+    fn internal_links_lead_to_labels() {
+        let mut doc = DoclingDocument::new("t");
+        doc.set_nodes(vec![
+            Node::Paragraph {
+                text: "See [the oak](#oak), [the notes](#notes), [gone](#g\\_x).".into(),
+            },
+            Node::Anchor { id: "oak".into() },
+            Node::Paragraph { text: "Oak".into() },
+            Node::Anchor {
+                id: "unused".into(),
+            },
+            Node::Heading {
+                level: 2,
+                text: "Notes".into(),
+            },
+            Node::Anchor { id: "notes".into() },
+            Node::Heading {
+                level: 2,
+                text: "Notes".into(),
+            },
+        ]);
+        let tex = to_latex(&doc);
+        let body = tex.split("\\begin{document}").nth(1).unwrap();
+        assert_eq!(
+            body,
+            "\n\nSee \\hyperref[oak]{the oak}, \\hyperref[notes]{the notes}, \\href{\\#g\\_x}{gone}.\n\n\
+             \\phantomsection\\label{oak}Oak\n\n\\section{Notes}\n\n\
+             \\section{Notes}\\label{notes}\n\n\\end{document}"
+        );
+        // Outside the export (the chunker's table renderer), the old link.
+        assert_eq!(inline_md("[x](#oak)"), "\\href{\\#oak}{x}");
     }
 
     #[test]

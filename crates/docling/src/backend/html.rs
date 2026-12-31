@@ -4809,6 +4809,16 @@ mod tests {
         ]
     }
 
+    /// `nodes` without their link destinations, at any depth.
+    fn strip_anchors(nodes: &mut Vec<Node>) {
+        nodes.retain(|n| !matches!(n, Node::Anchor { .. }));
+        for n in nodes {
+            if let Node::Group { children, .. } | Node::TrackItem { children, .. } = n {
+                strip_anchors(children);
+            }
+        }
+    }
+
     /// The page by its one walk, and with the flat walk's nodes in their
     /// place.
     fn one_walk_and_flat(html: &str) -> (DoclingDocument, DoclingDocument) {
@@ -4860,6 +4870,11 @@ mod tests {
                 crate::backend::tree_lower::nodes(tree, TreeFlavor::Html).is_some(),
                 "{name}: not lowered from its tree"
             );
+            // #1629: the destinations the page's links lead to are the
+            // tree's alone (the flat walk keeps no `id`); the exports agree
+            // without them.
+            let mut one = one.clone();
+            strip_anchors(one.nodes_mut());
             for ((kind, a), (_, b)) in node_exports(&flat).iter().zip(&node_exports(&one)) {
                 if a == b {
                     continue;

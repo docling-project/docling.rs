@@ -1,0 +1,32 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{Trees}
+
+\begin{document}
+
+\maketitle
+
+See \hyperref[oak]{the oak}, \hyperref[pine]{the pine}, \hyperref[notes]{the notes} and \href{\#gone}{nowhere}.
+
+\phantomsection\label{oak}Oak
+
+\phantomsection\label{pine}Pine with \textbf{bark}
+
+Nobody links here.
+
+\section{Notes}\label{notes}
+
+Back to \hyperref[oak]{the oak}.
+
+\end{document}
