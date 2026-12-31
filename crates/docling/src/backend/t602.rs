@@ -242,6 +242,7 @@ fn emit_block(block: Vec<Line>, doc: &mut DoclingDocument) {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

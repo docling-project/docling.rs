@@ -298,6 +298,7 @@ fn convert_draw(d: &[u8], name: &str) -> Result<DoclingDocument, ConversionError
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,

@@ -263,7 +263,7 @@ impl SlideOut<'_> {
                     None,
                     TreeKind::Table {
                         footnotes: Vec::new(),
-                        table: Box::new(table.clone()),
+                        table: table.clone(),
                         rich_cells: Vec::new(),
                         captions: Vec::new(),
                     },

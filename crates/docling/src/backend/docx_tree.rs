@@ -2175,6 +2175,7 @@ impl Walker {
         );
         let mut cells: Vec<TableCell> = Vec::new();
         let mut rich: Vec<(usize, usize, usize)> = Vec::new();
+        let mut cell_anchors: Vec<(usize, usize, String)> = Vec::new();
         let mut open_cells: HashMap<usize, usize> = HashMap::new();
         for (row_idx, row) in rows.iter().enumerate() {
             let mut grid_col = row_grid_offsets(*row).0;
@@ -2208,6 +2209,13 @@ impl Walker {
                 } else {
                     self.with_cell_number(tc, text, ctx)
                 };
+                // A plain cell has no item to carry its bookmarks (#1629).
+                if !rich_cell && !ctx.bookmarks.is_empty() {
+                    for p in tc.children().filter(|n| n.has_tag_name("p")) {
+                        let ids = paragraph_anchors(p, ctx);
+                        cell_anchors.extend(ids.into_iter().map(|id| (row_idx, grid_col, id)));
+                    }
+                }
                 let mut provs: Vec<usize> = Vec::new();
                 if rich_cell {
                     let saved = self.save_list_ctx();
@@ -2267,6 +2275,7 @@ impl Walker {
             **table = Table {
                 rows: grid_rows,
                 cells: Some(cells),
+                cell_anchors,
                 ..Table::default()
             };
             *rich_cells = rich;

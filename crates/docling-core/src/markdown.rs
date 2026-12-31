@@ -79,6 +79,86 @@ struct Ctx {
     /// prints nothing — but is still a block child of its item, which is
     /// what makes the item's sub-lists parts of it at the content column.
     chunking: bool,
+    /// Write link destinations ([`DoclingDocument::markdown_anchors`],
+    /// #1629), and those waiting for the block after them.
+    anchors: Option<Anchors>,
+}
+
+/// The link destinations a Markdown export writes as `<a id="oak"></a>`
+/// (#1629): which, and the ones met since the last block.
+#[derive(Clone, Debug, Default)]
+struct Anchors {
+    /// Only these; `None` = all. A lowered tree's nodes hold only the
+    /// destinations some link leads to; a `.doc` keeps every bookmark.
+    linked: Option<std::collections::HashSet<String>>,
+    pending: Vec<String>,
+}
+
+impl Anchors {
+    /// What the export of `doc` writes; `None` without the option.
+    fn of(doc: &DoclingDocument, strict: bool) -> Option<Self> {
+        if !doc.markdown_anchors {
+            return None;
+        }
+        let linked = (doc.tree.is_none()
+            && doc
+                .nodes()
+                .iter()
+                .any(|n| matches!(n, Node::Anchor { .. } | Node::ListItem { .. })))
+        .then(|| {
+            // The links as they are written.
+            let mut ctx = Ctx::new(doc, strict, &MarkdownExportOptions::default());
+            let mut blocks = Vec::new();
+            render(doc.nodes(), &mut blocks, &mut ctx);
+            let mut linked = std::collections::HashSet::new();
+            for block in &blocks {
+                for rest in block.text.split("](#").skip(1) {
+                    linked.extend(rest.split_once(')').map(|(id, _)| id.to_string()));
+                }
+            }
+            linked
+        });
+        Some(Self {
+            linked,
+            pending: Vec::new(),
+        })
+    }
+
+    /// `ids` as the elements that carry them.
+    fn marks<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> String {
+        ids.into_iter()
+            .filter(|id| self.linked.as_ref().is_none_or(|l| l.contains(*id)))
+            .map(|id| {
+                let id = id
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;");
+                format!("<a id=\"{id}\"></a>")
+            })
+            .collect()
+    }
+
+    /// The waiting destinations onto the block rendered at `at`: inside a
+    /// heading or a paragraph, in front of its text; ahead of any other
+    /// block — a list, a table, a fence — as a paragraph of their own.
+    fn place(&mut self, blocks: &mut Vec<RenderedBlock>, at: usize) {
+        let pending = std::mem::take(&mut self.pending);
+        let marks = self.marks(&pending);
+        let Some(block) = blocks.get_mut(at).filter(|_| !marks.is_empty()) else {
+            return;
+        };
+        let text = &block.text;
+        let hashes = text.bytes().take_while(|b| *b == b'#').count();
+        if hashes > 0 && text.as_bytes().get(hashes) == Some(&b' ') {
+            block.text.insert_str(hashes + 1, &marks);
+        } else if matches!(block.kind, BlockKind::Prose)
+            && !text.starts_with(['-', '`', '~', '|', '>', '$'])
+        {
+            block.text.insert_str(0, &marks);
+        } else {
+            blocks.insert(at, RenderedBlock::raw(marks));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -180,7 +260,32 @@ impl Ctx {
             image_placeholder: options.image_placeholder.clone(),
             plain: options.plain_text,
             chunking: false,
+            anchors: None,
         }
+    }
+
+    /// A link destination's element, or several, when the export writes
+    /// them ([`Anchors`]).
+    fn anchor_marks<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> String {
+        match &self.anchors {
+            Some(a) if !self.in_table_cell => a.marks(ids),
+            _ => String::new(),
+        }
+    }
+
+    /// `table` with its cells' link destinations in front of their texts;
+    /// `None` when there is none to write.
+    fn anchored_cells(&self, table: &Table) -> Option<Table> {
+        if self.anchors.is_none() || table.cell_anchors.is_empty() {
+            return None;
+        }
+        let mut out = table.clone();
+        for (r, row) in out.rows.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                cell.insert_str(0, &self.anchor_marks(table.anchors_in(r, c)));
+            }
+        }
+        Some(out)
     }
 
     /// Whether an item on the layer being rendered is in the chosen set.
@@ -454,6 +559,9 @@ pub fn to_markdown_with_options(
     options: &MarkdownExportOptions,
 ) -> (String, Vec<(String, Vec<u8>)>) {
     let mut ctx = Ctx::new(doc, strict, options);
+    if !options.plain_text {
+        ctx.anchors = Anchors::of(doc, strict);
+    }
     let mut blocks: Vec<RenderedBlock> = Vec::new();
     // A run at a time (#1448): a document that owes its nodes to its tree
     // is rendered as they are lowered, and never holds the list.
@@ -654,6 +762,8 @@ pub struct MarkdownStreamer {
     image_placeholder: String,
     plain: bool,
     block_state: crate::hyperlink::MarkdownBlockState,
+    /// [`Self::with_link_anchors`].
+    anchors: Option<Anchors>,
 }
 
 impl MarkdownStreamer {
@@ -702,6 +812,7 @@ impl MarkdownStreamer {
             image_placeholder: "<!-- image -->".to_string(),
             plain: false,
             block_state: crate::hyperlink::MarkdownBlockState::new(true),
+            anchors: None,
         }
     }
 
@@ -745,6 +856,14 @@ impl MarkdownStreamer {
     /// first [`push`](Self::push).
     pub fn with_picture_alt_text(mut self, on: bool) -> Self {
         self.picture_alt_text = on;
+        self
+    }
+
+    /// Write the link destinations the buffered export of `doc` writes
+    /// ([`DoclingDocument::markdown_anchors`], #1629), whose nodes are
+    /// about to be pushed. Set before the first [`push`](Self::push).
+    pub fn with_link_anchors(mut self, doc: &DoclingDocument) -> Self {
+        self.anchors = Anchors::of(doc, self.strict);
         self
     }
 
@@ -818,6 +937,7 @@ impl MarkdownStreamer {
             image_placeholder: std::mem::take(&mut self.image_placeholder),
             plain: self.plain,
             chunking: false,
+            anchors: self.anchors.take().filter(|_| !self.plain),
         };
         let mut blocks: Vec<RenderedBlock> = Vec::new();
         render(nodes, &mut blocks, &mut ctx);
@@ -828,6 +948,7 @@ impl MarkdownStreamer {
         self.page_break = std::mem::take(&mut ctx.page_break);
         self.pending_page_break = ctx.pending_page_break;
         self.items_emitted = ctx.emitted_any;
+        self.anchors = ctx.anchors.take();
         if blocks.is_empty() {
             return String::new();
         }
@@ -1256,6 +1377,9 @@ fn render(nodes: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
                 .filter(|b| !b.text.is_empty())
                 .collect();
             blocks.extend(kept);
+            if let Some(anchors) = ctx.anchors.as_mut().filter(|a| !a.pending.is_empty()) {
+                anchors.place(blocks, before);
+            }
             if ctx.pending_page_break {
                 // The placeholder is a block of its own, joined by the document
                 // delimiter like docling's `_PageBreakSerResult` part — an
@@ -1381,6 +1505,7 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &Ctx) {
             split: _,
             href: _,
             layer,
+            anchors,
         } = item
         else {
             continue;
@@ -1426,8 +1551,10 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &Ctx) {
         // (`-` in front of an informative `a)`), plus the space.
         let content_col = marker.split(' ').next().map_or(0, str::len) + 1;
         let (own, children, folded) = list_item_parts(text, ctx);
-        let mut line = format!("{marker} {own}");
-        if own.is_empty() && !children.is_empty() {
+        // #1629: the item's link destinations, in front of its text.
+        let marks = ctx.anchor_marks(anchors);
+        let mut line = format!("{marker} {marks}{own}");
+        if own.is_empty() && marks.is_empty() && !children.is_empty() {
             // A blank line after a marker without text would end the item:
             // its first block goes on the very next line.
             line.push('\n');
@@ -1817,6 +1944,8 @@ fn render_item(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
                     ctx.push_prose(blocks, ctx.text(cap));
                 }
             }
+            let anchored = ctx.anchored_cells(table);
+            let table = anchored.as_ref().unwrap_or(table);
             let rendered = if ctx.plain {
                 render_table_inner(&ctx.plain_table(table), ctx.compact_tables, true)
             } else if let Some(with_images) = ctx.cell_pictures(table) {
@@ -2031,8 +2160,13 @@ fn render_item(node: &Node, blocks: &mut Vec<RenderedBlock>, ctx: &mut Ctx) {
         Node::PageBreak => {}
         // Page markers feed the JSON export only.
         Node::PageInfo { .. } | Node::ProvContinuation { .. } => {}
-        // A link destination (#852) feeds the JSON export only.
-        Node::Anchor { .. } => {}
+        // A link destination (#852) waits for the block after it, under
+        // `markdown_anchors` (#1629); otherwise it feeds the JSON alone.
+        Node::Anchor { id } => {
+            if let Some(anchors) = ctx.anchors.as_mut() {
+                anchors.pending.push(id.clone());
+            }
+        }
         // Runs of adjacent list items are merged by `render`; a stray single
         // item (a hand-built document, or a `Located` wrapper around one)
         // still renders as its own one-item list instead of panicking —
@@ -2515,6 +2649,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -2568,6 +2703,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -2581,6 +2717,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -2611,6 +2748,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -2809,6 +2947,7 @@ mod tests {
             location: None,
             dclx: None,
             split: None,
+            anchors: Vec::new(),
             href: None,
             layer: None,
         }
@@ -3184,6 +3323,7 @@ mod tests {
         doc.compact_tables = true;
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
@@ -3241,6 +3381,7 @@ mod tests {
         let mut doc = DoclingDocument::new("t");
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
@@ -3272,6 +3413,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -3372,6 +3514,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -3385,6 +3528,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -3397,6 +3541,7 @@ mod tests {
         });
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
@@ -3489,6 +3634,7 @@ mod tests {
         let cell = "Logo  <!-- image -->  Here".to_string();
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows: vec![
@@ -3557,6 +3703,61 @@ mod tests {
                 assert_stream_matches(&doc, false, images, splits);
             }
         }
+    }
+
+    /// #1629, the `markdown_anchors` option: the places the document's own
+    /// links lead to open with an `<a id>`, the stream writes what the
+    /// buffered export does however it is cut, and without the option — and
+    /// in plain text either way — nothing changes.
+    #[test]
+    fn link_anchors_are_written_when_asked_for() {
+        let mut doc = crate::link_targets::linked_places();
+        doc.nodes_mut().extend([
+            Node::Anchor {
+                id: "unused3".into(),
+            },
+            Node::Anchor { id: "end".into() },
+            Node::Heading {
+                level: 2,
+                text: "End".into(),
+            },
+            Node::Anchor { id: "code".into() },
+            Node::Code {
+                language: None,
+                text: "x".into(),
+                orig: None,
+                pretty: None,
+            },
+            Node::Paragraph {
+                text: "[g](#end) [h](#code) [i](#gone)".into(),
+            },
+        ]);
+        let plain = doc.export_to_markdown();
+        assert!(!plain.contains("<a "), "{plain}");
+        let text = doc.export_to_text();
+        doc.markdown_anchors = true;
+        assert_eq!(doc.export_to_text(), text);
+        let md = doc.export_to_markdown();
+        for want in [
+            "- <a id=\"oak\"></a>Oak\n    - <a id=\"pine\"></a>Pine\n- Fir\n\n<a id=\"sizes\"></a>\n\n|",
+            "<a id=\"height\"></a>Height |",
+            "| <a id=\"cedar\"></a>Cedar ",
+            "| <a id=\"yew\"></a>Yew ",
+            "\n\n## <a id=\"end\"></a>End\n\n<a id=\"code\"></a>\n\n```\nx\n```\n\n",
+        ] {
+            assert!(md.contains(want), "{want} in {md}");
+        }
+        assert_eq!(md.matches("<a id=").count(), 8, "{md}");
+        // A block at a time, as the stream is fed: a list is one.
+        let mut s =
+            MarkdownStreamer::new(false, ImageMode::Placeholder, false).with_link_anchors(&doc);
+        let item = |n: &Node| matches!(n, Node::ListItem { .. });
+        let mut out = String::new();
+        for block in doc.nodes().chunk_by(|a, b| item(a) && item(b)) {
+            out.push_str(&s.push(block, &[]));
+        }
+        out.push_str(&s.finish());
+        assert_eq!(out, md);
     }
 
     #[test]
@@ -3808,6 +4009,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: Some(ContentLayer::Furniture),
@@ -4212,6 +4414,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

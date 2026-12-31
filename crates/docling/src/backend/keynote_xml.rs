@@ -212,7 +212,13 @@ fn drawable_blocks(
             .descendants()
             .find(|n| is_sf(*n, "tabular-model"))
             .and_then(legacy_table);
-        return (table.map(Block::Table).into_iter().collect(), Vec::new());
+        return (
+            table
+                .map(|t| Block::Table(Box::new(t)))
+                .into_iter()
+                .collect(),
+            Vec::new(),
+        );
     }
     if is_media(element) {
         let picture = legacy_picture(element, pkg);

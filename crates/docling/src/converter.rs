@@ -303,6 +303,8 @@ pub struct DocumentConverter {
     /// Render pictures' alt text in Markdown and HTML (#676). See
     /// [`Self::picture_alt_text`].
     picture_alt_text: bool,
+    /// See [`Self::markdown_anchors`] (#1629).
+    markdown_anchors: bool,
     /// Where the document's metadata goes in the exports (#679). See
     /// [`Self::metadata_output`].
     metadata_output: docling_core::MetadataOutput,
@@ -779,6 +781,7 @@ impl Default for DocumentConverter {
             sheet_headings: false,
             compact_tables: false,
             picture_alt_text: false,
+            markdown_anchors: false,
             metadata_output: Default::default(),
             page_break_placeholder: None,
             formatting_fallback: docling_core::FormattingFallback::None,
@@ -1899,6 +1902,23 @@ impl DocumentConverter {
         self
     }
 
+    /// Write the destinations of the document's internal links into the
+    /// Markdown (#1629): a book's `[1](#fn1)` leads to its note, an index
+    /// entry to its page, because the note opens with `<a id="fn1"></a>`.
+    /// Only for places some link of the document leads to; of HTML, EPUB,
+    /// DOCX and `.doc` documents, whose readers keep them.
+    ///
+    /// Off by default: Markdown has no syntax for a destination, and this is
+    /// HTML inside it — most viewers follow it, a strict renderer prints or
+    /// drops the tag, a text pipeline does not want it. Without it a link to
+    /// a heading may still work through the identifier a viewer makes of the
+    /// heading's text. HTML, LaTeX, Typst and Pandoc write their own
+    /// destinations either way.
+    pub fn markdown_anchors(mut self, on: bool) -> Self {
+        self.markdown_anchors = on;
+        self
+    }
+
     /// Where the file's own metadata goes in the exports (#679) — an
     /// EPUB's Dublin Core, an Office package's properties, an ODF
     /// `meta.xml`, a photo's EXIF, an audio file's tags, a PDF's Info
@@ -1975,6 +1995,10 @@ impl DocumentConverter {
         // Alt text in Markdown/HTML (#676): additive like compact tables.
         if self.picture_alt_text {
             document.picture_alt_text = true;
+        }
+        // Link destinations in the Markdown (#1629), likewise.
+        if self.markdown_anchors {
+            document.markdown_anchors = true;
         }
         // The metadata output mode (#679), likewise.
         if self.metadata_output.in_json() {

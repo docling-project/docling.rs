@@ -82,6 +82,35 @@ pub(crate) fn met(name: &str) {
     }
 }
 
+/// The placeholders of destinations that sit inside a block — a list item's,
+/// a table cell's (#1629) — for the writer to put in front of its text;
+/// empty without an open export.
+pub(crate) fn inside<'a>(kind: char, names: impl IntoIterator<Item = &'a String>) -> String {
+    debug_assert!(kind != LINK);
+    if !PENDING.with_borrow(Option::is_some) {
+        return String::new();
+    }
+    names
+        .into_iter()
+        .filter(|name| name_ok(name))
+        .map(|name| format!("{MARK}{kind}{name}{MARK}"))
+        .collect()
+}
+
+/// Render something inside a block — a table cell's own blocks — with the
+/// destinations waiting for that block kept from the blocks in it.
+pub(crate) fn nested<T>(render: impl FnOnce() -> T) -> T {
+    let outer = PENDING.with_borrow_mut(|p| p.as_mut().map(std::mem::take));
+    let out = render();
+    PENDING.with_borrow_mut(|p| {
+        if let (Some(p), Some(mut outer)) = (p.as_mut(), outer) {
+            outer.append(p);
+            *p = outer;
+        }
+    });
+    out
+}
+
 /// Whether destinations wait for a block.
 pub(crate) fn waiting() -> bool {
     PENDING.with_borrow(|p| p.as_ref().is_some_and(|p| !p.is_empty()))
@@ -179,6 +208,56 @@ fn placeholders(text: &str) -> impl Iterator<Item = (&str, Option<(char, &str)>)
             }
         }
     })
+}
+
+/// The writers' test document: links to destinations in a nested list and in
+/// a table — its own, a header cell's, a plain and a rich cell's — and
+/// destinations no link asks for.
+#[cfg(test)]
+pub(crate) fn linked_places() -> crate::DoclingDocument {
+    use crate::{Node, Table};
+    let item = |text: &str, level: u8, first_in_list: bool, anchors: &[&str]| Node::ListItem {
+        ordered: false,
+        number: 0,
+        first_in_list,
+        text: text.into(),
+        level,
+        marker: None,
+        location: None,
+        split: None,
+        anchors: anchors.iter().map(|a| a.to_string()).collect(),
+        dclx: None,
+        href: None,
+        layer: None,
+    };
+    let paragraph = |text: &str| Node::Paragraph { text: text.into() };
+    let mut table = Table {
+        rows: [["Tree", "Height"], ["Cedar", "40"], ["Yew", "20"]]
+            .map(|r| r.map(String::from).to_vec())
+            .to_vec(),
+        ..Table::default()
+    };
+    table.cell_blocks = Some(vec![
+        vec![Vec::new(), Vec::new()],
+        vec![Vec::new(), Vec::new()],
+        vec![vec![paragraph("Yew"), paragraph("Slow")], Vec::new()],
+    ]);
+    table.cell_anchors = vec![
+        (0, 1, "height".into()),
+        (1, 0, "cedar".into()),
+        (1, 1, "unused2".into()),
+        (2, 0, "yew".into()),
+    ];
+    let mut doc = crate::DoclingDocument::new("t");
+    doc.set_nodes(vec![
+        paragraph("[a](#oak) [b](#pine) [c](#sizes) [d](#height) [e](#cedar) [f](#yew)"),
+        item("Oak", 0, true, &["oak", "unused"]),
+        item("Pine", 1, true, &["pine"]),
+        item("Fir", 0, false, &[]),
+        Node::Anchor { id: "sizes".into() },
+        Node::Table(table),
+    ]);
+    doc
 }
 
 #[cfg(test)]

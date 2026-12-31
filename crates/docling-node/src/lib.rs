@@ -204,6 +204,9 @@ pub struct ConverterOptions {
     /// Render pictures' alt text (DOCX/PPTX/XLSX, #676) in Markdown and
     /// HTML; `strict` implies it, JSON has it always. Default `false`.
     pub picture_alt_text: Option<bool>,
+    /// Write the places internal links lead to into the Markdown, as
+    /// `<a id="oak"></a>` (#1629). Default `false`.
+    pub markdown_anchors: Option<bool>,
     /// EBCDIC (#252): copybook layout as inline `EbcdicLayout` JSON or a
     /// file path; defaults to the `<stem>.layout.json` sidecar.
     pub ebcdic_layout: Option<String>,
@@ -623,6 +626,9 @@ pub struct ConvertOptions {
     pub compact_tables: Option<bool>,
     /// Pictures' alt text (#676) in Markdown and HTML. Default `false`.
     pub picture_alt_text: Option<bool>,
+    /// The places internal links lead to, as `<a id="oak"></a>` in the
+    /// Markdown (#1629). Default `false`.
+    pub markdown_anchors: Option<bool>,
     /// EBCDIC (#252): copybook layout as inline `EbcdicLayout` JSON or a
     /// file path; defaults to the `<stem>.layout.json` sidecar.
     pub ebcdic_layout: Option<String>,
@@ -1292,6 +1298,7 @@ fn run_convert(source: SourceDocument, cfg: &ConvertConfig) -> Result<RawResult>
         document.strict_markdown = cfg.opts.strict.unwrap_or(false);
         document.compact_tables = cfg.opts.compact_tables.unwrap_or(false);
         document.picture_alt_text = cfg.opts.picture_alt_text.unwrap_or(false);
+        document.markdown_anchors = cfg.opts.markdown_anchors.unwrap_or(false);
         document.page_break_placeholder = cfg.page_break_placeholder.clone();
         // The PII pass (#621) lapses on this path too unless applied here.
         let redaction = build_converter(cfg)?
@@ -1827,7 +1834,8 @@ impl DocumentConverter {
                 )
                 .with_page_break_placeholder(cfg.page_break_placeholder.clone())
                 .with_picture_alt_text(cfg.opts.picture_alt_text.unwrap_or(false))
-                .with_sheet_headings(doc.sheet_headings);
+                .with_sheet_headings(doc.sheet_headings)
+                .with_link_anchors(&doc);
                 if doc.metadata_output.front_matter() {
                     streamer = streamer.with_metadata(&doc.metadata);
                 }

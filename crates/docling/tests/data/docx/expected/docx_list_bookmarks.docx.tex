@@ -14,40 +14,40 @@
 
 \begin{document}
 
-See \href{\#first}{first}
+See \hyperref[first]{first}
 
-See \href{\#plain}{plain}
+See \hyperref[plain]{plain}
 
-See \href{\#mixed}{mixed}
+See \hyperref[mixed]{mixed}
 
-See \href{\#equation}{equation}
+See \hyperref[equation]{equation}
 
-See \href{\#eqfirst}{eqfirst}
+See \hyperref[eqfirst]{eqfirst}
 
-See \href{\#resumed}{resumed}
+See \hyperref[resumed]{resumed}
 
-See \href{\#incell}{incell}
+See \hyperref[incell]{incell}
 
 See \hyperref[body]{body}
 
 \begin{enumerate}
-\item first item
-\item second item
-\item third, \textbf{bold} text
-\item mass is $m$
-\item $m$ is mass
+\item \phantomsection\label{first}first item
+\item \phantomsection\label{plain}second item
+\item \phantomsection\label{mixed}third, \textbf{bold} text
+\item \phantomsection\label{equation}mass is $m$
+\item \phantomsection\label{eqfirst}$m$ is mass
 \end{enumerate}
 
 \phantomsection\label{body}Body text.
 
 \begin{enumerate}
-\item list goes on
+\item \phantomsection\label{resumed}list goes on
 \end{enumerate}
 
 \begin{table}[h]
 \begin{tabular}{|l|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
 \hline
-Cell & \begin{enumerate} \item item in a cell \item another \end{enumerate} \\ \hline
+Cell & \phantomsection\label{incell}\begin{enumerate} \item item in a cell \item another \end{enumerate} \\ \hline
 \end{tabular}
 \end{table}
 

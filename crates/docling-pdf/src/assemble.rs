@@ -1877,6 +1877,7 @@ fn list_item_node(text: &str, loc: [u16; 4], first_in_list: bool) -> Node {
         dclx: None,
         href: None,
         layer: None,
+        anchors: Vec::new(),
     };
     // docling-core's `case_already_valid` is a *full* `\d+\.` match: `3.a.`
     // and `1.2` are `case_auto` markers (`- 3.a. text`), not item numbers.
@@ -1899,6 +1900,7 @@ fn list_item_node(text: &str, loc: [u16; 4], first_in_list: bool) -> Node {
                 dclx: None,
                 href: None,
                 layer: None,
+                anchors: Vec::new(),
             }
         }
         // `case_auto`: a marker holding a letter or digit rides in the text,
@@ -1924,6 +1926,7 @@ fn list_item_node(text: &str, loc: [u16; 4], first_in_list: bool) -> Node {
                 }),
                 href: None,
                 layer: None,
+                anchors: Vec::new(),
             }
         }
         Some((marker, body, false)) => {
@@ -1983,6 +1986,7 @@ fn with_list_hyperlink(node: Node, hyperlink: Option<String>) -> Node {
                 dclx,
                 href: Some(uri),
                 layer,
+                anchors: Vec::new(),
             }
         }
         other => other,
@@ -4880,6 +4884,7 @@ pub fn assemble_page(
                     loc,
                     Node::Table(Table {
                         exact_cell_boxes: None,
+                        cell_anchors: Vec::new(),
                         footnotes: Vec::new(),
                         footnotes_as_runs: false,
                         rows,
@@ -7982,6 +7987,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

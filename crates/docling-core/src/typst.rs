@@ -824,16 +824,20 @@ fn cell_content(ctx: &mut Ctx, t: &Table, anchor: (usize, usize), flat: &str) ->
         .and_then(|b| b.get(anchor.0))
         .and_then(|row| row.get(anchor.1))
         .filter(|b| !b.is_empty());
-    match blocks {
+    let content = match blocks {
         Some(blocks) => {
             // A cell counts its own lists.
             let outer = std::mem::replace(&mut ctx.next_number, 1);
-            let content = render_nodes(ctx, blocks, 0).join("\n\n");
+            let content = crate::link_targets::nested(|| render_nodes(ctx, blocks, 0).join("\n\n"));
             ctx.next_number = outer;
             content
         }
         None => inline_cell(flat),
-    }
+    };
+    // #1629: the cell's link destinations — on a line of their own, for the
+    // cell may open with a list.
+    let marks = crate::link_targets::inside('C', t.anchors_in(anchor.0, anchor.1));
+    marks + &content
 }
 
 /// `#table(columns: N, …)`: first-class cells at their anchors (spans as
@@ -991,6 +995,22 @@ fn render_table(ctx: &mut Ctx, t: &Table) -> String {
         out.extend(notes);
         return out.join("\n\n");
     }
+    // A header repeats on every page its table reaches, and a label may stand
+    // in a document once: a header cell's destinations go ahead of the table
+    // (#1629).
+    let mut ahead = String::new();
+    for (r, row) in rows.iter_mut().enumerate().take(header_rows) {
+        for (_, _, id) in t.cell_anchors.iter().filter(|a| a.0 == r) {
+            let mark = crate::link_targets::inside('C', [id]);
+            if mark.is_empty() {
+                continue;
+            }
+            for cell in row.iter_mut() {
+                *cell = cell.replace(&mark, "");
+            }
+            ahead.push_str(&mark);
+        }
+    }
     let mut lines = vec![format!("table(\n  columns: {num_cols},")];
     if header_rows > 0 {
         lines.push("  table.header(".to_string());
@@ -1011,9 +1031,9 @@ fn render_table(ctx: &mut Ctx, t: &Table) -> String {
     let block = match caption {
         Some(c) => {
             let indented = table.replace('\n', "\n  ");
-            format!("#figure(\n  {indented},\n  caption: [{c}],\n)")
+            format!("{ahead}#figure(\n  {indented},\n  caption: [{c}],\n)")
         }
-        None => format!("#{table}"),
+        None => format!("{ahead}#{table}"),
     };
     let mut out = vec![block];
     out.extend(notes);
@@ -1086,6 +1106,7 @@ fn render_list(items: &[Node], depth: usize, next: &mut u64) -> String {
             ordered,
             number,
             marker,
+            anchors,
             ..
         } = &items[i]
         else {
@@ -1119,7 +1140,9 @@ fn render_list(items: &[Node], depth: usize, next: &mut u64) -> String {
                 .as_ref()
                 .filter(|d| !d.text.is_empty())
                 .map_or(text.as_str(), |d| d.text.as_str());
-            let mut body = inline_md(text);
+            // #1629: the item's link destinations, in front of its text.
+            let mut body = crate::link_targets::inside('B', anchors);
+            body.push_str(&inline_md(text));
             let nested: Vec<Node> = items[i + 1..j]
                 .iter()
                 .filter(|n| matches!(n, Node::ListItem { .. }))
@@ -2727,6 +2750,27 @@ mod tests {
         assert_eq!(escape_typst("one\n\n- two", true), "one \\\n\\- two");
     }
 
+    /// #1629: a destination in a list item or a table cell is a label
+    /// there; the table's own, and a header cell's — the header repeats on
+    /// every page, a label may not — stand ahead of the table.
+    #[test]
+    fn labels_stand_in_list_items_and_cells() {
+        let out = crate::link_targets::linked_places().export_to_typst();
+        for want in [
+            "- #metadata(none)<oak>Oak\n",
+            "  - #metadata(none)<pine>Pine\n",
+            "- Fir\n",
+            "#metadata(none)<sizes>#metadata(none)<height>\n#table(",
+            "[Tree], [Height],",
+            "[#metadata(none)<cedar>\nCedar], [40],",
+            "[#metadata(none)<yew>\nYew\n\nSlow], [20],",
+        ] {
+            assert!(out.contains(want), "{want} in {out}");
+        }
+        assert_eq!(out.matches("#metadata(none)<").count(), 6, "{out}");
+        assert_eq!(out.matches("#link(<").count(), 6, "{out}");
+    }
+
     #[test]
     fn inline_formatting_and_links() {
         let out = typ(vec![para(
@@ -2756,6 +2800,7 @@ mod tests {
             location: None,
             dclx: None,
             split: None,
+            anchors: Vec::new(),
             href: None,
             layer: None,
         }

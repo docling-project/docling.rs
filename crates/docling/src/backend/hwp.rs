@@ -212,6 +212,7 @@ fn emit(items: Vec<Item>, doc: &mut DoclingDocument) {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,

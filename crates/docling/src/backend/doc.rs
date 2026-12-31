@@ -4244,9 +4244,36 @@ impl ParaAccum {
         builder.paragraph(
             plain, markdown, runs, pictures, textboxes, comments, anchors, mark, props, stis, doc,
         );
+        anchors_into_items(doc.nodes_mut(), start);
         if layered {
             hide_nodes(&mut doc.nodes_mut()[start..]);
         }
+    }
+}
+
+/// The bookmarks in front of a list item go into it (#1629): a node between
+/// two items would make two lists of one.
+fn anchors_into_items(nodes: &mut Vec<Node>, start: usize) {
+    let Some(first) = (start..nodes.len()).find(|&i| matches!(nodes[i], Node::Anchor { .. }))
+    else {
+        return;
+    };
+    let count = nodes[first..]
+        .iter()
+        .take_while(|n| matches!(n, Node::Anchor { .. }))
+        .count();
+    if !matches!(nodes.get(first + count), Some(Node::ListItem { .. })) {
+        return;
+    }
+    let ids: Vec<String> = nodes
+        .drain(first..first + count)
+        .filter_map(|n| match n {
+            Node::Anchor { id } => Some(id),
+            _ => None,
+        })
+        .collect();
+    if let Some(Node::ListItem { anchors, .. }) = nodes.get_mut(first) {
+        *anchors = ids;
     }
 }
 
@@ -4359,6 +4386,11 @@ struct NodeBuilder {
     row_blocks: Vec<Vec<Vec<Node>>>,
     cell_blocks: Vec<Vec<Node>>,
     cell_nodes: Vec<Node>,
+    /// The same shapes of the cells' link destinations (#1629): the
+    /// bookmarks starting in each.
+    row_anchors: Vec<Vec<Vec<String>>>,
+    cell_anchors: Vec<Vec<String>>,
+    anchors: Vec<String>,
     /// Whether the current cell holds a picture, which makes it rich.
     cell_has_picture: bool,
     /// The `ilfo` of the most recent list item — a new item starts a new list
@@ -4444,6 +4476,7 @@ impl NodeBuilder {
         self.in_anld_run = anld_marker.is_some();
         self.last_anld_kind = anld_kind;
         if props.in_table {
+            self.anchors.extend(anchors);
             // Pictures anchored in the cell (#1119) surround the paragraph's
             // text by anchor position, as a body paragraph's do: a block
             // each, printed `<!-- image -->` in the cell's text the way the
@@ -4513,12 +4546,9 @@ impl NodeBuilder {
         }
 
         // The bookmarks starting here (#852), the destinations of the
-        // document's internal links, in front of the paragraph's node — a
-        // cell's are not placed (the flat table has no inline anchors).
-        if !props.in_table {
-            for id in anchors {
-                doc.push(Node::Anchor { id });
-            }
+        // document's internal links, in front of the paragraph's node.
+        for id in anchors {
+            doc.push(Node::Anchor { id });
         }
         let plain = plain.trim().to_string();
         // Prose is Markdown-escaped like every other backend's text nodes
@@ -4624,6 +4654,7 @@ impl NodeBuilder {
                         marker: Some(marker),
                         location: None,
                         split: None,
+                        anchors: Vec::new(),
                         dclx: None,
                         href: None,
                         layer: None,
@@ -4647,6 +4678,7 @@ impl NodeBuilder {
                         marker: None,
                         location: None,
                         split: None,
+                        anchors: Vec::new(),
                         dclx,
                         href: None,
                         layer: None,
@@ -4662,6 +4694,7 @@ impl NodeBuilder {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,
@@ -4686,6 +4719,7 @@ impl NodeBuilder {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,
@@ -4700,6 +4734,7 @@ impl NodeBuilder {
                     marker: Some(marker),
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,
@@ -4720,6 +4755,7 @@ impl NodeBuilder {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx,
                     href: None,
                     layer: None,
@@ -4777,6 +4813,18 @@ impl NodeBuilder {
         let bounds = std::mem::take(&mut self.row_bounds);
         let blocks = std::mem::take(&mut self.row_blocks);
         let any_rich = blocks.iter().flatten().any(|b| !b.is_empty());
+        // Each cell's destinations, at the position the cell gets below.
+        let anchors = std::mem::take(&mut self.row_anchors);
+        let cell_anchors = spanned_rows(&anchors, &bounds, false)
+            .map_or(anchors, |(a, _)| a)
+            .into_iter()
+            .enumerate()
+            .flat_map(|(r, row)| {
+                row.into_iter()
+                    .enumerate()
+                    .flat_map(move |(c, ids)| ids.into_iter().map(move |id| (r, c, id)))
+            })
+            .collect();
         let (rows, cell_blocks, structure) = match spanned_rows(&rows, &bounds, true) {
             Some((rows, col_continuation)) => {
                 // A span is marked the way the DOCX backend marks a
@@ -4825,6 +4873,7 @@ impl NodeBuilder {
         };
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors,
             footnotes: Vec::new(),
             footnotes_as_runs: false,
             rows,
@@ -4856,6 +4905,7 @@ impl NodeBuilder {
     /// Close the current cell: its text, and its blocks when it is rich.
     fn close_cell(&mut self) {
         self.cells.push(std::mem::take(&mut self.cell_text));
+        self.cell_anchors.push(std::mem::take(&mut self.anchors));
         let nodes = std::mem::take(&mut self.cell_nodes);
         self.cell_blocks
             .push(if std::mem::take(&mut self.cell_has_picture) {
@@ -4869,6 +4919,8 @@ impl NodeBuilder {
     fn close_row(&mut self) {
         self.rows.push(std::mem::take(&mut self.cells));
         self.row_blocks.push(std::mem::take(&mut self.cell_blocks));
+        self.row_anchors
+            .push(std::mem::take(&mut self.cell_anchors));
     }
 
     /// A Word 6/95 autonumber's marker (#700) and number: `-` for a

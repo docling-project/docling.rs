@@ -39,7 +39,7 @@ use docling_core::tree::{
     TreeKind,
 };
 use docling_core::{ContentLayer, Script, Table, TableCell};
-use ego_tree::{NodeId, NodeRef};
+use ego_tree::{iter::Edge, NodeId, NodeRef};
 use scraper::{ElementRef, Html, Node as HtmlNode, Selector};
 
 use super::html::{
@@ -509,6 +509,7 @@ fn walk_page(
         el_of: HashMap::new(),
         captioned_figures: Default::default(),
         tables: Default::default(),
+        cells: HashMap::new(),
     };
     // The `<title>` is a furniture-layer title item, created first (unless
     // `add_title` is off, as for the Markdown backend's HTML detour).
@@ -553,7 +554,7 @@ fn walk_page(
         });
     w.layer = has_header.then_some(ContentLayer::Furniture);
     w.walk(content);
-    attach_link_targets(parsed, &w.el_of, &mut w.tree);
+    attach_link_targets(parsed, &w.el_of, &w.cells, &mut w.tree);
     collect_blocks(root, &w.el_of, &mut w.tree);
     w.tree
 }
@@ -561,19 +562,24 @@ fn walk_page(
 /// #1629: the elements the document's own links lead to (`href="#oak"` →
 /// `id="oak"`, or a legacy `<a name="oak">`) become link destinations
 /// ([`TreeItem::anchors`](docling_core::tree::TreeItem), as a DOCX bookmark,
-/// #849), so the outputs that write them — HTML, Pandoc — have a target for
-/// the link. Only identifiers some link asks for: a page full of `id`s
-/// changes nothing. An EPUB's cross-document links reach here already
-/// reduced to their fragment (`rewrite_internal_links`). docling keeps no
-/// identifier at all — a documented divergence.
+/// #849; [`Table::cell_anchors`] in a table), so the outputs that write
+/// them have a target for the link. Only identifiers some link asks for: a
+/// page full of `id`s changes nothing. An EPUB's links reach here already
+/// reduced to their fragment, one per file and `id`
+/// (`epub::BookLinks`). docling keeps no identifier at all — a documented
+/// divergence.
 ///
-/// The destination lands on the first text item made from the element or
-/// inside it (`<p id>`, `<h2 id>`, a `<section id>` around a heading); an
-/// element without items of its own — an empty `<a id>` before the text —
-/// hands it to the nearest enclosing element that has some (its
-/// paragraph). The first element with an identifier wins, as in a browser.
-fn attach_link_targets(parsed: &Html, el_of: &HashMap<usize, NodeId>, tree: &mut ItemTree) {
-    let wanted: std::collections::HashSet<&str> = parsed
+/// The destination lands on what a reader following the link sees first
+/// ([`Carriers::place`]). The first element with an identifier wins, as in a
+/// browser. Site chrome carries none: a `#top` at the head of a page leads
+/// to the page's first line, for the chrome is not in the output.
+fn attach_link_targets(
+    parsed: &Html,
+    el_of: &HashMap<usize, NodeId>,
+    cells: &HashMap<NodeId, Cell>,
+    tree: &mut ItemTree,
+) {
+    let mut wanted: std::collections::HashSet<&str> = parsed
         .select(sel!("a[href]"))
         .filter_map(|a| a.value().attr("href")?.trim().strip_prefix('#'))
         .filter(|f| !f.is_empty())
@@ -581,57 +587,169 @@ fn attach_link_targets(parsed: &Html, el_of: &HashMap<usize, NodeId>, tree: &mut
     if wanted.is_empty() {
         return;
     }
-    let tied: std::collections::HashSet<NodeId> = el_of.values().copied().collect();
-    let mut seen: std::collections::HashSet<&str> = Default::default();
-    // The element each destination attaches through → its identifiers.
-    let mut carriers: HashMap<NodeId, Vec<String>> = HashMap::new();
-    for node in parsed.root_element().descendants() {
-        let Some(el) = ElementRef::wrap(node) else {
-            continue;
-        };
+    let mut targets: Vec<(ElementRef<'_>, String)> = Vec::new();
+    for el in parsed
+        .root_element()
+        .descendants()
+        .filter_map(ElementRef::wrap)
+    {
         let e = el.value();
         let ids = e
             .attr("id")
             .into_iter()
             .chain(e.attr("name").filter(|_| e.name() == "a"));
         for id in ids {
-            let Some(id) = wanted.get(id).copied() else {
-                continue;
-            };
-            if !seen.insert(id) {
-                continue;
-            }
-            let has_items = el.descendants().any(|d| tied.contains(&d.id()));
-            let carrier = if has_items {
-                Some(el.id())
-            } else {
-                el.ancestors().map(|a| a.id()).find(|a| tied.contains(a))
-            };
-            if let Some(c) = carrier {
-                carriers.entry(c).or_default().push(id.to_string());
+            if wanted.remove(id) {
+                targets.push((el, id.to_string()));
             }
         }
     }
-    if carriers.is_empty() {
+    if targets.is_empty() {
         return;
     }
-    let mut items: Vec<usize> = el_of.keys().copied().collect();
-    items.sort_unstable();
-    for i in items {
-        if !matches!(&tree.items[i].kind, TreeKind::Text { text, .. } if !text.is_empty()) {
-            continue;
+    let carriers = Carriers::new(parsed, el_of, cells, tree);
+    let places: Vec<(Option<Carrier>, String)> = targets
+        .into_iter()
+        .map(|(el, id)| (carriers.place(el), id))
+        .collect();
+    for (place, id) in places {
+        match place {
+            Some(Carrier::Item(i)) => tree.items[i].anchors.push(id),
+            Some(Carrier::Cell(c)) => {
+                if let TreeKind::Table { table, .. } = &mut tree.items[c.table].kind {
+                    table.cell_anchors.push((c.row, c.col, id));
+                }
+            }
+            None => {}
         }
-        let Some(node) = parsed.tree.get(el_of[&i]) else {
-            continue;
-        };
-        for n in std::iter::once(node).chain(node.ancestors()) {
-            if let Some(ids) = carriers.remove(&n.id()) {
-                tree.items[i].anchors.extend(ids);
+    }
+}
+
+/// A table cell: its table's item and the grid position it starts at.
+#[derive(Clone, Copy)]
+struct Cell {
+    table: usize,
+    row: usize,
+    col: usize,
+}
+
+/// What a link destination can stand on.
+#[derive(Clone, Copy)]
+enum Carrier {
+    Item(usize),
+    Cell(Cell),
+}
+
+/// Everything of the page a link destination can stand on, with the
+/// elements it was made from ([`attach_link_targets`]).
+struct Carriers {
+    /// By the place of the element in the document.
+    in_order: Vec<(usize, Carrier)>,
+    /// Each element's own, in the order they were made.
+    of: HashMap<NodeId, Vec<Carrier>>,
+    /// An element's place in document order and that of the last node in it.
+    span: HashMap<NodeId, (usize, usize)>,
+}
+
+impl Carriers {
+    fn new(
+        parsed: &Html,
+        el_of: &HashMap<usize, NodeId>,
+        cells: &HashMap<NodeId, Cell>,
+        tree: &ItemTree,
+    ) -> Self {
+        // A caption prints with its table or picture: that is the place.
+        let mut float_of: HashMap<usize, usize> = HashMap::new();
+        for (i, item) in tree.items.iter().enumerate() {
+            if let TreeKind::Table { captions, .. }
+            | TreeKind::Picture { captions, .. }
+            | TreeKind::Code { captions, .. } = &item.kind
+            {
+                float_of.extend(captions.iter().map(|&c| (c, i)));
             }
         }
-        if carriers.is_empty() {
+        let mut of: HashMap<NodeId, Vec<Carrier>> = HashMap::new();
+        let mut items: Vec<usize> = el_of.keys().copied().collect();
+        items.sort_unstable();
+        for i in items {
+            let item = &tree.items[i];
+            let shown = !item.deleted
+                && item.layer.is_none()
+                && match &item.kind {
+                    TreeKind::Text { text, .. } | TreeKind::Code { text, .. } => !text.is_empty(),
+                    TreeKind::Table { .. } | TreeKind::Picture { .. } => true,
+                    _ => false,
+                };
+            if shown {
+                let el = el_of[&i];
+                let i = float_of.get(&i).copied().unwrap_or(i);
+                of.entry(el).or_default().push(Carrier::Item(i));
+            }
+        }
+        for (&el, &cell) in cells {
+            if tree.items[cell.table].layer.is_none() {
+                of.entry(el).or_default().insert(0, Carrier::Cell(cell));
+            }
+        }
+        let mut in_order = Vec::new();
+        let mut span: HashMap<NodeId, (usize, usize)> = HashMap::new();
+        let mut at = 0;
+        for edge in parsed.root_element().traverse() {
+            match edge {
+                Edge::Open(node) if node.value().is_element() => {
+                    at += 1;
+                    span.insert(node.id(), (at, at));
+                    let own = of.get(&node.id()).into_iter().flatten();
+                    in_order.extend(own.map(|&c| (at, c)));
+                }
+                Edge::Close(node) => {
+                    if let Some(s) = span.get_mut(&node.id()) {
+                        s.1 = at;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { in_order, of, span }
+    }
+
+    /// The first carrier from place `from` on.
+    fn from(&self, from: usize) -> Option<(usize, Carrier)> {
+        let i = self.in_order.partition_point(|(at, _)| *at < from);
+        self.in_order.get(i).copied()
+    }
+
+    /// Where a link to `el` leads: the first thing made from the element or
+    /// inside it (`<p id>`, `<section id>` around a heading, `<tr id>`'s
+    /// first cell); for an element nothing was made from — an empty
+    /// `<a id>` — the line it sits in, else what comes after it (the
+    /// heading an `<a id></a>` stands in front of), else the last thing
+    /// before it.
+    fn place(&self, el: ElementRef<'_>) -> Option<Carrier> {
+        let &(start, end) = self.span.get(&el.id())?;
+        let next = self.from(start);
+        if let Some((_, c)) = next.filter(|(at, _)| *at <= end) {
+            return Some(c);
+        }
+        for a in el.ancestors().filter_map(ElementRef::wrap) {
+            let Some(own) = self.of.get(&a.id()) else {
+                continue;
+            };
+            let name = a.value().name();
+            // A `<div>` around loose text is a line too, unless it holds
+            // blocks of its own.
+            let line = LEAF_TAGS.contains(&name)
+                || inline_tag(name)
+                || self.span.get(&a.id()).is_some_and(|&(open, close)| {
+                    self.from(open + 1).is_none_or(|(at, _)| at > close)
+                });
+            if line {
+                return own.first().copied();
+            }
             break;
         }
+        next.or_else(|| self.in_order.last().copied())
+            .map(|(_, c)| c)
     }
 }
 
@@ -906,6 +1024,8 @@ struct Walker<'a> {
     captioned_figures: std::collections::HashSet<NodeId>,
     /// The tables so far, for a rich cell's group name (#1620).
     tables: docling_core::tree::TableTally,
+    /// The table cells by their elements (#1629).
+    cells: HashMap<NodeId, Cell>,
 }
 
 impl<'a> Walker<'a> {
@@ -2378,6 +2498,14 @@ impl<'a> Walker<'a> {
                 if let Some(gid) = rich_group {
                     rich.push((anchor_row, col_idx, gid));
                 }
+                self.cells.insert(
+                    cell.id(),
+                    Cell {
+                        table: table_id,
+                        row: anchor_row,
+                        col: col_idx,
+                    },
+                );
                 // upstream never advances `col_idx` by the span: the next
                 // cell's occupied-slot skip walks it past the slots this one
                 // just filled — which is why a rich cell's group is named
@@ -2856,6 +2984,88 @@ mod tests {
                 want("Elm ", "elm"),
             ]
         );
+    }
+
+    /// #1629, where the element itself made no text: an empty `<a id>` in
+    /// front of a heading leads to the heading — not to the line above, nor
+    /// to the page's first —, one after the last line to that; a figure's
+    /// and a caption's `id` lead to the picture, a `<pre>`'s to its code;
+    /// site chrome carries none.
+    #[test]
+    fn a_link_target_without_text_leads_to_what_follows() {
+        let t = tree(
+            r##"<html><head><title>T</title></head><body>
+            <a id="top"></a><nav id="menu"><a href="/">Home</a></nav>
+            <h1>Trees</h1>
+            <p><a href="#top">a</a> <a href="#ch2">b</a> <a href="#fig">c</a> <a href="#cap">d</a>
+            <a href="#code">e</a> <a href="#end">f</a> <a href="#in">g</a> <a href="#br">h</a></p>
+            <p>Text</p>
+            <a id="ch2"></a>
+            <h2>Two</h2>
+            <figure id="fig"><img src="a.png" alt="A"></figure>
+            <figure><img src="b.png" alt="B"><figcaption id="cap">Second</figcaption></figure>
+            <pre id="code"><code>x = 1</code></pre>
+            <div>Loose text<br id="br"> goes on</div>
+            <p>Last<a id="in"></a></p>
+            <a name="end"></a>
+            </body></html>"##,
+        );
+        let at = |id: &str| {
+            let it = t.items.iter().find(|it| it.anchors.iter().any(|a| a == id));
+            let it = it.unwrap_or_else(|| panic!("{id} is nowhere"));
+            assert!(it.layer.is_none(), "{id}");
+            match &it.kind {
+                TreeKind::Picture { captions, .. } => format!("[{}]", text(&t.items[captions[0]])),
+                _ => text(it).to_string(),
+            }
+        };
+        assert_eq!(at("top"), "Trees");
+        assert_eq!(at("ch2"), "Two");
+        assert_eq!(at("fig"), "[A]");
+        assert_eq!(at("cap"), "[Second]");
+        assert_eq!(at("code"), "x = 1");
+        assert_eq!(at("br"), "Loose text\ngoes on");
+        assert_eq!(at("in"), "Last");
+        assert_eq!(at("end"), "Last");
+        assert_eq!(t.items.iter().map(|it| it.anchors.len()).sum::<usize>(), 8);
+    }
+
+    /// #1629: in a table, a cell's `id` — and one inside a plain cell, or an
+    /// empty `<a id>` — is a destination in the cell, a row's in its first
+    /// cell; the table's own is the table's, and a rich cell's block keeps
+    /// its own.
+    #[test]
+    fn link_targets_in_a_table_name_its_cells() {
+        let t = tree(
+            r##"<html><body><h1>T</h1><p><a href="#t">t</a><a href="#h">h</a><a href="#c">c</a>
+            <a href="#s">s</a><a href="#e">e</a><a href="#r">r</a><a href="#rich">x</a><a href="#none">n</a></p>
+            <table id="t"><tr><th>A</th><th id="h">B</th></tr>
+            <tr><td rowspan="2" id="c">C</td><td><span id="s">D</span> d</td></tr>
+            <tr><td><a id="e"></a>E</td></tr>
+            <tr id="r"><td>F</td><td id="none"></td></tr>
+            <tr><td><p id="rich">G</p><ul><li>g</li></ul></td><td>H</td></tr></table></body></html>"##,
+        );
+        let (i, cells) = t
+            .items
+            .iter()
+            .enumerate()
+            .find_map(|(i, it)| match &it.kind {
+                TreeKind::Table { table, .. } => Some((i, table.cell_anchors.clone())),
+                _ => None,
+            })
+            .expect("a table");
+        assert_eq!(t.items[i].anchors, ["t"]);
+        let want = [
+            (0, 1, "h"),
+            (1, 0, "c"),
+            (1, 1, "s"),
+            (2, 1, "e"),
+            (3, 0, "r"),
+            (3, 1, "none"),
+        ];
+        assert_eq!(cells, want.map(|(r, c, id)| (r, c, id.to_string())));
+        let rich = t.items.iter().find(|it| it.anchors == ["rich"]);
+        assert_eq!(rich.map(text), Some("G"));
     }
 
     /// The texts of a page's items, in creation order.

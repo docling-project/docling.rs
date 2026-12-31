@@ -2474,6 +2474,7 @@ fn emit_list(out: &mut Out, depth: i32, nodes: &[Node], i: &mut usize, level: u8
                 split: _,
                 href,
                 layer,
+                anchors: _,
             } if *l == level => {
                 // The DocLang overlay wins over the flat Markdown fields for the
                 // list kind and marker (see `ListItemDclx`).

@@ -2,11 +2,12 @@
 //!
 //! EPUB is a ZIP of XHTML. `META-INF/container.xml` points at the OPF package;
 //! the OPF's `<spine>` gives the reading order over `<manifest>` items. Each
-//! spine document's `<body>` is concatenated into one HTML document (internal
-//! `*.xhtml#anchor` links rewritten to `#anchor`) which is then converted by the
-//! HTML backend — exactly docling's approach.
+//! spine document's `<body>` is concatenated into one HTML document which is
+//! then converted by the HTML backend — docling's approach. The links between
+//! the files become links within that page (docling's `*.xhtml#anchor` →
+//! `#anchor`), told apart by file where docling's are not ([`BookLinks`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use roxmltree::Document;
 
@@ -55,10 +56,11 @@ impl DeclarativeBackend for EpubBackend {
 
         let mut combined =
             String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>");
-        let body_re = cached_regex!(r"(?is)<body[^>]*>(.*?)</body>");
+        let body_re = cached_regex!(r"(?is)<body([^>]*)>(.*?)</body>");
         // Images extracted from the archive, keyed by their resolved in-archive
         // path (which each `<img src>` is rewritten to during concatenation).
         let mut images: HashMap<String, PictureImage> = HashMap::new();
+        let mut chapters: Vec<Chapter> = Vec::with_capacity(spine.len());
         for file in &spine {
             let Some(xhtml) = read_content(&mut pkg, file) else {
                 continue;
@@ -66,18 +68,21 @@ impl DeclarativeBackend for EpubBackend {
             // Before the bodies are joined: a `<script/>` HTML's rules leave
             // open hides every later chapter (#1508).
             let xhtml = super::xhtml::to_html(&xhtml);
-            let body = body_re
+            let (tag, body) = body_re
                 .captures(&xhtml)
-                .map(|c| c[1].to_string())
-                .unwrap_or_else(|| xhtml.into_owned());
-            let body = rewrite_internal_links(&body);
+                .map(|c| (c[1].to_string(), c[2].to_string()))
+                .unwrap_or_else(|| (String::new(), xhtml.into_owned()));
+            chapters.push(Chapter::new(file, &tag, body));
+        }
+        link_chapters(&mut chapters);
+        for Chapter { file, body, .. } in chapters {
             // Each `<img src>` is relative to *this* spine file's directory, so
             // resolve + extract here, before the bodies are flattened together.
             let body = if self.images.sources.embedded() {
                 let dir = file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
                 extract_images(&body, dir, &mut pkg, &mut images)
             } else {
-                body.into_owned()
+                body
             };
             combined.push('\n');
             combined.push_str(&body);
@@ -98,38 +103,245 @@ impl DeclarativeBackend for EpubBackend {
     }
 }
 
-/// A link into another content document is reduced to its anchor: the file
-/// it names is merged into this one. A content document is XHTML by its
-/// manifest media-type, not its name, so `.xht`, `.htm` and `.html`
-/// (Calibre's choice) count too (docling#4293); a link with a scheme or a
+/// One content document of the book, on its way into the joined page.
+struct Chapter {
+    /// Its archive path.
+    file: String,
+    body: String,
+    /// The identifiers a link can name: every `id`, an `<a name>`.
+    ids: HashSet<String>,
+    /// The `id` of `<body>` itself, whose tag is not joined.
+    body_id: Option<String>,
+}
+
+impl Chapter {
+    fn new(file: &str, body_tag: &str, body: String) -> Self {
+        let body_id = attribute(body_tag, "id").map(str::to_string);
+        let mut ids: HashSet<String> = body_id.iter().cloned().collect();
+        for tag in START_TAG.find_iter(&body) {
+            ids.extend(attribute(tag.as_str(), "id").map(str::to_string));
+            if is_a_tag(tag.as_str()) {
+                ids.extend(attribute(tag.as_str(), "name").map(str::to_string));
+            }
+        }
+        Self {
+            file: file.to_string(),
+            body,
+            ids,
+            body_id,
+        }
+    }
+}
+
+fn is_a_tag(tag: &str) -> bool {
+    matches!(tag.as_bytes(), [b'<', b'a' | b'A', c, ..] if c.is_ascii_whitespace())
+}
+
+/// The value of attribute `name` (`id` or `name`) of a tag, as written.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let re = cached_regex!(r#"\s(id|name)\s*=\s*(?:"([^"]*)"|'([^']*)')"#);
+    re.captures_iter(tag)
+        .find(|c| &c[1] == name)
+        .and_then(|c| c.get(2).or_else(|| c.get(3)))
+        .map(|m| m.as_str().trim())
+        .filter(|v| !v.is_empty())
+}
+
+/// The names of the places the book's links lead to once its files are one
+/// page (#1629). An `id` is unique in its file, not in the book — every
+/// chapter of many books has its own `fn1`, `page1`, `calibre_link-0` — so
+/// the first file with one keeps it and another file's is named after the
+/// file too, `chapter2.xhtml_fn1`; the start of a file is named after it,
+/// `chapter2.xhtml`. Both are the names Pandoc's EPUB reader gives, there to
+/// every `id`; here only to one that would be ambiguous, so that the other
+/// links stay docling's.
+#[derive(Default)]
+struct BookLinks {
+    /// The first chapter of each archive path.
+    files: HashMap<String, usize>,
+    /// The first chapter with each identifier.
+    ids: HashMap<String, usize>,
+    /// The names given, by chapter and identifier (`None`: its start).
+    given: HashMap<(usize, Option<String>), String>,
+    /// The names given, and how often each was asked for.
+    taken: HashMap<String, usize>,
+    /// The chapters whose `<body>` a link names by its `id`.
+    bodies: HashSet<usize>,
+}
+
+impl BookLinks {
+    fn new(chapters: &[Chapter]) -> Self {
+        let mut links = Self::default();
+        for (i, chapter) in chapters.iter().enumerate() {
+            links.files.entry(chapter.file.clone()).or_insert(i);
+            for id in &chapter.ids {
+                links.ids.entry(id.clone()).or_insert(i);
+            }
+        }
+        links
+    }
+
+    fn name(&mut self, chapters: &[Chapter], chapter: usize, id: Option<&str>) -> String {
+        if id.is_some() && id == chapters[chapter].body_id.as_deref() {
+            self.bodies.insert(chapter);
+        }
+        if let Some(id) = id.filter(|id| self.ids.get(*id) == Some(&chapter)) {
+            return id.to_string();
+        }
+        let key = (chapter, id.map(str::to_string));
+        if let Some(name) = self.given.get(&key) {
+            return name.clone();
+        }
+        let file = &chapters[chapter].file;
+        let mut base: String = file
+            .rsplit('/')
+            .next()
+            .unwrap_or(file)
+            .chars()
+            .map(|c| match c {
+                c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') => c,
+                _ => '-',
+            })
+            .collect();
+        if let Some(id) = id {
+            base = format!("{base}_{id}");
+        }
+        // Two files of one name in two directories, or an `id` spelled so.
+        let mut name = base.clone();
+        while self.ids.contains_key(&name) || self.taken.contains_key(&name) {
+            let n = self.taken.entry(base.clone()).or_insert(1);
+            *n += 1;
+            name = format!("{base}-{n}");
+        }
+        self.taken.insert(name.clone(), 1);
+        self.given.insert(key, name.clone());
+        name
+    }
+
+    /// The place a link written in chapter `from` leads to, as `#name`;
+    /// `None` leaves the link as it is.
+    fn target(&mut self, chapters: &[Chapter], from: usize, href: &str) -> Option<String> {
+        if is_external_href(href) {
+            return None;
+        }
+        let (path, frag) = match href.split_once('#') {
+            Some((path, frag)) => (path, frag.trim()),
+            None => (href, ""),
+        };
+        let chapter = if path.is_empty() {
+            Some(from)
+        } else {
+            let file = &chapters[from].file;
+            let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+            self.files
+                .get(&ooxml::resolve(dir, &percent_decode(path)))
+                .copied()
+        };
+        // A fragment is percent-encoded, an `id` is not.
+        let decoded = percent_decode(frag);
+        let id = |c: usize| {
+            [frag, &decoded]
+                .into_iter()
+                .find(|id| chapters[c].ids.contains(*id) && !id.contains(['"', '\'']))
+        };
+        match chapter {
+            Some(c) => match id(c) {
+                Some(id) => Some(format!("#{}", self.name(chapters, c, Some(id)))),
+                // A fragment its own file does not have leads nowhere.
+                None if path.is_empty() => None,
+                // The file alone, or a place it does not have: its start.
+                None => Some(format!("#{}", self.name(chapters, c, None))),
+            },
+            // Not a file of the reading order: docling's address.
+            None if !frag.is_empty() && is_content_path(path) => Some(format!("#{frag}")),
+            None => None,
+        }
+    }
+}
+
+fn is_content_path(path: &str) -> bool {
+    [".xhtml", ".xht", ".html", ".htm"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
+/// The links between the book's files, made links within the one page they
+/// are joined into: each `href` that names a place in the book becomes
+/// `#name` ([`BookLinks`]), and the place takes the name.
+///
+/// docling reduces a link to its fragment (docling#4293), whose place may be
+/// in two chapters, and leaves one without a fragment (`chapter2.xhtml`) the
+/// name of a file its output does not have. A content document is XHTML by
+/// its manifest media-type, not its name; a link with a scheme or a
 /// protocol-relative one belongs to a host and is left alone. An attribute
 /// value is as legal in single quotes as in double ones, so both are matched
-/// and the link keeps its own quote (docling#5170) — the `regex` crate has no
-/// backreference for upstream's `(["'])…\1`, hence one alternative per quote.
+/// and the link keeps its own quote (docling#5170).
 ///
 /// Only inside start tags (docling#5227, #1181): a book about HTML shows
 /// `href="chapter2.xhtml#note2"` in its listings and prose, where `<` is
 /// escaped but the quotes are not, and rewriting the text there showed the
 /// reader a link the book does not hold.
-fn rewrite_internal_links(body: &str) -> std::borrow::Cow<'_, str> {
-    let link_re = cached_regex!(
-        r#"href=(?:"([^"]*\.(?:xhtml|xht|html?))(#[^"]*)"|'([^']*\.(?:xhtml|xht|html?))(#[^']*)')"#
-    );
-    START_TAG.replace_all(body, |tag: &regex::Captures| {
-        link_re
-            .replace_all(&tag[0], |caps: &regex::Captures| {
-                let (q, file, frag) = match caps.get(1) {
-                    Some(file) => ('"', file.as_str(), &caps[2]),
-                    None => ('\'', &caps[3], &caps[4]),
-                };
-                if is_external_href(file) {
-                    caps[0].to_string()
-                } else {
-                    format!("href={q}{frag}{q}")
-                }
-            })
-            .into_owned()
-    })
+fn link_chapters(chapters: &mut [Chapter]) {
+    let link_re = cached_regex!(r#"href=(?:"([^"]*)"|'([^']*)')"#);
+    let mut links = BookLinks::new(chapters);
+    for i in 0..chapters.len() {
+        let mut target = |href: &str| links.target(chapters, i, href);
+        let body = START_TAG.replace_all(&chapters[i].body, |tag: &regex::Captures| {
+            link_re
+                .replace_all(&tag[0], |caps: &regex::Captures| {
+                    let (q, href) = match caps.get(1) {
+                        Some(href) => ('"', href.as_str()),
+                        None => ('\'', &caps[2]),
+                    };
+                    match target(href.trim()) {
+                        Some(to) => format!("href={q}{to}{q}"),
+                        None => caps[0].to_string(),
+                    }
+                })
+                .into_owned()
+        });
+        if let std::borrow::Cow::Owned(body) = body {
+            chapters[i].body = body;
+        }
+    }
+    let mut renamed: Vec<HashMap<&str, &str>> = vec![HashMap::new(); chapters.len()];
+    for ((chapter, id), name) in &links.given {
+        renamed[*chapter].insert(id.as_deref().unwrap_or(""), name);
+    }
+    let id_re = cached_regex!(r#"(\s(?:id|name)\s*=\s*)(?:"([^"]*)"|'([^']*)')"#);
+    for (i, (chapter, renamed)) in chapters.iter_mut().zip(renamed).enumerate() {
+        if renamed.keys().any(|id| !id.is_empty()) {
+            let body = START_TAG.replace_all(&chapter.body, |tag: &regex::Captures| {
+                let is_a = is_a_tag(&tag[0]);
+                id_re
+                    .replace_all(&tag[0], |caps: &regex::Captures| {
+                        let id = caps.get(2).or_else(|| caps.get(3));
+                        let id = id.map_or("", |m| m.as_str().trim());
+                        let is_id = is_a || !caps[1].trim_start().starts_with("name");
+                        match renamed.get(id).filter(|_| is_id && !id.is_empty()) {
+                            Some(name) => format!("{}\"{name}\"", &caps[1]),
+                            None => caps[0].to_string(),
+                        }
+                    })
+                    .into_owned()
+            });
+            chapter.body = body.into_owned();
+        }
+        // The start of the file, under its own name and its `<body>`'s.
+        let mut start = String::new();
+        if let Some(name) = renamed.get("") {
+            start.push_str(&format!("<a id=\"{name}\"></a>"));
+        }
+        if let Some(id) = chapter
+            .body_id
+            .as_ref()
+            .filter(|_| links.bodies.contains(&i))
+        {
+            let name = renamed.get(id.as_str()).copied().unwrap_or(id);
+            start.push_str(&format!("<a id=\"{name}\"></a>"));
+        }
+        chapter.body.insert_str(0, &start);
+    }
 }
 
 /// upstream's `_START_TAG`: a start tag, its attribute values quoted either
@@ -500,11 +712,108 @@ mod tests {
         );
     }
 
+    /// The bodies of `files` with the links between them made.
+    fn linked(files: &[(&str, &str)]) -> Vec<String> {
+        let mut chapters: Vec<Chapter> = files
+            .iter()
+            .map(|(file, body)| Chapter::new(file, "", body.to_string()))
+            .collect();
+        link_chapters(&mut chapters);
+        chapters.into_iter().map(|c| c.body).collect()
+    }
+
+    /// #1629: an `id` two files have is told apart by the file, as Pandoc
+    /// names it; one that is the book's only one keeps its name, and so does
+    /// the first of several. A link to a file, or to a place the file does
+    /// not have, leads to the file's start.
+    #[test]
+    fn links_are_matched_by_file_and_id() {
+        let out = linked(&[
+            (
+                "text/a.xhtml",
+                r##"<p>A<a href="#fn1">1</a> <a href="b.xhtml#fn1">b1</a> <a href="b.xhtml#only">o</a></p>
+                <p id="fn1">Note A</p>"##,
+            ),
+            (
+                "text/b.xhtml",
+                r##"<p id="only">B<a href='#fn1'>1</a> <a href="../text/b.xhtml#fn1">1</a></p>
+                <p><a name='fn1'></a>Note B <img name="fn1"/></p>"##,
+            ),
+            (
+                "c d.xhtml",
+                r##"<p><a href="text/a.xhtml">A</a> <a href="text/b.xhtml#gone">B</a>
+                <a href="c%20d.xhtml#">C</a> <a href="#gone">x</a> <a href="x/b.xhtml">none</a></p>"##,
+            ),
+        ]);
+        assert_eq!(
+            out[0],
+            r##"<a id="a.xhtml"></a><p>A<a href="#fn1">1</a> <a href="#b.xhtml_fn1">b1</a> <a href="#only">o</a></p>
+                <p id="fn1">Note A</p>"##
+        );
+        assert_eq!(
+            out[1],
+            r##"<a id="b.xhtml"></a><p id="only">B<a href='#b.xhtml_fn1'>1</a> <a href="#b.xhtml_fn1">1</a></p>
+                <p><a name="b.xhtml_fn1"></a>Note B <img name="fn1"/></p>"##
+        );
+        assert_eq!(
+            out[2],
+            r##"<a id="c-d.xhtml"></a><p><a href="#a.xhtml">A</a> <a href="#b.xhtml">B</a>
+                <a href="#c-d.xhtml">C</a> <a href="#gone">x</a> <a href="x/b.xhtml">none</a></p>"##
+        );
+        // One name in two directories; an `id` that is a file's name.
+        let out = linked(&[
+            (
+                "a/x.htm",
+                r##"<p id="x.htm-2"><a href="x.htm">1</a><a href="../b/x.htm">2</a></p>"##,
+            ),
+            ("b/x.htm", "<p>B</p>"),
+        ]);
+        assert!(out[0].starts_with(r##"<a id="x.htm"></a>"##), "{}", out[0]);
+        assert_eq!(out[1], r##"<a id="x.htm-3"></a><p>B</p>"##);
+        assert!(out[0].contains(r##"<a href="#x.htm-3">2"##), "{}", out[0]);
+    }
+
+    /// #1629, on a whole book: the links lead to their own chapter's note,
+    /// the `id` of a `<body>` is a place, and nothing is added to the text.
+    #[test]
+    fn a_books_links_lead_somewhere() {
+        let epub = build_epub(
+            "OEBPS/package.opf",
+            "OEBPS/package.opf",
+            &[
+                (
+                    "toc.xhtml",
+                    r#"<ul><li><a href="one.xhtml">One</a></li><li><a href="two.xhtml">Two</a></li></ul>"#,
+                ),
+                (
+                    "one.xhtml",
+                    r##"<h1>One</h1><p>Text<a href="#fn1">1</a></p><p id="fn1">First note.</p>"##,
+                ),
+                (
+                    "two.xhtml",
+                    r##"<h1>Two</h1><p>Text<a href="#fn1">1</a></p><ol><li id="fn1">Second note.</li></ol>"##,
+                ),
+            ],
+        );
+        let doc = convert_epub(epub).unwrap();
+        let html = doc.export_to_html();
+        for want in [
+            r##"<a href="#one.xhtml">One</a>"##,
+            r##"<h1 id="one.xhtml">One</h1>"##,
+            r##"<h1 id="two.xhtml">Two</h1>"##,
+            r##"<p><span id="fn1"></span>First note.</p>"##,
+            r##"<a href="#two.xhtml_fn1">1</a>"##,
+            r##"<li><span id="two.xhtml_fn1"></span>Second note.</li>"##,
+        ] {
+            assert!(html.contains(want), "{want} in {html}");
+        }
+    }
+
     /// docling#4293: a cross-document link is reduced to its anchor whatever
     /// the content document's extension; a link to a host is left alone.
     #[test]
     fn internal_links_of_every_extension_become_anchors() {
-        let fix = |html: &str| -> String { rewrite_internal_links(html).into_owned() };
+        let fix = |html: &str| -> String { linked(&[("text/ch1.xhtml", html)]).remove(0) };
         for ext in ["xhtml", "html", "htm", "xht"] {
             assert_eq!(
                 fix(&format!("<a href=\"../text/ch2.{ext}#n1\">")),
@@ -860,11 +1169,11 @@ mod tests {
         assert!(!md.contains("chapter2.xhtml"), "{md}");
 
         assert_eq!(
-            rewrite_internal_links("<a href='../t/ch2.html#n1'>"),
+            linked(&[("a.xhtml", "<a href='../t/ch2.html#n1'>")])[0],
             "<a href='#n1'>"
         );
         assert_eq!(
-            rewrite_internal_links("<a href='//example.com/p.htm#x'>"),
+            linked(&[("a.xhtml", "<a href='//example.com/p.htm#x'>")])[0],
             "<a href='//example.com/p.htm#x'>"
         );
     }

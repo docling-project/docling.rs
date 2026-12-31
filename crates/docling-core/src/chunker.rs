@@ -4776,6 +4776,7 @@ mod tests {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,

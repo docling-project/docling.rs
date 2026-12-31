@@ -894,7 +894,7 @@ pub(crate) fn render_table(t: &Table) -> String {
             .and_then(|row| row.get(c))
             .copied()
             .unwrap_or((r, c));
-        match t
+        let content = match t
             .cell_blocks
             .as_ref()
             .and_then(|b| b.get(anchor.0))
@@ -903,10 +903,12 @@ pub(crate) fn render_table(t: &Table) -> String {
         {
             Some(blocks) => rich
                 .entry(anchor)
-                .or_insert_with(|| render_cell_blocks(blocks))
+                .or_insert_with(|| crate::link_targets::nested(|| render_cell_blocks(blocks)))
                 .clone(),
             None => cell_text(flat),
-        }
+        };
+        // #1629: the cell's link destinations, at the position it starts.
+        crate::link_targets::inside('B', t.anchors_in(r, c)) + &content
     };
     match t.cells.as_ref().filter(|c| !c.is_empty()) {
         Some(cells) => {
@@ -1092,7 +1094,11 @@ fn render_list(items: &[Node], depth: usize) -> String {
     let mut i = 0;
     while i < items.len() {
         let Node::ListItem {
-            text, dclx, layer, ..
+            text,
+            dclx,
+            layer,
+            anchors,
+            ..
         } = &items[i]
         else {
             i += 1;
@@ -1111,7 +1117,9 @@ fn render_list(items: &[Node], depth: usize) -> String {
             .as_ref()
             .filter(|d| !d.text.is_empty())
             .map_or(text.as_str(), |d| d.text.as_str());
-        lines.push(format!("\\item {}", inline_md(text)));
+        // #1629: the item's link destinations, in front of its text.
+        let marks = crate::link_targets::inside('B', anchors);
+        lines.push(format!("\\item {marks}{}", inline_md(text)));
         let mut j = i + 1;
         while j < items.len() && level_of(&items[j]) > base {
             j += 1;
@@ -1218,6 +1226,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -1391,6 +1400,27 @@ mod tests {
         assert_eq!(inline_md("[x](#oak)"), "\\href{\\#oak}{x}");
     }
 
+    /// #1629: a destination in a list item or a table cell is a label
+    /// there; the table's own stands ahead of the table, not in its cell.
+    #[test]
+    fn labels_stand_in_list_items_and_cells() {
+        let tex = to_latex(&crate::link_targets::linked_places());
+        let mark = |id: &str| format!("\\phantomsection\\label{{{id}}}");
+        for want in [
+            format!("\\item {}Oak\n", mark("oak")),
+            format!("\\item {}Pine\n", mark("pine")),
+            "\\item Fir\n".to_string(),
+            format!("{}\\begin{{table}}", mark("sizes")),
+            format!("Tree & {}Height", mark("height")),
+            format!("{}Cedar & 40", mark("cedar")),
+            format!("{}Yew", mark("yew")),
+        ] {
+            assert!(tex.contains(&want), "{want} in {tex}");
+        }
+        assert_eq!(tex.matches("\\label{").count(), 6, "{tex}");
+        assert_eq!(tex.matches("\\hyperref[").count(), 6, "{tex}");
+    }
+
     #[test]
     fn located_pdf_footnote_link_renders_href() {
         // The PDF pipeline bakes a covered footnote's link as `[text](url)`
@@ -1521,6 +1551,7 @@ mod tests {
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

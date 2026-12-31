@@ -391,6 +391,7 @@ fn parse_blocks(
                                 marker: None,
                                 location: loc,
                                 split: None,
+                                anchors: Vec::new(),
                                 dclx: None,
                                 href: None,
                                 layer: None,
@@ -452,6 +453,7 @@ fn parse_list(toks: &[Tok], i: &mut usize, out: &mut Vec<Node>, ordered: bool, l
                         marker: None,
                         location: loc,
                         split: None,
+                        anchors: Vec::new(),
                         dclx: None,
                         href: None,
                         layer: None,
@@ -634,6 +636,7 @@ fn parse_otsl(toks: &[Tok], i: &mut usize, out: &mut Vec<Node>, budget: &mut Bud
     };
     out.push(Node::Table(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,

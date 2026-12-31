@@ -282,7 +282,7 @@ fn chart_value(value: Option<f64>) -> String {
 pub(crate) enum Block {
     Paragraph(Paragraph),
     Picture(Picture),
-    Table(Table),
+    Table(Box<Table>),
     Chart(Chart),
 }
 
@@ -541,7 +541,7 @@ pub(crate) fn emit(content: Content, doc: &mut DoclingDocument) {
             }
             Block::Table(t) => {
                 lists.close();
-                Node::Table(t.clone())
+                Node::Table(Table::clone(t))
             }
             // Only the Keynote reader yields charts; the shape is the one
             // the PowerPoint backend gives them.
@@ -630,6 +630,7 @@ impl ListStack {
             marker: Some(label.marker.clone()),
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: uniform.and_then(|r| r.link.clone()),
             layer: None,
@@ -895,10 +896,10 @@ mod tests {
                 Block::Paragraph(item("one", 0, true)),
                 Block::Paragraph(item("two", 0, true)),
                 Block::Paragraph(item("deep", 1, false)),
-                Block::Table(Table {
+                Block::Table(Box::new(Table {
                     rows: vec![vec!["c".into()]],
                     ..Default::default()
-                }),
+                })),
                 Block::Paragraph(item("again", 0, false)),
             ],
             headers: vec![Paragraph::new(vec![Run::plain("HEAD")], Label::Text)],

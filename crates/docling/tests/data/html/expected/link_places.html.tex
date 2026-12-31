@@ -1,0 +1,68 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{Index}
+
+\begin{document}
+
+\maketitle
+
+\phantomsection\label{top}
+
+See \hyperref[oak]{oak}, \hyperref[pine]{pine}, \hyperref[fir]{fir}, \hyperref[cedar]{cedar}, \hyperref[row]{larch}, \hyperref[head]{height}, \hyperref[fig]{figure}, \hyperref[listing]{listing}, \hyperref[sizes]{sizes}, \hyperref[ch2]{chapter 2}, \hyperref[rich]{rich}, \hyperref[cap]{caption}, \hyperref[end]{end}.
+
+\begin{itemize}
+\item \phantomsection\label{oak}Oak
+  \begin{itemize}
+\item \phantomsection\label{pine}Pine
+  \end{itemize}
+\item Plain
+\item \phantomsection\label{fir}Fir More of it
+\end{itemize}
+
+\begin{enumerate}
+\item First
+\item \phantomsection\label{note}Note, see \hyperref[top]{top}
+\end{enumerate}
+
+\phantomsection\label{sizes}\begin{table}[h]
+\begin{tabular}{|l|l|}
+\hline
+Tree & \phantomsection\label{head}Height \\ \hline
+\phantomsection\label{cedar}Cedar & 40 \\ \hline
+\phantomsection\label{row}Larch & 45 \\ \hline
+\phantomsection\label{rich}Yew \textbf{old}  Slow & 20 \\ \hline
+\end{tabular}
+\end{table}
+
+\phantomsection\label{fig}\begin{figure}[h]
+% image
+\caption{A tree}
+\end{figure}
+
+\phantomsection\label{cap}\begin{figure}[h]
+% image
+\caption{Where they grow}
+\end{figure}
+
+\phantomsection\label{listing}\begin{verbatim}
+plant(tree)
+\end{verbatim}
+
+Back to the \hyperref[note]{note}.
+
+\section{Chapter two}\label{ch2}
+
+\phantomsection\label{end}The last line.
+
+\end{document}

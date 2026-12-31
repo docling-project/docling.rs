@@ -1062,3 +1062,37 @@ fn invalid_start_override_keeps_the_start_of_the_level() {
         assert_eq!(markers(&doc, &["apple", "banana"]), ["a)", "b)"], "{so}");
     }
 }
+
+/// #1629: a bookmark in a plain table cell, which has no item of its own, is
+/// a destination of the cell; the link to it works in LaTeX, HTML and —
+/// under `markdown_anchors` — Markdown.
+#[test]
+fn a_bookmark_in_a_plain_cell_is_the_cells() {
+    let cell = |inner: &str| format!("<w:tc><w:p>{inner}</w:p></w:tc>");
+    let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+    let body = [
+        r#"<w:p><w:hyperlink w:anchor="oak"><w:r><w:t>To the oak</w:t></w:r></w:hyperlink></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>"#
+            .to_string(),
+        cell(&run("Elm")),
+        cell(&run("20")),
+        "</w:tr><w:tr>".to_string(),
+        cell(&run("Fir")),
+        cell(&format!(
+            r#"<w:bookmarkStart w:id="0" w:name="oak"/>{}<w:bookmarkEnd w:id="0"/>"#,
+            run("Oak")
+        )),
+        "</w:tr></w:tbl>".to_string(),
+    ]
+    .concat();
+    let numbering = format!(r#"<w:numbering xmlns:w="{W}"/>"#);
+    let mut doc = list_docx(&body, list_styles(""), numbering);
+    assert!(doc
+        .export_to_latex()
+        .contains("Fir & \\phantomsection\\label{oak}Oak"));
+    assert!(doc
+        .export_to_html()
+        .contains("<td><span id=\"oak\"></span>Oak</td>"));
+    assert!(!doc.export_to_markdown().contains("<a "));
+    doc.markdown_anchors = true;
+    assert!(doc.export_to_markdown().contains("<a id=\"oak\"></a>Oak |"));
+}

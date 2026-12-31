@@ -112,6 +112,7 @@ fn nodes_for(label: &str, inner: &str) -> Vec<Node> {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors: Vec::new(),
                     dclx: None,
                     href: None,
                     layer: None,

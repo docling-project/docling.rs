@@ -1630,6 +1630,7 @@ fn walk_list(
                     .or_else(|| has_start.then(|| format!("{number}."))),
                 location: None,
                 split: None,
+                anchors: Vec::new(),
                 dclx: None,
                 href: first_href(li),
                 layer: None,
@@ -1970,6 +1971,7 @@ fn walk_dl(
                         marker: None,
                         location: None,
                         split: None,
+                        anchors: Vec::new(),
                         dclx: None,
                         href: first_href(c),
                         layer: None,
@@ -2024,6 +2026,7 @@ fn walk_dd(
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: first_href(dd),
             layer: None,
@@ -3247,6 +3250,7 @@ fn parse_table_cells(
         .collect();
     (!rows.is_empty()).then_some(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -4813,6 +4817,11 @@ mod tests {
     fn strip_anchors(nodes: &mut Vec<Node>) {
         nodes.retain(|n| !matches!(n, Node::Anchor { .. }));
         for n in nodes {
+            match n {
+                Node::ListItem { anchors, .. } => anchors.clear(),
+                Node::Table(t) => t.cell_anchors.clear(),
+                _ => {}
+            }
             if let Node::Group { children, .. } | Node::TrackItem { children, .. } = n {
                 strip_anchors(children);
             }

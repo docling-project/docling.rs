@@ -531,6 +531,11 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   construct a tree builder learns to build must be one `tree_lower.rs`
   reads; what docling's model has no field for rides on `TreeItem`
   (`language_hint`, `href_source`).
+- A link destination (#1629) sits where a reader lands: `TreeItem::anchors` on
+  the item, `Table::cell_anchors` for a plain cell; in the nodes a
+  `Node::Anchor` ahead of the block, `ListItem::anchors` on a list item — an
+  `Anchor` *between* two items makes two lists of one. The JSON export has no
+  field for it; only what one of the document's own links asks for is written.
 - Node text is Markdown with nothing escaped but `_ & < >`, so a reader of it
   cannot tell the source's own `*`, backtick, `[…](…)` or `~~` from a
   marker. Where the runs are read back — the flat formats in

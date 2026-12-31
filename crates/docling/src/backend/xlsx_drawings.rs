@@ -629,6 +629,7 @@ pub fn build_chart_grid(
     }
     Some(docling_core::Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -689,6 +690,7 @@ pub fn chart_table(
     }
     Some(docling_core::Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,

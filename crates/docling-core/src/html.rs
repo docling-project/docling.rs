@@ -38,6 +38,8 @@
 //! is escaped too (docling-core 2.106, #894) — only the Markdown backend's
 //! raw HTML blocks stay markup.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::document::{ContentLayers, DoclingDocument, HtmlExportOptions};
@@ -582,6 +584,38 @@ impl<'a> Serializer<'a> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The destinations in a table's cells (`_cell_anchors`, #1629) that
+    /// some link leads to, as `<span id>`s by the cell's position.
+    fn cell_anchors(&self, item: &Value) -> HashMap<(usize, usize), String> {
+        let mut out: HashMap<(usize, usize), String> = HashMap::new();
+        for (row, col, id) in crate::json::cell_anchors(item) {
+            if self.link_targets.contains(id) {
+                out.entry((row, col))
+                    .or_default()
+                    .push_str(&format!("<span id=\"{}\"></span>", escape_attr(id)));
+            }
+        }
+        out
+    }
+
+    /// `element` under the item's link destinations: the first as the
+    /// `id` of its tag (`tag`), the others as empty spans ahead of it.
+    fn with_ids(&self, item: &Value, tag: &str, element: String) -> String {
+        let mut ids = self.anchors(item).into_iter();
+        let Some(first) = ids.next().filter(|_| !element.is_empty()) else {
+            return element;
+        };
+        let spans: String = ids
+            .map(|id| format!("<span id=\"{}\"></span>", escape_attr(&id)))
+            .collect();
+        let opened = element.replacen(
+            &format!("<{tag}>"),
+            &format!("<{tag} id=\"{}\">", escape_attr(&first)),
+            1,
+        );
+        spans + &opened
     }
 
     fn label(item: &Value) -> &str {
@@ -1143,7 +1177,8 @@ impl<'a> Serializer<'a> {
         }
         if !self.excluded(item) {
             if let Some(data) = item.get("data") {
-                let body = self.table_body(data);
+                let anchors = self.cell_anchors(item);
+                let body = self.table_body(data, &anchors);
                 if !body.is_empty() {
                     res_parts.push(format!("<tbody>{body}</tbody>"));
                 }
@@ -1153,14 +1188,15 @@ impl<'a> Serializer<'a> {
         let table = if text.is_empty() {
             String::new()
         } else {
-            format!("<table>{text}</table>")
+            self.with_ids(item, "table", format!("<table>{text}</table>"))
         };
         // docling-core#675: the footnotes follow the table.
         table + &self.footnotes(item)
     }
 
     /// The `<tr>` rows of a `TableData` (shared with the tabular-chart meta).
-    fn table_body(&mut self, data: &'a Value) -> String {
+    /// `anchors`: what opens a cell, by its position ([`Self::cell_anchors`]).
+    fn table_body(&mut self, data: &'a Value, anchors: &HashMap<(usize, usize), String>) -> String {
         let mut body = String::new();
         let table = crate::json::table_view(data, self.tables);
         for (i, row) in Self::grid(&table).iter().enumerate() {
@@ -1201,7 +1237,8 @@ impl<'a> Serializer<'a> {
                 if text_direction(&content) == "rtl" {
                     open.push_str(" dir=\"rtl\"");
                 }
-                body.push_str(&format!("<{open}>{content}</{tag}>"));
+                let spans = anchors.get(&(i, j)).map_or("", String::as_str);
+                body.push_str(&format!("<{open}>{spans}{content}</{tag}>"));
             }
             body.push_str("</tr>");
         }
@@ -1264,7 +1301,7 @@ impl<'a> Serializer<'a> {
         if text.is_empty() {
             String::new()
         } else {
-            format!("<figure>{text}</figure>")
+            self.with_ids(item, "figure", format!("<figure>{text}</figure>"))
         }
     }
 
@@ -1473,7 +1510,7 @@ impl<'a> Serializer<'a> {
                 "tabular_chart" => {
                     let table = value
                         .get("chart_data")
-                        .map(|d| self.table_body(d))
+                        .map(|d| self.table_body(d, &HashMap::new()))
                         .unwrap_or_default();
                     if table.is_empty() {
                         continue;
@@ -1549,7 +1586,7 @@ impl<'a> Serializer<'a> {
     }
 
     fn graph(graph: &Value, class: &str) -> String {
-        use std::collections::{BTreeMap, HashMap, HashSet};
+        use std::collections::{BTreeMap, HashSet};
         let cells: HashMap<u64, &Value> = graph
             .get("cells")
             .and_then(Value::as_array)

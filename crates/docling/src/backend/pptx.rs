@@ -2435,6 +2435,7 @@ fn parse_table(tbl: XmlNode) -> Option<Table> {
         .collect();
     Some(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows: grid,

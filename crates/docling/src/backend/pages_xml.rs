@@ -91,7 +91,7 @@ pub(crate) fn read_content(pkg: &mut Package, member: &str) -> Result<Content, C
     for element in iter_body_elements(root) {
         if is_sf(element, "tabular-model") {
             if let Some(table) = legacy_table(element) {
-                blocks.push(Block::Table(table));
+                blocks.push(Block::Table(Box::new(table)));
             }
             continue;
         }

@@ -1243,6 +1243,7 @@ fn text_node(
             marker: None,
             location,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,
@@ -1464,6 +1465,7 @@ fn list_group(
                 marker: None,
                 location: None,
                 split: None,
+                anchors: Vec::new(),
                 dclx: None,
                 href: None,
                 layer: None,
@@ -1553,6 +1555,7 @@ fn list_group(
             marker: numbered,
             location,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             // The layer is the item's own: a hidden item of a shown list
@@ -1818,6 +1821,7 @@ fn table_item(item: &Value, root: &Value, doc: &mut DoclingDocument) {
             || structure.row_continuation.iter().flatten().any(|&b| b);
         doc.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors: Vec::new(),
             rows,
             location: None,
             // Stated flags are kept even when every one is `false`: `None`

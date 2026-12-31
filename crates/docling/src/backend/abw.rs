@@ -209,6 +209,7 @@ fn emit_paragraph(
             marker: None,
             location: None,
             split: None,
+            anchors: Vec::new(),
             dclx: None,
             href: None,
             layer: None,

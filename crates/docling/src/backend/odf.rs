@@ -2615,6 +2615,7 @@ fn push_odf_list_item(
         marker,
         location: None,
         split: None,
+        anchors: Vec::new(),
         dclx,
         href: None,
         layer: None,
@@ -2780,6 +2781,7 @@ fn parse_table_as(table: XmlNode, styles: &Styles, styled_rich: bool) -> Option<
     });
     Some(Table {
         exact_cell_boxes: None,
+        cell_anchors: Vec::new(),
         footnotes: Vec::new(),
         footnotes_as_runs: false,
         rows,
@@ -3104,6 +3106,7 @@ pub(crate) fn emit_sheet_regions(
                 .collect();
             doc.push(Node::Table(Table {
                 exact_cell_boxes: None,
+                cell_anchors: Vec::new(),
                 footnotes: Vec::new(),
                 footnotes_as_runs: false,
                 rows,

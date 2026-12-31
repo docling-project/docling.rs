@@ -340,6 +340,7 @@ fn lower_here(
         list_base: 0,
         link_anchors: Rc::new(linked_anchors(tree)),
         anchors_done: HashSet::new(),
+        owed_anchors: Vec::new(),
     };
     for &id in &tree.body {
         if !tree.items[id].deleted {
@@ -368,7 +369,7 @@ fn lower_here(
 /// — the only ones lowered (#1629), as the HTML export writes only those.
 fn linked_anchors(tree: &ItemTree) -> HashSet<String> {
     let live = || tree.items.iter().filter(|i| !i.deleted);
-    if live().all(|i| i.anchors.is_empty()) {
+    if live().all(|i| i.anchors.is_empty() && cell_anchors(i).is_empty()) {
         return HashSet::new();
     }
     let targets: HashSet<&str> = live()
@@ -381,10 +382,18 @@ fn linked_anchors(tree: &ItemTree) -> HashSet<String> {
         .filter(|f| !f.is_empty())
         .collect();
     live()
-        .flat_map(|i| &i.anchors)
+        .flat_map(|i| i.anchors.iter().chain(cell_anchors(i).iter().map(|a| &a.2)))
         .filter(|a| targets.contains(a.as_str()))
         .cloned()
         .collect()
+}
+
+/// The link destinations in a table's cells ([`Table::cell_anchors`]).
+fn cell_anchors(item: &TreeItem) -> &[(usize, usize, String)] {
+    match &item.kind {
+        TreeKind::Table { table, .. } => &table.cell_anchors,
+        _ => &[],
+    }
 }
 
 /// The footnotes an item lists, as the JSON writes its `footnotes`: the
@@ -934,6 +943,9 @@ struct Lowering<'a, 's> {
     /// out once, as a [`Node::Anchor`] ahead of its item's node.
     link_anchors: Rc<HashSet<String>>,
     anchors_done: HashSet<&'a str>,
+    /// Destinations met inside a list ahead of any item to carry them
+    /// ([`Self::anchor_line`]): the next item takes them.
+    owed_anchors: Vec<String>,
     /// Streaming ([`stream`]): where finished nodes go, and how many make
     /// a piece worth handing over. `None` builds the whole list.
     sink: Option<&'s mut (dyn FnMut(Vec<Node>) + 's)>,
@@ -1068,13 +1080,18 @@ impl<'a, 's> Lowering<'a, 's> {
     /// [`Node::Anchor`]s ahead of its node, for the writers that read the
     /// nodes (LaTeX, Typst) to write the place an internal link leads to.
     /// Only destinations some link asks for ([`linked_anchors`]), so a
-    /// document without internal links lowers as before; none inside a list
-    /// (a node between two items would split it) or a table cell, nor in
-    /// the reader's flavor.
+    /// document without internal links lowers as before. A list's are on
+    /// its items instead (a node between two items would split it,
+    /// [`Self::line_anchors`]), a table cell's on the table
+    /// ([`Self::cell_anchors`]); the reader's flavor has none.
     fn push_anchors(&mut self, id: usize) {
-        // The reader's flavor is the JSON reader's walk exactly, and the
-        // JSON export has no destinations.
-        if self.link_anchors.is_empty() || self.list_depth > 0 || self.flavor == Flavor::Docling {
+        if self.list_depth == 0 && self.label(id) != "list_item" {
+            self.push_anchors_of(id);
+        }
+    }
+
+    fn push_anchors_of(&mut self, id: usize) {
+        if !self.writes_anchors() {
             return;
         }
         let tree = self.tree;
@@ -1085,6 +1102,13 @@ impl<'a, 's> Lowering<'a, 's> {
                 if self.link_anchors.contains(a) && self.anchors_done.insert(a) {
                     self.nodes.push(Node::Anchor { id: a.clone() });
                 }
+            }
+            // A caption or a footnote is part of the item it belongs to.
+            if let TreeKind::Table { captions, .. }
+            | TreeKind::Picture { captions, .. }
+            | TreeKind::Code { captions, .. } = &item.kind
+            {
+                stack.extend(captions.iter().chain(footnotes_of(tree, item)).rev());
             }
             let inline = self.is_inline_group(at);
             let children: Vec<usize> = self.children(at).collect();
@@ -1100,6 +1124,90 @@ impl<'a, 's> Lowering<'a, 's> {
             };
             stack.extend(runs);
         }
+    }
+
+    /// Whether the walk keeps link destinations. The reader's flavor is
+    /// the JSON reader's walk exactly, and the JSON export has none.
+    fn writes_anchors(&self) -> bool {
+        !self.link_anchors.is_empty() && self.flavor != Flavor::Docling
+    }
+
+    /// The link destinations at and under `id` that no node has yet, for the
+    /// one node that has a place for them all: a list item (its sub-lists'
+    /// items carry their own, a table in it its cells') or, with `cell`, a
+    /// table's cell.
+    fn subtree_anchors(&mut self, id: usize, cell: bool) -> Vec<String> {
+        let mut found = Vec::new();
+        if !self.writes_anchors() {
+            return found;
+        }
+        let tree = self.tree;
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let item = &tree.items[at];
+            let cells = if cell { cell_anchors(item) } else { &[] };
+            for a in item.anchors.iter().chain(cells.iter().map(|c| &c.2)) {
+                if self.link_anchors.contains(a) && self.anchors_done.insert(a) {
+                    found.push(a.clone());
+                }
+            }
+            if !cell && matches!(item.kind, TreeKind::Table { .. }) {
+                continue;
+            }
+            let children: Vec<usize> = self
+                .children(at)
+                .filter(|&c| cell || !matches!(self.label(c), "list" | "ordered_list"))
+                .collect();
+            stack.extend(children.into_iter().rev());
+        }
+        found
+    }
+
+    /// A list item's link destinations ([`Node::ListItem::anchors`]), with
+    /// those the lines before it left.
+    fn line_anchors(&mut self, id: usize) -> Vec<String> {
+        let mut anchors = std::mem::take(&mut self.owed_anchors);
+        anchors.extend(self.subtree_anchors(id, false));
+        anchors
+    }
+
+    /// The link destinations of a line of a list that is no item of it: the
+    /// item before it carries them, or the next one.
+    fn anchor_line(&mut self, id: usize) {
+        let found = self.subtree_anchors(id, false);
+        let item = self
+            .nodes
+            .iter_mut()
+            .rev()
+            .find(|n| !matches!(n, Node::ListText { .. }));
+        match item {
+            Some(Node::ListItem { anchors, .. }) => anchors.extend(found),
+            _ => self.owed_anchors.extend(found),
+        }
+    }
+
+    /// The link destinations in a table's cells ([`Table::cell_anchors`]):
+    /// the plain cells' and those of the rich cells' items, for a walk's
+    /// blocks have no place for them.
+    fn table_anchors(
+        &mut self,
+        table: &Table,
+        rich_cells: &[(usize, usize, usize)],
+    ) -> Vec<(usize, usize, String)> {
+        if !self.writes_anchors() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for (row, col, id) in &table.cell_anchors {
+            if self.link_anchors.contains(id) {
+                found.push((*row, *col, id.clone()));
+            }
+        }
+        for &(row, col, group) in rich_cells {
+            let ids = self.subtree_anchors(group, true);
+            found.extend(ids.into_iter().map(|id| (row, col, id)));
+        }
+        found
     }
 
     /// The subtree at `id`, flat: every item not walked yet, in document
@@ -1236,6 +1344,10 @@ impl<'a, 's> Lowering<'a, 's> {
                     if self.list_depth == 0 {
                         let hidden = std::mem::take(&mut self.deferred);
                         self.nodes.extend(hidden);
+                        // No item came to carry them.
+                        for id in std::mem::take(&mut self.owed_anchors) {
+                            self.nodes.push(Node::Anchor { id });
+                        }
                     }
                 }
                 "inline" => {
@@ -1933,6 +2045,11 @@ impl<'a, 's> Lowering<'a, 's> {
             "list_item" => {
                 let ordered =
                     matches!(&item.kind, TreeKind::Text { list: Some(l), .. } if l.enumerated);
+                let anchors = if self.list_depth == 0 {
+                    self.line_anchors(id)
+                } else {
+                    Vec::new()
+                };
                 self.nodes.push(Node::ListItem {
                     ordered,
                     number: 1,
@@ -1942,6 +2059,7 @@ impl<'a, 's> Lowering<'a, 's> {
                     marker: None,
                     location,
                     split: None,
+                    anchors,
                     dclx: None,
                     href: None,
                     layer: None,
@@ -2070,6 +2188,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 // line before it (see [`Node::ListText`]).
                 if !std::mem::replace(&mut self.seen[c], true) {
                     let text = self.inline_text(c, 0);
+                    self.anchor_line(c);
                     if !text.trim().is_empty() {
                         self.nodes.push(Node::ListText {
                             level,
@@ -2098,6 +2217,7 @@ impl<'a, 's> Lowering<'a, 's> {
                     continue;
                 }
                 let body = self.run(c).map_or_else(String::new, |r| r.formatted());
+                let anchors = self.line_anchors(c);
                 self.nodes.push(Node::ListItem {
                     ordered: false,
                     number: pos as u64 + 1,
@@ -2107,6 +2227,7 @@ impl<'a, 's> Lowering<'a, 's> {
                     marker: None,
                     location: None,
                     split: None,
+                    anchors,
                     dclx: None,
                     href: None,
                     layer: None,
@@ -2125,6 +2246,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 // when the list opened — is one more line of the list, as
                 // docling-core's list serializer prints it.
                 if !std::mem::replace(&mut self.seen[c], true) {
+                    self.anchor_line(c);
                     if let Some(run) = self.run(c).filter(|r| !r.text.is_empty()) {
                         self.nodes.push(Node::ListText {
                             level,
@@ -2143,11 +2265,13 @@ impl<'a, 's> Lowering<'a, 's> {
                 // Not a list line: an ordinary item that sits in the group
                 // (a Word-numbered heading after a list, #1090); a list
                 // item after it opens a new list.
+                self.push_anchors_of(c);
                 self.walk(c, level);
                 first = starts;
                 continue;
             }
             let position = pos as u64 + 1;
+            let anchors = self.line_anchors(c);
             // The item's own layer: a hidden item of a shown list stays out
             // of the body (the layer is the item's own, docling-core's
             // `iterate_items`). Furniture is a backend's layered node only.
@@ -2250,6 +2374,7 @@ impl<'a, 's> Lowering<'a, 's> {
                     marker: (!raw_marker.is_empty()).then(|| raw_marker.to_string()),
                     location: None,
                     split: None,
+                    anchors,
                     dclx: None,
                     href: None,
                     layer: item_layer,
@@ -2290,6 +2415,7 @@ impl<'a, 's> Lowering<'a, 's> {
                         marker: Some(raw_marker.to_string()),
                         location: None,
                         split: None,
+                        anchors,
                         dclx: None,
                         href: None,
                         layer: item_layer,
@@ -2309,6 +2435,7 @@ impl<'a, 's> Lowering<'a, 's> {
                         marker: None,
                         location: None,
                         split: None,
+                        anchors,
                         dclx: Some(docling_core::ListItemDclx {
                             ordered: true,
                             marker: Some(raw_marker.to_string()),
@@ -2375,6 +2502,7 @@ impl<'a, 's> Lowering<'a, 's> {
                 marker: numbered,
                 location,
                 split: None,
+                anchors,
                 dclx: None,
                 href: item_href,
                 layer: item_layer,
@@ -2575,10 +2703,10 @@ impl<'a, 's> Lowering<'a, 's> {
             last_list_level: None,
             list_cut: false,
             list_base: 0,
-            // A cell's blocks keep no destinations: a table cell has no
-            // place for one in the writers that read them.
+            // A cell's destinations are on the table ([`Self::table_anchors`]).
             link_anchors: Rc::default(),
             anchors_done: HashSet::new(),
+            owed_anchors: Vec::new(),
         }
     }
 
@@ -2768,8 +2896,10 @@ impl<'a, 's> Lowering<'a, 's> {
             Flavor::Office if !spans => None,
             _ => Self::stated(structure, declares_headers),
         };
+        let cell_anchors = self.table_anchors(table, rich_cells);
         self.nodes.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors,
             rows,
             location: None,
             structure,
@@ -2961,8 +3091,10 @@ impl<'a, 's> Lowering<'a, 's> {
             .flatten()
             .any(|b| !b.is_empty())
             .then_some(blocks);
+        let cell_anchors = self.table_anchors(table, rich_cells);
         self.nodes.push(Node::Table(Table {
             exact_cell_boxes: None,
+            cell_anchors,
             rows,
             location: None,
             structure: Self::stated(structure, declares_headers),
