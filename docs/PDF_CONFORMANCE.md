@@ -323,25 +323,35 @@ Blend2D's analytic coverage and 8-bit bilinear weights, FreeType's outline
 flattening, and docling-parse's font-similarity resolver with its bundled
 faces — each a measurable step on the same test.
 
-Two things docling-parse 7.29 draws and this renderer does not yet (#1293,
-found with probe pages; no page of the corpus has either): a Coons or
-tensor-product patch (shading types 6 and 7) is filled flat with the mean of
-its corner colours where 7.29 interpolates — fine for a mesh of small
-patches, wrong for one large patch — and a soft-masked image with `/Matte`
-is drawn without un-premultiplying, so its colours wash toward the matte.
+Mesh shadings and soft-masked images with a `/Matte` are drawn as
+docling-parse 7.29 draws them (#1293): a tensor-product patch (shading type
+7) interpolates its corner colours over a 16 × 16 grid, pixel for pixel the
+reference on four of six probe pages (mean |Δ| 0.004 filling a path and 0.2
+at half opacity, anti-aliasing and rounding), and an image preblended with a
+matte gets its own colours back (0.33–0.45, the distance of the same image
+without one; 4–17 before). The same rasterizer serves what the reference
+does not draw: a Coons patch (type 6) painted by `sh` or with a `/Function`,
+and the triangle meshes (types 4 and 5). Where it does draw a type 6
+pattern, it fills thousands of separately anti-aliased triangles, whose
+edges show as a light net over the shape; here there is none — a deliberate
+difference (mean |Δ| 4.0 on the probe, 17.2 when a patch was one flat
+colour). A shading's `/BBox` clips it, in a pattern of any type too, where
+the reference honours it for type 7 alone. In the corpus one page of the 2
+101 has any of this, a logo with a `/Matte` on `right_to_left_03` p1; its
+text output did not change.
 Annotations are drawn as 7.29 draws them: every appearance that is page
 content, a markup annotation's with its own `/XObject` resources included.
 
-Synthetic pages (`render::synthetic`, 18 tests) pin the frame mapping, the
-crop box, `/Rotate`, strokes, alpha, clips, images with a stencil, shadings,
-tiling patterns, form `/Matrix` + `/BBox`, group alpha, widget flags,
-fallback-face text, Type 3 procedures, the CMYK model and cache reuse. Cost
-in release (scale 2.0): a plain text page 50–60 ms (the shim 70–80),
-`2206.01062` p1 with its 10k glyphs and six images 200 ms (shim 470), the
-clip-heavy `amt_handbook_sample` p1 190 ms (shim 220); `DOCLING_RS_TIMING=1`
-breaks it down (`render.content`, `render.glyph_fill`, `render.apply_clip`,
-`render.clip_mask`, `render.sh`, `render.pattern_fill`, `render.image`,
-`render.image_decode`).
+Synthetic pages (`render::synthetic`, 37 tests) pin the frame mapping, the
+crop box, `/Rotate`, strokes, alpha, clips, images with a stencil or a
+matte, shadings, meshes, tiling patterns, form `/Matrix` + `/BBox`, group
+alpha, widget flags, fallback-face text, Type 3 procedures, the CMYK model
+and cache reuse. Cost in release (scale 2.0): a plain text page 50–60 ms
+(the shim 70–80), `2206.01062` p1 with its 10k glyphs and six images 200 ms
+(shim 470), the clip-heavy `amt_handbook_sample` p1 190 ms (shim 220);
+`DOCLING_RS_TIMING=1` breaks it down (`render.content`, `render.glyph_fill`,
+`render.apply_clip`, `render.clip_mask`, `render.sh`, `render.pattern_fill`,
+`render.image`, `render.image_decode`).
 
 ### Development oracles
 

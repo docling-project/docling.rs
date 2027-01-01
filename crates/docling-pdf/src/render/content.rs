@@ -39,6 +39,7 @@ use super::font::{FontCache, LoadedFont};
 use super::function::Function;
 use super::geom::{Box2, Mat};
 use super::image;
+use super::mesh::Mesh;
 use super::objects::{
     as_dict, as_stream, deref, get, get_bool, get_dict, get_int, get_name, get_num, name, num,
     nums, resource,
@@ -89,13 +90,6 @@ fn rect_safe_for_raster(r: tiny_skia::Rect) -> bool {
 fn path_safe_for_raster(path: &Path) -> bool {
     rect_safe_for_raster(path.bounds())
 }
-
-/// A mesh vertex: device point and RGB.
-type Vertex = ((f64, f64), [f64; 3]);
-/// A flat-shaded mesh triangle (types 4/5): corners and their mean colour.
-type Triangle = ([(f64, f64); 3], [f64; 3]);
-/// A flat-shaded Coons/tensor patch (types 6/7): its boundary and mean colour.
-type Patch = (Vec<(f64, f64)>, [f64; 3]);
 
 #[derive(Clone)]
 struct TextState {
@@ -2036,6 +2030,33 @@ impl<'a> Interp<'a> {
         self.recycle_buffer(buffer, area);
     }
 
+    /// Clip to a `/BBox` of four numbers in the space of `gst`'s CTM.
+    fn clip_to_bbox(&mut self, gst: &mut GState, b: &[f64]) {
+        let mut pb = PathBuilder::new();
+        let (x0, y0, x1, y1) = (
+            b[0].min(b[2]),
+            b[1].min(b[3]),
+            b[0].max(b[2]),
+            b[1].max(b[3]),
+        );
+        pb.move_to(x0 as f32, y0 as f32);
+        pb.line_to(x1 as f32, y0 as f32);
+        pb.line_to(x1 as f32, y1 as f32);
+        pb.line_to(x0 as f32, y1 as f32);
+        pb.close();
+        let ps = PathState {
+            builder: PathBuilder::new(),
+            current: None,
+            start: None,
+            rects: vec![[x0, y0, x1 - x0, y1 - y0]],
+            only_rects: true,
+            pending_clip: None,
+            empty: false,
+        };
+        let up = pb.finish();
+        self.apply_clip(gst, up.as_ref(), &ps, FillRule::Winding);
+    }
+
     /// A form's content under `gst`: its `/Matrix`, the `/BBox` clip, its
     /// resources — drawn onto the current canvas. Returns the device box
     /// the content was clipped to.
@@ -2058,30 +2079,7 @@ impl<'a> Interp<'a> {
             .and_then(|o| nums(doc, o))
             .filter(|b| b.len() == 4)
         {
-            // Clip to the BBox in form space.
-            let mut pb = PathBuilder::new();
-            let (x0, y0, x1, y1) = (
-                b[0].min(b[2]),
-                b[1].min(b[3]),
-                b[0].max(b[2]),
-                b[1].max(b[3]),
-            );
-            pb.move_to(x0 as f32, y0 as f32);
-            pb.line_to(x1 as f32, y0 as f32);
-            pb.line_to(x1 as f32, y1 as f32);
-            pb.line_to(x0 as f32, y1 as f32);
-            pb.close();
-            let ps = PathState {
-                builder: PathBuilder::new(),
-                current: None,
-                start: None,
-                rects: vec![[x0, y0, x1 - x0, y1 - y0]],
-                only_rects: true,
-                pending_clip: None,
-                empty: false,
-            };
-            let up = pb.finish();
-            self.apply_clip(&mut gst, up.as_ref(), &ps, FillRule::Winding);
+            self.clip_to_bbox(&mut gst, &b);
             if gst.clip_box.is_empty() {
                 return gst.clip_box;
             }
@@ -2246,6 +2244,21 @@ impl<'a> Interp<'a> {
             .get(b"Function")
             .ok()
             .and_then(|o| Function::parse(doc, o));
+        // 8.7.4.3: `/BBox` is a clip of its own, in the shading's space.
+        let mut clipped = None;
+        if let Some(b) = get(doc, d, b"BBox")
+            .and_then(|o| nums(doc, o))
+            .filter(|b| b.len() == 4)
+        {
+            let mut gst = st.clone();
+            gst.ctm = matrix;
+            self.clip_to_bbox(&mut gst, &b);
+            if gst.clip_box.is_empty() {
+                return;
+            }
+            clipped = Some(gst);
+        }
+        let st = clipped.as_ref().unwrap_or(st);
         let mask = self.clip_mask_for(st, area.map(|(p, _)| p.bounds()));
         // The region to paint: the given path, else the clip box.
         let region: Path = match area {
@@ -2406,321 +2419,47 @@ impl<'a> Interp<'a> {
                 );
             }
             4..=7 => {
-                let Some(stream) = as_stream(doc, sh) else {
+                let Some(data) = as_stream(doc, sh).and_then(|s| s.decoded().ok()) else {
                     return;
                 };
-                let Ok(data) = stream.decoded() else {
+                let Some(mesh) = Mesh::read(doc, stype, d, &data, &cs, func.as_ref(), matrix)
+                else {
                     return;
                 };
-                let region_mask = if area.is_some() {
-                    // Mesh patches are clipped to the fill region through a mask.
-                    let mut m = match mask.as_deref() {
-                        Some(m) => m.clone(),
-                        None => {
-                            let Some(m) = Mask::new(self.canvas.width(), self.canvas.height())
-                            else {
-                                return;
-                            };
-                            let mut m = m;
-                            m.fill_path(
-                                &PathBuilder::from_rect(
-                                    tiny_skia::Rect::from_ltrb(
-                                        0.0,
-                                        0.0,
-                                        self.device.x1 as f32,
-                                        self.device.y1 as f32,
-                                    )
-                                    .unwrap(),
-                                ),
-                                FillRule::Winding,
-                                true,
-                                Transform::identity(),
-                            );
-                            m
-                        }
-                    };
-                    m.intersect_path(&region, rule, true, Transform::identity());
-                    Some(Rc::new(m))
-                } else {
-                    mask.clone()
+                let (cb, rb) = (st.clip_box, region.bounds());
+                let Some((x, y, layer)) = mesh.rasterize(Box2 {
+                    x0: cb.x0.max(f64::from(rb.left())).max(0.0),
+                    y0: cb.y0.max(f64::from(rb.top())).max(0.0),
+                    x1: cb.x1.min(f64::from(rb.right())).min(self.device.x1),
+                    y1: cb.y1.min(f64::from(rb.bottom())).min(self.device.y1),
+                }) else {
+                    return;
                 };
-                self.paint_mesh(
-                    stype,
-                    d,
-                    &data,
-                    &cs,
-                    func.as_ref(),
-                    matrix,
-                    st,
-                    region_mask.as_deref(),
-                    alpha,
+                // The layer is the paint of the region: the region's own edge
+                // is antialiased as any fill's, and the opacity applies to
+                // the finished mesh.
+                let paint = Paint {
+                    shader: tiny_skia::Pattern::new(
+                        layer.as_ref(),
+                        SpreadMode::Pad,
+                        FilterQuality::Nearest,
+                        alpha as f32,
+                        Transform::from_translate(x as f32, y as f32),
+                    ),
+                    blend_mode: st.eff_blend(),
+                    anti_alias: true,
+                    force_hq_pipeline: false,
+                    colorspace: tiny_skia::ColorSpace::Linear,
+                };
+                self.canvas.fill_path(
+                    &region,
+                    &paint,
+                    rule,
+                    Transform::identity(),
+                    mask.as_deref(),
                 );
             }
             _ => {}
-        }
-    }
-
-    /// Mesh shadings (types 4–7): each triangle / patch filled flat with the
-    /// mean of its corner colours — the picture the layout model needs.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_mesh(
-        &mut self,
-        stype: i64,
-        d: &Dictionary,
-        data: &[u8],
-        cs: &ColorSpace,
-        func: Option<&Function>,
-        matrix: Mat,
-        st: &GState,
-        mask: Option<&Mask>,
-        alpha: f64,
-    ) {
-        let doc = self.doc;
-        let bpc = get_int(doc, d, b"BitsPerCoordinate")
-            .unwrap_or(16)
-            .clamp(1, 32) as u32;
-        let bpcomp = get_int(doc, d, b"BitsPerComponent")
-            .unwrap_or(16)
-            .clamp(1, 16) as u32;
-        let bpf = get_int(doc, d, b"BitsPerFlag").unwrap_or(8).clamp(2, 8) as u32;
-        let decode = get(doc, d, b"Decode")
-            .and_then(|o| nums(doc, o))
-            .unwrap_or_default();
-        let ncomp = if func.is_some() { 1 } else { cs.components() };
-        if decode.len() < 4 + 2 * ncomp {
-            return;
-        }
-        let mut reader = BitReader::new(data);
-        let read_val = |r: &mut BitReader, bits: u32, dmin: f64, dmax: f64| -> Option<f64> {
-            let v = r.read(bits)?;
-            let max = if bits >= 32 {
-                u32::MAX as f64
-            } else {
-                ((1u64 << bits) - 1) as f64
-            };
-            Some(dmin + f64::from(v) * (dmax - dmin) / max)
-        };
-        let color_of = |comps: &[f64]| -> [f64; 3] {
-            let out = match func {
-                Some(f) => f.eval(&comps[..1]),
-                None => comps.to_vec(),
-            };
-            cs.to_rgb(&out).unwrap_or([0.0, 0.0, 0.0])
-        };
-        let mut triangles: Vec<Triangle> = Vec::new();
-        let mut patches: Vec<Patch> = Vec::new();
-        let read_vertex = |r: &mut BitReader| -> Option<Vertex> {
-            let x = read_val(r, bpc, decode[0], decode[1])?;
-            let y = read_val(r, bpc, decode[2], decode[3])?;
-            let mut comps = Vec::with_capacity(ncomp);
-            for c in 0..ncomp {
-                comps.push(read_val(r, bpcomp, decode[4 + 2 * c], decode[5 + 2 * c])?);
-            }
-            Some(((x, y), color_of(&comps)))
-        };
-        match stype {
-            4 => {
-                let mut prev: Vec<((f64, f64), [f64; 3])> = Vec::new();
-                let mut count = 0;
-                while let Some(flag) = reader.read(bpf) {
-                    let Some(v) = read_vertex(&mut reader) else {
-                        break;
-                    };
-                    reader.align();
-                    if flag == 0 {
-                        // Start a new triangle: two more vertices with flags.
-                        let mut tri = vec![v];
-                        for _ in 0..2 {
-                            let _ = reader.read(bpf);
-                            let Some(v2) = read_vertex(&mut reader) else {
-                                break;
-                            };
-                            reader.align();
-                            tri.push(v2);
-                        }
-                        if tri.len() == 3 {
-                            prev = tri;
-                        } else {
-                            break;
-                        }
-                    } else if prev.len() == 3 {
-                        if flag == 1 {
-                            prev = vec![prev[1], prev[2], v];
-                        } else {
-                            prev = vec![prev[0], prev[2], v];
-                        }
-                    } else {
-                        break;
-                    }
-                    let pts = [prev[0].0, prev[1].0, prev[2].0];
-                    let col = mean3(&[prev[0].1, prev[1].1, prev[2].1]);
-                    triangles.push((pts, col));
-                    count += 1;
-                    if count > 200_000 {
-                        break;
-                    }
-                }
-            }
-            5 => {
-                let per_row = get_int(doc, d, b"VerticesPerRow").unwrap_or(2).max(2) as usize;
-                let mut rows: Vec<Vec<Vertex>> = Vec::new();
-                loop {
-                    let mut row = Vec::with_capacity(per_row);
-                    for _ in 0..per_row {
-                        match read_vertex(&mut reader) {
-                            Some(v) => row.push(v),
-                            None => break,
-                        }
-                    }
-                    if row.len() < per_row {
-                        break;
-                    }
-                    rows.push(row);
-                    if rows.len() > 4096 {
-                        break;
-                    }
-                }
-                for r in 1..rows.len() {
-                    for c in 1..per_row {
-                        let (a, b, cc, dd) = (
-                            rows[r - 1][c - 1],
-                            rows[r - 1][c],
-                            rows[r][c - 1],
-                            rows[r][c],
-                        );
-                        triangles.push(([a.0, b.0, cc.0], mean3(&[a.1, b.1, cc.1])));
-                        triangles.push(([b.0, dd.0, cc.0], mean3(&[b.1, dd.1, cc.1])));
-                    }
-                }
-            }
-            6 | 7 => {
-                let npts = if stype == 6 { 12 } else { 16 };
-                let mut prev_pts: Vec<(f64, f64)> = Vec::new();
-                let mut prev_cols: Vec<[f64; 3]> = Vec::new();
-                while let Some(flag) = reader.read(bpf) {
-                    let (np, nc) = if flag == 0 { (npts, 4) } else { (npts - 4, 2) };
-                    let mut pts = Vec::with_capacity(16);
-                    let mut ok = true;
-                    for _ in 0..np {
-                        match (
-                            read_val(&mut reader, bpc, decode[0], decode[1]),
-                            read_val(&mut reader, bpc, decode[2], decode[3]),
-                        ) {
-                            (Some(x), Some(y)) => pts.push((x, y)),
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !ok {
-                        break;
-                    }
-                    let mut cols = Vec::with_capacity(4);
-                    for _ in 0..nc {
-                        let mut comps = Vec::with_capacity(ncomp);
-                        for c in 0..ncomp {
-                            match read_val(
-                                &mut reader,
-                                bpcomp,
-                                decode[4 + 2 * c],
-                                decode[5 + 2 * c],
-                            ) {
-                                Some(v) => comps.push(v),
-                                None => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !ok {
-                            break;
-                        }
-                        cols.push(color_of(&comps));
-                    }
-                    if !ok {
-                        break;
-                    }
-                    reader.align();
-                    // Shared edge from the previous patch (8.7.4.5.7, Table 85).
-                    let (full_pts, full_cols) = if flag == 0 || prev_pts.len() < 12 {
-                        if flag != 0 {
-                            break;
-                        }
-                        (pts.clone(), cols.clone())
-                    } else {
-                        let p = &prev_pts;
-                        let edge: [(f64, f64); 4] = match flag {
-                            1 => [p[3], p[4], p[5], p[6]],
-                            2 => [p[6], p[7], p[8], p[9]],
-                            _ => [p[9], p[10], p[11], p[0]],
-                        };
-                        let pc = &prev_cols;
-                        let ec: [[f64; 3]; 2] = match flag {
-                            1 => [pc[1], pc[2]],
-                            2 => [pc[2], pc[3]],
-                            _ => [pc[3], pc[0]],
-                        };
-                        let mut fp = edge.to_vec();
-                        fp.extend(pts.iter().copied());
-                        let mut fc = ec.to_vec();
-                        fc.extend(cols.iter().copied());
-                        (fp, fc)
-                    };
-                    if full_pts.len() < 12 || full_cols.len() < 4 {
-                        break;
-                    }
-                    patches.push((full_pts[..12].to_vec(), mean4(&full_cols)));
-                    prev_pts = full_pts;
-                    prev_cols = full_cols;
-                    if patches.len() > 50_000 {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-        let ts = matrix.to_ts();
-        for (pts, col) in &triangles {
-            let mut pb = PathBuilder::new();
-            pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
-            pb.line_to(pts[1].0 as f32, pts[1].1 as f32);
-            pb.line_to(pts[2].0 as f32, pts[2].1 as f32);
-            pb.close();
-            if let Some(p) = pb.finish().and_then(|p| p.transform(ts)) {
-                if !path_safe_for_raster(&p) {
-                    continue;
-                }
-                let mut paint = Self::paint_for(*col, alpha, st.eff_blend());
-                paint.anti_alias = false;
-                self.canvas
-                    .fill_path(&p, &paint, FillRule::Winding, Transform::identity(), mask);
-            }
-        }
-        for (pts, col) in &patches {
-            // The boundary: four cubics p0 p1 p2 p3 | p3 p4 p5 p6 | p6 p7 p8 p9 | p9 p10 p11 p0.
-            let mut pb = PathBuilder::new();
-            pb.move_to(pts[0].0 as f32, pts[0].1 as f32);
-            for k in 0..4 {
-                let (a, b, c) = (
-                    pts[(3 * k + 1) % 12],
-                    pts[(3 * k + 2) % 12],
-                    pts[(3 * k + 3) % 12],
-                );
-                pb.cubic_to(
-                    a.0 as f32, a.1 as f32, b.0 as f32, b.1 as f32, c.0 as f32, c.1 as f32,
-                );
-            }
-            pb.close();
-            if let Some(p) = pb.finish().and_then(|p| p.transform(ts)) {
-                if !path_safe_for_raster(&p) {
-                    continue;
-                }
-                let mut paint = Self::paint_for(*col, alpha, st.eff_blend());
-                paint.anti_alias = false;
-                self.canvas
-                    .fill_path(&p, &paint, FillRule::Winding, Transform::identity(), mask);
-            }
         }
     }
 
@@ -2993,25 +2732,6 @@ fn font_type3_name(font: &LoadedFont, code: u32) -> Option<String> {
     font.type3_glyph_name(code)
 }
 
-fn mean3(c: &[[f64; 3]; 3]) -> [f64; 3] {
-    [
-        (c[0][0] + c[1][0] + c[2][0]) / 3.0,
-        (c[0][1] + c[1][1] + c[2][1]) / 3.0,
-        (c[0][2] + c[1][2] + c[2][2]) / 3.0,
-    ]
-}
-
-fn mean4(c: &[[f64; 3]]) -> [f64; 3] {
-    let n = c.len().max(1) as f64;
-    let mut out = [0.0; 3];
-    for col in c {
-        for k in 0..3 {
-            out[k] += col[k] / n;
-        }
-    }
-    out
-}
-
 /// Sample a shading function into gradient stops over `[t0, t1]`; a
 /// non-extended end gets a transparent guard stop just past it, as
 /// docling-parse does (Blend2D's pad mode is the only one that keeps the
@@ -3054,35 +2774,6 @@ fn sample_stops(
         stops.push(GradientStop::new(1.0, tiny_skia::Color::TRANSPARENT));
     }
     stops
-}
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> BitReader<'a> {
-        BitReader { data, pos: 0 }
-    }
-
-    fn read(&mut self, bits: u32) -> Option<u32> {
-        if self.pos + bits as usize > self.data.len() * 8 {
-            return None;
-        }
-        let mut v: u64 = 0;
-        for _ in 0..bits {
-            let byte = self.data[self.pos / 8];
-            let bit = (byte >> (7 - self.pos % 8)) & 1;
-            v = (v << 1) | u64::from(bit);
-            self.pos += 1;
-        }
-        Some(v as u32)
-    }
-
-    fn align(&mut self) {
-        self.pos = self.pos.div_ceil(8) * 8;
-    }
 }
 
 #[cfg(test)]
