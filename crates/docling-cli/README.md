@@ -88,7 +88,7 @@ image all carry it, and `uvx docling-rs-mcp` runs the same server from PyPI
 | Tool | What it returns |
 |---|---|
 | `convert_to_markdown(uri)` | Markdown of the document behind an `http:`/`https:`/`file:`/`data:` URI or a path — **MarkItDown's MCP tool, same name and contract**, so a `markitdown-mcp` setup switches by changing the command |
-| `convert(uri, to?, images?, options?)` | `to` = `md` (default), `json` (docling's `DoclingDocument`), `html`, `text`, `latex`, `chunks`, `vtt`, `pandoc`; `options` = the [shared conversion options](../../docs/OPTIONS.md) (`{"pages": "1-5"}`, `{"text_layer_only": true}`, `{"ocr_lang": "ch"}`, `{"password": "…"}`, …; a value may be text — `{"text_layer_only": "true"}`, `{"ocr_scale": "1.5"}` — as MCP Inspector's form sends it) |
+| `convert(uri, to?, images?, options?)` | `to` = `md` (default), `json` (docling's `DoclingDocument`), `html`, `text`, `latex`, `typst`, `chunks`, `vtt`, `pandoc`; `options` = the [shared conversion options](../../docs/OPTIONS.md) (`{"pages": "1-5"}`, `{"text_layer_only": true}`, `{"ocr_lang": "ch"}`, `{"password": "…"}`, …; a value may be text — `{"text_layer_only": "true"}`, `{"ocr_scale": "1.5"}` — as MCP Inspector's form sends it) |
 | `list_input_formats()` | the extensions this server converts |
 
 Claude Desktop (`claude_desktop_config.json`) or any client that launches
@@ -108,6 +108,10 @@ stdio servers:
 ```bash
 claude mcp add docling -- docling-rs mcp --root ~/Documents     # Claude Code
 ```
+
+Coding agents take the server together with two skills as one plugin — install
+lines for Claude Code, Codex, Copilot CLI, Gemini CLI, Cursor, Droid and
+opencode: [`plugin/README.md`](../../plugin/README.md).
 
 With only Python and [uv](https://docs.astral.sh/uv/) at hand —
 MarkItDown's `uvx markitdown-mcp` route — the PyPI launcher `docling-rs-mcp`
@@ -173,7 +177,8 @@ Markdown comes with compact tables (fewer tokens; `"compact_tables": false`
 for docling's padded ones). Without the layout models (a bare release
 binary — fetch them with `scripts/install/download_dependencies.sh`, or point
 `DOCLING_RS_MODELS_DIR` at a `.models` directory in the client's `env`), PDFs
-convert from their text layer, as MarkItDown's do, instead of failing.
+convert from their text layer, as MarkItDown's do, instead of failing; a scan,
+which has none, is an error that says how to get the models.
 The PDF/image models load on the first call that needs them and stay loaded
 — one warm pipeline per server, as in `docling-serve` — so later calls skip
 the load (a 5-page PDF: 5.4 s first, 2.6 s after), and memory stays flat

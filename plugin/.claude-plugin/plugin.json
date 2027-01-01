@@ -1,0 +1,13 @@
+{
+  "name": "docling-rs",
+  "displayName": "docling.rs",
+  "description": "Read documents from your agent: PDF with layout, tables and OCR, Word, PowerPoint, Excel, HTML, e-mail, images and audio as Markdown, docling JSON or RAG chunks. Runs locally, no API key.",
+  "author": {
+    "name": "docling.rs contributors",
+    "url": "https://github.com/docling-project/docling.rs"
+  },
+  "homepage": "https://github.com/docling-project/docling.rs/blob/master/plugin/README.md",
+  "repository": "https://github.com/docling-project/docling.rs",
+  "license": "MIT",
+  "keywords": ["docling", "pdf", "ocr", "markdown", "docx", "xlsx", "tables", "rag", "mcp"]
+}
