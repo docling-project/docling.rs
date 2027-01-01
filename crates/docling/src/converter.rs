@@ -651,6 +651,9 @@ pub struct PipelineSwitches {
     /// The text-layer fast path alone (`text_layer_only` = on; `auto` is a
     /// per-conversion switch on the full model set, not this).
     pub text_layer_only: bool,
+    /// With it, headings, lists, tables and paragraphs by rule
+    /// (`text_layer_only` = structured).
+    pub text_structure: bool,
     /// docling's `do_ocr=False`.
     pub no_ocr: bool,
     pub no_table_former: bool,
@@ -667,7 +670,8 @@ impl PipelineSwitches {
             // `Auto` is the full model set with a per-conversion switch
             // (`configure_pipeline`), so the warm pipeline serves digital and
             // scanned documents in turn without a rebuild.
-            text_layer_only: c.text_layer_only == TextLayerOnly::On,
+            text_layer_only: c.text_layer_only.is_text_only(),
+            text_structure: c.text_layer_only == TextLayerOnly::Structured,
             no_ocr: c.no_ocr,
             no_table_former: c.no_table_former,
             geometric_tables: c.geometric_tables,
@@ -686,6 +690,7 @@ impl PipelineSwitches {
             // docling-pdf's `Pipeline` keeps its pre-2.0 names: its `no_ocr`
             // is the text-layer fast path, its `skip_ocr` docling's do_ocr=False.
             .no_ocr(self.text_layer_only)
+            .text_structure(self.text_structure)
             .skip_ocr(self.no_ocr)
             .no_text_panels(self.no_text_panels)
             .enrichments(self.enrich))
@@ -1119,7 +1124,7 @@ impl DocumentConverter {
         }
         // No text layer anywhere in the selection.
         #[cfg(feature = "pdf")]
-        if self.text_layer_only != TextLayerOnly::On && !self.no_ocr {
+        if !self.text_layer_only.is_text_only() && !self.no_ocr {
             let pngs = djvu::rasterize_pages(&source.bytes, self.page_range)?;
             let mut pipeline = self
                 .ml_pipeline(reporter)
@@ -2412,7 +2417,7 @@ impl DocumentConverter {
     #[cfg(feature = "pdf")]
     fn picture_reader(&self) -> Option<PictureReader> {
         static WARNED: std::sync::Once = std::sync::Once::new();
-        if self.no_ocr || self.text_layer_only == TextLayerOnly::On {
+        if self.no_ocr || self.text_layer_only.is_text_only() {
             WARNED.call_once(|| {
                 docling_core::warning!(
                     "warning: picture OCR requested, but OCR is disabled (no_ocr / \
@@ -2662,7 +2667,11 @@ impl DocumentConverter {
     /// text layer (scanned/image-only PDFs) yield no text at all — convert those
     /// without this flag. Implies [`no_table_former`](Self::no_table_former).
     ///
-    /// Takes a `bool`, or [`TextLayerOnly::Auto`]: per document, the text
+    /// Takes a `bool`, or [`TextLayerOnly::Structured`]: the same fast path
+    /// with headings, lists, paragraphs and simple tables read off the text
+    /// layer by rule — still no model, a little slower than `true`.
+    ///
+    /// Or [`TextLayerOnly::Auto`]: per document, the text
     /// layer alone when it carries the document (no model loaded), the full
     /// pipeline — OCR included — when it does not (a scanned / image-only
     /// file, or a vestigial layer of a few typed-in form fields over scans;
@@ -2913,6 +2922,7 @@ impl DocumentConverter {
         docling_pdf::TextOptions {
             word_gap: self.pdf_word_gap_choice(),
             keep_typography: self.pdf_keep_typography.unwrap_or(env.keep_typography),
+            structure: self.text_layer_only == TextLayerOnly::Structured,
             ..env
         }
     }
@@ -3179,7 +3189,7 @@ impl DocumentConverter {
             let mut ocr = None;
             if opts.images == docling_core::ImageRedaction::BoxOut
                 && !self.no_ocr
-                && self.text_layer_only != TextLayerOnly::On
+                && !self.text_layer_only.is_text_only()
             {
                 // The OCR models only — no layout, no TableFormer.
                 match docling_pdf::Pipeline::new() {
@@ -3913,7 +3923,7 @@ impl DocumentConverter {
                     // the `pdf-text` build's typed error too, so a caller
                     // sees one outcome whatever features Cargo unified. A
                     // timed-out conversion keeps its (partial) result.
-                    if self.text_layer_only == TextLayerOnly::On
+                    if self.text_layer_only.is_text_only()
                         && !has_content(&converted.document)
                         && converted.completion.message().is_none()
                     {

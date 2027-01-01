@@ -4040,6 +4040,30 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
   the file has text and the ML image route when it has none; a DjVu already
   falls back to OCR by itself. Streaming (`convert_streaming`) takes the
   same verdict.
+- <a id="structured-text-layer"></a>**Document structure without a model** —
+  `text_layer_only=structured` (`--text-layer-only=structured`;
+  `"structured"` on every JSON surface, in Python and Node;
+  `TextLayerOnly::Structured` in Rust, `STRUCTURED` in Kotlin). docling gets
+  a PDF's headings, lists and paragraphs from its layout model, and its
+  model-free text extraction has none. This is the middle: the text-layer
+  path (no render, no model, a scan yields nothing) with a rule-based pass
+  in the layout model's place (`docling_pdf::structure`), whose labelled
+  regions go through the pipeline's own assembly. Read: headings (type at
+  least 15 % larger than the document's body, a short line wholly in bold,
+  an italic `4.1.2 …` title; all level 2, as from the layout model), list
+  items (bullet characters, bullets *drawn* as shapes — how a browser prints
+  `<ul>` — numbers, letters, `[12]` references), paragraphs (lines joined by
+  pitch, edges and font), tables (three rows and more of short aligned
+  entries, on the geometric grid), page numbers (furniture, so out of the
+  Markdown). Not read: pictures, captions as such, footnotes, formulas,
+  code; running heads other than a page number stay text, and dense tables
+  and newspaper columns come out worse than from the layout model. A
+  compound broken at its hyphen keeps it before a capitalized word
+  (`Sales-Forecasting-` / `Plattform`), where docling fuses the two. On the
+  21 corpus PDFs with groundtruth, matched block by block: headings F1 0.70
+  (precision 0.62, recall 0.81), list items 0.60, paragraphs 0.42, against
+  0 / 0.20 / 0.13 for `text_layer_only=true`. `true` and `auto` are
+  unchanged.
 - **Video frame sampling tunables** (#647) — docling's video path is the
   transcript; the frames are a docling.rs extension (#138), and their
   sampling now takes options on every surface: `video_frames=all` (every

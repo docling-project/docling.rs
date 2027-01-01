@@ -450,6 +450,8 @@ class DocumentConverter:
       engine-side ``formatting_fallback_mode`` is not a kwarg here.
     * ``text_layer_only`` — skip the whole PDF ML stack and read the embedded
       text layer only (the docling.rs fast path behind the CLI's ``--text-layer-only``).
+      ``"structured"`` is that fast path with headings, lists, paragraphs
+      and simple tables told from font, spacing and alignment (no model).
       ``"auto"`` decides per document: the text layer alone when it carries
       the document (no model touched), the full pipeline — OCR included —
       when it does not (a scanned / image-only file, or a vestigial layer
