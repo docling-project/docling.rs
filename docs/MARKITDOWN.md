@@ -69,10 +69,10 @@ models still use every core, MarkItDown runs on one). MarkItDown raised on
 
 The two PDF rows do different amounts of work. MarkItDown (pdfminer) reads
 the text layer only — the like-for-like comparison is docling.rs'
-`--text-layer-only`, 15× faster. The full docling.rs pipeline renders every
+`--text-layer-only`, 16× faster. The full docling.rs pipeline renders every
 page and runs neural models on CPU: layout analysis (~0.4 s/page), TableFormer
 for every table (~1 s/table) and OCR on pages without a text layer — the
-work that turns 0.31 table-cell recall into 0.94 and that reads scans at all.
+work that turns 0.28 table-cell recall into 0.96 and that reads scans at all.
 
 ### Text inside images
 

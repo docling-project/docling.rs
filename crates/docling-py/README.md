@@ -25,7 +25,7 @@ print(MarkItDown().convert("report.pdf").markdown)
 ```
 
 Layout analysis, TableFormer tables and local OCR replace pdfminer and LLM
-calls: PDF table-cell recall 0.31 → 0.94, Office/HTML 5–10× faster
+calls: PDF table-cell recall 0.28 → 0.96, Office/HTML 5–10× faster
 ([measured](https://github.com/docling-project/docling.rs/blob/master/docs/MARKITDOWN.md);
 [migration notes](#migrating-from-markitdown)).
 

@@ -131,8 +131,7 @@ is Apple Silicon only, so on an Intel mac uvx compiles the package on first
 start (a Rust toolchain is required) — run the `--download-models` line once
 before adding the server to a client. Each release published to PyPI is also published to
 the official MCP registry as `io.github.docling-project/docling-rs` and gets
-the MCP bundle Smithery lists ([`artem-kustikov/docling-rs`](https://smithery.ai/servers/artem-kustikov/docling-rs),
-`docling-rs-mcp-<version>.mcpb`) attached; Glama builds the launcher
+the MCP bundle (`docling-rs-mcp-<version>.mcpb`) attached; Glama builds the launcher
 from the build spec on its admin page and reads `glama.json`; the root
 `Dockerfile` is the launcher on a slim Python image
 ([`docs/MCP_REGISTRIES.md`](../../docs/MCP_REGISTRIES.md)).

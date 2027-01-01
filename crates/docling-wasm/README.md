@@ -27,7 +27,7 @@ left out of this module for its size — a build of your own can add it
 (it compiles for wasm32; text in a metafile needs fonts, which a browser
 module has none of).
 
-**Size: ~11 MB raw, ~3.4 MB gzipped** (measured at 0.49.x — the module now
+**Size: ~19.6 MB raw, ~6.2 MB gzipped** (the npm package at 2.132.1; the module
 also carries the browser ML pipeline's pre/post-processing: layout decode, OCR
 prep, TableFormer core; `--release` with the workspace's `lto = "thin"`, no
 `wasm-opt` pass — one typically shaves another 10–15%). No models are involved

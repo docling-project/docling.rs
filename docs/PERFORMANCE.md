@@ -106,10 +106,10 @@ TableFormer, PP-OCRv6 — with OCR and table structure on.
 | Datalab Marker (cloud) | 8/9 | 4,549 ms | 8,732 ms | 5.50 |
 | LlamaParse agentic | 8/9 | 4,629 ms | 16,797 ms | 22.50 |
 
-Its 247 ms p50 is the lowest latency of every engine that passes 8/9 or
-more; the engines faster than it score lower. That is about 2× faster than
-PyMuPDF4LLM and 8–18× faster than the cloud APIs, on CPU, with the layout,
-table and OCR models running.
+Its 247 ms p50 was the lowest latency of every engine that passed 8/9 or
+more in that run; the engines faster than it scored lower. That is about 2×
+faster than PyMuPDF4LLM and 8–18× faster than the cloud APIs, on CPU, with the
+layout, table and OCR models running.
 
 The one check missed is the statute's running citation `132 STAT. 1483`.
 The layout model classifies it as a page header, and docling's default
@@ -118,7 +118,12 @@ included (`layers=body,furniture`) the same run passes 9/9. EvalMatch
 publishes the default (8/9) as the score, with that note.
 
 These are EvalMatch's numbers on their hardware, as published on
-2026-12-10, not ours. Their solver page has a live playground and a REST
+2026-12-10, not ours. The board has moved since: on 2027-01-01 the suite had
+12 documents, each engine standing at the checks it had been run on, and
+listed docling.rs (still v2.100.1) at 9/10 and a 380 ms p50 — the fastest
+parser at 90 % or more, behind StrictParse and Unstructured.io (10/11, 2.4 s
+and 2.1 s) in checks passed — with Kreuzberg at 8/9 and 6 ms and Python
+docling at 8/9 and 789 ms. The README's table is that one. Their solver page has a live playground and a REST
 API (`POST https://evalmatch.com/v1/parse`, `"model": "docling-rs/cpu"`).
 
 ### Where the time goes

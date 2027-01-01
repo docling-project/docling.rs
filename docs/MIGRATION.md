@@ -52,7 +52,7 @@ bulk of the porting under review).
 |---|---|
 | **What** | A Rust port of docling's converter, backends, and discriminative PDF/ASR pipelines; same `convert → DoclingDocument → export_to_markdown()/json()` shape, single static binary, no Python/torch at runtime |
 | **Conformance** | Declarative formats byte-for-byte vs *live* PyPI docling (most 100%, see §2); `.dclx` DocLang output 124/159 non-PDF fixtures byte-exact, 96% mean against the committed docling 2.148 archives (132/146, 99% when they were fresh; §2), a PDF's DocLang 85% against docling 2.159.2's own archives, 25 PDFs (`PDF_CONFORMANCE.md`); PDF ML path 10/21 fixtures byte-exact against upstream's groundtruth, which live docling 2.156.0 reproduces file for file, rest close; every optimization is gated on this not regressing |
-| **Performance** | PDF ML pipeline **4.3× faster warm / 4.7× end-to-end** than Python docling at 2.3–2.6× less peak RAM (INT8 + SIMD, conformance-validated); declarative formats 20–60× warm, ~60× less RAM; XLSX sheets / PPTX slides additionally fan out over rayon (~2–3× on many-sheet/slide files, conformance byte-identical); details + methodology in [`PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md) |
+| **Performance** | PDF ML pipeline **4.3× faster warm / 4.7× end-to-end** than Python docling at 2.3–2.6× less peak RAM (INT8 + SIMD, conformance-validated); on the default PyPI install of docling 2.159.2 a PDF converts 14.5× faster warm at 8.1× less RAM and Office / HTML 6–30× at 31–42× less (README "Performance", 2026-12-26); XLSX sheets / PPTX slides additionally fan out over rayon (~2–3× on many-sheet/slide files, conformance byte-identical); details + methodology in [`PDF_CONFORMANCE.md`](./PDF_CONFORMANCE.md) |
 | **Models** | docling's own checkpoints, no retraining: layout heron and TableFormer are format-converted to ONNX by `scripts/install/export_layout.py` / `export_tableformer.py` (CodeFormula by `export_code_formula.py`); PP-OCRv3 and Whisper tiny ship as their upstream ONNX exports; INT8 variants are calibrated post-training quantizations (`scripts/install/quantize_models.py`) |
 | **Tracking upstream** | See [§9](#9-keeping-up-with-upstream-docling): conformance is measured against the *latest published* docling on demand, so an upstream release that changes output surfaces as a concrete per-fixture diff |
 | **Not ported (by design)** | local in-process VLM full-page inference (§5 — the remote OpenAI-compatible VLM pipeline **is** ported, #77); inline formatting is baked into text rather than structured fields (§4). The optional enrichment models (picture classification, code, formulas) **are** ported — opt-in `do_picture_classification` / `do_code_enrichment` / `do_formula_enrichment`, ONNX like the rest of the stack |
@@ -3935,7 +3935,7 @@ deliberate scope boundary or a cosmetic, single-fixture polish gap.
 - **`docling-wasm`** — WebAssembly bindings: the declarative converters (and
   digital PDFs via the opt-in `pdf-text` text-layer feature — the same
   extraction as `--text-layer-only`, no ONNX) run fully client-side in the
-  browser, ~3.4 MB gzipped (the browser ML pipeline's pre/post-processing included); scanned PDFs return a "needs OCR" error. Python
+  browser, ~6.2 MB gzipped (the browser ML pipeline's pre/post-processing included); scanned PDFs return a "needs OCR" error. Python
   docling has no equivalent. See the crate README.
 - **`docling-py`** — PyO3 bindings (PyPI package `docling-rs`): a strangler-fig
   drop-in for docling's Python API where the Rust engine is the document

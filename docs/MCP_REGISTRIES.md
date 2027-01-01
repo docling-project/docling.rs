@@ -17,8 +17,13 @@ same Rust server the binary runs (`docling_rs.mcp`, built from
 `docling-rs mcp` runs.
 
 Listings: the [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.docling-project/docling-rs)
-(since 2.22.0) and [Smithery](https://smithery.ai/servers/artem-kustikov/docling-rs)
-(`artem-kustikov/docling-rs`, the value of `SMITHERY_SERVER`).
+(since 2.22.0). [Smithery](https://smithery.ai) had it as
+`artem-kustikov/docling-rs` (the value of `SMITHERY_SERVER`). On 2026-10-31
+Smithery closed its MCP proxy and became a directory of a curated set of
+verified servers with their direct MCP URLs; the docling-rs page answers 404 as
+of 2027-01-01, and a local server has no URL to list. What follows about
+Smithery describes the steps as the workflow still runs them; a failure there
+only warns.
 
 ## What each catalog reads
 

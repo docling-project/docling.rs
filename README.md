@@ -19,20 +19,21 @@
 
 **docling.rs** converts documents — PDF, Office, HTML, scans, audio — into
 Markdown, docling JSON and the other shapes an LLM or a RAG pipeline can
-read. It is a Rust port of IBM's
-[docling](https://github.com/docling-project/docling): the same output from
-one static binary — byte for byte on Office, HTML and most other declarative
-formats, scored against docling's own groundtruth on PDF
+read. It is a Rust port of
+[docling](https://github.com/docling-project/docling), started at IBM Research
+and now an LF AI & Data project: the same output from one static binary — byte
+for byte on most Office, HTML and other declarative files, scored against
+docling's own groundtruth on PDF
 ([the numbers](#conformance-with-python-docling)). No Python, no PyTorch.
 
 Pulling text out of a PDF is easy. Keeping its *structure* — headings in
 order, tables as tables, scanned pages read — takes layout analysis, table
 recognition and OCR. docling has the models for that, and a Python stack to
-match. docling.rs runs the same models from a single binary: PDF 4.3× faster
-than Python docling at under half the RAM, Office and HTML 20–60× faster, and
-tables that survive — cell recall 0.94 where MarkItDown gets 0.31
-([numbers](#conformance-with-microsoft-markitdown),
-[method](./docs/PERFORMANCE.md#review--profiling-notes)).
+match. docling.rs runs the same models from a single binary: a PDF converts
+14.5× faster than in a default docling install at an eighth of the memory
+(4.6× against a CPU-only one), Office and HTML 6–30× faster
+([measured](#performance)), and tables survive — cell recall 0.96 where
+MarkItDown gets 0.28 ([measured](#conformance-with-microsoft-markitdown)).
 
 **Coming from [MarkItDown](https://github.com/microsoft/markitdown)?**
 `pip install docling-rs`, swap one import —
@@ -56,7 +57,6 @@ TableFormer and OCR behind it and no PyTorch or inference server:
 Content, `save()`'s layout and `mineru-kit parse`, with docling's layout
 analysis, TableFormer and OCR behind it and no DocVortex or llama.cpp:
 [guide](./docs/MINERU.md), [measured side by side](#conformance-with-mineru).
-
 
 ## Install
 
@@ -103,7 +103,7 @@ first — the converter as wasm, OCR included; nothing leaves your device.
 
 ```bash
 docling-rs report.pdf > report.md               # Markdown (streamed page by page)
-docling-rs report.pdf --to json                 # docling JSON; also html, text, latex, dclx, chunks, images
+docling-rs report.pdf --to json                 # docling JSON; also html, text, latex, typst, pandoc, dclx, vtt, chunks, images
 docling-rs --input ./docs --output ./out        # a directory tree; --jobs N in parallel
 docling-rs https://example.com/paper.pdf        # URLs, data: URIs and stdin (`-`) too
 docling-rs https://www.youtube.com/watch?v=ID   # a YouTube video: title, description, caption transcript (--to vtt keeps the timing)
@@ -140,15 +140,16 @@ Same options, same outputs on every surface — every option in
   `result.document` is a genuine `DoclingDocument`
   ([migration notes](./crates/docling-py/README.md#migrating-from-python-docling)).
 - **Every docling format, and a few it lacks** — the table under
-  [Status](#status), each validated against live docling
+  [Status](#status), docling's own formats validated against live docling
   ([Conformance](#conformance-with-python-docling)).
 - **Every output docling has:** Markdown (docling's, or a stricter dialect),
-  docling JSON, HTML, plain text, DocLang, LaTeX, Pandoc AST (→ DOCX, EPUB,
-  Typst… through pandoc), WebVTT subtitles, RAG chunks and page images
+  docling JSON, HTML, plain text, DocLang, LaTeX, WebVTT subtitles, RAG chunks
+  and page images — plus Typst and the Pandoc AST (→ DOCX, EPUB, reST… through
+  pandoc)
   ([output formats](./crates/docling/README.md#output-formats)).
 - **From any language:** Rust, Python, Node.js / Bun, the browser (wasm,
-  fully client-side), C, C++, C#, Go, Java and Swift through one C header,
-  any HTTP client, the shell
+  fully client-side), Kotlin, and C, C++, C#, Go, Java, Swift and Zig through
+  one C header, any HTTP client, the shell
   ([Integration](#integration--using-doclingrs-from-your-language)).
 - **A drop-in server for docling-serve:** it works as Open WebUI's Docling
   content-extraction engine — point *Docling Server URL* at
@@ -159,9 +160,11 @@ Same options, same outputs on every surface — every option in
   Cursor or VS Code MarkItDown's `convert_to_markdown` tool, plus `convert`
   for JSON, chunks and the rest — `uvx docling-rs-mcp`, or
   `claude mcp add docling -- docling-rs mcp` ([MCP server](#mcp-server--docling-rs-mcp)).
-- **LangChain:** `pip install "docling-rs[langchain]"` — langchain-docling's
-  `DoclingLoader` on the Rust engine, one import to swap
-  ([details](./crates/docling-py/README.md#langchain)).
+- **LangChain and LlamaIndex:** `pip install langchain-docling-rs` —
+  langchain-docling's `DoclingLoader` on the Rust engine, one import to swap
+  ([details](./crates/docling-py/README.md#langchain));
+  `pip install llama-index-readers-docling-rs` — the same for `DoclingReader`
+  ([details](./crates/docling-py/README.md#llamaindex)).
 - **AutoGen:** `pip install "docling-rs[autogen]"` — `DoclingIndexer` fills
   any AutoGen memory with chunks that carry their pages, `DoclingConvertTool`
   lets an agent read documents ([details](./crates/docling-py/README.md#autogen)).
@@ -176,11 +179,11 @@ Same options, same outputs on every surface — every option in
   ([pluggable backends](./crates/docling/README.md#pluggable-backends)).
 - **RAG:** `docling-rag` — watched folders and Google Drive, indexed and
   searched, with a web app and cited chat ([RAG subsystem](#rag-subsystem)).
-- **Runs where you are:** Linux x64 / arm64 / s390x, macOS (Apple Silicon)
-  and Windows prebuilt (CLI, wheels, npm), Intel macs from source, containers
-  for amd64 and arm64; NVIDIA
-  CUDA and TensorRT, DirectML (a prebuilt Windows CLI), CoreML and WebGPU in the browser as opt-in
-  accelerators ([GPU](./docs/MODELS.md#gpu-execution-providers-optional-off-by-default),
+- **Runs where you are:** Linux x64 / arm64 / s390x, macOS (Apple Silicon) and
+  Windows prebuilt (CLI, wheels, npm), Intel macs from source, containers for
+  the three Linux targets; NVIDIA CUDA and TensorRT, DirectML (a prebuilt
+  Windows CLI), CoreML, and WebGPU in the browser as opt-in accelerators
+  ([GPU](./docs/MODELS.md#gpu-execution-providers-optional-off-by-default),
   [IBM Z](./docs/IBMZ.md)).
 
 Developed with **Claude Code** and _[TENET](https://github.com/artiz/tenet/tree/master)_ (minimalistic AI-driven development framework).
@@ -339,7 +342,9 @@ carries the `## <sheet name>` headings of an older docling.
 Accuracy is scored against Python docling's groundtruth, which favours
 docling.rs by construction; the timings and memory do not depend on it.
 MinerU parses Office files, HTML and EPUB at `flash` only; `basic` is its
-model tier on CPU; its `standard` tier (a 1.2 B vision-language model through llama.cpp) took 138 s for one page on a 4 vCPU CPU in the earlier run and is not in the table. Method, caveats and the API map:
+model tier on CPU; its `standard` tier (a 1.2 B vision-language model through
+llama.cpp) took 138 s for one page on 4 vCPU in the earlier run and is not in
+the table. Method, caveats and the API map:
 [`docs/MINERU.md`](./docs/MINERU.md#how-the-comparison-is-scored).
 
 ## Conformance with Python docling
@@ -424,22 +429,27 @@ goes, and what was measured not to help:
 
 ### Independent benchmark: EvalMatch
 
-[EvalMatch](https://evalmatch.com/tasks/parse) measured docling.rs v2.100.1 on
-its 9-document Parse suite: a warm process, CPU only, with the default layout,
-table and OCR models. Its p50 of 247 ms is the lowest of every engine passing
-8/9 or more.
+[EvalMatch](https://evalmatch.com/tasks/parse) measures PDF parsers on one Parse
+suite, docling.rs v2.100.1 among them: a warm process, CPU only, with the
+default layout, table and OCR models. Of the parsers that pass 90 % or more of
+their checks it is the fastest and the only free one (EvalMatch's own routers,
+which pick among the parsers, aside).
 
-| Engine (EvalMatch Parse, 9 docs) | Checks passed | p50 | p95 | $/1k |
-|---|---|---|---|---|
-| **docling.rs v2.100.1, CPU** | **8/9** | **247 ms** | **829 ms** | 0.00 |
-| strictparse v1.2 | 9/9 | 2,041 ms | 7,542 ms | 2.00 |
-| PyMuPDF4LLM, CPU | 8/9 | 503 ms | 1,572 ms | 0.00 |
-| Reducto extract | 8/9 | 2,360 ms | 3,993 ms | 15.00 |
-| Datalab Marker (cloud) | 8/9 | 4,549 ms | 8,732 ms | 5.50 |
-| LlamaParse agentic | 8/9 | 4,629 ms | 16,797 ms | 22.50 |
+| Engine (EvalMatch Parse, 2027-01-01) | Checks passed | p50 | $/1k, effective |
+|---|---|---|---|
+| StrictParse v1.2 | 10/11 (91%) | 2,440 ms | 2.10 |
+| Unstructured.io, hosted | 10/11 (91%) | 2,127 ms | 11.00 |
+| **docling.rs v2.100.1, CPU** | **9/10 (90%)** | **380 ms** | 0.00 |
+| Kreuzberg v4.10 | 8/9 (89%) | **6 ms** | 0.00 |
+| IBM Docling (Python) | 8/9 (89%) | 789 ms | 0.00 |
+| PyMuPDF4LLM, CPU | 10/12 (83%) | 491 ms | 0.00 |
+| Datalab Marker (cloud) | 9/11 (82%) | 4,243 ms | 5.78 |
+| Reducto extract | 9/11 (82%) | 2,149 ms | 15.56 |
+| LlamaParse agentic | 9/11 (82%) | 2,949 ms | 23.33 |
 
-With the page-header layer included the same run passes 9/9. These are
-EvalMatch's numbers on their hardware; the setup and the details are in
+These are EvalMatch's numbers on their hardware, and the suite has grown since
+they first ran it, so engines stand at different check counts. The setup and
+the first run (8/9 at 247 ms on 9 documents) are in
 [`docs/PERFORMANCE.md`](./docs/PERFORMANCE.md#independent-benchmark-evalmatch-parse-dec-2026).
 
 ## Integration — using docling.rs from your language
@@ -509,7 +519,7 @@ containers and sizing: [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md).
 server in the default `docling-rs` binary and image. Agents get MarkItDown's
 `convert_to_markdown(uri)` tool — same name and contract, so a
 `markitdown-mcp` setup switches by changing the command — plus
-`convert(uri, to, options)` and `list_input_formats()`.
+`convert(uri, to, images, options)` and `list_input_formats()`.
 
 ```json
 {
@@ -525,9 +535,8 @@ uvx docling-rs-mcp --root ~/Documents                           # the same serve
 ```
 
 Local reads stay under `--root`; URLs need `--allow-url-fetch`. Listed in the
-[official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.docling-project/docling-rs)
-and on [Smithery](https://smithery.ai/servers/artem-kustikov/docling-rs). The PyPI
-launcher, Docker, Streamable HTTP (`--http`), the security model and memory
+[official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.docling-project/docling-rs).
+The PyPI launcher, Docker, Streamable HTTP (`--http`), the security model and memory
 behaviour:
 [`crates/docling-cli/README.md`](./crates/docling-cli/README.md#mcp-server--docling-rs-mcp).
 
@@ -558,7 +567,7 @@ container, managed services: [`examples/docker-compose/rag/`](./examples/docker-
 
 The declarative converters and the PDF text layer compile to WebAssembly:
 `npm i docling.rs-wasm`, then `convert(bytes, filename, to)` runs **fully
-client-side** — no server, a ~3.4 MB gzipped module, optional in-browser OCR.
+client-side** — no server, a ~6.2 MB gzipped module, optional in-browser OCR.
 Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.md).
 
 ## Node.js, Python, Kotlin and C
@@ -568,8 +577,9 @@ Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.
   batches, a warm `Pipeline`.
 - **Python** — [`docling-rs`](./crates/docling-py/README.md) on PyPI
   (`docling-rs-cuda` for NVIDIA): docling's `DocumentConverter` with a genuine
-  docling-core `DoclingDocument`, MarkItDown's API, and the LangChain,
-  AutoGen and Microsoft Agent Framework integrations.
+  docling-core `DoclingDocument`, MarkItDown's, Marker's and MinerU's APIs, and
+  the LangChain, LlamaIndex, AutoGen and Microsoft Agent Framework
+  integrations.
 - **Kotlin** — [`docling-kt`](./crates/docling-kt/README.md), a coroutine API over
   the C ABI for JDK 17+.
 - **C ABI** — [`docling-ffi`](./crates/docling-ffi/README.md): one library and
@@ -580,9 +590,9 @@ Details and the demo page: [`crates/docling-wasm`](./crates/docling-wasm/README.
 
 | Image | What it is |
 |---|---|
-| [`ghcr.io/docling-project/docling-rs-serve`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-serve) | the HTTP API, models baked in (`linux/amd64`, `linux/arm64`) |
-| [`ghcr.io/docling-project/docling-rs`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs) | the CLI, entrypoint `docling-rs`, working directory `/data` |
-| [`ghcr.io/docling-project/docling-rs-rag`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-rag) | the RAG server and its web app ([RAG subsystem](#rag-subsystem)), port 8080, state in `/data` |
+| [`ghcr.io/docling-project/docling-rs-serve`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-serve) | the HTTP API, models baked in (`linux/amd64`, `linux/arm64`, `linux/s390x`) |
+| [`ghcr.io/docling-project/docling-rs`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs) | the CLI, entrypoint `docling-rs`, working directory `/data` (the same three) |
+| [`ghcr.io/docling-project/docling-rs-rag`](https://github.com/docling-project/docling.rs/pkgs/container/docling-rs-rag) | the RAG server and its web app ([RAG subsystem](#rag-subsystem)), port 8080, state in `/data` (`linux/amd64`, `linux/arm64`) |
 | `…-serve-cuda` · `…-rs-cuda` · `…-rag-cuda` | the same on CUDA 13 + cuDNN 9 (`linux/amd64`) |
 
 Compose files (standalone, Caddy TLS, CUDA), environment variables, sizing
