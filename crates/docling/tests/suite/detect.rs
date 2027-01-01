@@ -266,3 +266,30 @@ fn a_mislabelled_file_converts_as_its_content_with_a_notice() {
     let result = DocumentConverter::new().convert(source).unwrap();
     assert!(result.converted_as_content().is_none());
 }
+
+/// reStructuredText, Org and DocBook: by extension, id and MIME type, and a
+/// bare `.xml` by its root — DocBook shares `<article>` with JATS, whose
+/// reader took it and found nothing.
+#[test]
+fn the_documentation_formats_are_routed() {
+    use InputFormat::*;
+    for (ext, id, mime, format) in [
+        ("rst", "rst", "text/x-rst", Rst),
+        ("org", "org", "text/org", Org),
+        ("dbk", "xml_docbook", "application/docbook+xml", XmlDocbook),
+    ] {
+        assert_eq!(InputFormat::from_extension(ext), Some(format));
+        assert_eq!(InputFormat::from_id(id), Some(format));
+        assert_eq!(InputFormat::from_mime(mime), Some(format));
+        assert_eq!(format.as_str(), id);
+    }
+    let text = |bytes: &str| {
+        let source = SourceDocument::from_bytes("a.xml", Xml, bytes.as_bytes().to_vec());
+        let result = DocumentConverter::new().convert(source).unwrap();
+        result.document.export_to_markdown()
+    };
+    assert!(text("<article><title>T</title><para>docbook</para></article>").contains("docbook"));
+    let jats = "<article><front><article-meta><title-group><article-title>T</article-title>\
+                </title-group></article-meta></front><body><p>jats</p></body></article>";
+    assert!(text(jats).contains("jats"));
+}

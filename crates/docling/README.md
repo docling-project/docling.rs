@@ -299,7 +299,8 @@ for (path, bytes) in files { std::fs::write(path, bytes).unwrap(); }
 JSON always embeds the images as docling `ImageRef`s; the default Markdown
 stays `<!-- image -->`, like docling (the pixels are real, the base64 is
 not byte-identical to docling's — a different PNG encoder). Pictures that
-are *references* — HTML / EPUB / MHTML / JATS / AsciiDoc / ODF `<img src>`,
+are *references* — HTML / EPUB / MHTML / JATS / DocBook / AsciiDoc / reStructuredText / Org /
+ODF images,
 Markdown `![…](…)`, an email's `cid:` — stay placeholders by default and
 resolve under `image_sources` (#646): `embedded` (`data:` URIs and parts of
 the same container; no filesystem, no network), `local` (plus files under

@@ -347,8 +347,8 @@ class DocumentConverter:
       ``cid:`` attachments — no filesystem, no network), ``"local"`` (plus
       files under the source file's directory, never an absolute path or one
       that escapes it), ``"remote"`` (plus ``http(s)`` fetches). HTML, EPUB,
-      MHTML, JATS, AsciiDoc, ODF, Markdown (``![…](data:…)`` and inline
-      ``<img>``) and email bodies (``cid:`` images, in body order).
+      MHTML, JATS, DocBook, AsciiDoc, reStructuredText, Org, ODF, Markdown
+      (``![…](data:…)`` and inline ``<img>``) and email bodies (``cid:`` images, in body order).
     * ``image_hosts`` — hosts a ``remote`` image fetch may reach (a list or a
       comma-separated string; exact names or ``*.suffix`` wildcards); redirects
       are held to the same list. Default: any host.

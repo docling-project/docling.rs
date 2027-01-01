@@ -50,6 +50,12 @@ class InputFormat(str, enum.Enum):
     MHTML = "mhtml"
     XML_XBRL = "xml_xbrl"
     XML_RIS = "xml_ris"
+    #: DocBook 4 / 5 (``.docbook``, ``.dbk``, a ``.xml`` by its root).
+    XML_DOCBOOK = "xml_docbook"
+    #: reStructuredText (``.rst``).
+    RST = "rst"
+    #: Org (``.org``).
+    ORG = "org"
     XML_DOCLANG = "xml_doclang"
     METS_GBS = "mets_gbs"
     # #671: plain text / source code (also the fallback for an unknown
