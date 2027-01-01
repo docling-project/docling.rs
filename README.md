@@ -613,6 +613,16 @@ Bug reports and pull requests are welcome — see
 [CONTRIBUTING.md](./CONTRIBUTING.md) for the build and test commands, the
 conformance workflow, and the conventions a change is expected to follow.
 
+## Supporting the project
+
+docling.rs is free and MIT-licensed. If it saves you or your company time, you
+can support its maintainer, [Artem Kustikov](https://github.com/artiz), through
+[GitHub Sponsors](https://github.com/sponsors/artiz) or
+[Buy Me a Coffee](https://buymeacoffee.com/artiz_dev), once or monthly. The
+money goes to the maintainer's work on docling.rs, not to the upstream docling
+project. For a company in the [Open Source Pledge](https://opensourcepledge.com/),
+a payment with no strings attached is the kind its members report.
+
 ## License
 
 MIT, matching upstream docling.
