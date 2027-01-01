@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "docling": {
+      "command": "uvx",
+      "args": ["docling-rs-mcp"]
+    }
+  }
+}

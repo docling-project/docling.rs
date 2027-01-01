@@ -1,0 +1,16 @@
+{
+  "name": "docling-rs",
+  "description": "docling.rs for coding agents: read PDF, Office, HTML, scans and audio as Markdown or structured JSON, locally.",
+  "owner": {
+    "name": "docling.rs contributors",
+    "url": "https://github.com/docling-project/docling.rs"
+  },
+  "plugins": [
+    {
+      "name": "docling-rs",
+      "description": "Read documents from your agent: PDF with layout, tables and OCR, Word, PowerPoint, Excel, HTML, e-mail, images and audio as Markdown, docling JSON or RAG chunks. Runs locally, no API key.",
+      "source": "./plugin",
+      "category": "productivity"
+    }
+  ]
+}

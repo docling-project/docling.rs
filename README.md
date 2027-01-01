@@ -534,6 +534,15 @@ claude mcp add docling -- docling-rs mcp --root ~/Documents     # Claude Code
 uvx docling-rs-mcp --root ~/Documents                           # the same server from PyPI
 ```
 
+For Claude Code, Codex, Copilot CLI, Gemini CLI, Cursor, Droid and opencode
+there is also a [plugin](./plugin/README.md): this server plus two skills that
+teach the agent the command line and the APIs. In Claude Code:
+
+```bash
+claude plugin marketplace add docling-project/docling.rs --sparse .claude-plugin plugin
+claude plugin install docling-rs@docling-rs
+```
+
 Local reads stay under `--root`; URLs need `--allow-url-fetch`. Listed in the
 [official MCP registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.docling-project/docling-rs).
 The PyPI launcher, Docker, Streamable HTTP (`--http`), the security model and memory

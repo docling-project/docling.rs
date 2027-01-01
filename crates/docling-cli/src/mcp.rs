@@ -925,7 +925,21 @@ fn convert_document(
             converter
                 .convert(source.clone())
                 .map(|r| r.document)
-                .map_err(|e| e.to_string())
+                // A scan has no text layer to fall back to. The engine's
+                // advice — drop `text_layer_only` — is about an option this
+                // caller never set; what is missing is the models.
+                .map_err(|e| {
+                    let e = e.to_string();
+                    if e.contains("no embedded text layer") {
+                        format!(
+                            "{} has no text layer (a scan?), and the models that read \
+                             scans are not installed. {}",
+                            source.name, state.models_hint
+                        )
+                    } else {
+                        e
+                    }
+                })
         }
         Err(e) => Err(e.to_string()),
     }
@@ -1196,6 +1210,24 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data")
+    }
+
+    /// A scan on a machine without the models: the answer says what is
+    /// missing and how to get it, not "convert it without `text_layer_only`"
+    /// — an option the caller never set, which a model then hunts for.
+    #[test]
+    fn a_scan_without_models_says_how_to_get_them() {
+        if Path::new(&docling_core::assets::resolve(".models/layout_heron.onnx")).exists() {
+            eprintln!("skipped: the models are installed");
+            return;
+        }
+        let path = fixtures().join("scanned/sources/ocr_test_raster.pdf");
+        let s = state(&fixtures(), false);
+        let source = SourceDocument::from_file(&path).unwrap();
+        let err = convert_document(&s, &source, &ConvertOptions::default())
+            .expect_err("nothing reads a scan without models");
+        assert!(err.contains(Launcher::CLI.models_hint), "{err}");
+        assert!(!err.contains("text_layer_only"), "{err}");
     }
 
     #[test]
