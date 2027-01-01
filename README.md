@@ -35,6 +35,11 @@ match. docling.rs runs the same models from a single binary: a PDF converts
 ([measured](#performance)), and tables survive — cell recall 0.96 where
 MarkItDown gets 0.28 ([measured](#conformance-with-microsoft-markitdown)).
 
+
+**🌐 [Try it in your browser](https://docling-project.github.io/docling.rs/)**
+first — the converter as wasm, OCR included; nothing leaves your device.
+
+
 **Coming from [MarkItDown](https://github.com/microsoft/markitdown)?**
 `pip install docling-rs`, swap one import —
 `from docling_rs.markitdown import MarkItDown` — and keep its API, every
@@ -95,9 +100,6 @@ manifest) fails to resolve. Older releases required their siblings with a
 caret, so an older `docling` can pick up a newer, incompatible `docling-core`
 and stop compiling: install the binaries with `cargo install --locked`, and
 pin `docling-core` to `docling`'s exact version in your own manifest.
-
-**▶ [Try it in your browser](https://docling-project.github.io/docling.rs/)**
-first — the converter as wasm, OCR included; nothing leaves your device.
 
 ## Use
 
