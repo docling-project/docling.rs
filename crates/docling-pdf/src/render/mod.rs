@@ -23,6 +23,7 @@ pub mod geom;
 pub mod image;
 pub mod jbig2;
 pub mod jpx;
+mod mesh;
 pub mod objects;
 pub mod prepass;
 
@@ -739,6 +740,272 @@ mod synthetic {
         assert!(px(&img, 5, 50)[0] < 40);
         assert!(near(px(&img, 50, 50), [64, 64, 64], 12));
         assert_eq!(px(&img, 150, 50), WHITE);
+    }
+
+    /// A mesh shading of `stype` over RGB corners: 8-bit flags, coordinates
+    /// in points and components, `extra` merged into the dictionary.
+    fn mesh_shading(stype: i64, extra: Dictionary, data: &[u8]) -> Stream {
+        let mut d = dictionary! {
+            "ShadingType" => stype, "ColorSpace" => "DeviceRGB",
+            "BitsPerCoordinate" => 8, "BitsPerComponent" => 8, "BitsPerFlag" => 8,
+            "Decode" => vec![
+                0.into(), 255.into(), 0.into(), 255.into(),
+                0.into(), 1.into(), 0.into(), 1.into(), 0.into(), 1.into(),
+            ],
+        };
+        for (k, v) in extra.into_iter() {
+            d.set(k, v);
+        }
+        Stream::new(d, data.to_vec())
+    }
+
+    /// `content` on a page whose `/Sh` is the shading, `/P` a pattern of it
+    /// and `/Half` an ExtGState at half opacity.
+    fn mesh_page(shading: Stream, content: &str) -> RgbImage {
+        let mut doc = Document::with_version("1.5");
+        let sh = Object::Reference(doc.add_object(shading));
+        let res = dictionary! {
+            "Shading" => dictionary! { "Sh" => sh.clone() },
+            "Pattern" => dictionary! {
+                "P" => dictionary! { "PatternType" => 2, "Shading" => sh },
+            },
+            "ExtGState" => dictionary! { "Half" => dictionary! { "ca" => 0.5 } },
+        };
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            res,
+            content,
+        );
+        render(&bytes)
+    }
+
+    /// The boundary of the rectangle `x0..x1` × `y0..y1` as a patch's twelve
+    /// points: up the left side, along the top, down the right, back.
+    fn patch_boundary(x0: u8, y0: u8, x1: u8, y1: u8) -> Vec<u8> {
+        let (dx, dy) = ((x1 - x0) / 3, (y1 - y0) / 3);
+        let (xa, xb, ya, yb) = (x0 + dx, x1 - dx, y0 + dy, y1 - dy);
+        [
+            [x0, y0],
+            [x0, ya],
+            [x0, yb],
+            [x0, y1],
+            [xa, y1],
+            [xb, y1],
+            [x1, y1],
+            [x1, yb],
+            [x1, ya],
+            [x1, y0],
+            [xb, y0],
+            [xa, y0],
+        ]
+        .concat()
+    }
+
+    /// Red, green, blue and black, in a patch's corner order.
+    const CORNERS: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0];
+
+    #[test]
+    fn patch_meshes_interpolate_their_corners() {
+        let coons = [&[0][..], &patch_boundary(20, 5, 179, 95), &CORNERS[..]].concat();
+        let inner = [[73, 35], [73, 65], [126, 65], [126, 35]].concat();
+        let tensor = [
+            &[0][..],
+            &patch_boundary(20, 5, 179, 95),
+            &inner,
+            &CORNERS[..],
+        ]
+        .concat();
+        for (stype, data) in [(6, coons), (7, tensor)] {
+            for content in ["/Sh sh", "/Pattern cs /P scn 0 0 200 100 re f"] {
+                let img = mesh_page(mesh_shading(stype, Dictionary::new(), &data), content);
+                // The page is y up, the image y down.
+                assert!(near(px(&img, 21, 93), [255, 0, 0], 12), "{stype}");
+                assert!(near(px(&img, 21, 6), [0, 255, 0], 12), "{stype}");
+                assert!(near(px(&img, 177, 6), [0, 0, 255], 12), "{stype}");
+                assert!(near(px(&img, 177, 93), [0, 0, 0], 12), "{stype}");
+                assert!(near(px(&img, 99, 50), [64, 64, 64], 4), "{stype}");
+                assert!(near(px(&img, 21, 50), [128, 128, 0], 4), "{stype}");
+                // Nothing past the patch, whatever the region.
+                assert_eq!(px(&img, 15, 50), WHITE);
+                assert_eq!(px(&img, 185, 50), WHITE);
+                assert_eq!(px(&img, 99, 2), WHITE);
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_continues_the_one_before_over_the_edge_its_flag_names() {
+        // Flag 2: the right side of the first patch, blue at the top and
+        // black at the bottom, is the first side of the second.
+        let mut data = [&[0][..], &patch_boundary(10, 10, 100, 90), &CORNERS].concat();
+        let next = [
+            [130, 10],
+            [160, 10],
+            [190, 10],
+            [190, 40],
+            [190, 60],
+            [190, 90],
+            [160, 90],
+            [130, 90],
+        ]
+        .concat();
+        data.extend([&[2][..], &next, &[255, 255, 0, 255, 0, 255]].concat());
+        let img = mesh_page(mesh_shading(6, Dictionary::new(), &data), "/Sh sh");
+        assert!(near(px(&img, 99, 11), [0, 0, 255], 12));
+        assert!(near(px(&img, 102, 11), [5, 0, 255], 12));
+        assert!(near(px(&img, 102, 88), [5, 5, 0], 12));
+        assert!(near(px(&img, 188, 88), [255, 255, 0], 12));
+        assert!(near(px(&img, 188, 11), [255, 0, 255], 12));
+    }
+
+    #[test]
+    fn triangle_meshes_interpolate_their_vertices() {
+        // Free form: a triangle, then one more over its second side.
+        let tri = [
+            [0, 10, 10, 255, 0, 0],
+            [0, 190, 10, 0, 255, 0],
+            [0, 10, 90, 0, 0, 255],
+            [1, 190, 90, 255, 255, 255],
+        ]
+        .concat();
+        // The same four corners as a lattice of one cell.
+        let lattice = [
+            [10, 10, 255, 0, 0],
+            [190, 10, 0, 255, 0],
+            [10, 90, 0, 0, 255],
+            [190, 90, 255, 255, 255],
+        ]
+        .concat();
+        let rows = dictionary! { "VerticesPerRow" => 2 };
+        for (stype, extra, data) in [(4, Dictionary::new(), tri), (5, rows, lattice)] {
+            let img = mesh_page(mesh_shading(stype, extra, &data), "/Sh sh");
+            assert!(near(px(&img, 12, 88), [255, 0, 0], 12), "{stype}");
+            assert!(near(px(&img, 187, 88), [0, 255, 0], 12), "{stype}");
+            assert!(near(px(&img, 12, 11), [0, 0, 255], 12), "{stype}");
+            assert!(near(px(&img, 187, 11), [250, 250, 250], 12), "{stype}");
+            assert!(near(px(&img, 100, 50), [0, 128, 128], 4), "{stype}");
+            assert_eq!(px(&img, 5, 50), WHITE);
+        }
+    }
+
+    #[test]
+    fn a_mesh_function_applies_to_the_interpolated_parameter() {
+        // t runs 0 → 1 left to right and the colour is t⁴: 1/16 half way,
+        // where the mean of the corner colours would be a half.
+        let data = [&[0][..], &patch_boundary(0, 0, 200, 100), &[0, 0, 255, 255]].concat();
+        let extra = dictionary! {
+            "ColorSpace" => "DeviceGray",
+            "Decode" => vec![
+                0.into(), 255.into(), 0.into(), 255.into(), 0.into(), 1.into(),
+            ],
+            "Function" => dictionary! {
+                "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()],
+                "C0" => vec![0.into()], "C1" => vec![1.into()], "N" => 4,
+            },
+        };
+        let img = mesh_page(mesh_shading(6, extra, &data), "/Sh sh");
+        assert!(near(px(&img, 100, 50), [16, 16, 16], 4));
+        assert!(px(&img, 197, 50)[0] > 235);
+    }
+
+    #[test]
+    fn a_mesh_is_composited_once() {
+        // One colour at half opacity, out of hundreds of triangles: no seam.
+        let data = [
+            &[0][..],
+            &patch_boundary(20, 10, 180, 90),
+            &[255, 0, 0].repeat(4),
+        ]
+        .concat();
+        let img = mesh_page(mesh_shading(6, Dictionary::new(), &data), "/Half gs /Sh sh");
+        for y in 11..89 {
+            for x in 21..179 {
+                assert!(near(px(&img, x, y), [255, 127, 127], 1), "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shading_is_clipped_to_its_bbox() {
+        let data = [&[0][..], &patch_boundary(0, 0, 200, 100), &CORNERS].concat();
+        let extra = dictionary! {
+            "BBox" => vec![50.into(), 20.into(), 150.into(), 80.into()],
+        };
+        let img = mesh_page(mesh_shading(6, extra, &data), "/Sh sh");
+        assert_eq!(px(&img, 45, 50), WHITE);
+        assert_eq!(px(&img, 155, 50), WHITE);
+        assert_eq!(px(&img, 100, 15), WHITE);
+        assert!(near(px(&img, 100, 50), [64, 64, 64], 4));
+    }
+
+    /// A page-sized image of one colour `sample` in `space` under a soft mask
+    /// of `alpha`, with its `/Matte`.
+    fn matted(space: &str, sample: &[u8], alpha: u8, matte: Option<Vec<Object>>) -> [u8; 3] {
+        let mut doc = Document::with_version("1.5");
+        let mut mask = dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        };
+        if let Some(m) = matte {
+            mask.set("Matte", m);
+        }
+        let mask = doc.add_object(Stream::new(mask, vec![alpha; 4]));
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2,
+                "ColorSpace" => space, "BitsPerComponent" => 8,
+                "SMask" => Object::Reference(mask),
+            },
+            sample.repeat(4),
+        ));
+        let res = dictionary! { "XObject" => dictionary! { "Im" => Object::Reference(image) } };
+        let bytes = synth(
+            &mut doc,
+            [0.0, 0.0, 200.0, 100.0],
+            Dictionary::new(),
+            res,
+            "200 0 0 100 0 0 cm /Im Do",
+        );
+        px(&render(&bytes), 100, 50)
+    }
+
+    #[test]
+    fn a_matte_is_taken_out_of_a_soft_masked_image() {
+        // Red at 40 %, blended with the matte by the producer: over the white
+        // page it is the pink the unblended image gives.
+        let pink = matted("DeviceRGB", &[255, 0, 0], 102, None);
+        assert!(near(pink, [255, 153, 153], 2));
+        let black = vec![0.into(), 0.into(), 0.into()];
+        let white = vec![1.into(), 1.into(), 1.into()];
+        assert!(near(
+            matted("DeviceRGB", &[102, 0, 0], 102, Some(black.clone())),
+            pink,
+            2
+        ));
+        assert!(near(
+            matted("DeviceRGB", &[255, 153, 153], 102, Some(white)),
+            pink,
+            2
+        ));
+        // Gray, and CMYK, whose way to RGB is not linear.
+        assert!(near(
+            matted("DeviceGray", &[40], 102, Some(vec![0.into()])),
+            matted("DeviceGray", &[100], 102, None),
+            2
+        ));
+        let clear = vec![0.into(), 0.into(), 0.into(), 0.into()];
+        assert!(near(
+            matted("DeviceCMYK", &[102, 0, 40, 0], 102, Some(clear)),
+            matted("DeviceCMYK", &[255, 0, 100, 0], 102, None),
+            2
+        ));
+        // A matte that is no colour of the image's space is not one.
+        assert_eq!(
+            matted("DeviceGray", &[100], 102, Some(black)),
+            matted("DeviceGray", &[100], 102, None)
+        );
     }
 
     #[test]

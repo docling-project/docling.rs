@@ -22,7 +22,7 @@ use lopdf::{Dictionary, Document, Object};
 use tiny_skia::Pixmap;
 
 use super::color::{to_u8, CmykCache, ColorSpace};
-use super::objects::{as_stream, get2, get_bool, get_bool2, get_int, get_int2, nums};
+use super::objects::{as_stream, get, get2, get_bool, get_bool2, get_int, get_int2, nums};
 use super::{jbig2, jpx};
 use crate::raster::{fax, filters, jpeg};
 
@@ -89,6 +89,9 @@ pub struct LoadedImage {
     cs: Option<ColorSpace>,
     /// Alpha at source resolution: soft mask, stencil `/Mask`, colour key.
     alpha: Option<Vec<u8>>,
+    /// The soft mask's `/Matte`: the colour, in `cs`, the samples were
+    /// blended with under `alpha` when the file was written.
+    matte: Option<Vec<f64>>,
 }
 
 impl LoadedImage {
@@ -242,10 +245,11 @@ pub fn load(
             samples,
             cs: None,
             alpha: None,
+            matte: None,
         });
     }
-    let (cs, alpha) = match &mut samples {
-        Loaded::Placeholder(_) => (None, None),
+    let (cs, alpha, matte) = match &mut samples {
+        Loaded::Placeholder(_) => (None, None, None),
         Loaded::Samples(s) => {
             let cs_obj = get2(doc, d, b"ColorSpace", b"CS");
             let guess = || match s.ncomp {
@@ -274,11 +278,11 @@ pub fn load(
             };
             // `/SMask` / `/Mask` first; else the alpha the codec carried
             // inside the data (a JPX codestream's, under `/SMaskInData`).
-            let alpha = match alpha_plane(doc, d, res, s, w, h)? {
-                Some(a) => Some(a),
-                None => s.inline_alpha.take(),
+            let (alpha, matte) = match alpha_plane(doc, d, res, s, w, h)? {
+                Some(a) => (Some(a.plane), a.matte.filter(|m| matte_fits(m, &cs))),
+                None => (s.inline_alpha.take(), None),
             };
-            (Some(cs), alpha)
+            (Some(cs), alpha, matte)
         }
     };
     Ok(LoadedImage {
@@ -289,7 +293,19 @@ pub fn load(
         samples,
         cs,
         alpha,
+        matte,
     })
+}
+
+/// Whether a `/Matte` is a colour of the image's space (11.6.5.3). Not for
+/// an Indexed image: its samples are palette indices, nothing was blended.
+fn matte_fits(matte: &[f64], cs: &ColorSpace) -> bool {
+    matte.len() == cs.components()
+        && match cs {
+            ColorSpace::Indexed { .. } => false,
+            ColorSpace::Lab { .. } => matte.iter().all(|v| v.is_finite()),
+            _ => matte.iter().all(|v| (0.0..=1.0).contains(v)),
+        }
 }
 
 /// Rasterize a loaded image as it would be painted with `fill` (for stencil
@@ -460,6 +476,28 @@ pub fn rasterize(
         rgb
     };
 
+    // A preblended sample (11.6.5.3) is `m + α · (c − m)`. Gray and RGB give
+    // the premultiplied pixel `α · c` straight from it, as docling-parse
+    // computes it; any other space has to recover `c` among its own
+    // components first, since its way to RGB is not linear.
+    let matte_rgb = img.matte.as_ref().and_then(|m| match cs {
+        ColorSpace::DeviceGray => Some([m[0]; 3]),
+        ColorSpace::DeviceRGB => Some([m[0], m[1], m[2]]),
+        _ => None,
+    });
+    let unblend = |vals: &[u32], matte: &[f64], al: u32| -> [u8; 3] {
+        let a = f64::from(al) / 255.0;
+        let comps: Vec<f64> = (0..ncomp)
+            .map(|i| {
+                let (dmin, dmax) = (decode[2 * i], decode[2 * i + 1]);
+                let (lo, hi) = (default_decode[2 * i], default_decode[2 * i + 1]);
+                let v = dmin + f64::from(vals[i]) * (dmax - dmin) / max;
+                (matte[i] + (v - matte[i]) / a).clamp(lo, hi)
+            })
+            .collect();
+        cs.to_rgb(&comps).map_or([255; 3], |c| c.map(to_u8))
+    };
+
     let px = pixmap.pixels_mut();
     let mut vals = vec![0u32; ncomp.max(4)];
     for oy in 0..out_h {
@@ -470,15 +508,27 @@ pub fn rasterize(
                     for (c, v) in vals.iter_mut().enumerate().take(ncomp) {
                         *v = s.get(x, y, c);
                     }
-                    let rgb = convert(&vals[..ncomp.max(1)]);
                     let al = match alpha {
                         Some(pl) => u32::from(pl[y * w + x]),
                         None => 255,
                     };
+                    let rgb = match &img.matte {
+                        Some(m) if matte_rgb.is_none() && al > 0 && al < 255 => {
+                            unblend(&vals[..ncomp], m, al)
+                        }
+                        _ => convert(&vals[..ncomp.max(1)]),
+                    };
                     // Premultiply before averaging, like docling-parse.
-                    r += u32::from(rgb[0]) * al / 255;
-                    g += u32::from(rgb[1]) * al / 255;
-                    b += u32::from(rgb[2]) * al / 255;
+                    let [pr, pg, pb] = match matte_rgb {
+                        Some(m) => std::array::from_fn(|k| {
+                            let v = f64::from(rgb[k]) - f64::from(255 - al) * m[k];
+                            (v.round().max(0.0) as u32).min(al)
+                        }),
+                        None => rgb.map(|c| u32::from(c) * al / 255),
+                    };
+                    r += pr;
+                    g += pg;
+                    b += pb;
                     a += al;
                     n += 1;
                 }
@@ -715,6 +765,18 @@ fn load_samples(
     }
 }
 
+/// An image's opacity at its own size, and the soft mask's `/Matte`.
+struct Alpha {
+    plane: Vec<u8>,
+    matte: Option<Vec<f64>>,
+}
+
+impl From<Vec<u8>> for Alpha {
+    fn from(plane: Vec<u8>) -> Alpha {
+        Alpha { plane, matte: None }
+    }
+}
+
 /// Take a mask's samples (any bit depth) as an alpha plane at the image size:
 /// the soft mask's gray, a stencil `/Mask`'s 1 = masked out, or the colour
 /// key ranges on the raw samples.
@@ -725,7 +787,7 @@ fn alpha_plane(
     s: &Samples,
     w: usize,
     h: usize,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Alpha>, String> {
     // Soft mask.
     if let Some(sm) = d.get(b"SMask").ok().and_then(|o| as_stream(doc, o)) {
         let smw = get_int(doc, &sm.dict, b"Width").unwrap_or(0).max(0) as usize;
@@ -745,7 +807,8 @@ fn alpha_plane(
                         plane[y * w + x] = (v * 255.0).round() as u8;
                     }
                 }
-                return Ok(Some(plane));
+                let matte = get(doc, &sm.dict, b"Matte").and_then(|o| nums(doc, o));
+                return Ok(Some(Alpha { plane, matte }));
             }
         }
     }
@@ -770,7 +833,7 @@ fn alpha_plane(
                             }
                         }
                     }
-                    return Ok(Some(plane));
+                    return Ok(Some(plane.into()));
                 }
             }
             Ok(None)
@@ -799,7 +862,7 @@ fn alpha_plane(
                     }
                 }
             }
-            Ok(Some(plane))
+            Ok(Some(plane.into()))
         }
         _ => Ok(None),
     }
