@@ -1811,3 +1811,317 @@ fn batch_drops_picture_images_on_request() {
     assert_eq!(counts[0].0, counts[0].1, "kept by default: {counts:?}");
     assert_eq!(counts[1].1, 0, "dropped on request: {counts:?}");
 }
+
+/// A new, empty directory of this test's.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("docling-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `docling-rs` in `cwd` with none of the machine's models or settings.
+fn bare(cwd: &std::path::Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_docling-rs"));
+    cmd.args(args).current_dir(cwd);
+    for (name, _) in std::env::vars() {
+        if name.starts_with("DOCLING_") {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.env("DOCLING_RS_CACHE_DIR", cwd.join("cache"));
+    cmd
+}
+
+fn doctor_json(mut cmd: Command) -> (i32, serde_json::Value) {
+    let out = cmd.output().unwrap();
+    let report = serde_json::from_slice(&out.stdout).expect("JSON on stdout");
+    (out.status.code().unwrap(), report)
+}
+
+/// Stand-ins for the model files: `doctor` loads nothing, it looks.
+fn fake_models(dir: &std::path::Path) {
+    for file in [
+        "layout_heron_int8.onnx",
+        "tableformer/encoder.onnx",
+        "tableformer/decoder_kv.onnx",
+        "tableformer/bbox.onnx",
+        "ocr_rec_v6.onnx",
+        "ocr_rec_v6_dict.txt",
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+}
+
+/// What a JSON value is made of, without what it says.
+fn shape(v: &serde_json::Value) -> String {
+    use serde_json::Value::{Array, Object};
+    match v {
+        Object(m) => {
+            let fields: Vec<String> = m.iter().map(|(k, v)| format!("{k}:{}", shape(v))).collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Array(a) => format!("[{}]", a.iter().map(shape).collect::<Vec<_>>().join(",")),
+        _ => "_".into(),
+    }
+}
+
+/// #1692: the report has the same parts with and without models; the exit
+/// code says whether a required one is missing.
+#[test]
+fn doctor_reports_the_same_parts_with_and_without_models() {
+    let dir = scratch("doctor");
+    let (code, without) = doctor_json(bare(&dir, &["doctor", "--json"]));
+    assert_eq!(code, 1);
+    assert_eq!(without["ok"], false);
+    let layout = &without["models"][0];
+    assert_eq!(
+        (&layout["name"], &layout["found"]),
+        (&"layout".into(), &false.into())
+    );
+    assert!(layout["fix"]
+        .as_str()
+        .unwrap()
+        .contains("download_dependencies"));
+
+    fake_models(&dir.join(".models"));
+    let (code, with) = doctor_json(bare(&dir, &["doctor", "--json"]));
+    assert_eq!(code, 0, "{with:#}");
+    assert_eq!(with["ok"], true);
+    assert_eq!(shape(&with), shape(&without));
+    // The int8 graph the pipeline would pick, not the default name.
+    let file = &with["models"][0]["files"][0];
+    assert!(
+        file["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("layout_heron_int8.onnx"),
+        "{file}"
+    );
+    assert!(with["models"][0]["fix"].is_null());
+
+    // An interrupted download is not a model.
+    std::fs::write(dir.join(".models/layout_heron_int8.onnx"), b"").unwrap();
+    let (code, empty) = doctor_json(bare(&dir, &["doctor", "--json"]));
+    assert_eq!((code, &empty["models"][0]["found"]), (1, &false.into()));
+
+    let headings = |models: bool| -> Vec<String> {
+        let _ = std::fs::remove_dir_all(dir.join(".models"));
+        if models {
+            fake_models(&dir.join(".models"));
+        }
+        let out = bare(&dir, &["doctor"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+            .filter(|l| l.split(' ').next().unwrap().chars().all(char::is_uppercase))
+            .map(str::to_string)
+            .collect()
+    };
+    let sections = headings(false);
+    assert_eq!(sections.len(), 7, "{sections:?}");
+    assert_eq!(sections, headings(true));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Models the Python or MCP package downloaded are pointed at, not fetched
+/// again; a variable naming a missing file is named itself.
+#[test]
+fn doctor_points_at_the_python_cache_and_at_a_wrong_variable() {
+    let dir = scratch("doctor-cache");
+    let models = dir.join("cache").join("models");
+    fake_models(&models);
+    let mut cmd = bare(&dir, &["doctor", "--json"]);
+    cmd.env("DOCLING_OCR_DET_ONNX", "/nowhere/det.onnx");
+    let (code, report) = doctor_json(cmd);
+    assert_eq!(code, 1);
+    assert_eq!(
+        report["python_cache"]["has_missing_models"],
+        serde_json::json!(["layout", "tableformer", "ocr"])
+    );
+    let fix = |name: &str| {
+        let models = report["models"].as_array().unwrap();
+        let model = models.iter().find(|m| m["name"] == name).unwrap();
+        model["fix"].as_str().unwrap().to_string()
+    };
+    let remedy = fix("layout");
+    assert!(
+        remedy.contains("DOCLING_RS_MODELS_DIR") && remedy.contains(models.to_str().unwrap()),
+        "{remedy}"
+    );
+    assert!(
+        fix("ocr_detector").starts_with("DOCLING_OCR_DET_ONNX=/nowhere/det.onnx "),
+        "{report:#}"
+    );
+
+    let mut cmd = bare(&dir, &["doctor", "--json"]);
+    cmd.env("DOCLING_RS_MODELS_DIR", &models);
+    let (code, report) = doctor_json(cmd);
+    assert_eq!(
+        (code, &report["python_cache"]["searched"]),
+        (0, &true.into())
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The error a first run without models ends in says where to look next.
+#[test]
+fn a_missing_model_points_at_doctor() {
+    let dir = scratch("no-models");
+    let pdf = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/pdf/sources/code_and_formula.pdf"
+    );
+    let out = bare(&dir, &[pdf]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("model not found at"), "{stderr}");
+    assert!(stderr.contains("docling-rs doctor"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The flags a help text lists — the entries that start a line —, each with
+/// what follows it. Read here apart from the generator.
+fn help_entries(help: &str) -> Vec<(String, String)> {
+    help.lines()
+        .filter(|l| l.starts_with("  -"))
+        .flat_map(|l| {
+            let head = l.trim().split("  ").next().unwrap();
+            head.replace(", -", " | -")
+                .split(" | ")
+                .map(|f| {
+                    let (name, value) = f.split_once(' ').unwrap_or((f, ""));
+                    (name.to_string(), value.trim_end_matches(" |").to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// #1692: every flag `--help` lists is in every shell's script.
+#[test]
+fn completions_have_every_help_flag() {
+    let helps = [
+        run(&["--help"]).1,
+        run(&["doctor", "--help"]).1,
+        #[cfg(feature = "mcp")]
+        run(&["mcp", "--help"]).1,
+        #[cfg(feature = "serve")]
+        run(&["serve", "--help"]).1.replace('[', "\n  "),
+    ];
+    let flags: Vec<String> = helps
+        .iter()
+        .flat_map(|h| help_entries(h))
+        .map(|(name, _)| name.trim_end_matches(']').to_string())
+        .collect();
+    assert!(flags.len() > 110, "{}", flags.len());
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (code, script, stderr) = run(&["completions", shell]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{shell}");
+        // fish names a flag without its dashes.
+        let words: std::collections::HashSet<&str> = script
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "-=_".contains(c)))
+            .collect();
+        for flag in &flags {
+            let found = match shell {
+                "fish" => {
+                    let bare = flag.trim_start_matches('-');
+                    script.contains(&format!(" -l {bare} "))
+                        || script.contains(&format!(" -s {bare} "))
+                        || script.contains(&format!(" -l {bare}\n"))
+                        || words.contains(flag.as_str())
+                }
+                // `--flag=value` is the flag with its value's form.
+                "zsh" => {
+                    words.contains(flag.as_str()) || {
+                        let (name, _) = flag.split_once('=').unwrap_or((flag, ""));
+                        words.contains(format!("{name}=-").as_str())
+                    }
+                }
+                _ => words.contains(flag.as_str()),
+            };
+            assert!(found, "{shell}: {flag}");
+        }
+    }
+    for args in [
+        &["completions"][..],
+        &["completions", "tcsh"],
+        &["doctor", "--jsn"],
+    ] {
+        assert_eq!(run(args).0, 2, "{args:?}");
+    }
+}
+
+/// The values the help — and so a completion menu — offers for a flag are
+/// ones the parser takes.
+#[test]
+fn the_values_help_lists_are_accepted() {
+    let dir = scratch("values");
+    std::fs::write(dir.join("a.md"), "# A\n\ntext\n").unwrap();
+    let mut seen = 0;
+    for (flag, values) in help_entries(&run(&["--help"]).1) {
+        // `--to` has tests of its own; the VLM pipeline asks for an endpoint.
+        if !values.contains('|') || matches!(flag.as_str(), "--to" | "--pipeline") {
+            continue;
+        }
+        for value in values.split('|') {
+            if value.chars().any(|c| c.is_ascii_uppercase()) {
+                continue;
+            }
+            let out = bare(&dir, &[&flag, value, "a.md"]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{flag} {value}: {stderr}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 30, "{seen}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The bash script, run by bash: the values of a flag, the flags, the
+/// subcommands beside the files. (zsh, fish and PowerShell are not on every
+/// machine that runs the tests.)
+#[cfg(unix)]
+#[test]
+fn bash_completes_with_the_script() {
+    let dir = scratch("bash");
+    std::fs::write(dir.join("docs.pdf"), "").unwrap();
+    let script = run(&["completions", "bash"]).1;
+    std::fs::write(dir.join("c.bash"), script).unwrap();
+    let complete = |line: &[&str]| -> Option<String> {
+        let words: Vec<String> = line.iter().map(|w| format!("'{w}'")).collect();
+        let code = format!(
+            "source ./c.bash; COMP_WORDS=({}); COMP_CWORD={}; _docling_rs 2>/dev/null; \
+             echo \"${{COMPREPLY[*]}}\"",
+            words.join(" "),
+            line.len() - 1
+        );
+        let out = Command::new("bash")
+            .args(["--norc", "-c", &code])
+            .current_dir(&dir)
+            .output()
+            .ok()?;
+        assert!(
+            out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some(first) = complete(&["docling-rs", "do"]) else {
+        eprintln!("skip: no bash");
+        return;
+    };
+    assert_eq!(first, "doctor docs.pdf");
+    let images = complete(&["docling-rs", "--images", ""]).unwrap();
+    assert_eq!(images, "placeholder embedded referenced");
+    let flags = complete(&["docling-rs", "docs.pdf", "--no-oc"]).unwrap();
+    assert_eq!(flags, "--no-ocr");
+    let sub = complete(&["docling-rs", "doctor", "-"]).unwrap();
+    assert_eq!(sub, "--json -h --help");
+    let shells = complete(&["docling-rs", "completions", "z"]).unwrap();
+    assert_eq!(shells, "zsh");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

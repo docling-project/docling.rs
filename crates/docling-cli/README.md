@@ -32,12 +32,59 @@ docling-rs --progress report.pdf > report.md     # progress bars on stderr (#783
 docling-rs --fail-on-empty-pages scan.pdf > s.md  # exit 1 when a page produced no text (#1405; without it, a stderr warning per such page)
 docling-rs --help                                # every flag; --version lists the compiled-in features
 docling-rs --list-input-formats                  # what this build converts, one per line
+docling-rs doctor                                # which models are installed, where they are looked for, what works
 ```
 
 Every option — OCR engine and language, page ranges, image handling,
 enrichment, PII redaction, the VLM pipeline — is in
 [`docs/OPTIONS.md`](../../docs/OPTIONS.md); the library guide
 ([`crates/docling`](../docling/README.md)) explains what each does.
+
+## Is everything installed? — `docling-rs doctor`
+
+`docling-rs report.pdf` stops with "model not found" when the ONNX models are
+not where it looks. `docling-rs doctor` (#1692) shows the whole picture and
+converts nothing:
+
+- the build: version, cargo features, ONNX Runtime and the execution provider;
+- every model — layout, TableFormer and OCR, which PDFs and images require,
+  and the optional ones (picture classifier, CodeFormula, NER, the chunk
+  tokenizer, each speech model) — with the path it resolves to;
+- the directories searched, in order: `.models/` in the working directory,
+  `$DOCLING_RS_MODELS_DIR`, `.models/` beside the executable and one level
+  above it — and the Python and MCP packages' cache
+  (`~/.cache/docling.rs/models`), which the command does not search by itself:
+  when it has what is missing, the report gives the `export` that uses it;
+- `ffmpeg` and `tesseract`, and the variables that are set;
+- what works now, and one command for each thing that is missing.
+
+```bash
+docling-rs doctor                                # exit 1 when a required model is missing
+docling-rs doctor --json | jq -r '.models[] | select(.found | not) | .name'
+```
+
+It asks the same functions the pipeline picks its files with, so a path it
+reports is the one a conversion opens. It checks that a file is there and not
+empty, not that the model loads.
+
+## Shell completions
+
+`docling-rs completions bash|zsh|fish|powershell` prints a completion script:
+every flag `--help` lists, the values it names (`--to`, `--images`,
+`--ocr-engine`, …), the input formats for `--from`, the speech models for
+`--asr-model`, the subcommands, and files for the rest.
+
+```bash
+echo 'source <(docling-rs completions bash)' >> ~/.bashrc
+echo 'source <(docling-rs completions zsh)' >> ~/.zshrc        # after compinit
+docling-rs completions fish > ~/.config/fish/completions/docling-rs.fish
+```
+
+PowerShell, in `$PROFILE`:
+
+```powershell
+docling-rs completions powershell | Out-String | Invoke-Expression
+```
 
 ## Batch conversion — several sources, `--input` / `--output`
 

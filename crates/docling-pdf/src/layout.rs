@@ -167,7 +167,9 @@ impl LayoutModel {
                  scripts/install/download_dependencies.sh from a docling.rs \
                  checkout (https://github.com/docling-project/docling.rs), or \
                  set DOCLING_LAYOUT_ONNX. A digital PDF's embedded text layer \
-                 converts without models in text-layer-only mode (CLI: --text-layer-only)"
+                 converts without models in text-layer-only mode (CLI: --text-layer-only). \
+                 `docling-rs doctor` shows which models are installed and where \
+                 they were looked for"
             ));
         }
         let mut builder = docling_onnx::session_builder()

@@ -166,10 +166,17 @@ pub fn models_available() -> bool {
 
 /// [`models_available`] for a specific preset directory.
 pub fn models_available_for(preset: Option<&str>) -> bool {
+    model_files(preset).iter().all(|p| p.exists())
+}
+
+/// The encoder, the decoder and the vocabulary a preset loads.
+pub(crate) fn model_files(preset: Option<&str>) -> [std::path::PathBuf; 3] {
     let dir = preset_dir(preset);
-    model_path("DOCLING_ASR_ENCODER", &format!("{dir}/encoder_model.onnx")).exists()
-        && model_path("DOCLING_ASR_DECODER", &format!("{dir}/decoder_model.onnx")).exists()
-        && model_path("DOCLING_ASR_VOCAB", &format!("{dir}/vocab.json")).exists()
+    [
+        model_path("DOCLING_ASR_ENCODER", &format!("{dir}/encoder_model.onnx")),
+        model_path("DOCLING_ASR_DECODER", &format!("{dir}/decoder_model.onnx")),
+        model_path("DOCLING_ASR_VOCAB", &format!("{dir}/vocab.json")),
+    ]
 }
 
 impl Transcriber {

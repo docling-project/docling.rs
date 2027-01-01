@@ -105,10 +105,10 @@ pub use docling_core::{Revision, RevisionKind, TrackChanges};
 // for callers that convert many files or want a warm, startup-excluded measurement.
 #[cfg(feature = "pdf")]
 pub use docling_pdf::{
-    model_inventory, page_count as pdf_page_count, render_pages as render_pdf_pages,
-    tesseract_lang_arg, tesseract_languages, CancelToken, Completion, EnrichmentOptions,
-    HeadingHierarchyOptions, ImageOutput, ModelEntry, OcrEngine, OcrLang, OcrMode, PageProgress,
-    PageProgressHook, PdfError, Pipeline, RenderedPage,
+    model_inventory, optional_model_inventory, page_count as pdf_page_count,
+    render_pages as render_pdf_pages, tesseract_command, tesseract_lang_arg, tesseract_languages,
+    CancelToken, Completion, EnrichmentOptions, HeadingHierarchyOptions, ImageOutput, ModelEntry,
+    OcrEngine, OcrLang, OcrMode, PageProgress, PageProgressHook, PdfError, Pipeline, RenderedPage,
 };
 // The pure-Rust text-layer extraction (no pdfium, no models) — compiled with
 // either PDF feature. The CLI uses it as the `--text-layer-only` fallback when the
@@ -157,6 +157,36 @@ pub fn onnx_runtime_version() -> Option<(u32, u32)> {
     {
         None
     }
+}
+
+/// The ONNX Runtime library an `ort-load-dynamic` build loaded, or why it has
+/// none; `Ok(None)` in a build that links the runtime in.
+#[cfg(feature = "pdf")]
+pub fn onnx_runtime_library() -> Result<Option<&'static std::path::Path>, String> {
+    docling_pdf::ep::runtime_path()
+}
+
+/// The execution provider the ML stages run on (`cpu`, `cuda`, …), with the
+/// reason when a GPU build falls back to the CPU — see
+/// `docling_onnx::effective_provider`.
+#[cfg(feature = "pdf")]
+pub fn execution_provider() -> String {
+    docling_pdf::ep::effective_provider()
+}
+
+/// The speech models `asr_model` accepts.
+#[cfg(feature = "asr")]
+pub const ASR_PRESETS: &[&str] = docling_asr::PRESETS;
+
+/// The files the speech model `preset` loads (`None` = the default Whisper
+/// tiny), as [`model_inventory`] lists the PDF pipeline's.
+#[cfg(all(feature = "pdf", feature = "asr"))]
+pub fn asr_model_inventory(preset: Option<&str>) -> Vec<ModelEntry> {
+    ["asr.encoder", "asr.decoder", "asr.vocab"]
+        .into_iter()
+        .zip(docling_asr::model_files(preset))
+        .map(|(stage, path)| ModelEntry::at(stage, path.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// Which PDF conversion this build compiled in: the full ML pipeline (`pdf`

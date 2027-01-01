@@ -45,6 +45,15 @@
 //!                      carry their document, `file:` URLs name a path. Any
 //!                      of them lands in `--output` / `--output-file` like a
 //!                      file (stdin as `document.<ext>`).
+//!   doctor [--json]    a subcommand (#1692): what this installation has —
+//!                      every model with the path it resolves to, where they
+//!                      are looked for, ONNX Runtime and its provider, ffmpeg
+//!                      and tesseract — what works now and the command that
+//!                      adds the rest; exit 1 when layout, TableFormer or OCR
+//!                      is missing. Converts nothing (`doctor.rs`).
+//!   completions bash|zsh|fish|powershell
+//!                      a subcommand (#1692): the shell's completion script,
+//!                      generated from the help text (`completions.rs`).
 //!   --ipynb-outputs none|text
 //!                      Jupyter notebooks (#673): which cell outputs the
 //!                      document keeps — none (default: the notebook as
@@ -474,6 +483,9 @@
 //!   --redact-ner-min-score X
 //!                      the NER detector's minimum confidence, 0-1 (default 0.85).
 
+mod completions;
+mod doctor;
+
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -541,6 +553,23 @@ fn redaction_summary(report: &docling::RedactionReport) -> String {
 /// whether tokenizer-backed chunking is available all follow from it, and all
 /// three are routine support questions (#324 debugging started exactly here).
 fn version_line() -> String {
+    let features = compiled_features();
+    let version = env!("CARGO_PKG_VERSION");
+    let mut line = if features.is_empty() {
+        format!("docling-rs {version}")
+    } else {
+        format!("docling-rs {version} ({})", features.join(", "))
+    };
+    // The runtime behind the ML stages (#523): the linked ONNX Runtime, or
+    // the library an ort-load-dynamic build found.
+    if let Some((major, minor)) = docling::onnx_runtime_version() {
+        line.push_str(&format!("; ONNX Runtime {major}.{minor}"));
+    }
+    line
+}
+
+/// The optional cargo features this binary was built with.
+fn compiled_features() -> Vec<&'static str> {
     let mut features: Vec<&str> = Vec::new();
     if cfg!(feature = "chunking") {
         features.push("chunking");
@@ -572,18 +601,19 @@ fn version_line() -> String {
     if cfg!(feature = "xnnpack") {
         features.push("xnnpack");
     }
-    let version = env!("CARGO_PKG_VERSION");
-    let mut line = if features.is_empty() {
-        format!("docling-rs {version}")
-    } else {
-        format!("docling-rs {version} ({})", features.join(", "))
-    };
-    // The runtime behind the ML stages (#523): the linked ONNX Runtime, or
-    // the library an ort-load-dynamic build found.
-    if let Some((major, minor)) = docling::onnx_runtime_version() {
-        line.push_str(&format!("; ONNX Runtime {major}.{minor}"));
+    if cfg!(feature = "pdfium") {
+        features.push("pdfium");
     }
-    line
+    if cfg!(feature = "ort-load-dynamic") {
+        features.push("ort-load-dynamic");
+    }
+    features
+}
+
+/// Print what `doctor` / `completions` wrote; a reader that stops early
+/// (`| head`) is no error.
+fn print_report(text: &str) {
+    let _ = io::stdout().write_all(text.as_bytes());
 }
 
 /// `--list-input-formats` (#603): the file extensions this binary converts —
@@ -611,10 +641,13 @@ fn output_format_list() -> Vec<&'static str> {
 }
 
 /// One-line synopsis — the `usage:` prefix an argument error prints.
-const USAGE: &str = "usage: docling-rs [OPTIONS] <input-file> | - | URL\n       docling-rs [OPTIONS] --output DIR SOURCE...\n       docling-rs --input GLOB|DIR --output DIR [OPTIONS]\n       docling-rs serve [SERVE OPTIONS]\n       docling-rs mcp [MCP OPTIONS]";
+const USAGE: &str = "usage: docling-rs [OPTIONS] <input-file> | - | URL\n       docling-rs [OPTIONS] --output DIR SOURCE...\n       docling-rs --input GLOB|DIR --output DIR [OPTIONS]\n       docling-rs serve [SERVE OPTIONS]\n       docling-rs mcp [MCP OPTIONS]\n       docling-rs doctor [--json]\n       docling-rs completions bash|zsh|fish|powershell";
 
 /// `--help`: the synopsis plus every flag, grouped. Kept in sync with the
-/// module doc comment above, which carries the long-form rationale.
+/// module doc comment above, which carries the long-form rationale. `docling-rs
+/// completions` reads its flags from this text (`completions.rs`): a flag
+/// starts a line, its value's form follows it (`a|b|c` lists the values,
+/// `PATH` / `DIR` complete as paths), two spaces end it.
 const HELP: &str = "\
 Convert documents to Markdown, JSON, plain text, DocLang, LaTeX, Pandoc AST, Typst, WebVTT or chunks.
 
@@ -625,11 +658,17 @@ OUTPUT
                           typst = Typst body markup (.typ), no preamble
   --strict                cleaner, more conformant Markdown (Markdown only)
   --page-break-placeholder TEXT   insert TEXT between pages (Markdown only, e.g. <!-- page break -->)
+  --formatting-fallback-mode none|html
+                          underline and sub/superscript in the Markdown: none
+                          (default) drops them, html writes <u>, <sub>, <sup>
+  --no-picture-images     drop the image bytes of every picture after the
+                          enrichment: a slim JSON, placeholders in the Markdown
   --layers body|all|LIST  content layers md/text/html render (default body; LIST from
                           body,furniture,notes,invisible,background)
   --traverse-pictures     render text nested in pictures (md/text)
-  --images MODE           picture handling: placeholder (default; embedded for --to pandoc)
-                          | embedded | referenced (docling's --image-export-mode)
+  --images placeholder|embedded|referenced
+                          picture handling (default: placeholder; embedded for
+                          --to pandoc; docling's --image-export-mode)
   --pandoc-api-version V  fail unless the Pandoc AST is this API (`--to pandoc`; only 1.23)
   --pandoc-heading-depth docling|source  Pandoc `Header` depth of a section heading (#848):
                           docling's title-reserving n+1 (default) or the source's own n
@@ -639,8 +678,9 @@ OUTPUT
   --markdown-anchors      write the places internal links lead to into the Markdown, as
                           <a id> elements (#1629)
   --no-stream             build the whole document before printing
-  --progress              progress on stderr: a bar for the pages and each
-  --no-progress           enrichment pass (default: on when stderr is a terminal
+  --progress | --no-progress
+                          progress on stderr, a bar for the pages and each
+                          enrichment pass (default: on when stderr is a terminal
                           and the document is not printed to one)
 
 INPUT SELECTION
@@ -666,7 +706,8 @@ INPUT SELECTION
                           stdout and for --output-file, opt-in under --output DIR
                           (DIR/<archive>.<ext> instead of one output per entry)
   --no-archive-merge      a lone .zip needs --output DIR (one output per entry)
-  --output-dirs MODE      where several inputs land under --output (#496): auto
+  --output-dirs auto|flat|mirror
+                          where several inputs land under --output (#496): auto
                           (default: a directory/glob mirrors its tree, a plain file
                           lands by stem), flat (every output <stem>.<ext> directly in
                           --output), mirror (every input's path relative to the
@@ -681,7 +722,8 @@ INPUT SELECTION
 FORMAT OPTIONS
   --fetch-images          resolve external <img src> for HTML/EPUB/MHTML/JATS (network access)
                           (= --image-sources remote)
-  --image-sources MODE    which image references resolve: none (default), embedded
+  --image-sources none|embedded|local|remote
+                          which image references resolve: none (default), embedded
                           (data: URIs + same-container parts), local (+ files under
                           the source's directory), remote (+ http(s) fetches)
   --image-hosts LIST      hosts a remote image fetch may reach (exact or *.suffix)
@@ -701,24 +743,28 @@ FORMAT OPTIONS
   --encoding LABEL        character encoding of text inputs (shift_jis, koi8-r,
                           windows-1251, …); default: detect (BOM, UTF-8, a guess
                           for a non-Latin encoding, else cp1252)
-  --ipynb-outputs MODE    Jupyter notebooks: none (default, the notebook as
+  --ipynb-outputs none|text
+                          Jupyter notebooks: none (default, the notebook as
                           written) | text (stream/text outputs as code blocks,
                           image outputs as pictures)
-  --mediawiki-references MODE
+  --mediawiki-references omit|inline|list
                           MediaWiki <ref> citations: omit (default) | inline
                           (each citation in place) | list (numbered markers and
                           a References list)
   --mediawiki-no-bold     MediaWiki: drop bold formatting
   --mediawiki-no-italic   MediaWiki: drop italic formatting
-  --metadata MODE         document metadata (EPUB/Office/ODF properties, EXIF,
+  --metadata none|json|frontmatter
+                          document metadata (EPUB/Office/ODF properties, EXIF,
                           audio tags, PDF Info): none (default) | json (a
                           `metadata` object in the JSON) | frontmatter (YAML
                           front matter at the top of the Markdown as well)
-  --track-changes MODE    tracked changes in DOCX/DOC/ODT (Pandoc's --track-changes):
+  --track-changes accept|reject|all
+                          tracked changes in DOCX/DOC/ODT (Pandoc's --track-changes):
                           accept (insertions shown, deletions left out) | reject (the
                           reverse) | all (both, typed with author/date in the Pandoc AST);
                           unset = each reader's own view; a mode a reader lacks is an error
-  --extract-diagrams FMT  DOCX DrawingML drawings (#858): mermaid (default) adds a
+  --extract-diagrams mermaid|none
+                          DOCX DrawingML drawings (#858): mermaid (default) adds a
                           `mermaid` code item after a drawing's picture with the flowchart
                           its shapes and connectors describe — only when every connector
                           names its two end shapes; a drawing laid by eye gets no graph.
@@ -767,9 +813,12 @@ PDF / IMAGE PIPELINE
   --ocr-lang LANG         OCR recognition model (default: en): en | ch, or a
                           BCP-47 tag for English/Chinese (en-US, eng, zh,
                           zh-Hans, zh-TW; docling's iso: prefix accepted)
-  --ocr-mode MODE         auto (default) | full_page | layout_regions
+  --ocr-mode default|full_page|layout_regions
+                          which regions OCR reads; the last two discard the text
+                          layer
   --ocr-scale X           OCR input scale in px per point
-  --pdf-word-gap RULE     where the PDF text layer splits words without a space
+  --pdf-word-gap adaptive|legacy|F
+                          where the PDF text layer splits words without a space
                           glyph: adaptive (default, docling-parse >= 7,
                           line-local) | legacy (docling-parse <= 6) | a factor
                           F: split gaps > F x the flanking glyphs' mean advance
@@ -785,6 +834,11 @@ PDF / IMAGE PIPELINE
   --ocr-textline-orientation
                           RapidOCR's line orientation: oriented crops, 90° turn of
                           tall lines, 0/180 classifier (off by default)
+  --picture-ocr           OCR the pictures of non-PDF documents and video frames;
+                          the text becomes the picture's description
+  --picture-ocr-classes LABELS   only the pictures the classifier labels as one of
+                          these (comma-separated)
+  --picture-ocr-min-side N   skip pictures whose smaller side is under N px (32)
   --picture-ocr-scale X   picture OCR scale in px per picture pixel under the
                           2000 px cap (1.0 = RapidOCR's native pixels)
   --images-scale X        picture crops (and page images) in px per point,
@@ -802,19 +856,38 @@ PDF / IMAGE PIPELINE
                           picture's description, as --picture-ocr writes it
   --picture-description-endpoint URL | --picture-description-model NAME |
   --picture-description-api-key TOKEN
-                          default: the --vlm-* values, else DOCLING_RS_VLM_*
+                          the vision server (default: the --vlm-* values, else
+                          DOCLING_RS_VLM_*)
   --picture-description-mode caption|ocr
                           MarkItDown's caption prompt (default) or
                           markitdown-ocr's text-extraction prompt
-  --picture-description-prompt TEXT | --picture-description-concurrency N
-                          your own instruction; pictures in flight (default 1)
+  --picture-description-prompt TEXT   your own instruction
+  --picture-description-concurrency N   pictures in flight (default 1)
+
+PII REDACTION
+  --redact-pii            redact personal data before any output is written:
+                          e-mail, phone, card, IBAN, IP, national IDs and, with
+                          the NER model, names, organizations, locations
+  --redact-mode label|pseudonym|fixed:TEXT
+                          what replaces a value: [EMAIL] (default) | [EMAIL_1],
+                          a number per distinct value | TEXT
+  --redact-kinds LIST     comma-separated kinds to redact (default: every kind)
+  --redact-pattern NAME=REGEX   an extra pattern, redacted as [NAME]; repeatable
+  --redact-images drop|box_out|keep
+                          embedded images and page renders: drop (default),
+                          box_out (paint over the lines that carry a value), keep
+  --redact-allow-terms LIST   comma-separated terms never redacted
+  --redact-deny-terms LIST    comma-separated terms always redacted
+  --redact-allow-pattern REGEX   a span matching this in full is never redacted;
+                          repeatable
+  --redact-ner-min-score X   the NER model's minimum confidence, 0-1 (0.85)
 
 CHUNKING (`--to chunks`)
   --chunker hierarchical|hybrid
   --chunk-tokenizer PATH  tokenizer.json for the hybrid chunker
   --chunk-max-tokens N    chunk budget
   --no-chunk-merge-peers  keep sibling chunks separate
-  --chunk-markdown-tables tables as Markdown tables, not triplets
+  --chunk-markdown-tables  tables as Markdown tables, not triplets
 
 VLM PIPELINE
   --pipeline standard|vlm
@@ -840,6 +913,12 @@ AUDIO / VIDEO
                           instance's own directory)
 
 OTHER
+  doctor [--json]         what this installation has: models, ONNX Runtime,
+                          ffmpeg, tesseract; what works and how to add the rest
+  completions SHELL       print a completion script for bash, zsh, fish or
+                          powershell
+  serve | mcp             the HTTP API (feature `serve`) | the MCP server; each
+                          has its own --help
   -h, --help              print this help
   -V, --version           print the version and compiled-in features
   --list-input-formats    print the input file extensions this binary converts, one per line
@@ -860,7 +939,10 @@ fn main() -> ExitCode {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         // `mcp` (#669) likewise answers its own `--help`.
-        let is_subcommand = matches!(args.first().map(String::as_str), Some("serve" | "mcp"));
+        let is_subcommand = matches!(
+            args.first().map(String::as_str),
+            Some("serve" | "mcp" | "doctor" | "completions")
+        );
         if !is_subcommand {
             if args.iter().any(|a| a == "--version" || a == "-V") {
                 println!("{}", version_line());
@@ -920,6 +1002,17 @@ fn main() -> ExitCode {
         if args.next().as_deref() == Some("mcp") {
             // The server defaults DOCLING_RS_NO_ARENA itself (`mcp::run_with`).
             return run_mcp(args.collect());
+        }
+    }
+
+    // `docling-rs doctor` / `docling-rs completions SHELL` (#1692): what this
+    // installation has, and the shell completion scripts.
+    {
+        let mut args = std::env::args().skip(1);
+        match args.next().as_deref() {
+            Some("doctor") => return doctor::run(args.collect()),
+            Some("completions") => return completions::run(args.collect()),
+            _ => {}
         }
     }
 
@@ -4038,6 +4131,10 @@ fn run_serve(args: Vec<String>) -> ExitCode {
             // docling-serve's spelling of the default.
             "--no-ui" => cfg.ui = Some(false),
             "--enable-ui" => cfg.ui = Some(true),
+            "--help" | "-h" => {
+                println!("{SERVE_USAGE}");
+                return ExitCode::SUCCESS;
+            }
             other => return serve_usage(&format!("unknown argument '{other}'")),
         }
     }
@@ -4057,10 +4154,14 @@ fn run_serve(args: Vec<String>) -> ExitCode {
     }
 }
 
+/// The flags of `docling-rs serve`; `docling-rs completions` reads them here.
+#[cfg(feature = "serve")]
+const SERVE_USAGE: &str = "usage: docling-rs serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch | --no-url-fetch] [--strict] [--api-key KEY] [--allowed-pipelines LIST] [--default-pipeline NAME] [--no-ui | --enable-ui]";
+
 #[cfg(feature = "serve")]
 fn serve_usage(err: &str) -> ExitCode {
     eprintln!("error: {err}");
-    eprintln!("usage: docling-rs serve [--addr HOST:PORT] [--concurrency N] [--max-body-mb N] [--queue-size N] [--result-ttl SECS] [--max-memory-mb N] [--warmup] [--idle-unload-secs N] [--allow-url-fetch] [--strict] [--api-key KEY] [--allowed-pipelines LIST] [--default-pipeline NAME] [--no-ui | --enable-ui]");
+    eprintln!("{SERVE_USAGE}");
     ExitCode::from(2)
 }
 

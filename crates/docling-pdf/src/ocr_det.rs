@@ -854,6 +854,8 @@ pub fn uncovered_lines(
 }
 
 #[cfg(feature = "ml")]
+pub(crate) use session::resolve_det_path;
+#[cfg(feature = "ml")]
 pub use session::DetModel;
 
 #[cfg(feature = "ml")]

@@ -113,6 +113,20 @@ pub fn models_available(preset: &str) -> bool {
         && resolve(&format!("{}/vocab.txt", dir(preset))).exists()
 }
 
+/// The encoder, the decoder-joint and the vocabulary `preset` loads — the
+/// int8 graphs' paths (what the downloader fetches) where neither is there.
+pub(crate) fn model_files(preset: &str) -> [PathBuf; 3] {
+    let d = dir(preset);
+    let or_int8 = |stem: &str| {
+        graph(preset, stem).unwrap_or_else(|| resolve(&format!("{d}/{stem}.int8.onnx")))
+    };
+    [
+        or_int8("encoder-model"),
+        or_int8("decoder_joint-model"),
+        resolve(&format!("{d}/vocab.txt")),
+    ]
+}
+
 /// Whether `dir` holds a Parakeet export: the encoder and the decoder-joint
 /// graphs (int8 or fp32) and `vocab.txt`, as [`Parakeet::load_from_dir`]
 /// reads them.

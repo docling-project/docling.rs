@@ -88,7 +88,7 @@ impl TesseractOptions {
             psm
         });
         Self {
-            cmd: env_cmd(),
+            cmd: command(),
             lang,
             psm,
             tessdata_dir: docling_core::env::nonempty("DOCLING_RS_TESSDATA_DIR"),
@@ -100,7 +100,7 @@ impl TesseractOptions {
 
 /// The binary the environment names (`DOCLING_TESSERACT`, default
 /// `tesseract`).
-fn env_cmd() -> String {
+pub fn command() -> String {
     docling_core::env::nonempty("DOCLING_TESSERACT").unwrap_or_else(|| "tesseract".to_string())
 }
 
@@ -113,7 +113,7 @@ fn env_cmd() -> String {
 /// traineddata.
 pub fn installed_languages() -> Result<Vec<String>, String> {
     list_langs(
-        &env_cmd(),
+        &command(),
         docling_core::env::nonempty("DOCLING_RS_TESSDATA_DIR").as_deref(),
     )
 }

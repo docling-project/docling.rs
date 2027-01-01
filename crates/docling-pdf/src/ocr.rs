@@ -330,6 +330,21 @@ pub fn det_lines() -> bool {
 /// convention. Explicit `DOCLING_OCR_REC_ONNX` / `DOCLING_OCR_DICT` paths win
 /// over all of this; they are a pair, so set both together.
 pub(crate) fn resolve_rec_pair(lang: OcrLang) -> (String, String) {
+    let (pair, missing_en) = pick_rec_pair(lang);
+    if let Some(rec) = missing_en {
+        eprintln!(
+            "docling-pdf: English OCR model not found ({rec}); falling back to the \
+             multilingual ch_ model — expect weak Latin word spacing. Fetch it with \
+             scripts/install/download_dependencies.sh"
+        );
+    }
+    pair
+}
+
+/// [`resolve_rec_pair`] without its warning (`model_inventory` only lists the
+/// files): the pair, and the English model's path when it is missing and the
+/// `ch_` pair stands in for it.
+pub(crate) fn pick_rec_pair(lang: OcrLang) -> ((String, String), Option<String>) {
     const CH: (&str, &str) = (".models/ocr_rec.onnx", ".models/ppocr_keys_v1.txt");
     const EN: (&str, &str) = (".models/ocr_rec_en.onnx", ".models/en_dict.txt");
     const V6: (&str, &str) = (".models/ocr_rec_v6.onnx", ".models/ocr_rec_v6_dict.txt");
@@ -344,21 +359,19 @@ pub(crate) fn resolve_rec_pair(lang: OcrLang) -> (String, String) {
         (crate::resolve_asset(pick.0), crate::resolve_asset(pick.1))
     };
     let want_ch = lang == OcrLang::Ch;
+    let mut missing_en = None;
     if !want_ch && (!exists(&rec) || !exists(&dict)) {
         let (ch_rec, ch_dict) = (crate::resolve_asset(CH.0), crate::resolve_asset(CH.1));
         if std::path::Path::new(&ch_rec).exists() && std::path::Path::new(&ch_dict).exists() {
-            eprintln!(
-                "docling-pdf: English OCR model not found ({rec}); falling back to the \
-                 multilingual ch_ model — expect weak Latin word spacing. Fetch it with \
-                 scripts/install/download_dependencies.sh"
-            );
+            missing_en = Some(rec);
             (rec, dict) = (ch_rec, ch_dict);
         }
     }
-    (
+    let pair = (
         docling_core::env::nonempty("DOCLING_OCR_REC_ONNX").unwrap_or(rec),
         docling_core::env::nonempty("DOCLING_OCR_DICT").unwrap_or(dict),
-    )
+    );
+    (pair, missing_en)
 }
 
 /// One recognised line: its text and mean emitted-character confidence.
