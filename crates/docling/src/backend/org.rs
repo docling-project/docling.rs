@@ -608,6 +608,7 @@ impl Parser {
         let indent = indent_of(lines[i]);
         let mut at = i;
         let mut items: Vec<(Item, Option<Vec<Run>>)> = Vec::new();
+        let counter = cached_regex!(r"^\[@(\d{1,9})\]\s*");
         let mut number = 0usize;
         let mut ordered = false;
         while let Some(b) = lines
@@ -655,7 +656,7 @@ impl Parser {
             let mut text = b.text;
             let mut item = Item::default();
             number += 1;
-            if let Some(c) = cached_regex!(r"^\[@(\d{1,9})\]\s*").captures(text) {
+            if let Some(c) = counter.captures(text) {
                 number = c[1].parse().unwrap_or(number);
                 text = text.get(c[0].len()..).unwrap_or_default();
             }
@@ -744,6 +745,8 @@ impl Parser {
             .count();
         let mut rows: Vec<Vec<&str>> = Vec::new();
         let mut header = None;
+        // `<l>`, `<10>`, `<r5>`: how to lay the columns out.
+        let cookie = cached_regex!(r"^<[lcr]?\d*>$");
         for line in &lines[i..i + n] {
             let line = line.trim();
             if line.starts_with("|-") {
@@ -755,8 +758,6 @@ impl Parser {
             let line = line.strip_prefix('|').unwrap_or(line);
             let line = line.strip_suffix('|').unwrap_or(line);
             let row: Vec<&str> = line.split('|').map(str::trim).collect();
-            // `<l>`, `<10>`, `<r5>`: how to lay the columns out.
-            let cookie = cached_regex!(r"^<[lcr]?\d*>$");
             if row.iter().any(|c| cookie.is_match(c))
                 && row.iter().all(|c| c.is_empty() || cookie.is_match(c))
             {
@@ -826,12 +827,12 @@ impl Parser {
 
     /// `{{{name(a,b)}}}`.
     fn expand(&self, text: &str) -> String {
+        let call = cached_regex!(r"\{\{\{([A-Za-z][\w-]*)(?:\((.*?)\))?\}\}\}");
         let mut text = text.to_string();
         for _ in 0..8 {
             if !text.contains("{{{") || text.len() > 1_000_000 {
                 break;
             }
-            let call = cached_regex!(r"\{\{\{([A-Za-z][\w-]*)(?:\((.*?)\))?\}\}\}");
             let mut found = false;
             let next = call.replace_all(&text, |c: &regex::Captures| {
                 found = true;

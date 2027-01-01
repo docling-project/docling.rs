@@ -154,6 +154,7 @@ impl Parser {
     /// The targets and substitutions of the whole document, which a text may
     /// name before they are defined.
     fn scan(&mut self, lines: &[&str]) {
+        let substitution = cached_regex!(r"^\|([^|\s](?:[^|]*[^|\s])?)\|\s+([\w-]+)::\s*(.*)$");
         for (i, line) in lines.iter().enumerate() {
             let line = line.trim_start();
             if let Some(rest) = line.strip_prefix("__ ") {
@@ -181,9 +182,7 @@ impl Parser {
                     address.push_str(&more());
                 }
                 self.targets.entry(normal_name(&name)).or_insert(address);
-            } else if let Some(c) =
-                cached_regex!(r"^\|([^|\s](?:[^|]*[^|\s])?)\|\s+([\w-]+)::\s*(.*)$").captures(rest)
-            {
+            } else if let Some(c) = substitution.captures(rest) {
                 let options = lines
                     .iter()
                     .skip(i + 1)
@@ -1488,7 +1487,7 @@ impl<'a> Directive<'a> {
 fn paragraph_end(lines: &[&str], i: usize, at_indent: bool) -> usize {
     let n = lines[i..]
         .iter()
-        .take_while(|l| !l.is_empty() && !(at_indent && l.starts_with(' ')))
+        .take_while(|l| !(l.is_empty() || at_indent && l.starts_with(' ')))
         .count();
     i + n.max(1)
 }

@@ -178,6 +178,7 @@ fn expand(xml: &str, name: &str) -> String {
                 .or_insert(matches!(kind.as_str(), "\"" | "'"));
         }
     }
+    let reference = cached_regex!(r"^&([A-Za-z_][\w.:-]*);");
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(at) = rest.find(['&', '<']) {
@@ -193,8 +194,7 @@ fn expand(xml: &str, name: &str) -> String {
             rest = rest.get(n..).unwrap_or_default();
             continue;
         }
-        let reference = cached_regex!(r"^&([A-Za-z_][\w.:-]*);").captures(rest);
-        let Some(c) = reference else {
+        let Some(c) = reference.captures(rest) else {
             let n = 1;
             out.push_str(rest.get(..n).unwrap_or_default());
             rest = rest.get(n..).unwrap_or_default();
