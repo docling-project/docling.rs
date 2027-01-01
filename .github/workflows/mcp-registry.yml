@@ -15,13 +15,10 @@
 # Authentication is GitHub OIDC — the workflow's identity proves the
 # `io.github.docling-project` namespace; no secret.
 #
-# `bundle`: Smithery lists a local server only as an MCP bundle (.mcpb) — a
-# zip of crates/docling-py/mcp/mcpb/ whose manifest runs
-# `uvx docling-rs-mcp@<version>`. Once the launcher is on PyPI the job packs
-# it with the version, publishes it to Smithery when the repository has the
-# `SMITHERY_API_KEY` secret and the `SMITHERY_SERVER` variable
-# (`<namespace>/<server id>`) — optional: a Smithery failure only warns — and
-# attaches it to the release.
+# `bundle`: the server as an MCP bundle (.mcpb), which MCPB clients such as
+# Claude Desktop install from a file — a zip of crates/docling-py/mcp/mcpb/
+# whose manifest runs `uvx docling-rs-mcp@<version>`. Once the launcher is on
+# PyPI the job packs it with the version and attaches it to the release.
 #
 # Manual fallback and the other catalogs: docs/MCP_REGISTRIES.md.
 name: "Release: MCP registries"
@@ -33,9 +30,6 @@ on:
         description: "Version to publish (e.g. 2.19.1); its release tag is checked out."
         required: true
         type: string
-    secrets:
-      SMITHERY_API_KEY:
-        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -128,14 +122,12 @@ jobs:
           exit "$code"
 
   bundle:
-    name: MCP bundle (.mcpb) → Smithery + release
+    name: MCP bundle (.mcpb) → release
     if: github.repository == 'docling-project/docling.rs'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
       contents: write # attach the bundle to the release
-    env:
-      SMITHERY_API_KEY: ${{ secrets.SMITHERY_API_KEY }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -196,46 +188,6 @@ jobs:
           name: mcp-bundle
           path: docling-rs-mcp-*.mcpb
           if-no-files-found: error
-
-      # Smithery's API wants an `inputSchema` on every tool of the card it
-      # builds from manifest.tools, which the MCPB schema `mcpb pack` checks
-      # does not allow: its copy of the bundle takes the tool definitions
-      # from the published server's own tools/list (scripts/ci/mcpb_smithery.py
-      # runs the bundle's `uvx` command, hence uv). The release keeps the
-      # bundle as packed.
-      - name: Add the tool schemas for Smithery
-        id: smithery_card
-        if: ${{ env.SMITHERY_API_KEY != '' && vars.SMITHERY_SERVER != '' }}
-        continue-on-error: true
-        shell: bash
-        env:
-          # The bundle's `uvx` resolves against PyPI afresh, like the probe
-          # above did — not against an index page uv cached before the
-          # version was there.
-          UV_NO_CACHE: "1"
-        run: |
-          v="${{ steps.v.outputs.version }}"
-          python3 scripts/ci/mcpb_smithery.py "docling-rs-mcp-$v.mcpb" "smithery-$v.mcpb"
-
-      # Non-interactive: the key comes from the environment, and a server id
-      # Smithery does not know yet is created. Optional, like the step above:
-      # Smithery's registry has stopped taking updates of an existing server
-      # (403 "Updating servers has been removed", 2.37.1), so a failure here
-      # is a warning and the bundle still goes to the release.
-      - name: Publish to Smithery
-        id: smithery
-        if: ${{ steps.smithery_card.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          v="${{ steps.v.outputs.version }}"
-          npx -y @smithery/cli@4.11.1 mcp publish "smithery-$v.mcpb" -n "${{ vars.SMITHERY_SERVER }}"
-
-      - name: Report a skipped Smithery publish
-        if: ${{ steps.smithery_card.outcome == 'failure' || steps.smithery.outcome == 'failure' }}
-        shell: bash
-        run: |
-          echo "::warning title=Smithery::the bundle was not published to Smithery (see the step above); the release still gets it — publish it by hand per docs/MCP_REGISTRIES.md if Smithery takes it again"
 
       - name: Attach the bundle to the release
         shell: bash

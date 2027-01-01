@@ -1,7 +1,6 @@
 //! The MCP catalog metadata (#669) holds together: `server.json` (the
 //! official registry), the PyPI launcher it lists, the image label the
-//! registry checks, the MCP bundle Smithery lists (`crates/docling-py/mcp/mcpb`,
-//! named by `smithery.yaml`), `glama.json` and the root `Dockerfile` (the
+//! registry checks, the MCP bundle (`crates/docling-py/mcp/mcpb`), `glama.json` and the root `Dockerfile` (the
 //! launcher image) name the same server, stay inside the
 //! catalogs' limits, and pass only flags the server takes. A
 //! mismatch fails a catalog submission at release time, far from the change
@@ -156,31 +155,15 @@ fn catalog_arguments_are_server_flags() {
     );
 }
 
-/// The bundle as Smithery's CLI (4.x) reads it: `smithery.yaml` names a
-/// server id its rule accepts, the runtime is one it detects (`python` —
-/// MCPB's newer `uv` type is rejected), the command runs the launcher at
-/// the bundle's own version (mcp-registry.yml rewrites both together), and
-/// every `${user_config.*}` the command uses is a declared setting. Smithery
-/// substitutes only settings that have a value, after filling defaults, so
-/// an optional setting without a default would reach the server as the
-/// literal `${user_config.…}`.
+/// The command runs the launcher at the bundle's own version
+/// (mcp-registry.yml rewrites both together), and every `${user_config.*}`
+/// it uses is a declared setting. An optional one has a default: a client
+/// that substitutes only settings with a value would otherwise hand the
+/// server the literal `${user_config.…}`.
 #[test]
 fn the_mcp_bundle_runs_the_launcher() {
     let m = manifest();
-    let id = read("smithery.yaml")
-        .lines()
-        .find_map(|l| l.strip_prefix("name: "))
-        .expect("smithery.yaml names the server")
-        .trim()
-        .to_string();
-    assert_eq!(m["name"], id.as_str());
-    let mut chars = id.chars();
-    assert!(
-        (3..=39).contains(&id.len())
-            && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-        "Smithery rejects the server id {id:?}"
-    );
+    assert_eq!(m["name"], "docling-rs");
     assert_eq!(m["server"]["type"], "python");
     let config = &m["server"]["mcp_config"];
     assert_eq!(config["command"], "uvx");
@@ -227,8 +210,7 @@ fn the_mcp_bundle_runs_the_launcher() {
     assert!(icon.starts_with(b"\x89PNG"), "MCPB icons are PNG");
 }
 
-/// The tools the bundle advertises (Smithery's listing shows them) are the
-/// ones the server lists.
+/// The tools the bundle advertises are the ones the server lists.
 #[test]
 fn the_mcp_bundle_lists_the_server_tools() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_docling-rs"))

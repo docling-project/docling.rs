@@ -685,7 +685,7 @@ jobs:
           skip-existing: true
 
   # The MCP catalogs list the launcher at this version (#669) — the official
-  # registry's server.json and Smithery's bundle — so their entries follow a
+  # registry's server.json — and the MCP bundle runs it, so both follow a
   # release tag's PyPI publish, not the GitHub Release.
   mcp-registry:
     name: MCP catalogs
@@ -697,5 +697,3 @@ jobs:
     uses: ./.github/workflows/mcp-registry.yml
     with:
       version: ${{ needs.mcp-launcher.outputs.version }}
-    secrets:
-      SMITHERY_API_KEY: ${{ secrets.SMITHERY_API_KEY }}
