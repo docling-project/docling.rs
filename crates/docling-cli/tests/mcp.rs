@@ -366,3 +366,79 @@ fn a_defaulted_file_system_root_is_refused() {
     assert!(!stderr.contains("file system root"), "{stderr}");
     assert!(stderr.contains("root /"), "{stderr}");
 }
+
+/// `convert_batch` (#1694) exists only when the operator allows writing:
+/// not listed, and not callable, without `--allow-write`; with it, the
+/// files land under that directory and the reply is a summary.
+#[test]
+fn convert_batch_needs_allow_write() {
+    let root = fixtures();
+    let (mut s, _) = Session::start(&["--root", root.to_str().unwrap()]);
+    let tools = s.request("tools/list", json!({}));
+    assert!(
+        !tools.to_string().contains("convert_batch"),
+        "listed without --allow-write: {tools}"
+    );
+    // Calling it anyway is a protocol error: the tool does not exist.
+    s.next_id += 1;
+    let id = s.next_id;
+    s.send(
+        &json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+        "name": "convert_batch",
+        "arguments": {"sources": ["md/sources/duck.md"], "output_dir": "out"}}}),
+    );
+    let reply: Value = loop {
+        let mut line = String::new();
+        assert!(s.stdout.read_line(&mut line).unwrap() > 0);
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == json!(id) {
+            break message;
+        }
+    };
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not found")),
+        "{reply}"
+    );
+    drop(s);
+
+    let out = std::env::temp_dir().join(format!("docling-mcp-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let (mut s, _) = Session::start(&[
+        "--root",
+        root.to_str().unwrap(),
+        "--allow-write",
+        out.to_str().unwrap(),
+    ]);
+    let tools = s.request("tools/list", json!({}));
+    let tool = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "convert_batch")
+        .expect("listed with --allow-write");
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["required"],
+        json!(["sources", "output_dir"])
+    );
+    let (text, is_error) = s.call(
+        "convert_batch",
+        json!({"sources": ["docx/sources/lorem_ipsum.docx", "nope.docx"], "output_dir": "docs"}),
+    );
+    assert!(!is_error, "{text}");
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(summary["converted"], 1, "{summary}");
+    assert_eq!(summary["failed"], 1, "{summary}");
+    let md = std::fs::read_to_string(out.join("docs/lorem_ipsum.md")).unwrap();
+    assert!(md.contains("Lorem ipsum dolor sit amet"), "{md}");
+    let (text, is_error) = s.call(
+        "convert_batch",
+        json!({"sources": ["docx/sources/lorem_ipsum.docx"], "output_dir": "../escape"}),
+    );
+    assert!(is_error && text.contains("outside"), "{text}");
+    drop(s);
+    std::fs::remove_dir_all(&out).unwrap();
+}

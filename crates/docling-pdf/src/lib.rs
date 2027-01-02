@@ -124,6 +124,7 @@ pub mod textparse;
 pub mod tf_core;
 // docling's TableFormer cell matcher — pure Rust, shared with the browser
 // TableFormer path (#157 stage 3).
+pub mod structure;
 #[cfg(feature = "ocr-prep")]
 pub mod tf_match;
 pub mod timing;
@@ -498,11 +499,13 @@ fn convert_text_layer_pages_impl(
     };
     parser.set_word_gap(text.word_gap);
     parser.set_keep_typography(Some(text.keep_typography));
+    parser.set_line_styles(text.structure);
     // Pages are parsed, assembled and dropped one at a time: holding every
     // page's cells until the end made the peak scale with the whole file —
     // and a page window still paid for every page outside it.
     let total = parser.page_count();
     let mut tally = textparse::TextLayerTally::default();
+    let mut reader = structure::Reader::default();
     for i in 0..total {
         let selected = pages.is_none_or(|(first, last)| (first..=last).contains(&(i + 1)));
         // A page outside the window only feeds the vestigial verdict below,
@@ -516,8 +519,7 @@ fn convert_text_layer_pages_impl(
         if !selected {
             continue;
         }
-        let mut regions = Vec::new();
-        assemble::add_orphan_regions(&mut regions, &page.cells);
+        let regions = text_regions(&page, &mut reader);
         let table_rows = vec![None; regions.len()];
         let enrich_out = vec![None; regions.len()];
         let (mut nodes, links) =
@@ -542,7 +544,7 @@ fn convert_text_layer_pages_impl(
             )));
         }
     }
-    assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::Lines);
+    assemble::merge_continuations(doc.nodes_mut(), continuations(text.structure));
     // Grown a page at a time, the node vector can be up to half spare
     // capacity — hundreds of MB on a long document, held for its lifetime.
     doc.nodes_mut().shrink_to_fit();
@@ -962,6 +964,31 @@ type PageOut = (
     Vec<docling_core::OcrCellConfidence>,
 );
 
+/// Which paragraphs a text-layer document still has to join: every line of a
+/// flat one, only those a page break splits once [`structure`] built them.
+fn continuations(structured: bool) -> assemble::Continuations {
+    if structured {
+        assemble::Continuations::AcrossPages
+    } else {
+        assemble::Continuations::Lines
+    }
+}
+
+/// The regions of a page read from its text layer alone: labelled by
+/// [`structure::regions`] when the walk gathered the line styles it reads
+/// ([`TextOptions::structure`]), else one `text` region per line.
+fn text_regions(
+    page: &pdfium_backend::PdfPage,
+    reader: &mut structure::Reader,
+) -> Vec<layout::Region> {
+    if let Some(styles) = &page.line_styles {
+        return reader.regions(page, styles);
+    }
+    let mut regions = Vec::new();
+    assemble::add_orphan_regions(&mut regions, &page.cells);
+    regions
+}
+
 /// One page from its text layer alone — the fastest path: no layout, OCR
 /// or TableFormer inference at all. The embedded text cells (if any) become
 /// flat, line-grouped paragraphs in reading order via the same
@@ -974,6 +1001,7 @@ type PageOut = (
 #[cfg(feature = "ml")]
 fn text_only_page(
     page: &PdfPage,
+    reader: &mut structure::Reader,
     images_scale: Option<f32>,
 ) -> (
     Vec<Node>,
@@ -981,8 +1009,7 @@ fn text_only_page(
     docling_core::confidence::PageConfidence,
 ) {
     let parse = quality::parse_score(&page.cells);
-    let mut regions = Vec::new();
-    assemble::add_orphan_regions(&mut regions, &page.cells);
+    let regions = text_regions(page, reader);
     let table_rows = vec![None; regions.len()];
     let enrich_out = vec![None; regions.len()];
     let conf = quality::page_confidence(parse, &regions, &[]);
@@ -1553,7 +1580,8 @@ impl Worker {
             // Fastest path (`text_only_page`): the text layer alone, nothing
             // inferred. Pages with no embedded text layer yield nothing;
             // convert those without `no_ocr`.
-            let (nodes, links, conf) = text_only_page(page, self.images.scale);
+            let (nodes, links, conf) =
+                text_only_page(page, &mut Default::default(), self.images.scale);
             return Ok((nodes, links, conf, self.page_image(n, page), Vec::new()));
         }
         self.require_ocr_if_forced(page)?;
@@ -2678,6 +2706,9 @@ pub struct Pipeline {
     /// Per document: the text layer alone when it carries the text, the
     /// full pipeline otherwise. See [`Pipeline::text_layer_auto`].
     text_layer_auto: bool,
+    /// Under `no_ocr`: headings, lists, tables and paragraphs from the text
+    /// layer. See [`Pipeline::set_text_structure`].
+    text_structure: bool,
     /// Keep layout + TableFormer, never OCR (#244). See [`Pipeline::skip_ocr`].
     skip_ocr: bool,
     /// OCR every page even when it carries a text layer. See
@@ -2759,6 +2790,7 @@ impl Pipeline {
             keep_table_regions: false,
             no_ocr: false,
             text_layer_auto: false,
+            text_structure: false,
             skip_ocr: false,
             force_full_page_ocr: false,
             force_ocr_pages: Arc::new([]),
@@ -3210,6 +3242,21 @@ impl Pipeline {
         self
     }
 
+    /// See [`set_text_structure`](Self::set_text_structure).
+    pub fn text_structure(mut self, enable: bool) -> Self {
+        self.text_structure = enable;
+        self
+    }
+
+    /// With [`no_ocr`](Self::no_ocr), the text layer's structure
+    /// ([`structure`]): headings, list items, tables and whole paragraphs by
+    /// rule instead of one flat paragraph per line. Still no model and no
+    /// page render. Off by default, and without effect on the full pipeline,
+    /// whose layout model reads the same and more.
+    pub fn set_text_structure(&mut self, enable: bool) {
+        self.text_structure = enable;
+    }
+
     /// Set [`text_layer_auto`](Self::text_layer_auto) on a built pipeline.
     pub fn set_text_layer_auto(&mut self, enable: bool) {
         self.text_layer_auto = enable;
@@ -3583,6 +3630,7 @@ impl Pipeline {
                 .keep_typography
                 .unwrap_or_else(assemble::keep_typography_from_env),
             embedded_pictures: self.images.embedded_pictures,
+            structure: self.no_ocr && self.text_structure,
         }
     }
 
@@ -3778,6 +3826,7 @@ impl Pipeline {
         let mut confs = std::collections::BTreeMap::new();
         let images = self.images;
         let progress = self.progress.clone();
+        let mut reader = structure::Reader::default();
         let mut done = 0usize;
         let timed_out = Self::render_ahead(
             bytes,
@@ -3789,7 +3838,7 @@ impl Pipeline {
             deadline,
             self.text_options(),
             |n, page| {
-                let (mut nodes, links, conf) = text_only_page(&page, images.scale);
+                let (mut nodes, links, conf) = text_only_page(&page, &mut reader, images.scale);
                 assemble::stamp_page_no(&mut nodes, n + 1);
                 if let Some(img) = page_image_under(images, n, &page) {
                     doc.page_images.insert(n + 1, img);
@@ -3808,7 +3857,10 @@ impl Pipeline {
                 Ok(())
             },
         )?;
-        assemble::merge_continuations(doc.nodes_mut(), assemble::Continuations::Lines);
+        assemble::merge_continuations(
+            doc.nodes_mut(),
+            continuations(self.text_options().structure),
+        );
         self.apply_heading_hierarchy(doc.nodes_mut(), Some(bytes));
         self.apply_script_positions(doc.nodes_mut(), bytes);
         doc.confidence = Some(docling_core::ConfidenceReport::from_pages(confs));
@@ -4174,9 +4226,10 @@ impl Pipeline {
     where
         F: FnMut(Vec<Node>, Vec<(String, String)>) -> Result<(), PdfError>,
     {
-        let mut asm = assemble::StreamAssembler::new(assemble::Continuations::Lines);
+        let mut asm = assemble::StreamAssembler::new(continuations(self.text_options().structure));
         let images = self.images;
         let progress = self.progress.clone();
+        let mut reader = structure::Reader::default();
         let mut done = 0usize;
         let timed_out = Self::render_ahead(
             bytes,
@@ -4188,7 +4241,7 @@ impl Pipeline {
             deadline,
             self.text_options(),
             |n, page| {
-                let (nodes, links, _conf) = text_only_page(&page, images.scale);
+                let (nodes, links, _conf) = text_only_page(&page, &mut reader, images.scale);
                 done += 1;
                 if let Some(cb) = &progress {
                     cb(PageProgress {
@@ -4493,6 +4546,7 @@ impl Pipeline {
             checkboxes: Vec::new(),
             bitmaps: Vec::new(),
             shapes: Default::default(),
+            line_styles: None,
             word_cells: Vec::new(),
             // A standalone image *is* its own scale-1.0 page image, so the
             // layout model sees it through the docling-exact PIL kernel.

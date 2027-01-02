@@ -293,3 +293,32 @@ fn the_documentation_formats_are_routed() {
                 </title-group></article-meta></front><body><p>jats</p></body></article>";
     assert!(text(jats).contains("jats"));
 }
+
+/// FictionBook and OPML (#1693): by extension, id and media type, and a
+/// bare `.xml` by its root — both used to be one `xml` code block.
+#[test]
+fn fictionbook_and_opml_are_routed() {
+    use InputFormat::*;
+    for (ext, id, mime, format) in [
+        ("fb2", "fb2", "application/x-fictionbook+xml", Fb2),
+        ("opml", "opml", "text/x-opml", Opml),
+    ] {
+        assert_eq!(InputFormat::from_extension(ext), Some(format));
+        assert_eq!(InputFormat::from_id(id), Some(format));
+        assert_eq!(InputFormat::from_mime(mime), Some(format));
+        assert_eq!(format.as_str(), id);
+    }
+    let markdown = |bytes: &str| {
+        let source = SourceDocument::from_bytes("a.xml", Xml, bytes.as_bytes().to_vec());
+        let result = DocumentConverter::new().convert(source).unwrap();
+        result.document.export_to_markdown()
+    };
+    let fb2 =
+        "<?xml version=\"1.0\"?><FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\">\
+               <description><title-info><book-title>Tale</book-title></title-info></description>\
+               <body><section><p>Once upon a time.</p></section></body></FictionBook>";
+    assert_eq!(markdown(fb2), "# Tale\n\nOnce upon a time.\n");
+    let opml = "<opml version=\"2.0\"><head><title>Feeds</title></head><body>\
+                <outline text=\"One\" xmlUrl=\"https://e.org/feed\"/></body></opml>";
+    assert_eq!(markdown(opml), "# Feeds\n\n- [One](https://e.org/feed)\n");
+}

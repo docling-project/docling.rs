@@ -1757,7 +1757,14 @@ fn text_layer_only_auto_flag() {
     assert_eq!(on_eq.1, on.1);
     let (code, _, err) = run(&[&pdf, "--text-layer-only=sometimes"]);
     assert_eq!(code, 2);
-    assert!(err.contains("true, false, auto"), "stderr: {err}");
+    assert!(
+        err.contains("true, false, structured, auto"),
+        "stderr: {err}"
+    );
+    // `structured`: the flat path's text with its headings.
+    let structured = run(&[&pdf, "--text-layer-only=structured"]);
+    assert_eq!(structured.0, 0, "stderr: {}", structured.2);
+    assert_ne!(on.1, structured.1);
 }
 
 /// #896: `--no-picture-images` reaches a batch's PDFs. The batch converts

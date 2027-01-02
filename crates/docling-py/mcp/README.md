@@ -33,6 +33,7 @@ Claude Code: `claude mcp add docling -- uvx docling-rs-mcp --root ~/Documents`.
 | `convert_to_markdown(uri)` | Markdown of the document behind an `http:`/`https:`/`file:`/`data:` URI or a path |
 | `convert(uri, to?, images?, options?)` | `md`, `json` (docling's `DoclingDocument`), `html`, `text`, `latex`, `chunks`, `vtt` or `pandoc`, with docling.rs's [conversion options](https://github.com/docling-project/docling.rs/blob/master/docs/OPTIONS.md) — `{"pages": "1-5"}`, `{"ocr_lang": "ch"}`, `{"password": "…"}`, … |
 | `list_input_formats()` | the extensions the server converts |
+| `convert_batch(sources, output_dir, …)` | only with `--allow-write DIR`: many local files converted into files under `DIR`, a JSON summary as the reply |
 
 ## PDF models
 

@@ -219,7 +219,9 @@ pub struct ConverterOptions {
     pub skip_ocr: Option<bool>,
     /// Skip the whole PDF ML stack and read the embedded text layer only —
     /// the CLI's `--text-layer-only` (what `noOcr` meant before 2.0, #611).
-    /// Default `false`. `"auto"` decides per document: the text layer alone
+    /// Default `false`. `"structured"` is as fast and as model-free, with
+    /// headings, lists, paragraphs and simple tables told by rule.
+    /// `"auto"` decides per document: the text layer alone
     /// when it carries the document (no model touched), the full pipeline —
     /// OCR included — when it does not.
     #[serde(serialize_with = "ser_text_layer_only")]
@@ -641,7 +643,9 @@ pub struct ConvertOptions {
     pub skip_ocr: Option<bool>,
     /// Skip the whole PDF ML stack and read the embedded text layer only —
     /// the CLI's `--text-layer-only` (what `noOcr` meant before 2.0, #611).
-    /// Default `false`. `"auto"` decides per document: the text layer alone
+    /// Default `false`. `"structured"` is as fast and as model-free, with
+    /// headings, lists, paragraphs and simple tables told by rule.
+    /// `"auto"` decides per document: the text layer alone
     /// when it carries the document (no model touched), the full pipeline —
     /// OCR included — when it does not.
     #[serde(serialize_with = "ser_text_layer_only")]
@@ -2064,7 +2068,8 @@ impl Pipeline {
             // docling-pdf's pre-2.0 names: its `skip_ocr` is do_ocr=False,
             // its `no_ocr` the text-layer fast path (#611).
             .skip_ocr(warm.no_ocr)
-            .no_ocr(warm.text_layer_only == docling::TextLayerOnly::On)
+            .no_ocr(warm.text_layer_only.is_text_only())
+            .text_structure(warm.text_layer_only == docling::TextLayerOnly::Structured)
             .text_layer_auto(warm.text_layer_only == docling::TextLayerOnly::Auto)
             .no_table_former(warm.no_table_former)
             .geometric_tables(warm.geometric_tables)
@@ -3062,6 +3067,8 @@ pub fn supported_formats() -> Vec<String> {
         "boxnote",
         "calendar",
         "mediawiki",
+        "fb2",
+        "opml",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -3168,6 +3175,8 @@ fn parse_format(s: &str) -> Result<InputFormat> {
         "video" => InputFormat::Video,
         "text" | "plain" => InputFormat::Text,
         "mediawiki" => InputFormat::MediaWiki,
+        "fb2" => InputFormat::Fb2,
+        "opml" => InputFormat::Opml,
         _ => {
             return Err(Error::new(
                 Status::InvalidArg,
@@ -3385,6 +3394,12 @@ mod tests {
         assert_eq!(
             with(Either::B("auto".into())).unwrap().text_layer_only,
             docling::TextLayerOnly::Auto
+        );
+        assert_eq!(
+            with(Either::B("structured".into()))
+                .unwrap()
+                .text_layer_only,
+            docling::TextLayerOnly::Structured
         );
         let err = with(Either::B("sometimes".into())).unwrap_err();
         assert!(

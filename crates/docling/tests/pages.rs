@@ -565,6 +565,52 @@ fn text_layer_auto_converts_a_digital_pdf_from_its_text_layer() {
     assert_eq!(on.confidence, auto.confidence);
 }
 
+/// `text_layer_only=structured`: headings, list items and whole paragraphs
+/// off the text layer, no model; the flat path's text, the same streamed.
+#[test]
+fn text_layer_structured_reads_headings_lists_and_paragraphs() {
+    let src = || {
+        SourceDocument::from_file(repo_root().join("tests/data/pdf/sources/multi_page.pdf"))
+            .expect("fixture")
+    };
+    let conv = |mode: TextLayerOnly| DocumentConverter::new().text_layer_only(mode);
+    let md = conv(TextLayerOnly::Structured)
+        .convert(src())
+        .expect("structured")
+        .document
+        .export_to_markdown();
+    let flat = conv(TextLayerOnly::On)
+        .convert(src())
+        .expect("flat")
+        .document
+        .export_to_markdown();
+    // The groundtruth's own counts: headings, bullets, numbered items.
+    let lines = |p: &str| md.lines().filter(|l| l.starts_with(p)).count();
+    let numbered = md
+        .lines()
+        .filter(|l| {
+            l.split_once(". ")
+                .is_some_and(|(n, _)| n.parse::<u8>().is_ok())
+        })
+        .count();
+    assert_eq!((lines("## "), lines("- "), numbered), (11, 16, 10), "{md}");
+    assert!(!flat.contains("## "));
+    let words = |s: &str| -> String { s.chars().filter(|c| c.is_alphabetic()).collect() };
+    let sorted = |s: &str| {
+        let mut w: Vec<char> = words(s).chars().collect();
+        w.sort_unstable();
+        w
+    };
+    assert_eq!(sorted(&md), sorted(&flat), "no text lost or made up");
+
+    let streamed: String = conv(TextLayerOnly::Structured)
+        .convert_streaming(src())
+        .expect("stream")
+        .map(|c| c.expect("chunk"))
+        .collect();
+    assert_eq!(streamed.trim_end(), md.trim_end());
+}
+
 /// `text_layer_only=auto` on a scan: no usable text layer, so the full
 /// pipeline runs and OCR reads the page — the default conversion's output,
 /// where `text_layer_only=true` returns nothing. Needs the layout and OCR

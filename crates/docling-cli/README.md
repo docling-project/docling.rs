@@ -130,13 +130,14 @@ server, so agents — Claude Desktop, Claude Code, Cursor, VS Code, any MCP
 client — convert documents themselves. It is in the default build: the
 release binaries, `cargo install docling-cli` and the `ghcr.io/docling-project/docling-rs`
 image all carry it, and `uvx docling-rs-mcp` runs the same server from PyPI
-(below). Three tools:
+(below). Three tools, and a fourth the operator opts into:
 
 | Tool | What it returns |
 |---|---|
 | `convert_to_markdown(uri)` | Markdown of the document behind an `http:`/`https:`/`file:`/`data:` URI or a path — **MarkItDown's MCP tool, same name and contract**, so a `markitdown-mcp` setup switches by changing the command |
 | `convert(uri, to?, images?, options?)` | `to` = `md` (default), `json` (docling's `DoclingDocument`), `html`, `text`, `latex`, `typst`, `chunks`, `vtt`, `pandoc`; `options` = the [shared conversion options](../../docs/OPTIONS.md) (`{"pages": "1-5"}`, `{"text_layer_only": true}`, `{"ocr_lang": "ch"}`, `{"password": "…"}`, …; a value may be text — `{"text_layer_only": "true"}`, `{"ocr_scale": "1.5"}` — as MCP Inspector's form sends it) |
 | `list_input_formats()` | the extensions this server converts |
+| `convert_batch(sources, output_dir, to?, images?, options?, overwrite?)` | only with `--allow-write DIR` (#1694): converts many local files — paths, directories (recursively, subfolders kept) or globs (`reports/*.pdf`, `**/*.docx`) under `--root` — into files under `output_dir` inside `DIR`, and answers with a JSON summary (each output path and size, an error per failed file) instead of the text; one failed file does not stop the batch, existing files are kept unless `overwrite: true`, at most 1000 files a call |
 
 Claude Desktop (`claude_desktop_config.json`) or any client that launches
 stdio servers:
@@ -212,6 +213,10 @@ local paths and `file:` URIs are confined to `--root` (repeatable; the
 working directory by default — unless that is the file-system root, where
 desktop clients often start servers: there `--root` is required — checked
 before and after resolving symlinks);
+writes only with `--allow-write DIR`, and only under `DIR` (checked before
+anything is created and for every directory it creates, so a symlink cannot
+lead out; never through a symlink, never over an input, an existing file
+only with `overwrite`) — without the flag `convert_batch` is not listed;
 `http(s)` URLs — and remote images, a request-supplied `vlm_endpoint` — only
 with `--allow-url-fetch`, through the SSRF block-list on every redirect hop
 with a 256 MiB / 300 s cap; `--http` refuses a non-loopback bind without

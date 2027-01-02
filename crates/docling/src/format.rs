@@ -200,6 +200,14 @@ pub enum InputFormat {
     /// wikitext (`.wiki`, `.wikitext`), either gzip-compressed (`.xml.gz`,
     /// `.wiki.gz`); docling's `InputFormat.MEDIAWIKI` (docling#5536).
     MediaWiki,
+    /// FictionBook 2 (`.fb2`, #1693) — a docling.rs extension; docling has
+    /// no FB2 reader. A bare `.xml` whose root is `<FictionBook>` takes the
+    /// same route.
+    Fb2,
+    /// OPML outlines (`.opml`, #1693) — a docling.rs extension: the outline
+    /// as nested lists. A bare `.xml` whose root is `<opml>` takes the same
+    /// route.
+    Opml,
     /// A format only a backend registered on the converter reads (#680,
     /// [`DocumentConverter::register_backend`](crate::DocumentConverter::register_backend)):
     /// what [`DocumentConverter::load_file`](crate::DocumentConverter::load_file)
@@ -282,6 +290,8 @@ impl InputFormat {
             InputFormat::Boxnote => "boxnote",
             InputFormat::Calendar => "calendar",
             InputFormat::MediaWiki => "mediawiki",
+            InputFormat::Fb2 => "fb2",
+            InputFormat::Opml => "opml",
             InputFormat::Plugin => "plugin",
         }
     }
@@ -358,6 +368,8 @@ impl InputFormat {
             "boxnote" => InputFormat::Boxnote,
             "calendar" => InputFormat::Calendar,
             "mediawiki" => InputFormat::MediaWiki,
+            "fb2" => InputFormat::Fb2,
+            "opml" => InputFormat::Opml,
             "plugin" => InputFormat::Plugin,
             _ => return None,
         })
@@ -406,6 +418,11 @@ impl InputFormat {
             "text/vtt" => InputFormat::Vtt,
             "application/vnd.ibm.modcap" | "application/x-afp" => InputFormat::Afp,
             "text/calendar" => InputFormat::Calendar,
+            // FictionBook's unregistered media types (#1693).
+            "application/x-fictionbook+xml" | "application/x-fictionbook" | "text/fb2+xml" => {
+                InputFormat::Fb2
+            }
+            "text/x-opml" | "text/x-opml+xml" | "application/xml+opml" => InputFormat::Opml,
             "application/json" => InputFormat::JsonDocling,
             "application/x-ndjson" | "application/jsonl" | "application/x-jsonlines" => {
                 InputFormat::Jsonl
@@ -660,6 +677,9 @@ const EXTENSIONS: &[(&str, InputFormat)] = {
         ("ical", Calendar),
         ("icalendar", Calendar),
         ("ifb", Calendar),
+        // FictionBook 2 and OPML (#1693, docling.rs extensions).
+        ("fb2", Fb2),
+        ("opml", Opml),
         // `.mpga` *is* MPEG audio (an mp3 stream) — symphonia probes the
         // codec from the bytes, the extension is just the alias (#208).
         ("wav", Audio),

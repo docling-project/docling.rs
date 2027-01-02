@@ -52,7 +52,8 @@
 //!   `no_text_panels`, `heading_hierarchy` — PDF/image pipeline switches (`no_ocr`:
 //!   keep layout + TableFormer, never OCR — docling's `do_ocr=False`, its
 //!   `--no-ocr`; `skip_ocr` is its pre-2.0 name, still read; `text_layer_only`
-//!   skips the whole ML stack, what `no_ocr` meant before 2.0, #611)
+//!   skips the whole ML stack, what `no_ocr` meant before 2.0, #611;
+//!   `structured` with headings, lists and paragraphs by rule, `auto` per document)
 //! - `password` — the password of an encrypted PDF or Office document
 //!   (#611, #625; `pdf_password`, docling's name, is read too)
 //! - `do_picture_classification`, `do_code_enrichment`,

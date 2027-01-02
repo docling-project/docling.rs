@@ -1,9 +1,9 @@
 # Runs
 
-- Read  [the manual](https://example.org/manual?a=1&b=2)
-- Read this  **first**
+- Read [the manual](https://example.org/manual?a=1&b=2)
+- Read this **first**
 
-Plain  *italic*  and  under
+Plain *italic* and under
 
 Only text
 

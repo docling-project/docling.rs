@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <genre>sf_humor</genre>
+      <author><first-name>Ada</first-name><middle-name>K.</middle-name><last-name>Lovelace</last-name></author>
+      <author><nickname>quill</nickname></author>
+      <book-title>The Lighthouse Keeper</book-title>
+      <annotation>
+        <p>A short story about a <emphasis>very</emphasis> patient keeper.</p>
+      </annotation>
+      <coverpage><image l:href="#cover.png"/></coverpage>
+      <lang>en</lang>
+    </title-info>
+    <document-info><author><nickname>maker</nickname></author><date>2027</date><id>x-1</id><version>1.0</version></document-info>
+  </description>
+  <body>
+    <title><p>Ada K. Lovelace</p><p>The Lighthouse Keeper</p></title>
+    <epigraph>
+      <p>The sea has never been friendly to man.</p>
+      <text-author>Joseph Conrad</text-author>
+    </epigraph>
+    <section>
+      <title><p>Chapter One</p><p>The Storm</p></title>
+      <p>The wind rose at <strong>dusk</strong>, and the keeper lit the lamp<a l:href="#n1" type="note">[1]</a>.</p>
+      <p>He wrote H<sub>2</sub>O on the fogged glass, then crossed it out: <strikethrough>water</strikethrough>.</p>
+      <empty-line/>
+      <subtitle>* * *</subtitle>
+      <p>The log is kept at <a l:href="https://example.org/log">the harbour office</a>.</p>
+      <section>
+        <title><p>A Song</p></title>
+        <poem>
+          <title><p>Keeper's Song</p></title>
+          <stanza>
+            <v>Turn the wick and trim the flame,</v>
+            <v>every night is not the same.</v>
+          </stanza>
+          <text-author>Anonymous</text-author>
+        </poem>
+        <cite><p>Light is a promise.</p><text-author>The keeper</text-author></cite>
+      </section>
+    </section>
+    <section>
+      <title><p>Chapter Two</p></title>
+      <table>
+        <tr><th>Night</th><th>Ships</th></tr>
+        <tr><td>Monday</td><td>3</td></tr>
+        <tr><td colspan="2">Fog all week</td></tr>
+      </table>
+      <image l:href="#cover.png" title="The lighthouse"/>
+    </section>
+  </body>
+  <body name="notes">
+    <title><p>Notes</p></title>
+    <section id="n1"><title><p>1</p></title><p>An oil lamp, in those days.</p></section>
+  </body>
+  <binary id="cover.png" content-type="image/png">iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==</binary>
+</FictionBook>

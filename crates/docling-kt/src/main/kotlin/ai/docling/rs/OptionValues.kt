@@ -73,6 +73,9 @@ public enum class TextLayerOnly(override val wire: String) : Wire {
     /** No models: the PDF's text layer as flat paragraphs. */
     ON("true"),
 
+    /** As [ON], with headings, lists, paragraphs and simple tables by rule. */
+    STRUCTURED("structured"),
+
     /** The text layer when it carries the document, else the full pipeline. */
     AUTO("auto"),
 }

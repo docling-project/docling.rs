@@ -419,9 +419,10 @@ pub struct ConvertOptions {
 /// How far a PDF goes before the ML stack: [`DocumentConverter::text_layer_only`].
 ///
 /// On the wire the option is the bool it always was — `true` / `false` — or
-/// the string `auto`; a text surface (query parameter, multipart field,
+/// one of the strings `structured` and `auto`; a text surface (query parameter, multipart field,
 /// CLI `--text-layer-only=…`) also takes `1`/`0`, `yes`/`no`, `on`/`off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum TextLayerOnly {
     /// The full pipeline: layout, TableFormer, OCR on the pages without a
     /// text layer (the default).
@@ -430,6 +431,15 @@ pub enum TextLayerOnly {
     /// The embedded text layer alone, no model loaded: flat paragraphs in
     /// reading order; a scanned page yields nothing (`true`).
     On,
+    /// As `On` — no model, a scanned page yields nothing — with the document's
+    /// structure read off the text layer by rule: headings from font size and
+    /// weight, list items from their bullets and numbers, whole paragraphs
+    /// from the line spacing, simple tables from aligned columns
+    /// (`docling_pdf::structure`). Nearly as fast, and right on letters,
+    /// reports and papers whose structure shows in their type; the layout
+    /// model of `Off` reads more (pictures, captions, footnotes, code) and
+    /// reads complex pages better.
+    Structured,
     /// Per document: as `On` when the text layer carries the document, as
     /// `Off` — the pipeline, OCR included — when it does not (a scanned /
     /// image-only file, or a vestigial layer of a few typed-in form fields
@@ -443,23 +453,31 @@ pub enum TextLayerOnly {
 
 impl TextLayerOnly {
     /// The option's accepted spellings, for error messages.
-    pub const ACCEPTED: &'static str = "true, false, auto";
+    pub const ACCEPTED: &'static str = "true, false, structured, auto";
 
     /// Parse the wire spelling (case-insensitive); `None` for any other.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
+            "structured" => Some(Self::Structured),
             "1" | "true" | "yes" | "on" => Some(Self::On),
             "0" | "false" | "no" | "off" => Some(Self::Off),
             _ => None,
         }
     }
 
-    /// The wire spelling: `true`, `false`, `auto`.
+    /// Whether the text layer is all that is read, whatever it holds: `On`
+    /// and `Structured`.
+    pub fn is_text_only(self) -> bool {
+        matches!(self, Self::On | Self::Structured)
+    }
+
+    /// The wire spelling: `true`, `false`, `structured`, `auto`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "false",
             Self::On => "true",
+            Self::Structured => "structured",
             Self::Auto => "auto",
         }
     }
@@ -496,13 +514,13 @@ impl std::str::FromStr for TextLayerOnly {
 
 /// On the wire the two bool values stay bools — a JSON body that sent
 /// `"text_layer_only": true` before the `auto` value reads back unchanged —
-/// and `auto` is the string.
+/// and `structured` and `auto` are strings.
 impl Serialize for TextLayerOnly {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Off => s.serialize_bool(false),
             Self::On => s.serialize_bool(true),
-            Self::Auto => s.serialize_str("auto"),
+            Self::Structured | Self::Auto => s.serialize_str(self.as_str()),
         }
     }
 }
@@ -532,7 +550,7 @@ impl<'de> Deserialize<'de> for TextLayerOnly {
     }
 }
 
-/// `text_layer_only` on the wire: absent, a bool, or the string `auto`
+/// `text_layer_only` on the wire: absent, a bool, or a string
 /// ([`TextLayerOnly`]).
 fn de_text_layer_only<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -1857,7 +1875,8 @@ impl ConvertOptions {
         // No `..`: a switch added to the type is a compile error here until
         // it is read.
         crate::PipelineSwitches {
-            text_layer_only: self.text_layer_only == Some(crate::TextLayerOnly::On),
+            text_layer_only: self.text_layer_only.unwrap_or_default().is_text_only(),
+            text_structure: self.text_layer_only == Some(crate::TextLayerOnly::Structured),
             no_ocr: self.ocr_disabled(),
             no_table_former: self.no_table_former.unwrap_or(false),
             geometric_tables: self.geometric_tables.unwrap_or(false),
@@ -2683,13 +2702,21 @@ mod tests {
         assert_eq!(typed(serde_json::json!(false)), Some(TextLayerOnly::Off));
         assert_eq!(typed(serde_json::json!("auto")), Some(TextLayerOnly::Auto));
         assert_eq!(typed(serde_json::json!("AUTO")), Some(TextLayerOnly::Auto));
+        assert_eq!(
+            typed(serde_json::json!("structured")),
+            Some(TextLayerOnly::Structured)
+        );
+        assert_eq!(
+            serde_json::to_value(TextLayerOnly::Structured).unwrap(),
+            serde_json::json!("structured")
+        );
         assert_eq!(typed(serde_json::json!(null)), None);
         let err = serde_json::from_value::<ConvertOptions>(
             serde_json::json!({ "text_layer_only": "sometimes" }),
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("true, false, auto"), "{err}");
+        assert!(err.contains("true, false, structured, auto"), "{err}");
 
         let loose = |v: serde_json::Value| {
             ConvertOptions::from_loose_json(

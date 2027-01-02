@@ -70,6 +70,7 @@ impl Pipeline {
             checkboxes: Vec::new(),
             bitmaps: Vec::new(),
             shapes: Default::default(),
+            line_styles: None,
             word_cells: Vec::new(),
             image_layout: None,
             image: image.clone(),

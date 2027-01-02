@@ -793,6 +793,8 @@ PDF / IMAGE PIPELINE
                           --skip-ocr is the same)
   --text-layer-only       no models at all: the embedded text layer as flat
                           paragraphs (what --no-ocr did before 2.0)
+  --text-layer-only=structured  the same, with headings, lists, paragraphs and
+                          simple tables told from font, spacing and alignment
   --text-layer-only=auto  per document: the text layer alone when it carries
                           the document, the full pipeline (OCR) when it does not
   --password PASSWORD     password of an encrypted PDF or Office document
@@ -1817,13 +1819,14 @@ fn main() -> ExitCode {
         keep_typography: opts
             .pdf_keep_typography
             .unwrap_or(docling::PdfTextOptions::from_env().keep_typography),
+        structure: opts.text_layer_only == Some(docling::TextLayerOnly::Structured),
         ..Default::default()
     };
     let strict = opts.strict.unwrap_or(false);
     let text_layer_mode = opts.text_layer_only.unwrap_or_default();
     // The missing-models fallback below is `true`'s alone: under `auto` a
     // digital PDF never asks for a model, and a scanned one needs them.
-    let text_layer_only = text_layer_mode == docling::TextLayerOnly::On;
+    let text_layer_only = text_layer_mode.is_text_only();
     let page_break_placeholder = opts.page_break_placeholder.clone();
     let image_mode = match images.as_deref().unwrap_or("placeholder") {
         "placeholder" => ImageMode::Placeholder,
@@ -4210,7 +4213,8 @@ fn bench_warm_conversion(
         .map_err(|e| e.to_string())?
         .no_table_former(no_table_former)
         // docling-pdf's pre-2.0 names (see `batch_pipeline`).
-        .no_ocr(text_layer_only == docling::TextLayerOnly::On)
+        .no_ocr(text_layer_only.is_text_only())
+        .text_structure(text_layer_only == docling::TextLayerOnly::Structured)
         .text_layer_auto(text_layer_only == docling::TextLayerOnly::Auto)
         .skip_ocr(no_ocr);
     let once = |p: &mut Pipeline| -> Result<(), String> {

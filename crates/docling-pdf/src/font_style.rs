@@ -213,6 +213,25 @@ pub(crate) fn parse_font_style(font_name: &str) -> FontStyle {
     }
 }
 
+/// Whether a font's name says its glyphs are drawn bold: the weight
+/// [`parse_font_style`] reads, and the TeX and URW names it does not know
+/// (`CMBX10`, `SFBX1000`, `NimbusRomNo9L-Medi`) — its tokens are docling's,
+/// which the heading hierarchy keeps to.
+pub(crate) fn drawn_bold(font_name: &str) -> bool {
+    if parse_font_style(font_name).weight >= 500 {
+        return true;
+    }
+    let name = font_name.trim_start_matches('/');
+    let name = name.split_once('+').map_or(name, |(_, n)| n);
+    ["CMBX", "CMB1", "SFBX", "ECBX", "TCBX", "CMSSBX", "CMBSY"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || name
+            .split(['-', ','])
+            .skip(1)
+            .any(|p| p.starts_with("Medi") || p.starts_with("Demi"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +239,22 @@ mod tests {
     fn style(name: &str) -> (u16, bool, bool) {
         let s = parse_font_style(name);
         (s.weight, s.italic, s.known)
+    }
+
+    #[test]
+    fn drawn_bold_knows_tex_and_urw_names() {
+        for bold in [
+            "ABCDEF+CMBX12",
+            "SFBX1000",
+            "/XYZABC+NimbusRomNo9L-Medi",
+            "Arial-BoldMT",
+            "Foo-SemiBold",
+        ] {
+            assert!(drawn_bold(bold), "{bold}");
+        }
+        for regular in ["CMR10", "NimbusRomNo9L-Regu", "ArialMT", "Mediator", ""] {
+            assert!(!drawn_bold(regular), "{regular}");
+        }
     }
 
     #[test]

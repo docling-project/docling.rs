@@ -1297,6 +1297,8 @@ fn parse_format(name: &str) -> Option<docling::InputFormat> {
         "afp" => Afp,
         "calendar" => Calendar,
         "mediawiki" => MediaWiki,
+        "fb2" => Fb2,
+        "opml" => Opml,
         _ => return None,
     })
 }
@@ -1847,8 +1849,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// `text_layer_only` as Python passes it: the bool it always was, or the
-/// string `"auto"` (per document: the text layer alone when it carries the
+/// `text_layer_only` as Python passes it: the bool it always was, the string
+/// `"structured"` (headings, lists and paragraphs by rule, no model), or
+/// `"auto"` (per document: the text layer alone when it carries the
 /// document, the full pipeline — OCR included — when it does not).
 fn py_text_layer_only(py: Python<'_>, v: &Py<PyAny>) -> PyResult<docling::TextLayerOnly> {
     let v = v.bind(py);
@@ -1861,6 +1864,6 @@ fn py_text_layer_only(py: Python<'_>, v: &Py<PyAny>) -> PyResult<docling::TextLa
             .map_err(pyo3::exceptions::PyValueError::new_err);
     }
     Err(pyo3::exceptions::PyTypeError::new_err(
-        "text_layer_only: expected a bool or \"auto\"",
+        "text_layer_only: expected a bool, \"structured\" or \"auto\"",
     ))
 }

@@ -145,7 +145,7 @@ everywhere. The ones most conversions reach for:
 | Wire name | CLI | Meaning |
 |---|---|---|
 | `pages` | `--pages A-B` | PDF page window (#80) |
-| `no_ocr` · `text_layer_only` · `force_full_page_ocr` · `replace_broken_text_layer` | `--no-ocr` · `--text-layer-only[=auto]` · `--force-full-page-ocr` · `--replace-broken-text-layer` | never OCR, layout and tables kept · the text layer alone, no ML (`auto`: per document — the text layer when it carries the document, the pipeline with OCR when it does not) · OCR every page even with a text layer · OCR only the pages whose text layer is broken (#1006) |
+| `no_ocr` · `text_layer_only` · `force_full_page_ocr` · `replace_broken_text_layer` | `--no-ocr` · `--text-layer-only[=structured\|auto]` · `--force-full-page-ocr` · `--replace-broken-text-layer` | never OCR, layout and tables kept · the text layer alone, no ML (`structured`: with headings, lists and paragraphs by rule; `auto`: per document — the text layer when it carries the document, the pipeline with OCR when it does not) · OCR every page even with a text layer · OCR only the pages whose text layer is broken (#1006) |
 | `force_ocr_pages` | `--force-ocr-pages 2,5-7,12` | OCR these PDF pages, discarding their text layer; every other page keeps its usual handling (#1410) |
 | `no_table_former` | `--no-table-former` | skip table structure; table words stay text. docling 2.150 emits an empty table instead (`do_table_structure=False`) |
 | `ocr_lang` · `ocr_engine` | `--ocr-lang` · `--ocr-engine` | `en` / `ch` / BCP-47; `ppocr` or `tesseract` (#460) |
@@ -420,7 +420,11 @@ and defaults in [`docs/OPTIONS.md`](../../docs/OPTIONS.md):
   a stream ends with a `Timeout` error item.
 - `--text-layer-only`: no ML at all — the embedded text cells as flat
   paragraphs, the fastest path; a scanned PDF comes back empty rather than
-  erroring. `--text-layer-only=auto` decides per document: that fast path
+  erroring. `--text-layer-only=structured` is as fast and adds headings, list
+  items, whole paragraphs and simple tables, told by rule from font, spacing
+  and alignment (`TextLayerOnly::Structured`) — right for letters and
+  reports, weaker than the layout model on complex pages.
+  `--text-layer-only=auto` decides per document: that fast path
   when the text layer carries the document (no model loaded), the full
   pipeline — OCR included — when it does not (a scan, or a vestigial layer
   of a few typed-in form fields); `TextLayerOnly::Auto` in the API. `--no-ocr` (docling's `--no-ocr` since 2.0, #611) keeps layout

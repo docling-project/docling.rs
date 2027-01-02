@@ -75,6 +75,10 @@ class InputFormat(str, enum.Enum):
     #: iCalendar files (``.ics``, docling#4880, #1032).
     CALENDAR = "calendar"
     MEDIAWIKI = "mediawiki"
+    #: FictionBook 2 e-books (``.fb2``, #1693).
+    FB2 = "fb2"
+    #: OPML outlines (``.opml``, #1693).
+    OPML = "opml"
     #: A format only a registered backend reads (#680, ``register_backend``).
     PLUGIN = "plugin"
 

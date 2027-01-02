@@ -50,6 +50,10 @@ pub struct PdfPage {
     pub height: f32,
     pub scale: f32,
     pub cells: Vec<TextCell>,
+    /// How each of [`Self::cells`] is set, in their order: gathered for the
+    /// structure pass alone ([`TextOptions::structure`]), which reads the
+    /// page when it is there.
+    pub line_styles: Option<Vec<crate::structure::LineStyle>>,
     /// Same text grouped for code regions: split only at pdfium space glyphs, so
     /// monospace runs keep their source spacing instead of the prose heuristic's.
     pub code_cells: Vec<TextCell>,
@@ -155,6 +159,7 @@ impl PdfPage {
     #[cfg(feature = "ocr-prep")]
     pub fn from_cells(width: f32, height: f32, scale: f32, cells: Vec<TextCell>) -> Self {
         Self {
+            line_styles: None,
             width,
             height,
             scale,
@@ -341,14 +346,15 @@ impl PdfDocument {
 fn rust_parser_cells(
     bytes: &[u8],
     password: Option<&str>,
-    word_gap: Option<crate::dp_lines::WordGap>,
+    text: TextOptions,
 ) -> Option<crate::textparse::PageTextParser> {
     // Only the document load happens here; pages are parsed as the walk
     // reaches them (`cells_timed`), so nothing is decoded for pages outside
     // a `--pages` window and the parse overlaps the workers' inference.
     crate::timing::timed("textparse.open", || {
         let mut parser = crate::textparse::PageTextParser::open_with_password(bytes, password)?;
-        parser.set_word_gap(word_gap);
+        parser.set_word_gap(text.word_gap);
+        parser.set_line_styles(text.structure);
         Some(parser)
     })
 }
@@ -509,6 +515,9 @@ pub struct TextOptions {
     /// `use_embedded_picture_images` (#1007). Off by default: the walk
     /// then reads no image placements and decodes nothing.
     pub embedded_pictures: bool,
+    /// Gather [`PdfPage::line_styles`] for the structure pass
+    /// ([`crate::structure`]).
+    pub structure: bool,
 }
 
 impl TextOptions {
@@ -519,6 +528,7 @@ impl TextOptions {
             word_gap: None,
             keep_typography: crate::assemble::keep_typography_from_env(),
             embedded_pictures: false,
+            structure: false,
         }
     }
 }
@@ -569,7 +579,7 @@ where
     let mut rust = if layer == TextLayer::Skip {
         None
     } else {
-        rust_parser_cells(bytes, password, text.word_gap)
+        rust_parser_cells(bytes, password, text)
     };
     // pdfium's count when it is loaded (a damaged file can make the two
     // object models disagree, and pdfium's pages are the ones rendered), the
@@ -1488,6 +1498,7 @@ fn extract_page(
         width,
         height,
         scale: RENDER_SCALE,
+        line_styles: rc.styles,
         image_layout,
         pending_image,
         cells,
