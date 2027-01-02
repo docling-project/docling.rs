@@ -1601,8 +1601,24 @@ impl<'a, 's> Lowering<'a, 's> {
     fn implicit_page(&mut self, id: usize, list_item: bool) {
         let tree = self.tree;
         let item = &tree.items[id];
-        let Some(page) = item.doclang_page else {
-            return;
+        // #1697: an inline group has no provenance of its own; its runs
+        // carry it (PPTX's formatted paragraphs, #1641). The group's one
+        // node stands for them, so it enters the page of its first located
+        // run — else the marker waited for the next item and the paragraph
+        // that opens a slide fell on the slide before.
+        let page = match item.doclang_page {
+            Some(page) => page,
+            None if matches!(&item.kind, TreeKind::Group { label, .. } if label == "inline") => {
+                let Some(page) = self
+                    .children(id)
+                    .find_map(|c| self.prov_of(c))
+                    .map(|p| p.page_no)
+                else {
+                    return;
+                };
+                page
+            }
+            None => return,
         };
         if self.in_table_cell {
             return;

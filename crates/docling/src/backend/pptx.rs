@@ -145,7 +145,13 @@ impl DeclarativeBackend for PptxOptions {
                 )
             })
             .collect();
-        let mut tree = ItemTree::default();
+        // #1698: the runs of an inline group keep their own spaces
+        // (`styled_runs` trims only the block's outer edges, docling's
+        // `trim_run_edges`), so no legacy `" "` join is put between them.
+        let mut tree = ItemTree {
+            inline_whitespace: true,
+            ..ItemTree::default()
+        };
         for ((slide_ix, _), frag) in slides.into_iter().zip(frags) {
             let Some(SlideFrag { tree: slide_tree }) = frag else {
                 continue;
@@ -2802,6 +2808,58 @@ mod run_tests {
             "{md}"
         );
         assert!(md.contains("\nOnly text\n"), "{md}");
+    }
+
+    /// #1697: a formatted paragraph that opens a slide comes after the
+    /// slide's `PageInfo`, not before it; #1698: its runs keep their own
+    /// spaces, with no legacy join space around each formatted run.
+    #[test]
+    fn inline_runs_keep_their_spaces_and_their_slide() {
+        let path = format!(
+            "{}/tests/data/pptx/sources/pptx_inline_runs_pages.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(path).expect("fixture exists");
+        let src = SourceDocument::from_bytes("x.pptx", InputFormat::Pptx, bytes);
+        let doc = super::PptxBackend.convert(&src).expect("converts");
+        let seq: Vec<String> = doc
+            .nodes()
+            .iter()
+            .map(|n| match n {
+                docling_core::Node::Prov { inner, .. } => inner.as_ref(),
+                n => n,
+            })
+            .map(|n| match n {
+                docling_core::Node::Located { inner, .. } => inner.as_ref(),
+                n => n,
+            })
+            .filter_map(|n| match n {
+                docling_core::Node::PageInfo { page_no, .. } => Some(format!("page {page_no}")),
+                docling_core::Node::InlineGroup { md_text, .. } => Some(md_text.clone()),
+                docling_core::Node::Paragraph { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seq,
+            [
+                "page 1",
+                "Slide one, **formatted**",
+                "Slide one, plain",
+                "page 2",
+                "Slide two, **formatted**",
+                "Slide two, plain",
+                "page 3",
+                "Adapted to [dredging](http://x.y/)-type jobs, **bold**, and *it*alic end.",
+            ]
+        );
+        let md = doc.export_to_markdown();
+        assert!(
+            md.contains(
+                "\nAdapted to [dredging](http://x.y/)-type jobs, **bold**, and *it*alic end.\n"
+            ),
+            "{md}"
+        );
     }
 
     /// #1627: a text box placed on the slide's master and on its layout
