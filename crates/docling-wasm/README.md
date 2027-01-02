@@ -216,7 +216,14 @@ optionally turn on OCR for scanned pages. A **Force OCR** toggle (docling's
 whatever text layer it claims to have — for layers that exist but lie. A
 **Pages** field converts only the first N pages (empty = all), and **Stop**
 aborts a running conversion and clears the output — the OCR worker is
-terminated and boots afresh on the next file. **GPU (WebGPU)** (opt-in,
+terminated and boots afresh on the next file. **Text layer only** (#1705;
+*off* by default) is the fastest way to load a PDF: `flat` or `structured`
+converts with docling's `text_layer_only` (`true` / `structured`, the rule-based
+headings, lists and tables of `docling_pdf::structure`) through
+`convert_with_options`, never boots the OCR half, and disables every model
+setting while it is on; a scanned page or an image then comes back as an
+error saying it needs OCR instead of falling back to it. It is kept in the
+URL as `?text_layer_only=flat|structured`. **GPU (WebGPU)** (opt-in,
 #629) runs the heavy models on the GPU where the browser has WebGPU — see
 [Performance & threading](#performance--threading). To run it locally, after the
 `wasm-bindgen` step above:
