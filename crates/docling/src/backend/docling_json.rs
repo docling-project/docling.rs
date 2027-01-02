@@ -1339,6 +1339,19 @@ fn group_item(item: &Value, root: &Value, level: u8, doc: &mut DoclingDocument, 
                         _ => (first["level"].as_u64().unwrap_or(1) as u8).saturating_add(1),
                     })
             });
+            // #1697: the group's runs carry its provenance (a slide's
+            // formatted paragraph); its one node enters their page, or the
+            // marker would wait for the next item.
+            if !joined.is_empty() && prov_of(item).is_none() {
+                let page = children
+                    .iter()
+                    .filter_map(|c| resolve(c, root))
+                    .find_map(prov_of)
+                    .map(|p| p.page_no);
+                if let Some(page) = page {
+                    enter_page(page, false, doc, g);
+                }
+            }
             if joined.is_empty() {
             } else if let Some(level) = heading_level {
                 doc.push(Node::Heading {

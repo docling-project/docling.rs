@@ -213,7 +213,7 @@
         }
       ],
       "orig": "Read ",
-      "text": "Read  ",
+      "text": "Read ",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -315,7 +315,7 @@
         }
       ],
       "orig": "Read this ",
-      "text": "Read this  ",
+      "text": "Read this ",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -383,7 +383,7 @@
         }
       ],
       "orig": "Plain ",
-      "text": "Plain  ",
+      "text": "Plain ",
       "formatting": {
         "bold": false,
         "italic": false,
@@ -417,7 +417,7 @@
         }
       ],
       "orig": "italic",
-      "text": "italic ",
+      "text": "italic",
       "formatting": {
         "bold": false,
         "italic": true,
@@ -451,7 +451,7 @@
         }
       ],
       "orig": " and ",
-      "text": " and  ",
+      "text": " and ",
       "formatting": {
         "bold": false,
         "italic": false,
