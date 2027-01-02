@@ -299,6 +299,8 @@ _MIME_EXTENSIONS = {
     "text/vtt": ".vtt",
     "application/x-fictionbook+xml": ".fb2",
     "text/x-opml": ".opml",
+    "application/x-bibtex": ".bib",
+    "text/x-bibtex": ".bib",
     "text/asciidoc": ".adoc",
     "text/x-rst": ".rst",
     "text/org": ".org",
@@ -338,6 +340,7 @@ _TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".text", ".qmd", ".rmd", ".csv", ".tsv", ".html", ".htm",
     ".xhtml", ".xml", ".json", ".ipynb", ".vtt", ".adoc", ".asciidoc", ".asc", ".tex", ".latex", ".svg",
     ".rss", ".atom", ".rdf", ".rst", ".rest", ".org", ".docbook", ".dbk", ".fb2", ".opml",
+    ".bib",
 }
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 _AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".webm"}

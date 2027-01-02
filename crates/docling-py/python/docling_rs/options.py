@@ -79,6 +79,8 @@ class InputFormat(str, enum.Enum):
     FB2 = "fb2"
     #: OPML outlines (``.opml``, #1693).
     OPML = "opml"
+    #: BibTeX bibliographies (``.bib``, #1693).
+    BIBTEX = "bibtex"
     #: A format only a registered backend reads (#680, ``register_backend``).
     PLUGIN = "plugin"
 

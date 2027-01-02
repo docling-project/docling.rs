@@ -1,0 +1,54 @@
+% A small bibliography exercising the reader (#1693).
+@preamble{ "\newcommand{\noopsort}[1]{}" }
+
+@string{ cj   = "The Computer Journal" }
+@string{ aw   = {Addison-Wesley} }
+
+@comment{ JabRef metadata: not an entry, @article{fake, title={skipped}} }
+
+@article{knuth1984,
+  author    = {Knuth, Donald E.},
+  title     = {Literate Programming},
+  journal   = cj,
+  volume    = {27},
+  number    = {2},
+  pages     = {97--111},
+  year      = 1984,
+  month     = may,
+  doi       = {10.1093/comjnl/27.2.97},
+}
+
+@Book{lamport1994,
+  Author    = "Leslie Lamport",
+  Title     = "{\LaTeX}: A Document Preparation System",
+  Publisher = aw,
+  Address   = {Reading, Massachusetts},
+  Edition   = {2nd},
+  Year      = {1994},
+  ISBN      = {0-201-52983-1}
+}
+
+@inproceedings{erdos-schrodinger,
+  author    = {Erd{\H o}s, Paul and Schr{\"o}dinger, Erwin and M{\"u}ller, J{\"o}rg and others},
+  title     = {On the {M}onte--{C}arlo Method: Stra{\ss}e \& Caf\'{e} Problems},
+  booktitle = {Proceedings of the {\'E}cole Normale Sup{\'e}rieure} # " Workshop",
+  pages     = {1--10},
+  year      = {1950},
+  publisher = {Springer},
+  url       = {https://example.org/papers/erdos\_1950.pdf},
+  abstract  = {We study $O(n^2)$ walks on the \emph{na\"{\i}ve} lattice --- with ``care''.},
+}
+
+@phdthesis(dvorak,
+  author = {Dvo\v{r}{\'a}k, Anton{\'\i}n},
+  title  = {{\O}stergaard's Conjecture},
+  school = {Univerzita Karlova},
+  year   = {2011},
+  note   = {In Czech}
+)
+
+@misc{web2020,
+  title        = {The {BibTeX} Format},
+  howpublished = {\url{https://www.bibtex.org/Format/}},
+  note         = {Accessed 2020-03-14},
+}

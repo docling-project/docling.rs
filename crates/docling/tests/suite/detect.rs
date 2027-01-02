@@ -322,3 +322,23 @@ fn fictionbook_and_opml_are_routed() {
                 <outline text=\"One\" xmlUrl=\"https://e.org/feed\"/></body></opml>";
     assert_eq!(markdown(opml), "# Feeds\n\n- [One](https://e.org/feed)\n");
 }
+
+/// BibTeX (#1693): by extension, id and media type — a `.bib` used to be
+/// read as plain text, braces and accents as written.
+#[test]
+fn bibtex_is_routed() {
+    use InputFormat::*;
+    for ext in ["bib", "bibtex"] {
+        assert_eq!(InputFormat::from_extension(ext), Some(Bibtex));
+    }
+    assert_eq!(InputFormat::from_id("bibtex"), Some(Bibtex));
+    assert_eq!(InputFormat::from_mime("application/x-bibtex"), Some(Bibtex));
+    assert_eq!(Bibtex.as_str(), "bibtex");
+    let bib = "@article{k, author = {M{\\\"u}ller, J.}, title = {T}, year = 2000}";
+    let source = SourceDocument::from_bytes("a.bib", Bibtex, bib.as_bytes().to_vec());
+    let result = DocumentConverter::new().convert(source).unwrap();
+    assert_eq!(
+        result.document.export_to_markdown(),
+        "- **k** J. Müller. T, 2000.\n"
+    );
+}

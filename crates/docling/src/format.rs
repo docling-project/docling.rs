@@ -208,6 +208,10 @@ pub enum InputFormat {
     /// as nested lists. A bare `.xml` whose root is `<opml>` takes the same
     /// route.
     Opml,
+    /// BibTeX bibliographies (`.bib`, #1693) — a docling.rs extension: one
+    /// list item per entry, the reference in BibTeX's `plain` shape and the
+    /// other fields under it.
+    Bibtex,
     /// A format only a backend registered on the converter reads (#680,
     /// [`DocumentConverter::register_backend`](crate::DocumentConverter::register_backend)):
     /// what [`DocumentConverter::load_file`](crate::DocumentConverter::load_file)
@@ -292,6 +296,7 @@ impl InputFormat {
             InputFormat::MediaWiki => "mediawiki",
             InputFormat::Fb2 => "fb2",
             InputFormat::Opml => "opml",
+            InputFormat::Bibtex => "bibtex",
             InputFormat::Plugin => "plugin",
         }
     }
@@ -370,6 +375,7 @@ impl InputFormat {
             "mediawiki" => InputFormat::MediaWiki,
             "fb2" => InputFormat::Fb2,
             "opml" => InputFormat::Opml,
+            "bibtex" | "bib" => InputFormat::Bibtex,
             "plugin" => InputFormat::Plugin,
             _ => return None,
         })
@@ -423,6 +429,9 @@ impl InputFormat {
                 InputFormat::Fb2
             }
             "text/x-opml" | "text/x-opml+xml" | "application/xml+opml" => InputFormat::Opml,
+            "application/x-bibtex" | "text/x-bibtex" | "application/x-bibtex-text-file" => {
+                InputFormat::Bibtex
+            }
             "application/json" => InputFormat::JsonDocling,
             "application/x-ndjson" | "application/jsonl" | "application/x-jsonlines" => {
                 InputFormat::Jsonl
@@ -680,6 +689,8 @@ const EXTENSIONS: &[(&str, InputFormat)] = {
         // FictionBook 2 and OPML (#1693, docling.rs extensions).
         ("fb2", Fb2),
         ("opml", Opml),
+        ("bib", Bibtex),
+        ("bibtex", Bibtex),
         // `.mpga` *is* MPEG audio (an mp3 stream) — symphonia probes the
         // codec from the bytes, the extension is just the alias (#208).
         ("wav", Audio),

@@ -1299,6 +1299,7 @@ fn parse_format(name: &str) -> Option<docling::InputFormat> {
         "mediawiki" => MediaWiki,
         "fb2" => Fb2,
         "opml" => Opml,
+        "bibtex" | "bib" => Bibtex,
         _ => return None,
     })
 }

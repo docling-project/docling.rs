@@ -25,6 +25,7 @@ macro_rules! cached_regex {
 mod abw;
 pub(crate) mod afp;
 mod asciidoc;
+pub(crate) mod bibtex;
 pub(crate) mod boxnote;
 #[cfg(feature = "web-browser")]
 pub(crate) mod browser;
