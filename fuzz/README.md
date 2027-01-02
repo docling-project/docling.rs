@@ -90,7 +90,7 @@ selector byte (`byte % variant_count`) via `ByteReader`.
 | `odf_containers` | `0`: ODT; `1`: ODS; `2`: ODP | `xml_ooxml.dict`, `utf8_hostile.dict` |
 | `rtf_and_epub` | `0`: RTF; `1`: EPUB | `rtf.dict`, `html_mhtml.dict`, `utf8_hostile.dict` |
 | `html_and_mhtml` | `0`: HTML; `1`: MHTML | `html_mhtml.dict`, `utf8_hostile.dict` |
-| `markdown_asciidoc_vtt_csv` | `0`: Markdown; `1`: AsciiDoc; `2`: WebVTT; `3`: CSV | `markdown.dict`, `utf8_hostile.dict` |
+| `markdown_asciidoc_vtt_csv` | `0`: Markdown; `1`: AsciiDoc; `2`: WebVTT; `3`: CSV; `4`: reStructuredText; `5`: Org; `6`: DocBook | `markdown.dict`, `utf8_hostile.dict` |
 | `email_and_zip_archive` | `0`: `.eml` MIME; `1`: `.zip` via `convert_archive_merged` (`ArchiveLimits`) | `html_mhtml.dict`, `utf8_hostile.dict` |
 | `core_json_doctags_chunker` | `0`: `JsonDocling`; `1`: `DocTags`; `2`: `XmlDoclang` (`.dclg`); `3`: `Dclx` (`.dclx`) + `PatternDetector` redaction | `xml_ooxml.dict`, `utf8_hostile.dict` |
 | `image_decode_and_resize` | Raw image: `image_dpi::resolution`, `heif::decode`, `image` + ICC/EXIF (`30_000` px / `256 MiB` caps), `fast_image_resize`, `ocr_prep` | `image.dict`, `utf8_hostile.dict` |

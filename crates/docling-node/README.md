@@ -520,7 +520,8 @@ constructor; output options (`to`, `imageMode`, `artifactsDir`) are per call.
   an email's `cid:` attachments; no filesystem, no network — the tier for
   untrusted input), `"local"` (plus files under the source file's directory,
   never an absolute path or one that escapes it), `"remote"` (plus http(s)
-  fetches). HTML, EPUB, MHTML, JATS, AsciiDoc, ODF, Markdown (`![…](data:…)`,
+  fetches). HTML, EPUB, MHTML, JATS, DocBook, AsciiDoc, reStructuredText, Org,
+  ODF, Markdown (`![…](data:…)`,
   inline `<img>`) and email bodies (`cid:` images in body order).
   `imageHosts` (exact names or `*.suffix`) confines `"remote"` to listed hosts,
   redirects included; `maxImageBytes` (32 MiB), `maxImages`, `maxImageTotalMb`

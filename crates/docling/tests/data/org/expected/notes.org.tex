@@ -1,0 +1,116 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{Field Notes}
+
+\begin{document}
+
+\maketitle
+
+A. Writer
+
+Intro with \textbf{bold}, \textit{italic}, underlined, \sout{gone}, \texttt{verb*atim} and \texttt{code}, H2O, snake\_case and version 1.7. A \href{https://example.org/}{link} \href{https://example.org/}{\textbf{here}}, a bare \href{https://example.org/x}{https://example.org/x}, and α → β.
+
+\section{TODO Install}\label{install}
+
+Steps:
+
+\begin{enumerate}
+\item Unpack the archive.
+\end{enumerate}
+
+It holds \textit{two} files.
+
+\begin{enumerate}
+\item Build it:
+\end{enumerate}
+
+\begin{verbatim}
+make
+make install
+\end{verbatim}
+
+The build
+
+\begin{enumerate}
+\item Check\hyperref[footnote-1]{[1]}.
+\end{enumerate}
+
+\begin{itemize}
+\item [x] done
+\item [ ] open
+  \begin{itemize}
+\item nested
+  \end{itemize}
+\item [ ] half
+\end{itemize}
+
+\begin{itemize}
+\item \textbf{widget}
+  \begin{itemize}
+\item A thing.
+  \end{itemize}
+\item \textbf{gadget}
+  \begin{itemize}
+\item Another, on two lines.
+  \end{itemize}
+\end{itemize}
+
+\subsection{Results}\label{results}
+
+\begin{verbatim}
+42
+43
+\end{verbatim}
+
+\phantomsection\label{tbl-prices}\begin{table}[h]
+\caption{Prices}
+\begin{tabular}{|l|l|}
+\hline
+Item & Price \\ \hline
+Widget & 10 \\ \hline
+\textbf{Gadget} & 20 \\ \hline
+\end{tabular}
+\end{table}
+
+See \hyperref[tbl-prices]{the table}, \hyperref[install]{install} and \hyperref[results]{Results}.
+
+\section{Blocks}
+
+A quoted paragraph.
+
+Roses are red,
+violets are blue.
+
+\begin{verbatim}
+* not a headline
+\end{verbatim}
+
+\begin{figure}[h]
+% image
+\caption{The plan}
+\end{figure}
+
+Inline $a^2$ and $b^2$, but \$5 and \$6 are prices. Inline note\hyperref[footnote-2]{[2]}.
+
+\phantomsection\label{footnote-2}[2] Said \textit{in passing}.
+
+$$E = mc^2$$
+
+$$x = y$$
+
+\section{Footnotes}\label{footnote-1}
+
+[1] With \texttt{make check}.
+
+\end{document}

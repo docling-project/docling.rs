@@ -1,5 +1,6 @@
 //! Browser/edge (wasm32) bindings for docling.rs's **declarative** converters
-//! (issue #79): DOCX, HTML, Markdown, XLSX, PPTX, CSV, AsciiDoc, EPUB, ODF,
+//! (issue #79): DOCX, HTML, Markdown, XLSX, PPTX, CSV, AsciiDoc,
+//! reStructuredText, Org, DocBook, EPUB, ODF,
 //! RTF, WebVTT, Email, MHTML, JATS, USPTO, XBRL, LaTeX, JSON, DocLang →
 //! Markdown or docling JSON — fully client-side, no server round-trip.
 //!

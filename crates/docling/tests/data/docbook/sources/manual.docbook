@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-model href="http://docbook.org/xml/5.0/rng/docbook.rng"?>
+<book xmlns="http://docbook.org/ns/docbook" xmlns:xlink="http://www.w3.org/1999/xlink"
+      xmlns:mml="http://www.w3.org/1998/Math/MathML" version="5.0">
+  <info>
+    <title>The Widget Manual</title>
+    <subtitle>For users</subtitle>
+    <author><personname><firstname>Ada</firstname><surname>Writer</surname></personname></author>
+    <pubdate>2024</pubdate>
+    <copyright><year>2024</year><holder>Widget Inc.</holder></copyright>
+    <abstract><para>What widgets are.</para></abstract>
+    <revhistory><revision><date>2023</date></revision></revhistory>
+  </info>
+  <chapter xml:id="install">
+    <title>Install <productname>Widget</productname></title>
+    <para>Short <emphasis>intro</emphasis> to <emphasis role="bold">widgets</emphasis>,
+      with <code>code</code>, H<subscript>2</subscript>O, <link xlink:href="https://example.org">a
+      link</link> and <quote>words</quote><footnote xml:id="fn1"><para>A note.</para></footnote>.
+      <indexterm><primary>widget</primary></indexterm>See <xref linkend="prices"/> and
+      <link linkend="steps">the steps</link>.</para>
+    <section xml:id="steps">
+      <title>Steps</title>
+      <orderedlist>
+        <listitem><para>Unpack the archive.</para><para>It holds two files.</para></listitem>
+        <listitem><para>Build it:</para>
+          <programlisting language="bash">
+make
+make <replaceable>target</replaceable> <co xml:id="co1"/></programlisting>
+        </listitem>
+      </orderedlist>
+      <orderedlist numeration="loweralpha">
+        <listitem><simpara>letters</simpara></listitem>
+        <listitem><simpara>as markers</simpara></listitem>
+      </orderedlist>
+      <itemizedlist>
+        <listitem><para>one <itemizedlist><listitem><para>nested</para></listitem></itemizedlist></para></listitem>
+        <listitem><para>two</para></listitem>
+      </itemizedlist>
+      <variablelist>
+        <varlistentry><term><option>-v</option></term><term><option>--verbose</option></term>
+          <listitem><para>Say more.</para></listitem></varlistentry>
+      </variablelist>
+      <procedure><title>To check</title>
+        <step><para>Look.</para><substeps><step><para>Closely.</para></step></substeps></step>
+      </procedure>
+      <example><title>A listing</title><screen>$ widget &lt;name&gt;
+ok</screen></example>
+      <note><para>Mind the gap.</para></note>
+      <warning><title>Hot</title><para>Do not touch.</para></warning>
+    </section>
+  </chapter>
+  <chapter>
+    <title>Reference</title>
+    <table xml:id="prices"><title>Prices</title>
+      <tgroup cols="3">
+        <colspec colname="c1"/><colspec colname="c2"/><colspec colname="c3"/>
+        <thead><row><entry>Item</entry><entry namest="c2" nameend="c3">Price</entry></row></thead>
+        <tbody>
+          <row><entry morerows="1">Widget</entry><entry>10</entry><entry>EUR</entry></row>
+          <row><entry><emphasis role="bold">11</emphasis></entry><entry>USD</entry></row>
+        </tbody>
+      </tgroup>
+    </table>
+    <informaltable>
+      <thead><tr><th>A</th><th>B</th></tr></thead>
+      <tbody><tr><td>1</td><td><itemizedlist><listitem><para>x</para></listitem><listitem><para>y</para></listitem></itemizedlist></td></tr></tbody>
+    </informaltable>
+    <figure><title>The plan</title>
+      <mediaobject>
+        <imageobject role="fo"><imagedata fileref="images/plan.pdf"/></imageobject>
+        <imageobject role="html"><imagedata fileref="images/plan.png"/></imageobject>
+        <textobject><phrase>A plan</phrase></textobject>
+      </mediaobject>
+    </figure>
+    <equation><title>Energy</title>
+      <mml:math><mml:mi>E</mml:mi><mml:mo>=</mml:mo><mml:mi>m</mml:mi><mml:msup><mml:mi>c</mml:mi><mml:mn>2</mml:mn></mml:msup></mml:math>
+    </equation>
+    <blockquote><attribution>Someone</attribution><para>A quoted paragraph.</para></blockquote>
+    <refentry>
+      <refmeta><refentrytitle>widget</refentrytitle><manvolnum>1</manvolnum></refmeta>
+      <refnamediv><refname>widget</refname><refpurpose>make widgets</refpurpose></refnamediv>
+      <refsynopsisdiv>
+        <cmdsynopsis><command>widget</command><arg>-v</arg>
+          <group choice="req"><arg choice="plain">a</arg><arg choice="plain">b</arg></group>
+          <arg choice="plain" rep="repeat"><replaceable>file</replaceable></arg></cmdsynopsis>
+        <funcsynopsis><funcprototype><funcdef>int <function>make</function></funcdef>
+          <paramdef>char *<parameter>name</parameter></paramdef></funcprototype></funcsynopsis>
+      </refsynopsisdiv>
+      <refsect1><title>Description</title><para>Press <menuchoice><guimenu>File</guimenu><guimenuitem>New</guimenuitem></menuchoice>
+        or <keycombo><keycap>Ctrl</keycap><keycap>N</keycap></keycombo>.</para></refsect1>
+    </refentry>
+    <qandaset><qandaentry><question><para>Why?</para></question><answer><para>Because.</para></answer></qandaentry></qandaset>
+  </chapter>
+  <glossary><glossentry><glossterm>Widget</glossterm><glossdef><para>A thing.</para></glossdef></glossentry></glossary>
+  <bibliography><biblioentry xml:id="b1"><abbrev>W24</abbrev><author><personname>A. Writer</personname></author><title>A Book</title><pubdate>2024</pubdate></biblioentry></bibliography>
+</book>
