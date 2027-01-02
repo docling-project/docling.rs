@@ -1,0 +1,89 @@
+#+TITLE: Field Notes
+#+AUTHOR: A. Writer
+#+OPTIONS: toc:nil
+#+MACRO: ver 1.$1
+# A comment nobody prints.
+
+Intro with *bold*, /italic/, _underlined_, +gone+, =verb*atim= and ~code~, H_{2}O, snake_case and
+version {{{ver(7)}}}. A [[https://example.org][link *here*]], a bare https://example.org/x, and \alpha \to \beta.
+
+* TODO [#A] Install                                          :setup:easy:
+  SCHEDULED: <2024-01-01 Mon>
+  :PROPERTIES:
+  :CUSTOM_ID: install
+  :END:
+
+  Steps:
+
+  1. Unpack the archive.
+
+     It holds /two/ files.
+  2. Build it:
+     #+CAPTION: The build
+     #+BEGIN_SRC sh -n :results output
+       make
+       make install
+     #+END_SRC
+  3. Check[fn:1].
+
+  - [X] done
+  - [ ] open
+    - nested
+  - [-] half
+
+  - widget :: A thing.
+  - gadget :: Another,
+    on two lines.
+
+** Results
+#+RESULTS:
+: 42
+: 43
+
+#+NAME: tbl-prices
+#+CAPTION: Prices
+| Item     | Price |
+| <l>      |   <r> |
+|----------+-------|
+| Widget   |    10 |
+| *Gadget* |    20 |
+#+TBLFM: $2=vsum(@I..@II)
+
+See [[tbl-prices][the table]], [[#install]] and [[*Results]].
+
+* Blocks
+#+BEGIN_QUOTE
+A quoted paragraph.
+#+END_QUOTE
+
+#+BEGIN_VERSE
+Roses are red,
+  violets are blue.
+#+END_VERSE
+
+#+BEGIN_EXAMPLE
+,* not a headline
+#+END_EXAMPLE
+
+#+CAPTION: The plan
+[[file:images/plan.png]]
+
+Inline \(a^2\) and $b^2$, but $5 and $6 are prices. Inline note[fn:: Said /in passing/.].
+
+\begin{equation}
+E = mc^2
+\end{equation}
+
+\[ x = y \]
+
+* COMMENT Drafts
+Not printed.
+** Under it
+Nor this.
+
+* Private :noexport:
+Hidden.
+
+* Footnotes
+
+[fn:1] With =make check=.

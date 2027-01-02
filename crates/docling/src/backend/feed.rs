@@ -55,6 +55,36 @@ pub(crate) fn looks_like_feed(head: &str) -> bool {
     }
 }
 
+/// The length of the `<!…>` declaration `text` opens with. A DOCTYPE's
+/// internal subset holds declarations of its own, and an entity's value may
+/// hold markup (`<!ENTITY a "<b>x</b>">`): neither's `>` ends it.
+pub(crate) fn declaration_len(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut i = 0;
+    while let Some(&b) = text.as_bytes().get(i) {
+        if quote.is_none() && text.get(i..).is_some_and(|t| t.starts_with("<!--")) {
+            i += text.get(i..)?.find("-->")? + 3;
+            continue;
+        }
+        match (quote, b) {
+            (Some(q), _) if q == b => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'<') => depth += 1,
+            (None, b'>') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The first element's start tag (through its `>`), past the XML
 /// declaration, comments, processing instructions and a DOCTYPE.
 pub(crate) fn first_element_tag(head: &str) -> Option<&str> {
@@ -69,8 +99,7 @@ pub(crate) fn first_element_tag(head: &str) -> Option<&str> {
             let end = rest.find("-->")?;
             rest = &rest[end + 3..];
         } else if rest.starts_with("<!") {
-            let end = rest.find('>')?;
-            rest = &rest[end + 1..];
+            rest = rest.get(declaration_len(rest)?..)?;
         } else {
             let end = rest.find('>')?;
             return Some(&rest[..=end]);

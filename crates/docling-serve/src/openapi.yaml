@@ -1420,8 +1420,8 @@ components:
             filesystem, no network), `local` (plus files next to a
             server-side source; needs `--allow-local-images`, 400 otherwise),
             `remote` (plus `http(s)` fetches; without `--allow-url-fetch` the
-            request is held to `embedded`). HTML, EPUB, MHTML, JATS, AsciiDoc,
-            ODF, Markdown and email bodies.
+            request is held to `embedded`). HTML, EPUB, MHTML, JATS, DocBook,
+            AsciiDoc, reStructuredText, Org, ODF, Markdown and email bodies.
         image_hosts:
           oneOf:
             - { type: array, items: { type: string } }

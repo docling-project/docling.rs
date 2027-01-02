@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!-- A version 4 article: no namespace, the DTD's entities. -->
+<!DOCTYPE article PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" [
+  <!ENTITY ver "1.2">
+  <!ENTITY part2 SYSTEM "part2.xml">
+]>
+<article id="top" lang="en">
+  <articleinfo>
+    <title>Notes on Widget &ver;</title>
+    <author><firstname>Ada</firstname><surname>Writer</surname></author>
+  </articleinfo>
+  <para>A dash &mdash; and caf&eacute;, &undefined; stays.</para>
+  <sect1 id="one"><title>First</title>
+    <para>See <ulink url="https://example.org/">the site</ulink> or
+      <ulink url="https://example.org/bare"/>, and <xref linkend="two"/>.</para>
+    <sect2 id="two"><title>Second</title>
+      <formalpara><title>Run in</title><para>Text after it.</para></formalpara>
+      <para><literallayout>line one
+line two</literallayout></para>
+      <informalequation><alt>x^2</alt><graphic fileref="eq.gif"/></informalequation>
+    </sect2>
+  </sect1>
+</article>

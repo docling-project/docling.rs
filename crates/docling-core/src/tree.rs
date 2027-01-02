@@ -737,6 +737,13 @@ pub struct ItemTree {
     /// How the lowering escapes a text item's text for Markdown: see
     /// [`TextEscape`].
     pub text_escape: TextEscape,
+    /// A list item's paragraphs are blocks of it, each on its own: the
+    /// lowering does not run a paragraph of several runs (an `inline` group)
+    /// into the item's first line, and prints the item's code blocks in
+    /// their place among its paragraphs. Set by the readers of the formats
+    /// that tell the two apart (reStructuredText, Org, DocBook); unset, an
+    /// item's leading `inline` groups are its line, as docling reads them.
+    pub item_paragraphs: bool,
     /// The items' provenance boxes are written to JSON as they are, not
     /// rounded to the two decimals of our own output — a tree read from
     /// docling JSON ([`crate::tree_json`]), whose boxes are docling's

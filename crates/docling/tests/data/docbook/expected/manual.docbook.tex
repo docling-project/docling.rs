@@ -1,0 +1,172 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{The Widget Manual}
+
+\begin{document}
+
+\maketitle
+
+For users
+
+Ada Writer
+
+2024
+
+Copyright © 2024 Widget Inc.
+
+\textbf{Abstract}
+
+What widgets are.
+
+\section{Install Widget}
+
+Short \textit{intro} to \textbf{widgets}, with \texttt{code}, H2O, \href{https://example.org/}{a link} and “words”\hyperref[footnote-1]{[1]}. See \hyperref[prices]{Prices} and \hyperref[steps]{the steps}.
+
+\phantomsection\label{footnote-1}[1] A note.
+
+\subsection{Steps}\label{steps}
+
+\begin{enumerate}
+\item Unpack the archive.
+\end{enumerate}
+
+It holds two files.
+
+\begin{enumerate}
+\item Build it:
+\end{enumerate}
+
+\begin{verbatim}
+make
+make target (1)
+\end{verbatim}
+
+\begin{enumerate}
+\item letters
+\item as markers
+\end{enumerate}
+
+\begin{itemize}
+\item one
+  \begin{itemize}
+\item nested
+  \end{itemize}
+\item two
+\end{itemize}
+
+\begin{itemize}
+\item \texttt{-v}, \texttt{--verbose}
+  \begin{itemize}
+\item Say more.
+  \end{itemize}
+\end{itemize}
+
+\textbf{To check}
+
+\begin{enumerate}
+\item Look.
+  \begin{enumerate}
+\item Closely.
+  \end{enumerate}
+\end{enumerate}
+
+\begin{verbatim}
+$ widget <name>
+ok
+\end{verbatim}
+
+A listing
+
+\textbf{Note}
+
+Mind the gap.
+
+\textbf{Hot}
+
+Do not touch.
+
+\section{Reference}
+
+\phantomsection\label{prices}\begin{table}[h]
+\caption{Prices}
+\begin{tabular}{|l|l|l|}
+\hline
+Item & Price & Price \\ \hline
+Widget & 10 & EUR \\ \hline
+Widget & \textbf{11} & USD \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\begin{tabular}{|l|p{\dimexpr\linewidth/2-2\tabcolsep\relax}|}
+\hline
+A & B \\ \hline
+1 & \begin{itemize} \item x \item y \end{itemize} \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+% image
+\caption{The plan}
+\end{figure}
+
+\textbf{Energy}
+
+$$E=mc^{2}$$
+
+A quoted paragraph.
+
+— Someone
+
+\subsection{widget}
+
+\texttt{widget} — make widgets
+
+\subsubsection{Synopsis}
+
+\begin{verbatim}
+widget [-v] {a | b} file...
+\end{verbatim}
+
+\begin{verbatim}
+int make(char *name);
+\end{verbatim}
+
+\subsubsection{Description}
+
+Press \textbf{File} > \textbf{New} or \texttt{Ctrl}+\texttt{N}.
+
+\begin{itemize}
+\item \textbf{Why?}
+  \begin{itemize}
+\item Because.
+  \end{itemize}
+\end{itemize}
+
+\section{Glossary}
+
+\begin{itemize}
+\item \textbf{Widget}
+  \begin{itemize}
+\item A thing.
+  \end{itemize}
+\end{itemize}
+
+\section{Bibliography}
+
+\begin{itemize}
+\item [W24] A. Writer. \textit{A Book}. 2024.
+\end{itemize}
+
+\end{document}

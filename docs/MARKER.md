@@ -148,7 +148,7 @@ forced — docling.rs does not report per page which pages it OCR'd.
 
 Formats: everything Marker converts (PDF, images, DOCX, PPTX, XLSX, HTML,
 EPUB) plus Markdown, CSV, ODF, RTF, legacy `.doc` / `.ppt` / `.xls`, Apple
-iWork, DjVu, LaTeX, AsciiDoc, WebVTT, MHTML, `.eml` / `.msg`, Jupyter
+iWork, DjVu, LaTeX, AsciiDoc, reStructuredText, Org, DocBook, WebVTT, MHTML, `.eml` / `.msg`, Jupyter
 notebooks, JATS / USPTO / XBRL, feeds, and local speech recognition for audio
 and video.
 

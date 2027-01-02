@@ -964,6 +964,12 @@ struct Lowering<'a, 's> {
 }
 
 impl<'a, 's> Lowering<'a, 's> {
+    /// [`ItemTree::item_paragraphs`], which the JSON has no field for: the
+    /// reader of docling's JSON runs the paragraphs together.
+    fn item_paragraphs(&self) -> bool {
+        self.tree.item_paragraphs && self.flavor != Flavor::Docling
+    }
+
     fn children(&self, id: usize) -> impl Iterator<Item = usize> + 'a {
         let tree = self.tree;
         tree.items[id]
@@ -1830,6 +1836,26 @@ impl<'a, 's> Lowering<'a, 's> {
                 }
                 continue;
             }
+            if let (true, TreeKind::Code { text, captions, .. }) =
+                (self.item_paragraphs(), &self.tree.items[s].kind)
+            {
+                if std::mem::replace(&mut self.seen[s], true) {
+                    continue;
+                }
+                let blocks = [
+                    Some(docling_core::code_fence("", text)),
+                    self.caption_of(captions),
+                ];
+                for text in blocks.into_iter().flatten() {
+                    self.nodes.push(Node::ListText {
+                        level,
+                        text,
+                        glue: false,
+                        item_child: true,
+                    });
+                }
+                continue;
+            }
             self.walk(s, level.saturating_add(1));
             self.list_cut |= self.cuts_list(s);
         }
@@ -2281,7 +2307,13 @@ impl<'a, 's> Lowering<'a, 's> {
             let sub: Vec<usize> = self.children(c).collect();
             // The inline groups opening the item's children continue its
             // own line.
-            let lead = sub.iter().take_while(|&&s| self.is_inline_group(s)).count();
+            let mut lead = sub.iter().take_while(|&&s| self.is_inline_group(s)).count();
+            if self.item_paragraphs() {
+                // The first is the item's line only where it has no text of
+                // its own; the others are paragraphs.
+                let bare = self.run(c).is_none_or(|r| r.text.is_empty());
+                lead = lead.min(usize::from(bare));
+            }
             // A slide's list item that is a link names it as the item's own
             // too: its `<href>` heads the item in DocLang, ahead of the
             // location, as docling writes it.
@@ -2336,7 +2368,14 @@ impl<'a, 's> Lowering<'a, 's> {
                 // …and so does a code block the item holds: the fence, which
                 // the Markdown serializer prints at the item's content
                 // column (docling-core#830).
-                for &s in &sub[lead..] {
+                // Where the item's paragraphs are blocks of it, the code
+                // takes its place among them (`item_children`).
+                let folded = if self.item_paragraphs() {
+                    sub.len()
+                } else {
+                    lead
+                };
+                for &s in &sub[folded..] {
                     let TreeKind::Code { text, .. } = &tree.items[s].kind else {
                         continue;
                     };
