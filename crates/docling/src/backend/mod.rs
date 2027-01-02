@@ -56,6 +56,7 @@ mod email;
 #[cfg(test)]
 mod email_sync_tests;
 pub(crate) mod epub;
+pub(crate) mod fb2;
 pub mod feed;
 mod html;
 mod html_tree;
@@ -100,6 +101,7 @@ mod officeart;
 mod omml;
 mod omml_unicode;
 pub(crate) mod ooxml;
+pub(crate) mod opml;
 mod pages;
 mod pages_iwa;
 mod pages_xml;

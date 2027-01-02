@@ -297,6 +297,8 @@ _MIME_EXTENSIONS = {
     "text/csv": ".csv",
     "text/tab-separated-values": ".tsv",
     "text/vtt": ".vtt",
+    "application/x-fictionbook+xml": ".fb2",
+    "text/x-opml": ".opml",
     "text/asciidoc": ".adoc",
     "application/x-tex": ".tex",
     "text/x-tex": ".tex",
@@ -332,7 +334,7 @@ _ENGINE_EXTENSIONS = {
 _TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".text", ".qmd", ".rmd", ".csv", ".tsv", ".html", ".htm",
     ".xhtml", ".xml", ".json", ".ipynb", ".vtt", ".adoc", ".asciidoc", ".asc", ".tex", ".latex", ".svg",
-    ".rss", ".atom", ".rdf",
+    ".rss", ".atom", ".rdf", ".fb2", ".opml",
 }
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
 _AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".webm"}

@@ -493,7 +493,8 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
   - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
-    USPTO, LaTeX, XBRL, DocLang, WebVTT, YouTube, calendar, RIS: the
+    USPTO, LaTeX, XBRL, DocLang, WebVTT, YouTube, calendar, RIS, FB2,
+    OPML: the
     backend builds its tree and
     nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
     (`doc.nodes` on entry holds only the `PageInfo` markers — the page
