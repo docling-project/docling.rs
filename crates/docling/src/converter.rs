@@ -253,6 +253,12 @@ fn sniff_xml(bytes: &[u8]) -> InputFormat {
     } else if crate::backend::ris::looks_like_ris(head) {
         // Austrian RIS legal XML (#902), by its `<risdok>` root.
         InputFormat::XmlRis
+    } else if crate::backend::fb2::looks_like_fb2(head) {
+        // A FictionBook (#1693), by its `<FictionBook>` root.
+        InputFormat::Fb2
+    } else if crate::backend::opml::looks_like_opml(head) {
+        // An OPML outline (#1693), by its `<opml>` root.
+        InputFormat::Opml
     } else if crate::backend::docbook::looks_like_docbook(&String::from_utf8_lossy(
         // A license comment or a list of entities may stand before the root.
         &bytes[..bytes.len().min(32_768)],
@@ -3801,6 +3807,9 @@ impl DocumentConverter {
                 }
                 .convert(source)?,
                 InputFormat::Calendar => CalendarBackend.convert(source)?,
+                // FictionBook 2 and OPML (#1693, docling.rs extensions).
+                InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
+                InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
                 // MediaWiki exports and wikitext (#1301, docling#5536).
                 InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
                     options: self.mediawiki.clone(),
@@ -3870,6 +3879,8 @@ impl DocumentConverter {
                     }
                     InputFormat::XmlDoclang => crate::backend::DoclangBackend.convert(source)?,
                     InputFormat::XmlRis => crate::backend::RisBackend.convert(source)?,
+                    InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
+                    InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
                     InputFormat::XmlDocbook => DocbookBackend {
                         images: self.image_policy(),
                     }
@@ -3896,6 +3907,8 @@ impl DocumentConverter {
                             self.xbrl_taxonomy.as_deref(),
                         )?,
                         InputFormat::XmlRis => crate::backend::RisBackend.convert(source)?,
+                        InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
+                        InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
                         InputFormat::XmlDocbook => DocbookBackend {
                             images: self.image_policy(),
                         }

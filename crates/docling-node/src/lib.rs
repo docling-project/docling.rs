@@ -3067,6 +3067,8 @@ pub fn supported_formats() -> Vec<String> {
         "boxnote",
         "calendar",
         "mediawiki",
+        "fb2",
+        "opml",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -3173,6 +3175,8 @@ fn parse_format(s: &str) -> Result<InputFormat> {
         "video" => InputFormat::Video,
         "text" | "plain" => InputFormat::Text,
         "mediawiki" => InputFormat::MediaWiki,
+        "fb2" => InputFormat::Fb2,
+        "opml" => InputFormat::Opml,
         _ => {
             return Err(Error::new(
                 Status::InvalidArg,

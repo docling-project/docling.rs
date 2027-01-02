@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>Reading list</title>
+    <dateCreated>Fri, 01 Jan 2027 10:00:00 GMT</dateCreated>
+    <ownerName>Example</ownerName>
+  </head>
+  <body>
+    <outline text="Engineering" title="Engineering">
+      <outline type="rss" text="Rust Blog" xmlUrl="https://blog.example.org/feed.xml" htmlUrl="https://blog.example.org/"/>
+      <outline type="rss" text="Release notes" xmlUrl="https://releases.example.org/atom.xml"/>
+      <outline text="Databases">
+        <outline type="rss" title="Storage weekly" xmlUrl="https://storage.example.net/rss" htmlUrl="https://storage.example.net/"/>
+      </outline>
+    </outline>
+    <outline text="Reference" _note="Pages worth keeping open.">
+      <outline type="link" text="Docs home" url="https://docs.example.com/"/>
+      <outline text="A plain entry"/>
+    </outline>
+  </body>
+</opml>

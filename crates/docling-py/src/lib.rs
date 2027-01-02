@@ -1297,6 +1297,8 @@ fn parse_format(name: &str) -> Option<docling::InputFormat> {
         "afp" => Afp,
         "calendar" => Calendar,
         "mediawiki" => MediaWiki,
+        "fb2" => Fb2,
+        "opml" => Opml,
         _ => return None,
     })
 }
