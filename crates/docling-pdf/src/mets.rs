@@ -262,6 +262,7 @@ fn mets_pages(bytes: &[u8]) -> Result<MetsPages, PdfError> {
                 checkboxes: Vec::new(),
                 bitmaps: Vec::new(),
                 shapes: Default::default(),
+                line_styles: None,
                 word_cells: Vec::new(),
                 image,
                 image_layout: None,

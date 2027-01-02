@@ -579,6 +579,7 @@ struct ConvertArgs {
     images: Option<String>,
     /// Conversion options, docling.rs's shared set (docs/OPTIONS.md), e.g.
     /// {"pages": "1-5"}, {"text_layer_only": true} (digital PDFs, fastest;
+    /// "structured" = the same with headings, lists and paragraphs by rule,
     /// "auto" = the text layer when it has text, OCR when it has none),
     /// {"ocr_lang": "ch"}, {"force_full_page_ocr": true},
     /// {"do_picture_ocr": true} (OCR pictures inside Office files),

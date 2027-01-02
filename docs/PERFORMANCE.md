@@ -158,6 +158,20 @@ default 2×2 on 4 cores) was re-validated: 2×2 beat both 4×1 and 1×4 on the
 16-page document (11.6 s vs 12.2 s vs 15.6 s; separate run from the INT8
 table below, hence the ±0.1 s vs its 11.5 s).
 
+### Where a one-page PDF's time goes
+
+`2305.03393v1-pg9.pdf`, one letter page, cold CLI call, 4 vCPU, no GPU:
+
+| Mode | Wall time | What runs |
+|---|---|---|
+| default, `--no-ocr --no-table-former` | 656 ms | layout model 346 ms, the page render for it 80–130 ms, resizing 40 ms, the rest model load and start-up; text parsing 9 ms, assembly 1 ms |
+| `--text-layer-only` | 17 ms | process start-up and text parsing; flat lines |
+| `--text-layer-only=structured` | 17 ms | the same, plus headings, lists, paragraphs and simple tables by rule (under 1 ms a page) |
+
+A tool that answers in the last two rows' time reads the text layer and runs
+no layout model. `structured` is the like-for-like mode: what it reads and
+how well is in [`MIGRATION.md`](./MIGRATION.md#structured-text-layer).
+
 ### Validated win: INT8 quantization (quality-checked)
 
 `scripts/install/quantize_models.py` produces two quantized models. Point

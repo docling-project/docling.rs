@@ -177,6 +177,9 @@ struct Font {
     /// Weight and slant read from the `/BaseFont` name (the heading
     /// hierarchy's style signal, #302).
     style: crate::font_style::FontStyle,
+    /// Whether the name says the face is bold, TeX and URW names included
+    /// (the structure pass's signal, [`crate::font_style::drawn_bold`]).
+    bold: bool,
 }
 
 impl Font {
@@ -522,6 +525,8 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         }
         None => font_ascent_descent(doc, fdict, two_byte),
     };
+    let font_name = base_font_name(fdict).unwrap_or_else(|| name.to_vec());
+    let font_name = String::from_utf8_lossy(&font_name);
     let mut font = Font {
         two_byte,
         to_unicode,
@@ -540,9 +545,8 @@ fn parse_font(doc: &Document, name: &[u8], fdict: &Dictionary) -> Font {
         ink_y: HashMap::new(),
         hash: hash_name(&sanitizer_name),
         math: is_math_font_name(&sanitizer_name),
-        style: crate::font_style::parse_font_style(&String::from_utf8_lossy(
-            &base_font_name(fdict).unwrap_or_else(|| name.to_vec()),
-        )),
+        style: crate::font_style::parse_font_style(&font_name),
+        bold: crate::font_style::drawn_bold(&font_name),
     };
     font.blank_codes = blank_codes(doc, fdict, &font);
     if !two_byte && subtype != b"Type3".as_slice() && uses_builtin_encoding(doc, fdict) {
@@ -2095,6 +2099,9 @@ pub struct PageParserCells {
     pub bitmaps: Vec<[f32; 4]>,
     /// The page's shapes for the reading-order separators (#1092).
     pub shapes: PageShapes,
+    /// How each prose cell is set, when [`PageTextParser::set_line_styles`]
+    /// asked for it.
+    pub styles: Option<Vec<crate::structure::LineStyle>>,
 }
 
 /// The parser text layer, driven one page at a time: the document is loaded
@@ -2121,6 +2128,8 @@ pub struct PageTextParser {
     /// drawn (#921); `DOCLING_RS_PDF_KEEP_TYPOGRAPHY` unless
     /// [`Self::set_keep_typography`] says.
     keep_typography: bool,
+    /// Whether a page comes with its cells' [`crate::structure::LineStyle`]s.
+    line_styles: bool,
 }
 
 impl PageTextParser {
@@ -2142,6 +2151,7 @@ impl PageTextParser {
             pages: pages.into_iter().map(|(_, pid)| pid).collect(),
             word_gap: crate::dp_lines::WordGap::from_env(),
             keep_typography: crate::assemble::keep_typography_from_env(),
+            line_styles: false,
         })
     }
 
@@ -2161,6 +2171,66 @@ impl PageTextParser {
         if let Some(k) = keep {
             self.keep_typography = k;
         }
+    }
+
+    /// Gather each prose cell's font size and weight with the page, for the
+    /// structure pass ([`crate::structure`]). Off by default.
+    pub fn set_line_styles(&mut self, on: bool) {
+        self.line_styles = on;
+    }
+
+    /// How each of `cells` (top-left points of a page `h` high) is set, off
+    /// the page's own `glyphs`.
+    fn styles_of(
+        &self,
+        glyphs: &[crate::pdfium_backend::Glyph],
+        cells: &[crate::pdfium_backend::TextCell],
+        h: f32,
+    ) -> Vec<crate::structure::LineStyle> {
+        let faces: HashMap<u64, (bool, bool)> = self
+            .caches
+            .fonts
+            .values()
+            .map(|f| (f.hash, (f.bold, f.style.italic)))
+            .collect();
+        // Per cell: its glyphs' sizes, and how many are bold and italic.
+        let mut seen: Vec<(Vec<f32>, usize, usize)> = vec![Default::default(); cells.len()];
+        let mut last = 0;
+        for g in glyphs
+            .iter()
+            .filter(|g| !g.ch.is_whitespace() && g.ll.is_finite())
+        {
+            let (x, y) = ((g.ll + g.lr) / 2.0, h - (g.lb + g.lt) / 2.0);
+            let holds =
+                |c: &crate::pdfium_backend::TextCell| c.l <= x && x <= c.r && c.t <= y && y <= c.b;
+            // Glyphs come in drawing order: mostly the cell of the one before,
+            // or the next.
+            let Some(at) = (last..cells.len())
+                .chain(0..last)
+                .find(|&i| holds(&cells[i]))
+            else {
+                continue;
+            };
+            last = at;
+            let size = g.pen.map_or_else(|| g.height() * 0.8, |p| p[2].abs());
+            seen[at].0.push(size);
+            let (bold, italic) = faces.get(&g.font).copied().unwrap_or_default();
+            seen[at].1 += usize::from(bold);
+            seen[at].2 += usize::from(italic);
+        }
+        seen.into_iter()
+            .map(|(mut sizes, bold, italic)| {
+                if sizes.is_empty() {
+                    return Default::default();
+                }
+                sizes.sort_by(f32::total_cmp);
+                crate::structure::LineStyle {
+                    size: sizes[sizes.len() / 2],
+                    bold: bold as f32 / sizes.len() as f32,
+                    italic: italic as f32 / sizes.len() as f32,
+                }
+            })
+            .collect()
     }
 
     /// The glyph boxes and font styles of the 0-based page `index` — the
@@ -2262,6 +2332,7 @@ impl PageTextParser {
         let (prose, words) =
             crate::dp_lines::line_and_word_cells_with(&glyphs, h, true, self.word_gap);
         PageParserCells {
+            styles: self.line_styles.then(|| self.styles_of(&glyphs, &prose, h)),
             prose,
             words,
             code: crate::pdfium_backend::code_cells_from_glyphs(&glyphs, h),
@@ -2300,6 +2371,7 @@ impl PageTextParser {
             height: h,
             // Cells are native PDF points; there is no rendered bitmap.
             scale: 1.0,
+            line_styles: self.line_styles.then(|| self.styles_of(&glyphs, &prose, h)),
             cells: prose,
             code_cells: crate::pdfium_backend::code_cells_from_glyphs(&glyphs, h),
             word_cells: words,

@@ -1788,6 +1788,11 @@ fn letter_then(s: &str, class: fn(&char) -> bool, close: char) -> Option<usize> 
     s[i..].starts_with(close).then(|| i + close.len_utf8())
 }
 
+/// Whether `c` is a glyph lists are bulleted with.
+pub(crate) fn is_bullet(c: char) -> bool {
+    LIST_BULLET_MARKERS.contains(c)
+}
+
 /// docling's `ListItemMarkerProcessor.process_list_item`: the item's original
 /// text is matched against `^(marker)\s(.+)` (DOTALL) for the bullet patterns,
 /// then the numbered ones in order; a hit splits it into
@@ -2067,6 +2072,11 @@ thread_local! {
     /// [`assemble_text_layer_page`]: its paragraph merge keeps the chain-head
     /// comparison (see [`crate::reading_order::predict_merges`]).
     static TEXT_LAYER_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the page being assembled was read by [`crate::structure`]:
+    /// a hyphen at a line's end before a capital is then a compound's own
+    /// (`ML-` / `Modelle`), not a hyphenation's, and stays. The layout path
+    /// drops it as docling does (`MLModelle`).
+    static STRUCTURED_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`assemble_page`] for a text-layer page (no layout model: the regions
@@ -2078,9 +2088,14 @@ pub fn assemble_text_layer_page(
     enrichments: &[Option<Enrichment>],
     picture_scale: Option<f32>,
 ) -> (Vec<Node>, Vec<(String, String)>) {
-    let prev = TEXT_LAYER_PAGE.with(|k| k.replace(true));
+    // A structured page's regions are blocks, as the layout model's are, and
+    // merge as those do.
+    let structured = page.line_styles.is_some();
+    let was = STRUCTURED_PAGE.with(|k| k.replace(structured));
+    let prev = TEXT_LAYER_PAGE.with(|k| k.replace(!structured));
     let out = assemble_page(page, regions, table_rows, enrichments, picture_scale);
     TEXT_LAYER_PAGE.with(|k| k.set(prev));
+    STRUCTURED_PAGE.with(|k| k.set(was));
     out
 }
 
@@ -2482,7 +2497,7 @@ fn claims_cells(r: &Region) -> bool {
 /// the single best-overlapping regular region at intersection-over-self > 0.2
 /// (ties to the first region, like docling's strict `>` scan). One entry per
 /// region, in region order.
-fn assign_cells(regions: &[Region], cells: &[TextCell]) -> Vec<Vec<usize>> {
+pub(crate) fn assign_cells(regions: &[Region], cells: &[TextCell]) -> Vec<Vec<usize>> {
     let mut owned: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
     for (ci, c) in cells.iter().enumerate() {
         if c.text.trim().is_empty() {
@@ -3195,6 +3210,17 @@ pub fn fit_regions_to_cells(regions: &mut Vec<Region>, cells: &[TextCell]) {
     }
 }
 
+/// Whether a line's last word, which ends in a hyphen, and the next line's
+/// first are the halves of a compound (`Sales-Forecasting-` / `Plattform`):
+/// the next opens with a capital and goes on in lowercase, which a word
+/// broken by a hyphenation rule never does (`INFOR-` / `MATION`).
+fn compound(after: &[String]) -> bool {
+    after.first().is_some_and(|w| {
+        let mut c = w.chars();
+        c.next().is_some_and(char::is_uppercase) && c.next().is_some_and(char::is_lowercase)
+    })
+}
+
 /// Join a prefiltered cell list into the region's text (docling's
 /// `sanitize_text` over the sanitizer's cell order).
 fn cells_text(inside: Vec<&TextCell>) -> String {
@@ -3298,7 +3324,8 @@ fn cells_text_keep_wrap(inside: Vec<&TextCell>) -> String {
                         && nw.first().is_some_and(|w| {
                             alnum(w) && !w.chars().next().is_some_and(|c| c.is_ascii_digit())
                         })
-                        && !abbrev;
+                        && !abbrev
+                        && !(STRUCTURED_PAGE.with(|k| k.get()) && compound(&nw));
                     if fuses {
                         out.pop(); // wrapped word: fuse without the dash
                     }
@@ -4165,6 +4192,15 @@ pub fn float_running_head(nodes: &mut [Node], cells: &[TextCell]) {
         return;
     }
     let body = usize::from(matches!(nodes.first(), Some(Node::PageInfo { .. })));
+    // Read as a heading (`crate::structure`), and already first: a later line
+    // that says the same is not it.
+    let is_heading = |n: &Node| match n {
+        Node::Located { inner, .. } => matches!(**inner, Node::Heading { .. }),
+        n => matches!(n, Node::Heading { .. }),
+    };
+    if nodes.get(body).is_some_and(is_heading) {
+        return;
+    }
     let Some(at) = nodes
         .iter()
         .position(|n| as_paragraph(n).is_some_and(|t| key(t) == want))
@@ -6992,6 +7028,7 @@ mod tests {
             bitmaps: Vec::new(),
             shapes: Default::default(),
             // "LinkedIn | GitHub | Credly" = 26 chars over x 100..360.
+            line_styles: None,
             word_cells: vec![cell(
                 "LinkedIn | GitHub | Credly",
                 100.0,
