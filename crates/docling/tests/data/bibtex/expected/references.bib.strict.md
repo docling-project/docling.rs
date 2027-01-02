@@ -1,0 +1,12 @@
+- **knuth1984** Donald E. Knuth. Literate Programming. *The Computer Journal*, 27(2):97–111, May 1984.
+    - doi: [10.1093/comjnl/27.2.97](https://doi.org/10.1093/comjnl/27.2.97)
+- **lamport1994** Leslie Lamport. *LaTeX: A Document Preparation System*. Addison-Wesley, Reading, Massachusetts, 1994.
+    - edition: 2nd
+    - isbn: 0-201-52983-1
+- **erdos-schrodinger** Paul Erdős, Erwin Schrödinger, Jörg Müller et al. On the Monte–Carlo Method: Straße &amp; Café Problems. In *Proceedings of the École Normale Supérieure Workshop*, pages 1–10. Springer, 1950.
+    - url: [https://example.org/papers/erdos_1950.pdf](https://example.org/papers/erdos_1950.pdf)
+    - abstract: We study $O(n^2)$ walks on the naïve lattice — with “care”.
+- **dvorak** Antonín Dvořák. *Østergaard's Conjecture*. Univerzita Karlova, 2011.
+    - note: In Czech
+- **web2020** *The BibTeX Format*. https://www.bibtex.org/Format/.
+    - note: Accessed 2020-03-14

@@ -3810,6 +3810,8 @@ impl DocumentConverter {
                 // FictionBook 2 and OPML (#1693, docling.rs extensions).
                 InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
                 InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
+                // BibTeX (#1693, a docling.rs extension).
+                InputFormat::Bibtex => crate::backend::bibtex::BibtexBackend.convert(source)?,
                 // MediaWiki exports and wikitext (#1301, docling#5536).
                 InputFormat::MediaWiki => crate::backend::mediawiki::MediaWikiBackend {
                     options: self.mediawiki.clone(),

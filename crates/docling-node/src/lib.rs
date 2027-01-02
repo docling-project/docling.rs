@@ -3069,6 +3069,7 @@ pub fn supported_formats() -> Vec<String> {
         "mediawiki",
         "fb2",
         "opml",
+        "bibtex",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -3177,6 +3178,7 @@ fn parse_format(s: &str) -> Result<InputFormat> {
         "mediawiki" => InputFormat::MediaWiki,
         "fb2" => InputFormat::Fb2,
         "opml" => InputFormat::Opml,
+        "bibtex" | "bib" => InputFormat::Bibtex,
         _ => {
             return Err(Error::new(
                 Status::InvalidArg,
