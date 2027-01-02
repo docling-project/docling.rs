@@ -415,6 +415,17 @@ the container image.
   out. Options that name files (`xbrl_taxonomy`, a copybook path in
   `ebcdic_layout`) are held to the same roots; `asr_model` must be a preset
   name.
+- **Writing is off by default** (#1694). Only `--allow-write DIR` offers
+  `convert_batch` — without it the tool is not listed and a call is
+  refused. Its `output_dir` is folded lexically and refused when it leaves
+  `DIR` before anything is created; each missing directory is then created
+  one level at a time inside the canonical parent, and an existing one that
+  is a symlink is followed only when its target stays under `DIR`. A file
+  is created with `O_EXCL` (an existing file or a dangling symlink is an
+  error of its own); `overwrite: true` replaces a regular file, never a
+  symlink or an input of the same batch. The batch reads local files only
+  (no URLs, no `data:`), held to `--root` like the other tools, and at most
+  1000 files a call.
 - **URLs are off by default** (`--allow-url-fetch`). Enabled, a fetch goes
   through `docling::fetch`: the docling-serve block-list (every non-global
   address, enforced at connect time) applied to **every redirect hop**, which

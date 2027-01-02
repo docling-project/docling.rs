@@ -521,7 +521,9 @@ containers and sizing: [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md).
 server in the default `docling-rs` binary and image. Agents get MarkItDown's
 `convert_to_markdown(uri)` tool — same name and contract, so a
 `markitdown-mcp` setup switches by changing the command — plus
-`convert(uri, to, images, options)` and `list_input_formats()`.
+`convert(uri, to, images, options)` and `list_input_formats()`; with
+`--allow-write DIR`, `convert_batch` converts a folder into files under `DIR`
+and answers with a summary.
 
 ```json
 {
