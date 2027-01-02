@@ -923,6 +923,133 @@ fn starts_mergeable(t: &str) -> bool {
     }
 }
 
+/// The vertical IoU that puts an OCR'd cell on a row. Ink boxes of one line
+/// differ by an ascender or a descender at most (`Workshop` beside `7:30`),
+/// a third of their height; cells of neighbouring rows do not overlap.
+const OCR_ROW_IOU: f32 = 0.5;
+
+/// A cell wider than this share of the page is a line of prose, not a cell of
+/// a list: two such lines side by side are two columns, read one after the
+/// other.
+const OCR_ROW_MAX_CELL: f32 = 0.25;
+
+/// The cells a row must have in the columns of another row before the two are
+/// taken for a list. Two would do for the parallel stacks of a diagram (the
+/// Transformer figure's encoder beside its decoder), which read one after the
+/// other.
+const OCR_LIST_COLUMNS: usize = 3;
+
+/// Level the rows of an OCR'd page for the same-row rule (`_init_l2r_map`).
+///
+/// That rule links two elements that overlap vertically by more than
+/// [`ROW_IOU`] and are consecutive in source order. A text layer's cells
+/// satisfy it by construction — a line's cells share the font's box. A text
+/// detector's hug the ink: in a list without rules, `Workshop` reaches below
+/// `Denis` and sorts after it, so the row comes apart and its cells are read
+/// between those of the next one. Here every row of a list — narrow `orphan`
+/// cells, [`OCR_LIST_COLUMNS`] of them in the columns of another row, or all
+/// of a shorter row's in those of such a list — gets its mean top and bottom, and its cells consecutive `cids` from left
+/// to right — what the text layer of the same page would have said. docling
+/// does not do this; it scrambles such a scan as the unlevelled boxes do.
+///
+/// `boxes` are `(l, t, r, b)` in top-left points; only `t` and `b` change.
+/// Returned untouched when levelling would make two elements overlap of which
+/// one stood above the other (a skewed page): the vertical graph is worth more
+/// than the rows.
+pub fn level_rows(
+    boxes: &mut [(f32, f32, f32, f32)],
+    cids: Vec<usize>,
+    orphan: &[bool],
+    page_w: f32,
+) -> Vec<usize> {
+    let mut cells: Vec<usize> = (0..boxes.len())
+        .filter(|&i| orphan[i] && boxes[i].2 - boxes[i].0 <= OCR_ROW_MAX_CELL * page_w)
+        .collect();
+    cells.sort_by(|&a, &b| boxes[a].0.total_cmp(&boxes[b].0));
+    // Left to right, each cell joins the row it overlaps best.
+    struct Row {
+        cells: Vec<usize>,
+        t: f32,
+        b: f32,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for i in cells {
+        let (l, t, _, b) = boxes[i];
+        let iou = |r: &Row| (r.b.min(b) - r.t.max(t)) / (r.b.max(b) - r.t.min(t)).max(EPS);
+        let best = rows
+            .iter_mut()
+            .filter(|r| r.cells.last().is_some_and(|&p| boxes[p].2 + EPS < l))
+            .map(|r| (iou(r), r))
+            .filter(|(v, _)| *v > OCR_ROW_IOU)
+            .max_by(|(a, _), (b, _)| a.total_cmp(b));
+        match best {
+            Some((_, row)) => {
+                let n = row.cells.len() as f32;
+                row.t = (row.t * n + t) / (n + 1.0);
+                row.b = (row.b * n + b) / (n + 1.0);
+                row.cells.push(i);
+            }
+            None => rows.push(Row {
+                cells: vec![i],
+                t,
+                b,
+            }),
+        }
+    }
+    rows.retain(|r| r.cells.len() > 1);
+    // How many cells of `a` share a column with one of `b`: the same left
+    // edge, right edge or middle, within half a line.
+    let shared = |a: &Row, b: &Row| {
+        let slack = 0.5 * (a.b - a.t).min(b.b - b.t);
+        let near = |p: f32, q: f32| (p - q).abs() <= slack;
+        let column = |i: usize, j: usize| {
+            let ((l, _, r, _), (ol, _, or, _)) = (boxes[i], boxes[j]);
+            near(l, ol) || near(r, or) || near((l + r) / 2.0, (ol + or) / 2.0)
+        };
+        let in_b = |&&i: &&usize| b.cells.iter().any(|&j| column(i, j));
+        a.cells.iter().filter(in_b).count()
+    };
+    let list: Vec<bool> = (0..rows.len())
+        .map(|i| (0..rows.len()).any(|j| i != j && shared(&rows[i], &rows[j]) >= OCR_LIST_COLUMNS))
+        .collect();
+    let keep: Vec<bool> = (0..rows.len())
+        .map(|i| {
+            list[i]
+                || (0..rows.len())
+                    .any(|j| list[j] && shared(&rows[i], &rows[j]) == rows[i].cells.len())
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    rows.retain(|_| keep.next().unwrap_or(false));
+    if rows.is_empty() {
+        return cids;
+    }
+    let mut level = boxes.to_vec();
+    // Each element's place in the source order: a row's cells take the place
+    // of the first of them.
+    let mut place: Vec<(usize, usize)> = cids.iter().map(|&c| (c, 0)).collect();
+    for row in &rows {
+        let first = row.cells.iter().map(|&i| cids[i]).min().unwrap_or(0);
+        for (k, &i) in row.cells.iter().enumerate() {
+            (level[i].1, level[i].3) = (row.t, row.b);
+            place[i] = (first, k);
+        }
+    }
+    let above = |v: &[(f32, f32, f32, f32)], i: usize, j: usize| v[i].3 < v[j].1 + EPS;
+    let n = boxes.len();
+    if (0..n).any(|i| (0..n).any(|j| above(boxes, i, j) && !above(&level, i, j))) {
+        return cids;
+    }
+    boxes.copy_from_slice(&level);
+    let mut by_place: Vec<usize> = (0..n).collect();
+    by_place.sort_by_key(|&i| place[i]);
+    let mut out = vec![0; n];
+    for (rank, i) in by_place.into_iter().enumerate() {
+        out[i] = rank;
+    }
+    out
+}
+
 /// Order one page's elements (top-left coords) into reading order, returning the
 /// input-index permutation. `cids` are the elements' positions in docling's
 /// assembly order (see [`crate::assemble::cluster_cids`]) — the same-row rule
@@ -1638,5 +1765,111 @@ mod separator_tests {
         // The text-layer paths keep the head rule (one region per line).
         let merges = predict_merges(&boxes, &texts, &[true; 4], &[false; 4], false);
         assert_eq!(merges, vec![vec![1, 2, 3], vec![], vec![], vec![]]);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::{level_rows, order_page};
+
+    type Boxes = Vec<(f32, f32, f32, f32)>;
+
+    /// The order of an OCR page of orphan cells, levelled first, its cells
+    /// numbered by top edge as the orphan pass numbers them.
+    fn ocr_order(mut boxes: Boxes, page_w: f32) -> Vec<usize> {
+        let n = boxes.len();
+        let mut by_top: Vec<usize> = (0..n).collect();
+        by_top.sort_by(|&a, &b| boxes[a].1.total_cmp(&boxes[b].1));
+        let mut cids = vec![0; n];
+        for (rank, i) in by_top.into_iter().enumerate() {
+            cids[i] = rank;
+        }
+        let cids = level_rows(&mut boxes, cids, &vec![true; n], page_w);
+        let no = vec![false; n];
+        order_page(&boxes, &cids, &no, &no, &no, page_w, 792.0)
+    }
+
+    /// A list without rules, read by OCR: ink boxes, so a cell with a
+    /// descender is taller than its neighbours and one without an ascender
+    /// starts lower. Row by row, left to right.
+    #[test]
+    fn an_ocr_list_reads_row_by_row_despite_uneven_ink_boxes() {
+        let mut boxes = Boxes::new();
+        // (top, bottom) offsets of the five cells: uneven, and the third
+        // cell of a row sorts ahead of the first.
+        let ink = [(1.5, 8.0), (0.0, 10.0), (0.0, 8.0), (1.0, 9.6), (1.6, 7.8)];
+        for row in 0..6 {
+            let y = 100.0 + row as f32 * 19.5;
+            for (k, (t, b)) in ink.iter().enumerate() {
+                let l = 7.0 + 97.5 * ((k + row) % 5) as f32;
+                boxes.push((l, y + t, l + 30.0, y + b));
+            }
+        }
+        let want: Vec<usize> = {
+            let mut v: Vec<usize> = (0..boxes.len()).collect();
+            v.sort_by(|&a, &b| {
+                (a / 5)
+                    .cmp(&(b / 5))
+                    .then(boxes[a].0.total_cmp(&boxes[b].0))
+            });
+            v
+        };
+        assert_eq!(ocr_order(boxes, 612.0), want);
+    }
+
+    /// Two columns of prose the layout model missed: their lines sit side by
+    /// side too, but are no rows.
+    #[test]
+    fn wide_ocr_lines_side_by_side_stay_two_columns() {
+        let mut boxes = Boxes::new();
+        for (l, r, shift) in [(50.0, 290.0, 1.5), (320.0, 560.0, 0.0)] {
+            for line in 0..5 {
+                let t = 100.0 + line as f32 * 14.0 + shift;
+                boxes.push((l, t, r, t + 8.0));
+            }
+        }
+        let before = boxes.clone();
+        let cids: Vec<usize> = (0..10).collect();
+        let out = level_rows(&mut boxes, cids.clone(), &[true; 10], 612.0);
+        assert_eq!((out, boxes), (cids, before));
+    }
+
+    /// On a page so skewed that levelling would push a row into the next one,
+    /// nothing is levelled; and regions of the layout model are never touched.
+    #[test]
+    fn levelling_gives_way_to_the_vertical_order_and_to_the_layout_model() {
+        // A falling row, and right under its left end a second line.
+        let skewed: Boxes = vec![
+            (10.0, 100.0, 60.0, 110.0),
+            (80.0, 103.0, 130.0, 113.0),
+            (150.0, 106.0, 200.0, 116.0),
+            (10.0, 110.5, 60.0, 120.5),
+        ];
+        let cids: Vec<usize> = (0..4).collect();
+        let mut boxes = skewed.clone();
+        let out = level_rows(&mut boxes, cids.clone(), &[true; 4], 612.0);
+        assert_eq!((out, boxes), (cids.clone(), skewed));
+
+        let model: Boxes = vec![(10.0, 101.0, 60.0, 109.0), (80.0, 100.0, 130.0, 110.0)];
+        let mut boxes = model.clone();
+        let out = level_rows(&mut boxes, vec![1, 0], &[false; 2], 612.0);
+        assert_eq!((out, boxes), (vec![1, 0], model));
+    }
+
+    /// Two stacks of labels side by side — the Transformer figure's encoder
+    /// and decoder — are no list, whatever lines up: each is read on its own.
+    #[test]
+    fn two_parallel_stacks_of_a_diagram_are_no_rows() {
+        let mut boxes = Boxes::new();
+        for (l, r, shift) in [(83.0, 151.0, 1.0), (213.0, 281.0, 0.0)] {
+            for k in 0..5 {
+                let t = 100.0 + k as f32 * 22.0 + shift;
+                boxes.push((l, t, r, t + 9.0));
+            }
+        }
+        let before = boxes.clone();
+        let cids: Vec<usize> = (0..10).collect();
+        let out = level_rows(&mut boxes, cids.clone(), &[true; 10], 364.0);
+        assert_eq!((out, boxes), (cids, before));
     }
 }

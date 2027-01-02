@@ -459,6 +459,18 @@ diff history of each port lives in the git log of these files).
 **Deliberate deviations** (completeness over the metric; each costs a few
 diff lines and recovers content docling drops):
 
+* **Rows of an OCR'd list without rules**: where the layout model finds no
+  table, every cell is a text of its own, and the same-row rule of the reading
+  order (vertical IoU > 0.8, consecutive in source order) has to put the rows
+  together. OCR boxes hug the ink, so a descender (`Workshop` beside `Denis`)
+  broke both conditions and neighbouring rows were read into each other. On a
+  page read whole by OCR, the rows of a list — narrow cells (up to a quarter
+  of the page width) no layout region covers, at least three of them in the
+  columns of another row — are levelled for the ordering alone
+  (`reading_order::level_rows`); the exported boxes stay as read, and lines of
+  prose side by side, the parallel stacks of a diagram (`ModalNet-21`) and
+  pages with a text layer are not touched. A list of two columns is not told
+  from such stacks and stays as it was.
 * **Superscripts and subscripts** (#992): a space glyph the next glyph on
   the line is drawn over — its advance taken back by a negative `TJ`
   offset, so the pen is at or before the space's start when the next glyph

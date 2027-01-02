@@ -77,6 +77,7 @@ impl Pipeline {
             links: Vec::new(),
             rotation: 0,
             keep_typography: false,
+            ocr_read: false,
             #[cfg(feature = "ml")]
             dropped_layer: None,
             #[cfg(feature = "render")]

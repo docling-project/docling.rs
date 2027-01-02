@@ -1518,6 +1518,29 @@ fn order_regions<T: Clone>(
     *items = order.iter().map(|&i| items[i].clone()).collect();
 }
 
+/// The regions and `cids` of an OCR page as its reading order should see them:
+/// the one-line regions of cells the layout model gave no region
+/// ([`add_orphan_regions`]) levelled row by row
+/// ([`level_rows`](crate::reading_order::level_rows)). Regions the model
+/// found keep their boxes — it draws them over whole blocks.
+fn level_orphan_rows(
+    mut regions: Vec<Region>,
+    cids: Vec<usize>,
+    page_w: f32,
+) -> (Vec<Region>, Vec<usize>) {
+    let mut boxes: Vec<(f32, f32, f32, f32)> =
+        regions.iter().map(|r| (r.l, r.t, r.r, r.b)).collect();
+    let orphan: Vec<bool> = regions
+        .iter()
+        .map(|r| r.label == "text" && r.score == 0.0)
+        .collect();
+    let cids = crate::reading_order::level_rows(&mut boxes, cids, &orphan, page_w);
+    for (r, (_, t, _, b)) in regions.iter_mut().zip(boxes) {
+        (r.t, r.b) = (t, b);
+    }
+    (regions, cids)
+}
+
 /// The page's reading-order separators (docling#4276, #1092): its rules
 /// ([`PdfPage::shapes`]) against its top-level regions — docling's page
 /// elements, each structural when it holds text or is a graphic (a form or
@@ -4454,14 +4477,22 @@ pub fn assemble_page(
         })
         .collect();
     let separators = page_separators(page, &top_regions);
+    // Ordered by stand-ins, so an OCR page can be ordered by its levelled
+    // rows while every region keeps the box it was read at.
+    let (stand_ins, cids) = match page.ocr_read {
+        true => level_orphan_rows(top_regions, cids, page.width),
+        false => (top_regions, cids),
+    };
+    let mut order: Vec<(usize, Region)> = stand_ins.into_iter().enumerate().collect();
     order_with_containers(
-        &mut items,
+        &mut order,
         &cids,
         page.width,
         page.height,
         &separators,
-        |it| &it.0,
+        |it| &it.1,
     );
+    items = order.iter().map(|&(i, _)| items[i].clone()).collect();
     // Float a margin page number to the front of reading order (docling parity:
     // right_to_left_02's bottom `11` is its first item). Stable, so everything
     // else keeps its order; no-op on pages without such a region.
@@ -7045,6 +7076,7 @@ mod tests {
             ],
             rotation: 0,
             keep_typography: false,
+            ocr_read: false,
             #[cfg(feature = "ml")]
             dropped_layer: None,
             #[cfg(feature = "render")]

@@ -26,6 +26,7 @@
 
 mod afp;
 mod asciidoc_upstream;
+mod borderless_list_ocr;
 mod calendar;
 mod charset;
 mod chunk_refs;

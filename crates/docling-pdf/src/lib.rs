@@ -2379,6 +2379,7 @@ impl Worker {
         }
         let planned = plan.finish();
         page.cells = planned.cells;
+        page.ocr_read = planned.scanned;
         page.word_cells = planned.word_cells;
         // `keep_table_regions` (#1371): the words are released exactly as
         // without it; the regions ride beside the page to be added as empty
@@ -4555,6 +4556,7 @@ impl Pipeline {
             links: Vec::new(),
             rotation: 0,
             keep_typography: false,
+            ocr_read: false,
             #[cfg(feature = "ml")]
             dropped_layer: None,
             #[cfg(feature = "render")]
