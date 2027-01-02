@@ -288,7 +288,14 @@
     <label id="renderWrap" title="Render the Markdown as HTML instead of showing the source.">
       <input type="checkbox" id="render"> preview
     </label>
-    <label title="For PDFs that carry a text layer: also run the layout model, so headings, tables and pictures come out instead of flat paragraphs. The text still comes from the PDF (exact, no OCR), so it stays far faster than OCR — but it needs the layout model.">
+    <label title="Read a PDF's embedded text layer and nothing else: no model is downloaded or run, so it is the fastest way to load a PDF — docling's text_layer_only. flat = paragraphs in reading order; structured = headings, lists, paragraphs and simple tables read off the fonts and the layout by rule. Scanned pages and images come back empty: they need OCR. Kept in the URL as ?text_layer_only=flat|structured.">Text layer only
+      <select id="textLayer">
+        <option value="off" selected>off</option>
+        <option value="flat">flat (fastest)</option>
+        <option value="structured">structured</option>
+      </select>
+    </label>
+    <label id="structureWrap" title="For PDFs that carry a text layer: also run the layout model, so headings, tables and pictures come out instead of flat paragraphs. The text still comes from the PDF (exact, no OCR), so it stays far faster than OCR — but it needs the layout model.">
       <input type="checkbox" id="structure"> PDF structure
     </label>
     <label title="Convert only a PDF's first N pages; empty = all pages.">Pages
@@ -314,6 +321,9 @@
       <input type="checkbox" id="gpu"> GPU (WebGPU)
     </label>
     <span class="hint" id="ocrState">scanned pages need models — see below</span>
+  </div>
+  <div class="row" id="textLayerNote" hidden>
+    <span class="hint"><b>Text layer only:</b> quick and dirty, but extra fast — the PDF's embedded text is read as it is, with no layout, table or OCR model (the settings above are off). Scanned pages and images come back empty; choose <i>off</i> to read them.</span>
   </div>
   <div class="row">
     <button id="stop" disabled title="Abort the running conversion and clear the output.">Stop</button>
@@ -403,8 +413,8 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
     const IMAGE_EXT = ["png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp", "gif", "heic", "heif"];
 
     const $ = (id) => document.getElementById(id);
-    const [meta, out, preview, drop, pick, to, images, render, structure, maxPages, stop, lang, tf, forceOcr, gpu, gpuWrap, modelsInput, ocrState] =
-      ["meta", "out", "preview", "drop", "pick", "to", "images", "render", "structure", "maxPages", "stop", "lang", "tf", "forceOcr", "gpu", "gpuWrap", "models", "ocrState"].map($);
+    const [meta, out, preview, drop, pick, to, images, render, structure, maxPages, stop, lang, tf, forceOcr, gpu, gpuWrap, modelsInput, ocrState, textLayer, textLayerNote] =
+      ["meta", "out", "preview", "drop", "pick", "to", "images", "render", "structure", "maxPages", "stop", "lang", "tf", "forceOcr", "gpu", "gpuWrap", "models", "ocrState", "textLayer", "textLayerNote"].map($);
 
     // WebGPU opt-in (#629): the checkbox, or ?webgpu in the URL (a model list
     // there picks which models; see pipeline.js gpuPlan). The checkbox mirrors
@@ -427,7 +437,26 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
     // Everything the user can touch, frozen for the whole of a conversion:
     // a control left live lets a second run start on top of the first, and the
     // two then fight over the pipeline's single in-flight document.
-    const CONTROLS = [pick, to, images, render, structure, maxPages, lang, tf, forceOcr, ...(hasWebGpu ? [gpu] : []), modelsInput];
+    const CONTROLS = [pick, to, images, render, textLayer, structure, maxPages, lang, tf, forceOcr, ...(hasWebGpu ? [gpu] : []), modelsInput];
+
+    // Text-layer-only mode (#1705): docling's `text_layer_only` — `flat` is
+    // its `true`, `structured` its rule-based structure. Nothing in that mode
+    // touches a model, so every model setting is disabled while it is on (a
+    // checked box there would only mislead). Mirrored into the URL like
+    // ?webgpu, so a reload or a shared link keeps it.
+    const MODEL_CONTROLS = [structure, lang, tf, forceOcr, ...(hasWebGpu ? [gpu] : []), modelsInput];
+    const TEXT_LAYER_MODES = ["off", "flat", "structured"];
+    {
+      const v = (new URLSearchParams(location.search).get("text_layer_only") || "").trim().toLowerCase();
+      textLayer.value = TEXT_LAYER_MODES.includes(v) ? v : /^(1|on|true|yes)$/.test(v) ? "flat" : "off";
+    }
+    const textLayerOnly = () => textLayer.value !== "off";
+    function applyTextLayerMode() {
+      const on = textLayerOnly();
+      for (const el of MODEL_CONTROLS) el.disabled = on || document.body.classList.contains("busy");
+      textLayerNote.hidden = !on;
+    }
+    applyTextLayerMode();
 
     await init();
     const exts = JSON.parse(supported_extensions());
@@ -449,6 +478,7 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
     function ready(msg) {
       document.body.classList.remove("busy");
       for (const el of CONTROLS) el.disabled = false;
+      applyTextLayerMode();
       stop.disabled = true;
       status(msg, false);
     }
@@ -689,7 +719,37 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
       return drv.docFinish(name, to.value, images.value);
     }
 
+    // Text-layer-only mode: the embedded text alone, never a model — so no OCR
+    // fallback either. A PDF without a text layer is said to be one (the
+    // module's own error), an image is refused up front: both need OCR.
+    async function convertTextLayerOnly(bytes, name) {
+      if (isImage(name)) {
+        throw new Error(`${name}: an image has no text layer — set "Text layer only" to off to run OCR on it`);
+      }
+      const pages = pageLimit();
+      const opts = {
+        to: to.value, images: images.value,
+        text_layer_only: textLayer.value === "structured" ? "structured" : true,
+        ...(pages ? { pages: `1-${pages}` } : {}),
+      };
+      try {
+        return convert_with_options(bytes, name, JSON.stringify(opts));
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (/text layer|OCR/i.test(msg)) {
+          // The module's own wording names a cargo feature — not the words
+          // for a page visitor.
+          throw new Error(`${name}: no text layer to read — it looks scanned; set "Text layer only" to off to run OCR on it`);
+        }
+        throw e;
+      }
+    }
+
     async function convertFile(bytes, name) {
+      // Only a PDF has a text layer to be limited to (and an image is refused
+      // for having none); every other format converts as in the default mode.
+      const isPdfOrImage = isImage(name) || name.toLowerCase().endsWith(".pdf");
+      if (textLayerOnly() && isPdfOrImage) return convertTextLayerOnly(bytes, name);
       // Images always need OCR; PDFs try the text layer first and fall back to
       // OCR when there is none (that is exactly what a scanned PDF is).
       if (isImage(name)) {
@@ -887,6 +947,14 @@ curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/s
       run();
     }
     to.onchange = images.onchange = structure.onchange = maxPages.onchange = run;
+    textLayer.onchange = () => {
+      const u = new URL(location.href);
+      if (textLayerOnly()) u.searchParams.set("text_layer_only", textLayer.value);
+      else u.searchParams.delete("text_layer_only");
+      history.replaceState(null, "", u);
+      applyTextLayerMode();
+      run();
+    };
     // Previewing only re-renders what we already have — no reconversion.
     render.onchange = () => lastText && show(lastText);
     // Switching the recognition language reloads that model; re-run if a
