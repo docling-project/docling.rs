@@ -125,6 +125,11 @@ pub struct PdfPage {
     /// `…`, `⁄`, `•` — instead of folding it to ASCII the way docling-parse's
     /// sanitizer does (`pdf_keep_typography`, #921). Read by assembly.
     pub keep_typography: bool,
+    /// The page was read whole by OCR ([`crate::page_plan::PlannedPage::scanned`]):
+    /// its cells hug the ink, so the cells of one row differ in height, and
+    /// assembly levels the rows before it orders them
+    /// ([`crate::reading_order::level_rows`]).
+    pub ocr_read: bool,
     /// Set on a page selected for full-page OCR ([`TextLayer::DropOn`],
     /// #1410), whose text layer the walk read only to rate it. Everything
     /// else about such a page is what a walk that skipped the layer yields:
@@ -178,6 +183,7 @@ impl PdfPage {
             links: Vec::new(),
             rotation: 0,
             keep_typography: false,
+            ocr_read: false,
             #[cfg(feature = "ml")]
             dropped_layer: None,
             #[cfg(feature = "render")]
@@ -1511,6 +1517,7 @@ fn extract_page(
         links,
         rotation: 0,
         keep_typography: false,
+        ocr_read: false,
         #[cfg(feature = "ml")]
         dropped_layer: None,
         #[cfg(feature = "render")]

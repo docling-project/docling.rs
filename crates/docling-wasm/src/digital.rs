@@ -215,6 +215,7 @@ impl DigitalConverter {
             None => plan.finish(),
         };
         page.cells = planned.cells;
+        page.ocr_read = planned.scanned;
         page.word_cells = planned.word_cells;
         // The pdf.js raster can tease overlapping text detections out of the
         // model (a block plus its own parts), and every overlap reads the same

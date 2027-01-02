@@ -1,55 +1,31 @@
 This is an example of ...
 
-Mistral is a good ...
-
-The cat sat on the mat ...
-
-This
-
-Mistral
-
-The Timestep i Timestep i + 1
+This Timestep i Timestep i + 1
 
 Timestep i + 2
 
 IS
 
-an
+an This IS
 
-IS
+an example of IS
 
-cat sat IS
+an example
 
-an
+Mistral is a good ...
 
-IS
+Mistral IS
 
-This
-
-Mistral
-
-the cat
+Mistral IS
 
 a
 
-sat IS
-
-an
-
-IS
-
-example of
-
-on Mistral
-
-the mat
+Mistral IS
 
 a
-
-sat example
 
 good
 
-on
+The cat sat on the mat ...
 
-on
+The cat sat on the cat sat on the mat sat on

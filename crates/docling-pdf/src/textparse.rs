@@ -2383,6 +2383,7 @@ impl PageTextParser {
             links: Vec::new(),
             rotation: 0,
             keep_typography: self.keep_typography,
+            ocr_read: false,
             #[cfg(feature = "render")]
             embedded_images: Vec::new(),
             #[cfg(feature = "ml")]

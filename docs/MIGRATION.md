@@ -2056,6 +2056,7 @@ exact, 358 diff lines** against the groundtruth — which live docling 2.156.0 (
 - #419: layout boxes are refitted to the cells they claim, empty ones dropped and contained orphans folded in before the reading order runs, as docling's `LayoutPostprocessor` does
   - a model box that cut a line in half no longer strands that line after its paragraph
   - 2206 82→52, 2305 20→18, normal_4pages 20→16 diff lines vs groundtruth
+- a list without rules on a page read whole by OCR (a scan, an image, `--force-full-page-ocr`) reads row by row, as the text layer of the same page does; docling orders the uneven ink boxes as they are (`docs/PDF_CONFORMANCE.md`, deliberate deviations)
 - `--pages A-B` (docling's `page_range`, #80) converts a 1-based page window, skipping the rest before rasterization
 - `--document-timeout SECONDS` (docling's `document_timeout`, #497) is the per-document budget checked between pages — once spent the pages done so far are the document and the result is `PARTIAL_SUCCESS` with docling's `ErrorItem`, on every surface
 - #1260: a conversion can also be cancelled — `docling::CancelToken` handed to `Pipeline::set_cancel`, checked at the same page boundaries as the budget; a cancelled conversion fails with `PdfError::Cancelled` rather than returning the pages done. docling-serve cancels a sync request's PDF/image conversion when its client disconnects (Python docling-serve keeps converting), so one abandoned long PDF no longer holds the shared warm pipeline for every request queued behind it

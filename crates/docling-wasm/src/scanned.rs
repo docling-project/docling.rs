@@ -410,7 +410,8 @@ pub(crate) async fn scan_page(
         // Hand the page bitmap over: assemble crops each `picture` region out
         // of it, so the browser pipeline produces the same figure bytes the
         // native one does (`images=embedded` then inlines them).
-        let page = PdfPage::from_cells_with_image(page_w, page_h, scale, cells, img);
+        let mut page = PdfPage::from_cells_with_image(page_w, page_h, scale, cells, img);
+        page.ocr_read = true;
         Ok(assemble_page_with_tables(&page, regions, table_rows))
     }
 }
