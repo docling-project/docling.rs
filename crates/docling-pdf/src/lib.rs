@@ -702,22 +702,27 @@ pub fn model_inventory() -> Vec<ModelEntry> {
 }
 
 /// The models only an opt-in pass loads — the picture classifier,
-/// CodeFormula, the NER model of the PII redaction — resolved as
-/// [`model_inventory`] resolves the pipeline's own.
+/// CodeFormula, the NER model of the PII redaction (in a build with the `ner`
+/// feature) — resolved as [`model_inventory`] resolves the pipeline's own.
 #[cfg(feature = "ml")]
 pub fn optional_model_inventory() -> Vec<ModelEntry> {
     let [vision, embed, decoder, tokenizer] = enrich::code_formula_paths();
-    let [ner, ner_tokenizer, ner_config] = ner::model_paths();
-    vec![
+    #[cfg_attr(not(feature = "ner"), allow(unused_mut))]
+    let mut models = vec![
         ModelEntry::at("picture_classifier", enrich::picture_classifier_path()),
         ModelEntry::at("code_formula.vision", vision),
         ModelEntry::at("code_formula.embed", embed),
         ModelEntry::at("code_formula.decoder", decoder),
         ModelEntry::at("code_formula.tokenizer", tokenizer),
-        ModelEntry::at("ner.model", ner),
-        ModelEntry::at("ner.tokenizer", ner_tokenizer),
-        ModelEntry::at("ner.config", ner_config),
-    ]
+    ];
+    #[cfg(feature = "ner")]
+    {
+        let [model, tokenizer, config] = ner::model_paths();
+        models.push(ModelEntry::at("ner.model", model));
+        models.push(ModelEntry::at("ner.tokenizer", tokenizer));
+        models.push(ModelEntry::at("ner.config", config));
+    }
+    models
 }
 
 /// Resolve a model path: an explicit env override always wins; otherwise the
