@@ -25,6 +25,10 @@ scripts/install/download_dependencies.sh
 curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/scripts/install/download_dependencies.sh | sh
 ```
 
+`docling-rs doctor` lists what is installed, the path each model resolves to,
+the directories searched and the command for what is missing
+([CLI guide](../crates/docling-cli/README.md#is-everything-installed--docling-rs-doctor)).
+
 On **native Windows** (no WSL) use `scripts\install\download_dependencies.bat`
 instead — the same models — and see
 [docs/WINDOWS.md](WINDOWS.md) for the MSVC build walkthrough.

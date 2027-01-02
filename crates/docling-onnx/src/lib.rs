@@ -1336,6 +1336,19 @@ pub fn runtime_version() -> Option<(u32, u32)> {
     *VERSION.get_or_init(|| parse_version(&version_string()?))
 }
 
+/// The ONNX Runtime library a `load-dynamic` build runs on, or why it has
+/// none ([`runtime_library`]); `Ok(None)` in a build that links it.
+pub fn runtime_path() -> Result<Option<&'static Path>, String> {
+    #[cfg(feature = "load-dynamic")]
+    {
+        runtime_library().map(Some)
+    }
+    #[cfg(not(feature = "load-dynamic"))]
+    {
+        Ok(None)
+    }
+}
+
 #[cfg(not(feature = "load-dynamic"))]
 fn version_string() -> Option<String> {
     // SAFETY: the linked runtime's C entry point; it returns a pointer to a

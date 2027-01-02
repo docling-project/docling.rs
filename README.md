@@ -625,7 +625,8 @@ scripts/install/download_dependencies.sh                       # from a checkout
 curl -fsSL https://raw.githubusercontent.com/docling-project/docling.rs/master/scripts/install/download_dependencies.sh | sh         # anywhere
 ```
 
-Every asset and option (ASR presets, enrichment models, NER for PII
+`docling-rs doctor` shows which models it finds, where it looked and what is
+still missing. Every asset and option (ASR presets, enrichment models, NER for PII
 redaction, INT8, fonts), GPU execution providers and the environment
 overrides: [`docs/MODELS.md`](./docs/MODELS.md). IBM Z and other targets
 without a prebuilt ONNX Runtime: [`docs/IBMZ.md`](./docs/IBMZ.md).

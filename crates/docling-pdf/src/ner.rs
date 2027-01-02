@@ -55,25 +55,35 @@ pub fn models_available() -> bool {
     (p("model.onnx") || p("model_int8.onnx")) && p("tokenizer.json") && p("config.json")
 }
 
+/// The graph (int8 when present, unless fp32 is preferred), the tokenizer and
+/// the label map in [`model_dir`].
+pub(crate) fn model_paths() -> [String; 3] {
+    let dir = model_dir();
+    let int8 = format!("{dir}/model_int8.onnx");
+    let model = if !crate::prefer_fp32() && std::path::Path::new(&int8).exists() {
+        int8
+    } else {
+        format!("{dir}/model.onnx")
+    };
+    [
+        model,
+        format!("{dir}/tokenizer.json"),
+        format!("{dir}/config.json"),
+    ]
+}
+
 impl NerDetector {
     /// Load the model, tokenizer and label map. The error names what is
     /// missing — the caller warns once and continues pattern-only.
     pub fn load() -> Result<Self, String> {
-        let dir = model_dir();
-        let file = |n: &str| format!("{dir}/{n}");
-        let int8 = file("model_int8.onnx");
-        let model = if !crate::prefer_fp32() && std::path::Path::new(&int8).exists() {
-            int8
-        } else {
-            file("model.onnx")
-        };
-        for f in [&model, &file("tokenizer.json"), &file("config.json")] {
+        let [model, tokenizer_json, config_json] = model_paths();
+        for f in [&model, &tokenizer_json, &config_json] {
             if !std::path::Path::new(f).exists() {
                 return Err(format!("NER model file not found: {f}"));
             }
         }
         let config: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(file("config.json")).map_err(|e| format!("ner: config.json: {e}"))?,
+            &std::fs::read(&config_json).map_err(|e| format!("ner: config.json: {e}"))?,
         )
         .map_err(|e| format!("ner: config.json: {e}"))?;
         let id2label = config
@@ -88,8 +98,8 @@ impl NerDetector {
             }
             labels[i] = v.as_str().unwrap_or("O").to_string();
         }
-        let mut tokenizer = Tokenizer::from_file(file("tokenizer.json"))
-            .map_err(|e| format!("ner: tokenizer: {e}"))?;
+        let mut tokenizer =
+            Tokenizer::from_file(&tokenizer_json).map_err(|e| format!("ner: tokenizer: {e}"))?;
         tokenizer
             .with_truncation(Some(tokenizers::TruncationParams {
                 max_length: MAX_TOKENS,

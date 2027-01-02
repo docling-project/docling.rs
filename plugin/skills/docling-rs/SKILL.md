@@ -77,6 +77,9 @@ them:
   For a digital PDF whose words are all you need, pass `--text-layer-only`
   (Python: `DocumentConverter(text_layer_only=True)`).
 
+`docling-rs doctor` shows which models the command finds and how to get the
+rest.
+
 When the structure matters or the file is a scan, tell the user what is
 missing and ask before downloading:
 

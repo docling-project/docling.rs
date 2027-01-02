@@ -29,19 +29,71 @@ pub fn resolve(rel: &str) -> String {
             }
         }
     }
+    for base in exe_bases() {
+        let p = base.join(rel);
+        if p.exists() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    rel.to_string()
+}
+
+/// The executable's directory (symlinks followed) and the one above it.
+fn exe_bases() -> Vec<std::path::PathBuf> {
     let dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok())
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-    if let Some(dir) = dir {
-        for base in [Some(dir.as_path()), dir.parent()].into_iter().flatten() {
-            let p = base.join(rel);
-            if p.exists() {
-                return p.to_string_lossy().into_owned();
-            }
+    match dir {
+        Some(dir) => {
+            let above = dir.parent().map(std::path::Path::to_path_buf);
+            std::iter::once(dir).chain(above).collect()
         }
+        None => Vec::new(),
     }
-    rel.to_string()
+}
+
+/// Why [`resolve`] looks in a [`ModelDir`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModelDirOrigin {
+    /// `.models/` under the working directory.
+    WorkingDir,
+    /// `$DOCLING_RS_MODELS_DIR`.
+    EnvVar,
+    /// `.models/` beside the executable (symlinks followed).
+    Executable,
+    /// `.models/` one level above it: the layout `install.sh` and
+    /// `cargo install` leave, `bin/docling-rs` next to `.models/`.
+    AboveExecutable,
+}
+
+/// One directory [`resolve`] looks in for a `.models/…` path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelDir {
+    pub origin: ModelDirOrigin,
+    /// As it is looked up: relative for the working directory's.
+    pub path: std::path::PathBuf,
+}
+
+/// The directories [`resolve`] looks in for a `.models/…` path, in its order
+/// — what `docling-rs doctor` prints (#1692). `$DOCLING_RS_MODELS_DIR` is
+/// there only when it is set.
+pub fn model_dirs() -> Vec<ModelDir> {
+    let dir = |origin, path| ModelDir { origin, path };
+    let mut dirs = vec![dir(ModelDirOrigin::WorkingDir, ".models".into())];
+    if let Some(d) = crate::env::nonempty("DOCLING_RS_MODELS_DIR") {
+        dirs.push(dir(ModelDirOrigin::EnvVar, d.into()));
+    }
+    let origins = [ModelDirOrigin::Executable, ModelDirOrigin::AboveExecutable];
+    dirs.extend(
+        origins
+            .into_iter()
+            .zip(exe_bases())
+            .map(|(origin, base)| dir(origin, base.join(".models"))),
+    );
+    dirs
 }
 
 #[cfg(test)]
@@ -68,6 +120,13 @@ mod tests {
             resolve(".models/sub/x.onnx"),
             dir.join("sub/x.onnx").to_string_lossy()
         );
+        // The list a diagnostic prints has the directory at its place.
+        let dirs = model_dirs();
+        assert_eq!(dirs[0].origin, ModelDirOrigin::WorkingDir);
+        assert_eq!(dirs[1].origin, ModelDirOrigin::EnvVar);
+        assert_eq!(dirs[1].path, dir);
+        assert_eq!(dirs[2].origin, ModelDirOrigin::Executable);
+        assert!(dirs[2..].iter().all(|d| d.path.ends_with(".models")));
         // Missing under the override → the input comes back unchanged.
         assert_eq!(resolve(".models/sub/y.onnx"), ".models/sub/y.onnx");
         // Non-.models assets are not redirected.

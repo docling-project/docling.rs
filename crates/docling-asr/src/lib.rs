@@ -63,6 +63,15 @@ pub fn models_available_for(preset: Option<&str>) -> bool {
     }
 }
 
+/// The files `preset` loads, whether or not they are there: the encoder, the
+/// decoder and the vocabulary (`None` = the default Whisper tiny).
+pub fn model_files(preset: Option<&str>) -> [std::path::PathBuf; 3] {
+    match preset {
+        Some(p) if parakeet::is_preset(p) => parakeet::model_files(p),
+        _ => whisper::model_files(preset),
+    }
+}
+
 /// One ONNX session the way every ASR graph is opened: the quota-aware thread
 /// budget, the shared `DOCLING_RS_EP` execution-provider switch, created
 /// under the GPU creation lock (#452).
@@ -226,7 +235,8 @@ pub fn transcribe_with_options(
         if !parakeet::models_available(preset) {
             return Err(AsrError(format!(
                 "asr: Parakeet model files not found under .models/asr/{preset}/ \
-                 (run scripts/install/download_dependencies.sh --asr-model={preset})"
+                 (run scripts/install/download_dependencies.sh --asr-model={preset}; \
+                 `docling-rs doctor` shows what is installed)"
             )));
         }
         if let Some(l) = lang.filter(|l| !l.is_empty() && *l != "auto") {
@@ -246,7 +256,8 @@ pub fn transcribe_with_options(
         return Err(AsrError(format!(
             "asr: Whisper model files not found under {dir} \
              (run scripts/install/download_dependencies.sh{}, or set \
-             DOCLING_ASR_{{ENCODER,DECODER,VOCAB}})",
+             DOCLING_ASR_{{ENCODER,DECODER,VOCAB}}; `docling-rs doctor` shows what is \
+             installed)",
             model
                 .filter(|m| !m.is_empty() && *m != "whisper_tiny")
                 .map(|m| format!(" --asr-model={m}"))

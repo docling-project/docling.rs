@@ -72,6 +72,16 @@ const CLASSIFIER_SIDE: u32 = 224;
 const CLASSIFIER_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const CLASSIFIER_STD: [f32; 3] = [0.478_539_44, 0.473_286_4, 0.474_341_63];
 
+/// The picture classifier's graph: `DOCLING_PICTURE_CLASSIFIER_ONNX`, else
+/// `.models/picture_classifier(_int8).onnx`.
+pub(crate) fn picture_classifier_path() -> String {
+    crate::model_path(
+        "DOCLING_PICTURE_CLASSIFIER_ONNX",
+        ".models/picture_classifier.onnx",
+        ".models/picture_classifier_int8.onnx",
+    )
+}
+
 pub struct PictureClassifier {
     session: Session,
 }
@@ -81,11 +91,7 @@ impl PictureClassifier {
     /// `.models/picture_classifier(_int8).onnx`. `None` when the graph is
     /// absent — the caller warns once and skips classification.
     pub fn load_with(intra: usize) -> Option<Self> {
-        let path = crate::model_path(
-            "DOCLING_PICTURE_CLASSIFIER_ONNX",
-            ".models/picture_classifier.onnx",
-            ".models/picture_classifier_int8.onnx",
-        );
+        let path = picture_classifier_path();
         if !std::path::Path::new(&path).exists() {
             eprintln!(
                 "docling-pdf: picture classifier model not found ({path}); \
@@ -192,6 +198,28 @@ const N_LAYERS: usize = 30;
 const N_KV: usize = 3;
 const HEAD_DIM: usize = 64;
 
+/// CodeFormula's vision, embedding and decoder graphs and its tokenizer, in
+/// `DOCLING_CODE_FORMULA_DIR` (default `.models/code_formula/`). INT8 variants
+/// take priority when present, like the other models.
+pub(crate) fn code_formula_paths() -> [String; 4] {
+    let dir = docling_core::env::nonempty("DOCLING_CODE_FORMULA_DIR")
+        .unwrap_or_else(|| crate::resolve_asset(".models/code_formula"));
+    let graph = |base: &str| {
+        let int8 = format!("{dir}/{base}_int8.onnx");
+        if !crate::prefer_fp32() && std::path::Path::new(&int8).exists() {
+            int8
+        } else {
+            format!("{dir}/{base}.onnx")
+        }
+    };
+    [
+        graph("vision"),
+        graph("embed"),
+        graph("decoder_kv"),
+        format!("{dir}/tokenizer.json"),
+    ]
+}
+
 pub struct CodeFormula {
     vision: Session,
     embed: Session,
@@ -204,19 +232,8 @@ impl CodeFormula {
     /// (default `.models/code_formula/`). `None` when absent, with a one-time
     /// warning from the caller's slot.
     pub fn load_with(intra: usize) -> Option<Self> {
-        let dir = docling_core::env::nonempty("DOCLING_CODE_FORMULA_DIR")
-            .unwrap_or_else(|| crate::resolve_asset(".models/code_formula"));
-        let file = |name: &str| format!("{dir}/{name}");
-        // INT8 variants take priority when present, like the other models.
-        let graph = |base: &str| {
-            let int8 = file(&format!("{base}_int8.onnx"));
-            if !crate::prefer_fp32() && std::path::Path::new(&int8).exists() {
-                int8
-            } else {
-                file(&format!("{base}.onnx"))
-            }
-        };
-        for f in [&graph("vision"), &graph("embed"), &graph("decoder_kv")] {
+        let [vision, embed, decoder, tokenizer] = code_formula_paths();
+        for f in [&vision, &embed, &decoder] {
             if !std::path::Path::new(f.as_str()).exists() {
                 eprintln!(
                     "docling-pdf: CodeFormula model not found ({f}); code/formula \
@@ -238,13 +255,13 @@ impl CodeFormula {
                 .map_err(|e| eprintln!("docling-pdf: CodeFormula load {p}: {e}"))
                 .ok()
         };
-        let tokenizer = Tokenizer::from_file(file("tokenizer.json"))
+        let tokenizer = Tokenizer::from_file(tokenizer)
             .map_err(|e| eprintln!("docling-pdf: CodeFormula tokenizer: {e}"))
             .ok()?;
         Some(Self {
-            vision: load(graph("vision"))?,
-            embed: load(graph("embed"))?,
-            decoder: load(graph("decoder_kv"))?,
+            vision: load(vision)?,
+            embed: load(embed)?,
+            decoder: load(decoder)?,
             tokenizer,
         })
     }

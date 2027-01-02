@@ -97,7 +97,8 @@ impl Launcher<'static> {
     };
 }
 
-fn help(launcher: &Launcher) -> String {
+/// `--help` of the server as `launcher` presents it.
+pub fn help(launcher: &Launcher) -> String {
     let cmd = launcher.command;
     let pad = " ".repeat(cmd.len());
     format!(

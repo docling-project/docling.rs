@@ -203,14 +203,14 @@ pub struct VideoFrame {
 
 /// The ffmpeg invocation to use: `DOCLING_FFMPEG` if set, else `ffmpeg` from
 /// `PATH`.
-fn ffmpeg_bin() -> String {
+pub fn ffmpeg_command() -> String {
     docling_core::env::nonempty("DOCLING_FFMPEG").unwrap_or_else(|| "ffmpeg".to_string())
 }
 
 /// Whether the ffmpeg binary is runnable. Checked once per call site — the
 /// converter probes before extracting and silently skips frames when absent.
 pub fn ffmpeg_available() -> bool {
-    Command::new(ffmpeg_bin())
+    Command::new(ffmpeg_command())
         .arg("-version")
         .output()
         .map(|o| o.status.success())
@@ -427,7 +427,7 @@ fn choose_timestamps(cuts: &[(f64, f64)], duration: Option<f64>, max_frames: usi
 /// the scan (`Encoder not found`), leaving every video with audio
 /// transcript-only.
 fn scene_cuts(input: &Path, threshold: f32) -> Result<Vec<(f64, f64)>, String> {
-    let out = Command::new(ffmpeg_bin())
+    let out = Command::new(ffmpeg_command())
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(input)
         .args(["-an", "-sn", "-dn", "-vf"])
@@ -480,7 +480,7 @@ fn frame_at(
     max_side: u32,
 ) -> Result<Option<Vec<u8>>, String> {
     let path = dir.path.join(format!("frame_{index:04}.png"));
-    let mut cmd = Command::new(ffmpeg_bin());
+    let mut cmd = Command::new(ffmpeg_command());
     cmd.args(["-hide_banner", "-nostats"]);
     if ts > 0.0 {
         cmd.arg("-ss").arg(format!("{ts:.6}"));
@@ -516,7 +516,7 @@ struct Probe {
 /// `ffmpeg -i <file>` with no output exits non-zero but prints the stream
 /// layout; parse `Duration:` and whether a `Video:` stream exists.
 fn probe(input: &Path) -> Result<Probe, String> {
-    let out = Command::new(ffmpeg_bin())
+    let out = Command::new(ffmpeg_command())
         .args(["-hide_banner", "-i"])
         .arg(input)
         .output()
@@ -553,7 +553,7 @@ fn run_filter(
     sink: &mut dyn FnMut(VideoFrame) -> Result<(), String>,
 ) -> Result<(), String> {
     let pattern = dir.path.join(format!("{tag}_%04d.png"));
-    let out = Command::new(ffmpeg_bin())
+    let out = Command::new(ffmpeg_command())
         .args(["-hide_banner", "-i"])
         .arg(input)
         .args(["-vf", filter, "-fps_mode", "vfr", "-frames:v"])
@@ -701,7 +701,7 @@ mod tests {
     fn colour_cuts_video(seconds: u32, segment: u32) -> Vec<u8> {
         let dir = TempDir::new().unwrap();
         let out = dir.path.join("cuts.mp4");
-        let status = Command::new(ffmpeg_bin())
+        let status = Command::new(ffmpeg_command())
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
             .arg(format!("color=c=black:s=64x64:r=10:d={seconds}"))
             .args(["-vf"])
@@ -801,7 +801,7 @@ mod tests {
         if rect {
             expr = format!("if(between(X\\,16\\,48)*between(Y\\,24\\,40)\\,0\\,{expr})");
         }
-        let status = Command::new(ffmpeg_bin())
+        let status = Command::new(ffmpeg_command())
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -860,7 +860,7 @@ mod tests {
         }
         let dir = TempDir::new().unwrap();
         let out = dir.path.join("hd.mp4");
-        let status = Command::new(ffmpeg_bin())
+        let status = Command::new(ffmpeg_command())
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -1095,7 +1095,7 @@ mod tests {
         let src = dir.path.join("in.mkv");
         let out = dir.path.join("noaudio.mkv");
         std::fs::write(&src, fixture("sample_10s_video-mkv.mkv")).unwrap();
-        let status = Command::new(ffmpeg_bin())
+        let status = Command::new(ffmpeg_command())
             .args(["-hide_banner", "-loglevel", "error", "-i"])
             .arg(&src)
             .args(["-an", "-c", "copy", "-y"])

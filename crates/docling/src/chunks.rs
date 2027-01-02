@@ -196,6 +196,14 @@ pub struct ChunkRecord {
     pub num_tokens: Option<usize>,
 }
 
+/// The `tokenizer.json` the hybrid chunker reads when none is passed:
+/// `DOCLING_CHUNK_TOKENIZER`, else `.models/chunk/tokenizer.json` where the
+/// asset lookup finds it — the plain relative path when it is nowhere.
+pub fn default_tokenizer_path() -> String {
+    docling_core::env::nonempty("DOCLING_CHUNK_TOKENIZER")
+        .unwrap_or_else(|| docling_core::assets::resolve(".models/chunk/tokenizer.json"))
+}
+
 /// The chunks of one chunker, in order — docling-serve's chunk routes
 /// (`/v1/chunk/{hybrid,hierarchical}/…`, #1259) as typed records rather
 /// than [`chunk_records_with`]'s JSON. The hybrid chunker resolves its

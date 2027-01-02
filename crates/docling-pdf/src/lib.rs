@@ -185,7 +185,8 @@ pub use pdfium_backend::TextOptions;
 pub use pdfium_backend::{PdfPage, TextCell};
 #[cfg(feature = "ml")]
 pub use tesseract::{
-    installed_languages as tesseract_languages, lang_arg as tesseract_lang_arg, TesseractOptions,
+    command as tesseract_command, installed_languages as tesseract_languages,
+    lang_arg as tesseract_lang_arg, TesseractOptions,
 };
 // Plain page rasterization (#243) — pdfium only, no models.
 #[cfg(feature = "render")]
@@ -649,19 +650,12 @@ pub struct ModelEntry {
     pub load_error: Option<String>,
 }
 
-/// Resolve the whole runtime model set **without loading anything** — the
-/// exact selection each stage performs at load time (layout honors the
-/// int8/fp32 preference, TableFormer its decoder ranking, OCR the language
-/// pair), plus the pdfium library. docling-serve exposes this at
-/// `/v1/config` and logs it at startup, so "the server picked up different
-/// models" is one `curl` away instead of a mystery of dissolved tables.
-/// Resolution is CWD-relative with an exe-dir fallback, so the answer can
-/// legitimately differ between two working directories.
 #[cfg(feature = "ml")]
-pub fn model_inventory() -> Vec<ModelEntry> {
-    fn entry(stage: &'static str, path: String) -> ModelEntry {
+impl ModelEntry {
+    /// The entry of `stage` for the file it resolved to, looked up now.
+    pub fn at(stage: &'static str, path: String) -> Self {
         let meta = std::fs::metadata(&path).ok();
-        ModelEntry {
+        Self {
             stage,
             found: meta.is_some(),
             bytes: meta.map(|m| m.len()).unwrap_or(0),
@@ -672,8 +666,21 @@ pub fn model_inventory() -> Vec<ModelEntry> {
                 .flatten(),
         }
     }
+}
+
+/// Resolve the whole runtime model set **without loading anything** — the
+/// exact selection each stage performs at load time (layout honors the
+/// int8/fp32 preference, TableFormer its decoder ranking, OCR the language
+/// pair), plus the pdfium library. docling-serve exposes this at
+/// `/v1/config` and logs it at startup, so "the server picked up different
+/// models" is one `curl` away instead of a mystery of dissolved tables.
+/// Resolution is CWD-relative with an exe-dir fallback, so the answer can
+/// legitimately differ between two working directories.
+#[cfg(feature = "ml")]
+pub fn model_inventory() -> Vec<ModelEntry> {
+    let entry = ModelEntry::at;
     let (enc, dec, bbx) = tableformer::resolved_paths();
-    let (rec, dict) = ocr::resolve_rec_pair(ocr::OcrLang::from_env());
+    let ((rec, dict), _) = ocr::pick_rec_pair(ocr::OcrLang::from_env());
     let pdfium =
         env::nonempty("PDFIUM_DYNAMIC_LIB_PATH").unwrap_or_else(|| resolve_asset(".pdfium/lib"));
     vec![
@@ -690,9 +697,34 @@ pub fn model_inventory() -> Vec<ModelEntry> {
         entry("tableformer.bbox", bbx),
         entry("ocr.rec", rec),
         entry("ocr.dict", dict),
+        entry("ocr.det", ocr_det::resolve_det_path()),
         entry("ocr.textline_ori", ocr_cls::resolve_cls_path()),
         entry("pdfium", pdfium),
     ]
+}
+
+/// The models only an opt-in pass loads — the picture classifier,
+/// CodeFormula, the NER model of the PII redaction (in a build with the `ner`
+/// feature) — resolved as [`model_inventory`] resolves the pipeline's own.
+#[cfg(feature = "ml")]
+pub fn optional_model_inventory() -> Vec<ModelEntry> {
+    let [vision, embed, decoder, tokenizer] = enrich::code_formula_paths();
+    #[cfg_attr(not(feature = "ner"), allow(unused_mut))]
+    let mut models = vec![
+        ModelEntry::at("picture_classifier", enrich::picture_classifier_path()),
+        ModelEntry::at("code_formula.vision", vision),
+        ModelEntry::at("code_formula.embed", embed),
+        ModelEntry::at("code_formula.decoder", decoder),
+        ModelEntry::at("code_formula.tokenizer", tokenizer),
+    ];
+    #[cfg(feature = "ner")]
+    {
+        let [model, tokenizer, config] = ner::model_paths();
+        models.push(ModelEntry::at("ner.model", model));
+        models.push(ModelEntry::at("ner.tokenizer", tokenizer));
+        models.push(ModelEntry::at("ner.config", config));
+    }
+    models
 }
 
 /// Resolve a model path: an explicit env override always wins; otherwise the
