@@ -39,6 +39,10 @@ To install the command itself, ask the user first, then:
   `latex`, `typst`, `chunks`, `vtt` or `pandoc`; `options` holds the rest, such as
   `{"pages": "1-5"}`, `{"ocr_lang": "ch"}`, `{"password": "..."}`.
 - `list_input_formats()`: what the server reads.
+- `convert_batch(sources, output_dir, to, options, overwrite)`: only when the
+  server was started with `--allow-write DIR`. Converts many files (paths,
+  directories, globs such as `docs/**/*.pdf`) into files under `DIR` and
+  returns a short summary instead of the text; read the files you need after.
 
 The server reads files under its root only, which is the project directory
 unless it was started with `--root DIR`. For a file elsewhere, use the command

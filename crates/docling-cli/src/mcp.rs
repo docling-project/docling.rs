@@ -12,6 +12,9 @@
 //!   writes as text, with the conversion options every other surface takes
 //!   ([`docling::ConvertOptions`], docs/OPTIONS.md).
 //! - `list_input_formats()` — the extensions this binary converts.
+//! - `convert_batch(sources, output_dir, to?, images?, options?, overwrite?)`
+//!   — only with `--allow-write DIR` (#1694): many local files converted to
+//!   files under that directory, the reply a short summary (`batch`).
 //!
 //! Transports: stdio (the default — what a desktop client launches) or
 //! Streamable HTTP with `--http` (`/mcp` on `--host`/`--port`, 127.0.0.1:3001
@@ -50,9 +53,11 @@
 //! ([`run_with`] and a [`Launcher`] naming the command and where its PDF
 //! models come from).
 
+mod batch;
+
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -99,12 +104,14 @@ fn help(launcher: &Launcher) -> String {
         "\
 {cmd} — a Model Context Protocol server over the docling.rs converter
 
-usage: {cmd} [--root DIR]... [--allow-url-fetch] [--concurrency N]
+usage: {cmd} [--root DIR]... [--allow-url-fetch] [--allow-write DIR]
+       {pad} [--concurrency N]
        {cmd} --http [--host HOST] [--port PORT] [--allow-remote]
        {pad} [--bearer-token TOKEN | --no-auth] [...]
 
 Tools: convert_to_markdown(uri) (MarkItDown's MCP tool, same contract),
-convert(uri, to, images, options), list_input_formats().
+convert(uri, to, images, options), list_input_formats(); with --allow-write
+convert_batch(sources, output_dir, to, images, options, overwrite).
 
   --root DIR          directory local paths and file: URIs may read from;
                       repeatable (default: the working directory)
@@ -112,6 +119,9 @@ convert(uri, to, images, options), list_input_formats().
                       request-supplied vlm_endpoint (outbound requests from
                       this machine; private and loopback targets stay refused
                       unless DOCLING_RS_ALLOW_PRIVATE_IP_FETCH=1)
+  --allow-write DIR   offer convert_batch, which converts many files under
+                      the roots into files under DIR and answers with a
+                      summary (off by default: the server writes nothing)
   --concurrency N     conversions running at once (default 2)
   --http              serve Streamable HTTP at /mcp instead of stdio
   --host HOST         bind address for --http (default 127.0.0.1)
@@ -163,6 +173,9 @@ struct State {
     /// relative paths.
     roots: Vec<Root>,
     allow_url_fetch: bool,
+    /// `--allow-write DIR` (#1694): where `convert_batch` may write; `None`
+    /// = the server writes nothing and does not list the tool.
+    write_root: Option<Root>,
     /// How `http(s)` inputs are fetched (only with `--allow-url-fetch`).
     fetch_policy: docling::FetchPolicy,
     permits: Arc<tokio::sync::Semaphore>,
@@ -209,6 +222,7 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
     let usage = |err: &str| usage(launcher, err);
     let mut roots: Vec<String> = Vec::new();
     let mut allow_url_fetch = false;
+    let mut allow_write: Option<String> = None;
     let mut concurrency: usize = 2;
     let mut http = false;
     let mut host = "127.0.0.1".to_string();
@@ -235,6 +249,10 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
                 _ => return usage("--root needs a directory"),
             },
             "--allow-url-fetch" => allow_url_fetch = true,
+            "--allow-write" => match it.next() {
+                Some(v) if !v.is_empty() => allow_write = Some(v),
+                _ => return usage("--allow-write needs a directory"),
+            },
             "--concurrency" => match it.next().and_then(|v| v.parse().ok()) {
                 Some(n) if n >= 1 => concurrency = n,
                 _ => return usage("--concurrency needs a positive integer"),
@@ -297,9 +315,14 @@ pub fn run_with(args: Vec<String>, launcher: &Launcher) -> u8 {
             roots[0].canonical.display()
         ));
     }
+    let write_root = match allow_write.as_deref().map(Root::new).transpose() {
+        Ok(root) => root,
+        Err(e) => return usage(&e.replace("--root", "--allow-write")),
+    };
     let state = Arc::new(State {
         roots,
         allow_url_fetch,
+        write_root,
         fetch_policy: fetch_policy(),
         permits: Arc::new(tokio::sync::Semaphore::new(concurrency)),
         warned_text_layer: AtomicBool::new(false),
@@ -370,7 +393,7 @@ fn split_flag_values(args: Vec<String>) -> Result<Vec<String>, String> {
 fn usage(launcher: &Launcher, err: &str) -> u8 {
     eprintln!("error: {err}");
     eprintln!(
-        "usage: {} [--root DIR]... [--allow-url-fetch] [--concurrency N] [--http [--host HOST] [--port PORT] [--allow-remote] [--bearer-token TOKEN | --no-auth]]",
+        "usage: {} [--root DIR]... [--allow-url-fetch] [--allow-write DIR] [--concurrency N] [--http [--host HOST] [--port PORT] [--allow-remote] [--bearer-token TOKEN | --no-auth]]",
         launcher.command
     );
     2
@@ -380,11 +403,15 @@ fn usage(launcher: &Launcher, err: &str) -> u8 {
 /// check that the flags did what they meant.
 fn describe(state: &State, transport: &str) {
     eprintln!(
-        "{} {} · {transport} · root {} · URL fetch {}",
+        "{} {} · {transport} · root {} · URL fetch {} · write {}",
         state.command,
         env!("CARGO_PKG_VERSION"),
         state.roots_display(),
-        if state.allow_url_fetch { "on" } else { "off" }
+        if state.allow_url_fetch { "on" } else { "off" },
+        state
+            .write_root
+            .as_ref()
+            .map_or_else(|| "off".to_string(), |r| r.given.display().to_string())
     );
 }
 
@@ -589,6 +616,39 @@ struct ConvertArgs {
     options: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ConvertBatchArgs {
+    /// The documents: file paths, directories (their files of a known
+    /// format, recursively) or glob patterns such as `reports/*.pdf` or
+    /// `**/*.docx`; relative to the server's root, or absolute under it
+    /// (file: URIs too). Local files only.
+    sources: Vec<String>,
+    /// The directory the results are written to: relative to the server's
+    /// write directory (--allow-write), or an absolute path under it.
+    /// Created when missing.
+    output_dir: String,
+    /// Output format, as for `convert`: md (the default), json, html, text,
+    /// latex, chunks, vtt, pandoc or typst. Decides the files' extension.
+    #[serde(default)]
+    #[schemars(transform = drop_null)]
+    to: Option<String>,
+    /// Pictures in md, html or pandoc output: placeholder (the default) or
+    /// embedded.
+    #[serde(default)]
+    #[schemars(transform = drop_null)]
+    images: Option<String>,
+    /// Conversion options, as for `convert` (docs/OPTIONS.md), applied to
+    /// every file.
+    #[serde(default)]
+    #[schemars(transform = drop_null)]
+    options: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Replace output files that exist (default false: such a file is an
+    /// error of its own and is left as it was).
+    #[serde(default)]
+    #[schemars(transform = drop_null)]
+    overwrite: Option<bool>,
+}
+
 /// An `Option<T>` field's schema as `T`'s: `"type": ["T", "null"]` → `"T"`,
 /// and no `"default": null` — absence already says "not given".
 fn drop_null(schema: &mut schemars::Schema) {
@@ -613,10 +673,13 @@ struct DoclingMcp {
 
 impl DoclingMcp {
     fn new(state: Arc<State>) -> Self {
-        Self {
-            state,
-            tool_router: Self::tool_router(),
+        let mut tool_router = Self::tool_router();
+        // Writing is the operator's to allow (#1694): without
+        // `--allow-write` the tool is not even listed.
+        if state.write_root.is_none() {
+            tool_router.remove_route("convert_batch");
         }
+        Self { state, tool_router }
     }
 
     /// Convert on the blocking pool under a concurrency permit, sending a
@@ -626,6 +689,22 @@ impl DoclingMcp {
         request: Request,
         ctx: &RequestContext<RoleServer>,
     ) -> Result<String, String> {
+        self.run_blocking(ctx, None, move |state| convert(state, &request))
+            .await
+    }
+
+    /// Run `work` on the blocking pool under a concurrency permit, with the
+    /// progress heartbeat; `counts` (files done, files in all) turns the
+    /// heartbeat into a count for a batch.
+    async fn run_blocking<F>(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        counts: Option<Arc<(AtomicUsize, AtomicUsize)>>,
+        work: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(&State) -> Result<String, String> + Send + 'static,
+    {
         let permit = self
             .state
             .permits
@@ -639,7 +718,7 @@ impl DoclingMcp {
         // not free a slot that conversion still occupies.
         let mut job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let result = convert(&state, &request);
+            let result = work(&state);
             // What the conversion freed goes back to the OS, not into the
             // allocator's arenas (`docling::memory`).
             docling::memory::release_free_memory();
@@ -656,11 +735,25 @@ impl DoclingMcp {
                 }
                 _ = tick.tick(), if token.is_some() => {
                     beats += 1;
-                    let param = ProgressNotificationParam::new(
+                    let mut param = ProgressNotificationParam::new(
                         token.clone().expect("guarded"),
                         f64::from(beats),
                     )
                     .with_message(format!("converting ({}s)", beats * 10));
+                    if let Some(counts) = &counts {
+                        let (done, total) = (
+                            counts.0.load(Ordering::Relaxed),
+                            counts.1.load(Ordering::Relaxed),
+                        );
+                        if total > 0 {
+                            param = ProgressNotificationParam::new(
+                                token.clone().expect("guarded"),
+                                done as f64,
+                            )
+                            .with_total(total as f64)
+                            .with_message(format!("{done} of {total} files"));
+                        }
+                    }
                     let _ = ctx.peer.notify_progress(param).await;
                 }
             }
@@ -723,6 +816,44 @@ impl DoclingMcp {
         self.run_conversion(request, &ctx).await
     }
 
+    /// Convert many local documents to files on disk and return a short
+    /// summary instead of their text — for a folder of reports or a long
+    /// document that would fill the context. `sources` are file paths,
+    /// directories (their files of a known format, recursively) or glob
+    /// patterns (`reports/*.pdf`, `**/*.docx`), under the server's root;
+    /// `output_dir` is a directory under the server's write directory,
+    /// created when missing, where each result is written with the
+    /// extension of `to` (a directory source keeps its subfolders). `to`,
+    /// `images` and `options` as for `convert`. Existing files are not
+    /// replaced unless `overwrite` is true. One failed file does not stop
+    /// the batch: the summary (JSON) lists every written file with its size
+    /// and an error for each file that was not; it is an error only when
+    /// nothing was written. Writes files; reads local files only.
+    #[tool(annotations(
+        title = "Convert many files to disk",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    async fn convert_batch(
+        &self,
+        Parameters(args): Parameters<ConvertBatchArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        let request = batch::BatchRequest::from_args(args)?;
+        if self.state.write_root.is_none() {
+            return Err("convert_batch needs the server started with --allow-write DIR".into());
+        }
+        let counts = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let progress = counts.clone();
+        self.run_blocking(&ctx, Some(counts), move |state| {
+            let root = state.write_root.as_ref().expect("checked");
+            batch::run(state, root, &request, &progress.0, &progress.1)
+        })
+        .await
+    }
+
     /// List the file extensions this server can convert, one per line, and
     /// whether it accepts http(s) URLs. Takes no arguments and converts
     /// nothing. Call it before `convert_to_markdown` or `convert` when
@@ -753,12 +884,20 @@ impl ServerHandler for DoclingMcp {
                  tables, OCR), DOCX, PPTX, XLSX, HTML, EPUB, e-mail, images, audio and more. \
                  Tools: convert_to_markdown for Markdown with default settings; convert for \
                  any other output format or for options (e.g. {{\"pages\": \"1-5\"}}); \
-                 list_input_formats to check what this server accepts. Local files: paths under {}. URLs: {}.",
+                 list_input_formats to check what this server accepts. Local files: paths under {}. URLs: {}.{}",
                 self.state.roots_display(),
                 if self.state.allow_url_fetch {
                     "enabled"
                 } else {
                     "disabled on this server"
+                },
+                match &self.state.write_root {
+                    Some(root) => format!(
+                        " convert_batch converts many files into a directory under {} and \
+                         answers with a summary — use it for folders or long documents.",
+                        root.given.display()
+                    ),
+                    None => String::new(),
                 }
             ))
     }
@@ -783,7 +922,18 @@ const OUTPUTS: &[&str] = &[
 
 impl Request {
     fn from_args(args: ConvertArgs) -> Result<Self, String> {
-        let to = match args.to.as_deref().map(str::trim) {
+        Self::parse(args.uri, args.to, args.images, args.options)
+    }
+
+    /// `to`, `images` and `options` validated, as `convert` and
+    /// `convert_batch` take them.
+    fn parse(
+        uri: String,
+        to: Option<String>,
+        images: Option<String>,
+        options: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<Self, String> {
+        let to = match to.as_deref().map(str::trim) {
             None | Some("") | Some("md") | Some("markdown") => "md".to_string(),
             Some(t) if OUTPUTS.contains(&t) => t.to_string(),
             Some(t) => {
@@ -793,7 +943,7 @@ impl Request {
                 ))
             }
         };
-        let images = match args.images.as_deref().map(str::trim) {
+        let images = match images.as_deref().map(str::trim) {
             None | Some("") | Some("placeholder") => ImageMode::Placeholder,
             Some("embedded") => ImageMode::Embedded,
             Some(other) => {
@@ -802,7 +952,7 @@ impl Request {
                 ))
             }
         };
-        let options = match args.options {
+        let options = match options {
             None => ConvertOptions::default(),
             Some(map) => {
                 let unknown = ConvertOptions::unknown_keys(map.keys().map(String::as_str), &[]);
@@ -817,7 +967,7 @@ impl Request {
             }
         };
         Ok(Self {
-            uri: args.uri,
+            uri,
             to,
             images,
             options,
@@ -1199,6 +1349,7 @@ mod tests {
         State {
             roots: vec![Root::new(root.to_str().unwrap()).unwrap()],
             allow_url_fetch,
+            write_root: None,
             fetch_policy: fetch_policy(),
             permits: Arc::new(tokio::sync::Semaphore::new(1)),
             warned_text_layer: AtomicBool::new(false),
