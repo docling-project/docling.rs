@@ -32,6 +32,13 @@ pub enum InputFormat {
     /// Austrian RIS legal XML (`risdok`, #902) — a docling.rs extension;
     /// docling has no RIS reader. A bare `.xml` reaches it by its root.
     XmlRis,
+    /// DocBook 4 and 5 (`.docbook`, `.dbk`) — a docling.rs extension. A bare
+    /// `.xml` reaches it by its namespace, DOCTYPE or root.
+    XmlDocbook,
+    /// reStructuredText (`.rst`) — a docling.rs extension.
+    Rst,
+    /// Org, the outline markup of Emacs (`.org`) — a docling.rs extension.
+    Org,
     XmlDoclang,
     /// Raw DocTags markup (`.doctags`/`.dt`) — the token stream docling's
     /// VLMs emit, parsed by `docling_core::doctags` (#152).
@@ -235,6 +242,9 @@ impl InputFormat {
             InputFormat::XmlJats => "xml_jats",
             InputFormat::XmlXbrl => "xml_xbrl",
             InputFormat::XmlRis => "xml_ris",
+            InputFormat::XmlDocbook => "xml_docbook",
+            InputFormat::Rst => "rst",
+            InputFormat::Org => "org",
             InputFormat::XmlDoclang => "xml_doclang",
             InputFormat::DocTags => "doctags",
             InputFormat::Dclx => "dclx",
@@ -310,6 +320,9 @@ impl InputFormat {
             "xml_jats" => InputFormat::XmlJats,
             "xml_xbrl" => InputFormat::XmlXbrl,
             "xml_ris" => InputFormat::XmlRis,
+            "xml_docbook" => InputFormat::XmlDocbook,
+            "rst" => InputFormat::Rst,
+            "org" => InputFormat::Org,
             "xml_doclang" => InputFormat::XmlDoclang,
             "doctags" => InputFormat::DocTags,
             "dclx" => InputFormat::Dclx,
@@ -399,6 +412,9 @@ impl InputFormat {
             "text/markdown" | "text/x-markdown" | "text/plain" => InputFormat::Md,
             "text/csv" | "text/tab-separated-values" => InputFormat::Csv,
             "text/x-tex" | "application/x-tex" | "application/x-latex" => InputFormat::Latex,
+            "text/x-rst" | "text/prs.fallenstein.rst" => InputFormat::Rst,
+            "text/org" | "text/x-org" => InputFormat::Org,
+            "application/docbook+xml" | "application/x-docbook+xml" => InputFormat::XmlDocbook,
             "text/vtt" => InputFormat::Vtt,
             "application/vnd.ibm.modcap" | "application/x-afp" => InputFormat::Afp,
             "text/calendar" => InputFormat::Calendar,
@@ -592,6 +608,11 @@ const EXTENSIONS: &[(&str, InputFormat)] = {
         ("adoc", Asciidoc),
         ("asciidoc", Asciidoc),
         ("asc", Asciidoc),
+        ("rst", Rst),
+        ("rest", Rst),
+        ("org", Org),
+        ("docbook", XmlDocbook),
+        ("dbk", XmlDocbook),
         // `.tsv` rides the CSV backend, whose delimiter sniffing already
         // prefers the tab when it dominates the first line (#208).
         ("csv", Csv),

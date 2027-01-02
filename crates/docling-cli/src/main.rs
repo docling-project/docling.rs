@@ -167,7 +167,8 @@
 //!                      network; `local` = plus files under the source file's
 //!                      directory (never an absolute path, never outside it);
 //!                      `remote` = plus http(s) fetches. HTML, EPUB, MHTML,
-//!                      JATS, AsciiDoc, ODF, Markdown, email. Default none.
+//!                      JATS, DocBook, AsciiDoc, reStructuredText, Org, ODF,
+//!                      Markdown, email. Default none.
 //!   --image-hosts LIST Comma-separated hosts a remote image fetch may reach
 //!                      (exact, or `*.suffix`); redirects are held to it too.
 //!   --max-images N     Images resolved per document; the rest stay

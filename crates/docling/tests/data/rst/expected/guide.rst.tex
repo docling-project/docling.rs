@@ -1,0 +1,207 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}       % graphics
+\usepackage[normalem]{ulem} % strikethrough
+\title{The Widget Guide}
+
+\begin{document}
+
+\maketitle
+
+\phantomsection\label{top}
+
+Short \textit{intro} to \textbf{widgets}, with \texttt{code}, a formula $a^2 + b^2$, H2O and a \href{https://example.org/a\_b}{link}. See also \href{https://www.python.org/}{Python} and the \hyperref[install]{Install} section.
+
+\begin{itemize}
+\item \textbf{Author:} A. Writer
+\item \textbf{Version:} 1.2
+\end{itemize}
+
+\section{Install}\label{install}
+
+Run the command:
+
+\begin{verbatim}
+pip install widget
+widget --init
+\end{verbatim}
+
+Then, in this order:
+
+\begin{enumerate}
+\item Unpack the archive.
+\end{enumerate}
+
+It holds \textit{two} files.
+
+\begin{enumerate}
+\item Build it:
+\end{enumerate}
+
+\begin{verbatim}
+make
+make install
+\end{verbatim}
+
+The build
+
+\begin{enumerate}
+\item Check.
+\end{enumerate}
+
+\begin{enumerate}
+\item letters
+\item as markers
+\end{enumerate}
+
+\begin{itemize}
+\item one
+\item two
+  \begin{itemize}
+\item nested
+\item again
+  \end{itemize}
+\end{itemize}
+
+deep paragraph
+
+\begin{itemize}
+\item three
+\end{itemize}
+
+\subsection{Options}
+
+\begin{itemize}
+\item \texttt{-v, --verbose}
+  \begin{itemize}
+\item Say more.
+  \end{itemize}
+\item \texttt{--out FILE}
+  \begin{itemize}
+\item Where to write.
+  \end{itemize}
+\end{itemize}
+
+Defaults to standard output.
+
+\subsection{Terms}
+
+\begin{itemize}
+\item \textbf{widget}
+  \begin{itemize}
+\item A thing.
+  \end{itemize}
+\end{itemize}
+
+With two paragraphs.
+
+\begin{itemize}
+\item \textbf{gadget : noun}
+  \begin{itemize}
+\item Another.
+  \end{itemize}
+\end{itemize}
+
+\section{Tables}\label{tables}
+
+\begin{table}[h]
+\begin{tabular}{|l|l|p{\dimexpr\linewidth/3-2\tabcolsep\relax}|}
+\hline
+Header 1 & Header 2 & Header 3 \\ \hline
+body row 1 & column 2 & column 3 \\ \hline
+body row 2 & Cells may span columns. & Cells may span columns. \\ \hline
+body row 3 & Cells may span rows. & \begin{itemize} \item Cells \item contain \item blocks. \end{itemize} \\ \hline
+body row 4 & Cells may span rows. & \begin{itemize} \item Cells \item contain \item blocks. \end{itemize} \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\begin{tabular}{|l|l|l|}
+\hline
+Inputs & Inputs & Output \\ \hline
+A & B & A or B \\ \hline
+False & False & False \\ \hline
+True & False & True \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{Prices in EUR}
+\begin{tabular}{|l|l|}
+\hline
+Item & Price \\ \hline
+Widget & 10 \hyperref[footnote-1]{[1]} \\ \hline
+\textbf{Gadget} & 20 \\ \hline
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{Codes}
+\begin{tabular}{|l|l|}
+\hline
+Code & Meaning \\ \hline
+1 & one, or first \\ \hline
+2 & two \\ \hline
+\end{tabular}
+\end{table}
+
+\section{Extras}
+
+\textbf{Note}
+
+Mind the gap.
+
+It is \textit{wide}.
+
+\textbf{Build status}
+
+Green.
+
+\begin{figure}[h]
+% image
+\caption{The plan of the building.}
+\end{figure}
+
+The legend stays.
+
+$$E = mc^2$$
+
+\begin{itemize}
+\item \texttt{widget.make(name, size=1)}
+  \begin{itemize}
+\item Make a widget.
+    \begin{itemize}
+\item \textbf{param name:} its name
+\item \textbf{param size:} how big
+    \end{itemize}
+  \end{itemize}
+\end{itemize}
+
+\begin{verbatim}
+>>> widget.make("x")
+<Widget x>
+\end{verbatim}
+
+Roses are red,
+violets are blue.
+
+A quoted paragraph.
+
+Jump to \hyperref[tables]{Tables} or \hyperref[top]{the start}; \texttt{widget.make()} and \texttt{Widget}. An unresolved reference\_ and snake\_case\_name stay text. Citation \hyperref[footnote-cit2002]{[CIT2002]}.
+
+\phantomsection\label{footnote-1}[1] Taxes not included.
+
+\phantomsection\label{footnote-cit2002}[CIT2002] A. Author. \textit{A Book}. 2002.
+
+The end.
+
+\end{document}

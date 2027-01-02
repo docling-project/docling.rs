@@ -493,15 +493,19 @@ cargo test -p docling-pdf --features pdfium --lib raster:: pdfium_backend::  # t
   track's media, a rich cell's blocks, layered furniture, an item's link).
   Where each backend stands:
   - **tree only** — DOCX, ODF, PPTX, Keynote, Numbers, JATS, AsciiDoc,
-    USPTO, LaTeX, XBRL, DocLang, WebVTT, YouTube, calendar, RIS, FB2,
-    OPML: the
+    USPTO, LaTeX, XBRL, DocLang, WebVTT, YouTube, calendar, RIS,
+    reStructuredText, Org, DocBook, FB2, OPML: the
     backend builds its tree and
     nothing else; the nodes are `lower::lowered` / `lower::lower_tree`
     (`doc.nodes` on entry holds only the `PageInfo` markers — the page
     list). The lowering is total (past 256 levels it writes the rest
     flat), so there is no fallback and no second walk. The XML readers in
     `docx.rs` (styles, numbering, run text, markers) are shared by
-    `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. The generic XML
+    `docx_tree.rs`, `doc.rs`, `odf.rs` and `pptx.rs`. reStructuredText, Org
+    and DocBook each parse into `markup.rs`'s blocks and runs, and its one
+    builder makes the tree (`ItemTree::item_paragraphs`: a list item's
+    paragraphs and code stay blocks of it): a fourth markup reader starts
+    there. The generic XML
     reader (`jats::convert_generic`) lowers a tree it does not attach.
   - **one walk, flat walk kept** — Markdown, HTML. Markdown's default
     mode is its tree whatever the document: a raw HTML block is converted

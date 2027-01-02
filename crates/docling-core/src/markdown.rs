@@ -1469,7 +1469,13 @@ fn render_list_run(items: &[Node], blocks: &mut Vec<RenderedBlock>, ctx: &Ctx) {
                 if lines.last().is_some_and(|l| !l.is_empty()) {
                     lines.push(String::new());
                 }
-                lines.push(indent_lines(&ctx.breaks(&text), col));
+                // A code block among the item's texts keeps its line ends.
+                let block = if text.lines().next().is_some_and(is_fence_line) {
+                    text.to_string()
+                } else {
+                    ctx.breaks(&text).to_string()
+                };
+                lines.push(indent_lines(&block, col));
                 owed.retain(|&l| l < level);
                 owed.push(level);
                 if next_item_level(&items[idx + 1..]).is_some_and(|l| l > level) {

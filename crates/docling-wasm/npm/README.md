@@ -1,7 +1,8 @@
 # docling.rs-wasm
 
 [docling.rs](https://github.com/docling-project/docling.rs) compiled to
-WebAssembly: convert **DOCX, HTML, XLSX, PPTX, CSV, AsciiDoc, EPUB, ODF,
+WebAssembly: convert **DOCX, HTML, XLSX, PPTX, CSV, AsciiDoc, reStructuredText,
+Org, DocBook, EPUB, ODF,
 Markdown, WebVTT, Email, MHTML, JATS, USPTO, XBRL, LaTeX, JSON, DocLang — and
 the embedded text layer of PDFs** — to Markdown / docling JSON / DocLang XML
 **entirely in the browser**. No server; the file never leaves the page.

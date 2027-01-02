@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use crate::backend::{
     is_deepseek_markdown, AbwBackend, AsciiDocBackend, CalendarBackend, CsvBackend,
-    DeclarativeBackend, DeepSeekBackend, DocBackend, DoclingJsonBackend, DocxBackend,
-    EbcdicBackend, EmailBackend, EpubBackend, InterchangeBackend, JatsBackend, LatexBackend,
-    LotusBackend, MarkdownBackend, MhtmlBackend, PptBackend, QuattroBackend, RtfBackend,
-    StarOffice5Backend, UsptoBackend, VisioBackend, WebVttBackend, WpdBackend, WpsBackend,
-    XlsBackend, XlsxBackend,
+    DeclarativeBackend, DeepSeekBackend, DocBackend, DocbookBackend, DoclingJsonBackend,
+    DocxBackend, EbcdicBackend, EmailBackend, EpubBackend, InterchangeBackend, JatsBackend,
+    LatexBackend, LotusBackend, MarkdownBackend, MhtmlBackend, OrgBackend, PptBackend,
+    QuattroBackend, RstBackend, RtfBackend, StarOffice5Backend, UsptoBackend, VisioBackend,
+    WebVttBackend, WpdBackend, WpsBackend, XlsBackend, XlsxBackend,
 };
 
 /// Drop the embedded image bytes from every picture — the flat nodes and the
@@ -259,6 +259,12 @@ fn sniff_xml(bytes: &[u8]) -> InputFormat {
     } else if crate::backend::opml::looks_like_opml(head) {
         // An OPML outline (#1693), by its `<opml>` root.
         InputFormat::Opml
+    } else if crate::backend::docbook::looks_like_docbook(&String::from_utf8_lossy(
+        // A license comment or a list of entities may stand before the root.
+        &bytes[..bytes.len().min(32_768)],
+    )) {
+        // DocBook, before the JATS default: both have an `<article>` root.
+        InputFormat::XmlDocbook
     } else {
         InputFormat::XmlJats
     }
@@ -3634,6 +3640,10 @@ impl DocumentConverter {
                             self.xbrl_taxonomy.as_deref(),
                         )?,
                         InputFormat::XmlRis => crate::backend::RisBackend.convert(source)?,
+                        InputFormat::XmlDocbook => DocbookBackend {
+                            images: self.image_policy(),
+                        }
+                        .convert(source)?,
                         // docling's format detection reads an XML-looking `.txt` as
                         // `application/xml` and, when its DOCTYPE names a JATS DTD
                         // (`JATS-journalpublishing…` / `JATS-archive…`), converts it
@@ -3690,6 +3700,18 @@ impl DocumentConverter {
                     }
                 }
                 InputFormat::Asciidoc => AsciiDocBackend {
+                    images: self.image_policy(),
+                }
+                .convert(source)?,
+                InputFormat::Rst => RstBackend {
+                    images: self.image_policy(),
+                }
+                .convert(source)?,
+                InputFormat::Org => OrgBackend {
+                    images: self.image_policy(),
+                }
+                .convert(source)?,
+                InputFormat::XmlDocbook => DocbookBackend {
                     images: self.image_policy(),
                 }
                 .convert(source)?,
@@ -3849,6 +3871,10 @@ impl DocumentConverter {
                     InputFormat::XmlRis => crate::backend::RisBackend.convert(source)?,
                     InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
                     InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
+                    InputFormat::XmlDocbook => DocbookBackend {
+                        images: self.image_policy(),
+                    }
+                    .convert(source)?,
                     _ if looks_like_jats(&source.bytes) => JatsBackend {
                         images: self.image_policy(),
                     }
@@ -3873,6 +3899,10 @@ impl DocumentConverter {
                         InputFormat::XmlRis => crate::backend::RisBackend.convert(source)?,
                         InputFormat::Fb2 => crate::backend::fb2::Fb2Backend.convert(source)?,
                         InputFormat::Opml => crate::backend::opml::OpmlBackend.convert(source)?,
+                        InputFormat::XmlDocbook => DocbookBackend {
+                            images: self.image_policy(),
+                        }
+                        .convert(source)?,
                         _ => JatsBackend {
                             images: self.image_policy(),
                         }

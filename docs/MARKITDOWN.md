@@ -149,7 +149,8 @@ included since #671, RSS / Atom feeds since #678 (the `_rss_converter`
 shape — and RSS 1.0 RDF feeds, which MarkItDown rejects),
 Jupyter notebooks since #673 (and, unlike MarkItDown, with the cell
 outputs on request: `ipynb_outputs=text`) — plus ODF, RTF, legacy `.doc`/`.ppt`,
-Apple iWork, DjVu, LaTeX, AsciiDoc, WebVTT, MHTML, `.eml`, JATS/USPTO/XBRL,
+Apple iWork, DjVu, LaTeX, AsciiDoc, reStructuredText, Org, WebVTT, MHTML,
+`.eml`, JATS/DocBook/USPTO/XBRL,
 and local speech recognition for audio and video.
 
 ## Open gaps

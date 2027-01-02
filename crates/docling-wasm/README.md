@@ -2,7 +2,7 @@
 
 A `wasm32-unknown-unknown` build of docling.rs's **declarative** converters
 (issue #79): DOCX, HTML, Markdown, Jupyter notebooks, XLSX, PPTX, CSV,
-AsciiDoc, EPUB, ODF, WebVTT, Email, MHTML, JATS, USPTO, XBRL, LaTeX, JSON,
+AsciiDoc, reStructuredText, Org, DocBook, EPUB, ODF, WebVTT, Email, MHTML, JATS, USPTO, XBRL, LaTeX, JSON,
 DocLang, plain text and source code — and the
 **embedded text layer of PDFs** — converted to Markdown / docling JSON /
 DocLang XML **entirely client-side** — no server, the file never leaves the
